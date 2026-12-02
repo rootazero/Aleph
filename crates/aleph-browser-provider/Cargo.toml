@@ -9,7 +9,9 @@ description = "Managed execution process for the Aleph browser capability"
 [dependencies]
 aleph-browser-provider-ipc = { path = "../aleph-browser-provider-ipc" }
 aleph-cdp = { path = "../aleph-cdp" }
+aleph-mcp-provider-ipc = { path = "../aleph-mcp-provider-ipc" }
 aleph-protocol = { path = "../../shared/protocol" }
+aleph-sandbox-provider-ipc = { path = "../aleph-sandbox-provider-ipc" }
 aleph-skills-parser = { path = "../aleph-skills-parser" }
 aleph-slot-api = { path = "../aleph-slot-api" }
 aleph-ssrf-connect = { path = "../aleph-ssrf-connect" }

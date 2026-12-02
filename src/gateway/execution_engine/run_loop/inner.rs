@@ -13,6 +13,7 @@ use crate::sync_primitives::{Arc, AtomicU64};
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
 };
+use crate::config::types::policies::ExecTier;
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
 use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
@@ -641,6 +642,26 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // see `TurnPermissions::turn_context`.
         let turn_context = turn_permissions.turn_context(request, run_id, unattended);
 
+        // A cold handshake may start configured processes before any tool dispatch.
+        let mcp_manager = self.mcp_manager.as_ref().filter(|_| {
+            exec_tier != ExecTier::Plan && turn_context.caller_role.as_deref() != Some("guest")
+        });
+        if let Some(manager) = mcp_manager {
+            let access = crate::extension::plugin_target::PluginAccess::for_run();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            let prepare = async {
+                manager.prepare_scope(&access, deadline).await?;
+                manager.wait_for_tool_projection(deadline).await
+            };
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => return Err(ExecutionError::Cancelled),
+                result = prepare => if let Err(error) = result {
+                    tracing::debug!(run_id, %error, "MCP discovery or projection did not settle during preparation");
+                },
+            }
+        }
+
         loop {
             if cancel_token.is_cancelled() {
                 return Err(ExecutionError::Cancelled);
@@ -960,7 +981,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // pollable (`check_status` / `list`) and cancellable on turns
                 // AFTER the one that spawned them. A per-request tracker here
                 // silently dropped every result once the spawning run returned.
-                let background_tracker = self.background_tracker.clone();
+                let background_tracker = self.subagents.tracker().clone();
                 let run_chain = crate::harness::chain_context::ChainContext::new();
                 let sub_session = orchestrator.session_service.clone();
                 // Phase 3 — route spawned subagents through the same
@@ -978,13 +999,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     ),
                 };
                 let mut t = run_trace_sinks
-                    .hand_to_subagents(SubagentTool::new(
-                        sub_provider,
-                        run_chain,
-                        agent_registry,
-                        background_tracker,
-                        sub_session,
-                        parent_view_for_children,
+                    .hand_to_subagents(self.subagents.attach(
+                        SubagentTool::new(
+                            sub_provider,
+                            run_chain,
+                            agent_registry,
+                            background_tracker,
+                            sub_session,
+                            parent_view_for_children,
+                        ),
+                        run_id,
                     ))
                     .with_parent_agent_id(request.session_key.agent_id().to_string())
                     .with_parent_session_id(request.session_key.to_key_string())

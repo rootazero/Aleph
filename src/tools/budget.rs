@@ -24,7 +24,7 @@
 /// Deliberately roomy — it is a backstop against a call that never returns,
 /// not a latency target, and an overrun is a recoverable tool error the next
 /// Think turn can react to. 300s matches the MCP client's own remote-call
-/// ceiling (`McpClient::start_remote_server`), so a tool of unknown
+/// ceiling (MCP binding defaults), so a tool of unknown
 /// provenance is never killed sooner than the slowest thing we already ship.
 /// A genuinely hung run is still caught by the run-level stall tracker.
 pub const DEFAULT_TOOL_BUDGET_MS: u64 = 300_000;
@@ -36,7 +36,7 @@ pub const DEFAULT_TOOL_BUDGET_MS: u64 = 300_000;
 const MCP_TIMEOUT_HEADROOM_MS: u64 = 30_000;
 
 /// The MCP client's own default request timeout when a server config leaves
-/// `timeout_seconds` unset (`McpClient::start_remote_server`, 300s).
+/// `timeout_seconds` unset (MCP binding defaults, 300s).
 const MCP_DEFAULT_TIMEOUT_MS: u64 = 300_000;
 
 /// The longest window a reverse-RPC call to a cluster node may ask for,

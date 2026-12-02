@@ -195,6 +195,37 @@ impl LoopTool for SubagentTool {
             }
         };
 
+        if let Some(capability) = &self.capability {
+            if matches!(&action, SubagentAction::Run(_)) {
+                if let Err(error) = capability.ensure_enabled().await {
+                    return ToolResult::Error {
+                        error: format!("{error:?}"),
+                        retryable: false,
+                    };
+                }
+            }
+            let uses_run_store = !matches!(
+                &action,
+                SubagentAction::SendMessage { .. } | SubagentAction::ReadInbox { .. }
+            );
+            if uses_run_store {
+                let ready = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return ToolResult::Error {
+                        error: "Subagent tool call cancelled".to_string(),
+                        retryable: false,
+                    },
+                    ready = capability.ensure_initialized() => ready,
+                };
+                if !ready {
+                    return ToolResult::Error {
+                        error: "Subagents is shutting down".to_string(),
+                        retryable: false,
+                    };
+                }
+            }
+        }
+
         // Handle non-run actions
         let args = match action {
             SubagentAction::SendMessage {
@@ -869,11 +900,19 @@ impl LoopTool for SubagentTool {
                     prepared.push((agent_def, batch_task.task.clone(), model, timeout));
                 }
 
+                let lease = match self.acquire_lease(&cancel).await {
+                    Ok(lease) => lease,
+                    Err(error) => return error,
+                };
+
                 if args.run_in_background {
                     // Async batch — spawn and return request_ids for later polling.
                     let mut request_ids = Vec::with_capacity(prepared.len());
-                    for (agent_def, task, model, timeout) in prepared {
-                        let rid = self.spawn_background(
+                    let mut failures = Vec::new();
+                    for (index, (agent_def, task, model, timeout)) in
+                        prepared.into_iter().enumerate()
+                    {
+                        match self.spawn_background(
                             agent_def,
                             task,
                             super::spawn::StartingContext {
@@ -885,14 +924,24 @@ impl LoopTool for SubagentTool {
                             timeout,
                             child_chain.clone(),
                             &cancel,
-                        );
-                        request_ids.push(rid);
+                            lease.clone(),
+                        ) {
+                            Ok(request_id) => request_ids.push(request_id),
+                            Err(error) => failures.push(json!({ "index": index, "error": error })),
+                        }
+                    }
+                    if request_ids.is_empty() {
+                        return ToolResult::Error {
+                            error: format!("No subagents could start: {}", Value::Array(failures)),
+                            retryable: false,
+                        };
                     }
                     return ToolResult::Success {
                         output: json!({
                             "status": "batch_running_in_background",
                             "request_ids": request_ids,
                             "count": request_ids.len(),
+                            "start_failures": failures,
                             "message": format!(
                                 "{} sub-agents started in background. Completions will be announced to you; check_status with a request_id retrieves a result on demand.",
                                 request_ids.len()
@@ -912,7 +961,12 @@ impl LoopTool for SubagentTool {
                 // the tool budget. Without it a five-row batch of full-length
                 // children is arithmetically guaranteed to overrun and be thrown
                 // away whole.
-                let permits = self.background.subagent_semaphore.available_permits();
+                let permits = match &lease {
+                    Some(lease) => lease.available_child_slots(
+                        self.memory.parent_session_id.as_deref().unwrap_or_default(),
+                    ),
+                    None => self.background.subagent_semaphore.available_permits(),
+                };
                 let child_cap_secs = wave_aware_child_timeout_cap(prepared.len(), permits);
                 let waves = u64::try_from(wave_count(prepared.len(), permits)).unwrap_or(u64::MAX);
                 prepared
@@ -1007,7 +1061,12 @@ impl LoopTool for SubagentTool {
                         },
                     };
 
-                    let runtime = self.build_runtime(child_chain.clone(), batch_cancel.clone());
+                    let runtime = self.build_runtime(
+                        child_chain.clone(),
+                        batch_cancel.clone(),
+                        false,
+                        lease.clone(),
+                    );
                     let task_carried = carried.clone();
                     child_cancels.push(batch_cancel.clone());
                     let spawned = join_set.spawn(async move {
@@ -1167,9 +1226,14 @@ impl LoopTool for SubagentTool {
         // never reached the child) — a silent dead-letter trap. Durable,
         // addressable members belong to the teams tools.
 
+        let lease = match self.acquire_lease(&cancel).await {
+            Ok(lease) => lease,
+            Err(error) => return error,
+        };
+
         // 4. Foreground vs background execution
         if args.run_in_background {
-            let request_id = self.spawn_background(
+            let request_id = match self.spawn_background(
                 agent_def,
                 args.task.clone(),
                 super::spawn::StartingContext {
@@ -1181,7 +1245,16 @@ impl LoopTool for SubagentTool {
                 args.timeout_secs,
                 child_chain,
                 &cancel,
-            );
+                lease,
+            ) {
+                Ok(request_id) => request_id,
+                Err(error) => {
+                    return ToolResult::Error {
+                        error,
+                        retryable: false,
+                    }
+                }
+            };
 
             ToolResult::Success {
                 output: json!({
@@ -1214,7 +1287,7 @@ impl LoopTool for SubagentTool {
 
             let child_cancel = self.cancel_for_child_with(&cancel);
             let _child_cancel_guard = CancelGuard::new(child_cancel.clone());
-            let runtime = self.build_runtime(child_chain, child_cancel.clone());
+            let runtime = self.build_runtime(child_chain, child_cancel.clone(), false, lease);
 
             let run_outcome = runtime.run(runtime_config).await;
             // Fire the child token so the cancel-bridge watcher exits now the

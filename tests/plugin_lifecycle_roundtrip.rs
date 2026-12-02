@@ -34,9 +34,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alephcore::capability::ownership::OwnershipTree;
 use alephcore::discovery::DiscoveryConfig;
 use alephcore::extension::{ExtensionConfig, ExtensionManager};
-use alephcore::mcp::manager::{McpManagerActor, McpManagerEvent};
+use alephcore::gateway::mcp_provider::{McpProviderPolicy, McpProviderRuntime};
+use alephcore::mcp::manager::{McpManagerEvent, McpManagerHandle};
 use alephcore::memory::extensions::{MemoryExtension, MemoryExtensionRegistry};
 use alephcore::tool_metadata::ToolCatalog;
 use serde_json::json;
@@ -243,9 +245,6 @@ async fn has_slash(catalog: &ToolCatalog) -> bool {
     catalog.list_all().await.iter().any(|t| t.name == SLASH)
 }
 
-fn started(e: &McpManagerEvent) -> bool {
-    matches!(e, McpManagerEvent::ServerStarted { server_id, .. } if server_id == SERVER_ID)
-}
 fn removed(e: &McpManagerEvent) -> bool {
     matches!(e, McpManagerEvent::ServerRemoved { server_id, .. } if server_id == SERVER_ID)
 }
@@ -269,12 +268,20 @@ async fn drive(aleph_home: &Path) -> usize {
     .await
     .unwrap();
 
-    let (actor, handle) = McpManagerActor::new(Some(aleph_home.join("mcp.json")))
-        .await
-        .unwrap();
-    tokio::spawn(actor.run());
+    let runtime = McpProviderRuntime::new(
+        std::env::current_exe().unwrap(),
+        aleph_home.to_owned(),
+        McpProviderPolicy::default(),
+    );
+    let (handle, worker) = McpManagerHandle::new_provider(
+        runtime,
+        Some(aleph_home.join("mcp.json")),
+        Arc::new(OwnershipTree::new()),
+    )
+    .await
+    .unwrap();
     let mut events = handle.subscribe(); // BEFORE the first mount
-    manager.set_mcp_handle(handle);
+    manager.set_mcp_handle(handle.clone());
     let memory = Arc::new(MemoryExtensionRegistry::new());
     manager.set_memory_registry(memory.clone());
     let catalog = Arc::new(ToolCatalog::new());
@@ -305,8 +312,9 @@ async fn drive(aleph_home: &Path) -> usize {
         format!("{:?}", row.map(|r| r.status)),
     );
     led.check(
-        "transient server started (real child, real handshake)",
-        wait_for(&mut events, started).await,
+        "transient definition mounted without a connection",
+        handle.get_status(SERVER_ID).await.unwrap().is_some()
+            && handle.get_binding(SERVER_ID).await.unwrap().is_none(),
         SERVER_ID,
     );
     led.check(
@@ -355,8 +363,9 @@ async fn drive(aleph_home: &Path) -> usize {
         "",
     );
     led.check(
-        "transient server started AGAIN",
-        wait_for(&mut events, started).await,
+        "transient definition mounted again without a connection",
+        handle.get_status(SERVER_ID).await.unwrap().is_some()
+            && handle.get_binding(SERVER_ID).await.unwrap().is_none(),
         SERVER_ID,
     );
     led.check(
@@ -381,5 +390,7 @@ async fn drive(aleph_home: &Path) -> usize {
         wait_for(&mut events, removed).await,
         SERVER_ID,
     );
+    handle.shutdown().await.unwrap();
+    worker.await.unwrap();
     led.0
 }

@@ -1,6 +1,6 @@
 //! Bridges `McpManagerEvent`s into the Phase-2 `ToolHandlerRegistry`.
 //!
-//! The MCP manager actor owns server lifecycle; it only emits events and never
+//! The MCP manager owns server lifecycle; it only emits events and never
 //! imports the tool system (P1 low coupling). This bridge is the single place
 //! that translates "a server's tools changed" into registry mutations, so the
 //! live agent loop (`tool_registry_phase2` → `CoreDispatch` → harness `think`)
@@ -28,13 +28,13 @@ use crate::builtin_tools::mcp_resource::{
 };
 use crate::mcp::manager::{McpManagerEvent, McpManagerHandle, McpTransportType};
 use crate::tool_metadata::ToolCatalog;
-use crate::tools::AlephToolDyn;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::handlers::builtin::BuiltinHandler;
-use crate::tools::handlers::registration::{register_mcp_tools, unregister_mcp_tools};
+use crate::tools::handlers::registration::{register_mcp_binding_tools, unregister_mcp_tools};
 use crate::tools::handlers::{McpServerFilter, ToolHandler};
 use crate::tools::registration_scope::ToolRegistrationScope;
 use crate::tools::registry::ToolHandlerRegistry;
+use crate::tools::AlephToolDyn;
 
 /// Registry name of the capability-gated resource-reading builtin.
 pub(crate) const RESOURCE_TOOL: &str = "mcp_read_resource";
@@ -81,23 +81,9 @@ pub(crate) const CAPABILITY_READ_BUILTIN_NAMES: &[&str] = &[
 /// callers may abort it on shutdown; dropping the handle merely detaches the
 /// task, which exits on its own once the manager's event channel closes.
 ///
-/// # The subscription is not enough on its own
-///
-/// A `broadcast` receiver only delivers what is sent *after* it subscribes, and
-/// boot auto-starts every persisted server inside `McpManagerActor::run` — which
-/// is spawned long before this function is called, because the bridge waits for
-/// the tool catalog to exist so it can attach health probes. So by the time the
-/// subscription opens, the ordinary deployment has already emitted (and lost)
-/// one `ServerStarted` per configured server, and their tools would never reach
-/// the registry: the manager reports them healthy, `mcp.list` shows their tool
-/// counts, and the model is offered none of them. Only a later event — a manual
-/// restart, an add, a crash, or a server-sent `tools/list_changed` — would ever
-/// repair it.
-///
-/// The startup reconcile closes that window. It is also self-synchronising: the
-/// actor answers `ListServers` from its command loop, which it does not enter
-/// until auto-start has finished, so the first reconcile always observes the
-/// complete set rather than a half-started one.
+/// The bridge subscribes before reconciling the current provider catalogs.
+/// The initial snapshot publishes bindings already ready at subscription time,
+/// and the receiver catches later changes during that reconciliation.
 #[must_use]
 pub fn spawn_tool_bridge(
     handle: McpManagerHandle,
@@ -108,6 +94,7 @@ pub fn spawn_tool_bridge(
     // while the reconcile is in flight then arrives as an event, and
     // `sync_server` is idempotent about the overlap.
     let mut events = handle.subscribe();
+    let mut barriers = handle.install_tool_projection_barrier();
     tokio::spawn(async move {
         tracing::info!("MCP tool bridge started");
         // Whether each capability cluster is currently live in the registry.
@@ -138,7 +125,26 @@ pub fn spawn_tool_bridge(
         )
         .await;
         loop {
-            match events.recv().await {
+            // Admissions publish catalog events before their caller requests a
+            // barrier. Drain ready events (including lag reconciliation) first.
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => event,
+                Some(ack) = async {
+                    match &mut barriers {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let _ = ack.send(());
+                    continue;
+                }
+            };
+            match event {
+                Ok(McpManagerEvent::ManagerShutdown) | Err(RecvError::Closed) => {
+                    dispose_bridge_scopes(&mut server_scopes, &mut capabilities).await;
+                    break;
+                }
                 Ok(event) => {
                     apply_event(&handle, &registry, catalog, &mut server_scopes, event).await;
                     reconcile_capability_tools(
@@ -167,11 +173,6 @@ pub fn spawn_tool_bridge(
                     )
                     .await;
                 }
-                Err(RecvError::Closed) => {
-                    tracing::info!("MCP manager event channel closed; tool bridge exiting");
-                    dispose_bridge_scopes(&mut server_scopes, &mut capabilities).await;
-                    break;
-                }
             }
         }
     })
@@ -193,6 +194,16 @@ async fn apply_event(
         McpManagerEvent::ServerStopped { server_id, .. }
         | McpManagerEvent::ServerCrashed { server_id, .. }
         | McpManagerEvent::ServerRemoved { server_id, .. } => {
+            if handle
+                .get_binding(&server_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                sync_server(handle, registry, tool_catalog, server_scopes, &server_id).await;
+                return;
+            }
             // Dispose exactly the departing server's scope. Its handles are
             // generation-guarded, so a stale scope can never delete a
             // replacement; every other server's scope is left untouched.
@@ -229,32 +240,15 @@ async fn sync_server(
     server_scopes: &mut HashMap<String, ToolRegistrationScope>,
     server_id: &str,
 ) {
-    let client = match handle.get_client(server_id).await {
-        Ok(Some(client)) => client,
-        Ok(None) => {
-            tracing::debug!(
-                server_id,
-                "MCP tool bridge: no client for server; skipping sync"
-            );
-            return;
+    let Some(binding) = handle.get_binding(server_id).await.ok().flatten() else {
+        if let Some(previous) = server_scopes.remove(server_id) {
+            dispose_server_scope(previous, server_id).await;
         }
-        Err(e) => {
-            tracing::warn!(server_id, error = %e, "MCP tool bridge: get_client failed");
-            return;
-        }
+        return;
     };
-    // The server's configured request timeout bounds every tools/call
-    // roundtrip; the handlers declare it so the harness's per-tool wall clock
-    // sits above the MCP client's own and cannot preempt a call the client
-    // would still have returned. Unknown config → `None` → the client default.
-    let timeout_seconds = handle
-        .list_server_configs()
-        .await
-        .ok()
-        .and_then(|configs| configs.into_iter().find(|c| c.id == server_id))
-        .and_then(|c| c.timeout_seconds);
-    let tools = client.list_tools().await;
-    if client.is_retired() {
+    let tools = binding.list_tools();
+    let timeout_seconds = Some(binding.timeout_seconds());
+    if binding.is_retired() {
         return;
     }
     // Replace this server's previous scope. Disposing it first is what makes a
@@ -265,17 +259,17 @@ async fn sync_server(
         dispose_server_scope(previous, server_id).await;
     }
     let mut scope = ToolRegistrationScope::new(format!("mcp:server:{server_id}"));
-    let registered = register_mcp_tools(
+    let registered = register_mcp_binding_tools(
         registry,
         tool_catalog,
-        Arc::clone(&client),
+        binding.clone(),
         server_id,
         &tools,
         timeout_seconds,
         &mut scope,
     )
     .await;
-    if client.is_retired() {
+    if binding.is_retired() {
         dispose_server_scope(scope, server_id).await;
         return;
     }
@@ -618,141 +612,14 @@ impl ToolHandler for CapabilityHandler {
     }
 }
 
-/// A fake MCP manager for the capability-builtin tests here, in
-/// `builtin_tools` and in `run_loop`: already up with `servers` connected, it
-/// answers only what the bridge and the builtins ask, and records every
-/// server id a client or a status was asked for.
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::*;
-    use crate::mcp::manager::{HealthStatus, McpCommand, McpManagerConfig, McpServerInfo};
-    use crate::mcp::manager::{McpServerStatusDetail, ServerHealth};
-    use tokio::sync::{broadcast, mpsc};
-
-    pub(crate) fn server_info(id: &str) -> McpServerInfo {
-        McpServerInfo {
-            id: id.to_string(),
-            name: id.to_string(),
-            transport: McpTransportType::Stdio,
-            tool_count: 0,
-            resource_count: 0,
-            resource_template_count: 0,
-            prompt_count: 0,
-            health: HealthStatus::default(),
-        }
-    }
-
-    /// A remote server advertising every capability, so all six builtins are
-    /// switched on.
-    pub(crate) fn capable_server(id: &str) -> McpServerInfo {
-        McpServerInfo {
-            transport: McpTransportType::Http,
-            resource_count: 1,
-            resource_template_count: 1,
-            prompt_count: 1,
-            ..server_info(id)
-        }
-    }
-
-    pub(crate) struct FakeManager {
-        pub(crate) handle: McpManagerHandle,
-        asked: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-        task: JoinHandle<()>,
-    }
-
-    impl FakeManager {
-        /// Every server id a client or a status was asked for, in order.
-        pub(crate) fn asked(&self) -> Vec<String> {
-            self.asked.lock().unwrap_or_else(|e| e.into_inner()).clone()
-        }
-
-        pub(crate) fn forget_asked(&self) {
-            self.asked.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        }
-    }
-
-    impl Drop for FakeManager {
-        fn drop(&mut self) {
-            self.task.abort();
-        }
-    }
-
-    /// It never emits an event — the real one emits them during `run()`,
-    /// before any bridge exists. A client or a status exists only for a
-    /// server in `servers`; the client has no transport, so every list it
-    /// answers is empty. The status reports a stdio config, so a login that
-    /// got past resolution fails without touching the network.
-    pub(crate) fn fake_manager(servers: Vec<McpServerInfo>) -> FakeManager {
-        let (tx, mut rx) = mpsc::channel::<McpCommand>(32);
-        let (event_tx, _) = broadcast::channel(32);
-        let handle = McpManagerHandle::new(tx, event_tx);
-        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = std::sync::Arc::clone(&asked);
-        let task = tokio::spawn(async move {
-            let known = |id: &str| servers.iter().find(|s| s.id == id).cloned();
-            let note = |id: &str| {
-                log.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(id.to_string());
-            };
-            while let Some(cmd) = rx.recv().await {
-                match cmd {
-                    McpCommand::ListServers { respond_to } => {
-                        let _ = respond_to.send(servers.clone());
-                    }
-                    McpCommand::GetClient {
-                        server_id,
-                        respond_to,
-                    } => {
-                        note(&server_id);
-                        let client =
-                            known(&server_id).map(|_| Arc::new(crate::mcp::McpClient::new()));
-                        let _ = respond_to.send(client);
-                    }
-                    McpCommand::GetStatus {
-                        server_id,
-                        respond_to,
-                    } => {
-                        note(&server_id);
-                        let detail = known(&server_id).map(|info| McpServerStatusDetail {
-                            config: McpManagerConfig::stdio(&info.id, &info.name, "true"),
-                            id: info.id,
-                            name: info.name,
-                            transport: info.transport,
-                            health: ServerHealth::default(),
-                            tools: Vec::new(),
-                            resources: Vec::new(),
-                            prompts: Vec::new(),
-                        });
-                        let _ = respond_to.send(detail);
-                    }
-                    McpCommand::ListServerConfigs { respond_to } => {
-                        let _ = respond_to.send(Vec::new());
-                    }
-                    _ => {}
-                }
-            }
-        });
-        FakeManager {
-            handle,
-            asked,
-            task,
-        }
-    }
-}
-
-// =============================================================================
-// Tests
-// =============================================================================
-
 #[cfg(test)]
 mod tests {
-    use super::test_support::{fake_manager, server_info};
     use super::*;
+    use crate::mcp::manager::test_support::{server_config, unready_binding, ManagerFixture};
     use crate::mcp::McpTool;
     use crate::tools::handlers::mcp::McpHandler;
-    use crate::tools::handlers::registration::register_mcp_tools;
     use crate::tools::service::{ToolError, ToolService};
+    use std::time::Duration;
 
     fn mcp_tool(name: &str) -> McpTool {
         McpTool {
@@ -769,7 +636,7 @@ mod tests {
     /// registers it over `servers`, bound to `visible` the way the run loop's
     /// MCP join binds it.
     async fn bound_builtins(
-        fake: &test_support::FakeManager,
+        fixture: &ManagerFixture,
         visible: &McpServerFilter,
     ) -> (
         Arc<ToolHandlerRegistry>,
@@ -779,7 +646,7 @@ mod tests {
         let (mut resource, mut prompt, mut login) = (false, false, false);
         let mut capabilities = CapabilityScopes::new();
         reconcile_capability_tools(
-            &fake.handle,
+            &fixture.handle,
             &registry,
             &mut capabilities,
             &mut resource,
@@ -871,14 +738,13 @@ mod tests {
     /// not see `plugin:proj/srv`; run B's manager never had it. Every
     /// resolving builtin answers A exactly what it answers B — string-equal,
     /// so no error text can name another project's plugin — and the listers
-    /// never ask A's manager about the invisible server at all.
+    /// return entries from visible catalogs only.
     #[tokio::test]
     async fn a_bound_capability_builtin_treats_an_invisible_server_as_absent() {
         use serde_json::json;
-        use test_support::{capable_server, fake_manager};
         const HIDDEN: &str = "plugin:proj/srv";
-        let a = fake_manager(vec![capable_server(HIDDEN), capable_server("github")]);
-        let b = fake_manager(vec![capable_server("github")]);
+        let a = ManagerFixture::capable(&[HIDDEN, "github"]);
+        let b = ManagerFixture::capable(&["github"]);
         let hide: McpServerFilter = Arc::new(|id| id != HIDDEN);
         let all: McpServerFilter = Arc::new(|_| true);
         let (registry_a, in_a) = bound_builtins(&a, &hide).await;
@@ -934,11 +800,12 @@ mod tests {
             RESOURCE_TEMPLATE_LIST_TOOL,
             PROMPT_LIST_TOOL,
         ] {
-            a.forget_asked();
-            invoke_scoped(&svc_a, name, json!({}), &format!("list-a-{name}"))
+            let listed = invoke_scoped(&svc_a, name, json!({}), &format!("list-a-{name}"))
                 .await
-                .expect("the lister runs");
-            assert_eq!(a.asked(), ["github"], "{name} asked about");
+                .expect("the lister runs")
+                .to_string();
+            assert!(listed.contains("github"), "{name}: {listed}");
+            assert!(!listed.contains(HIDDEN), "{name}: {listed}");
             let narrowed = json!({ "server": HIDDEN });
             let hidden = invoke_scoped(
                 &svc_a,
@@ -961,9 +828,8 @@ mod tests {
 
     #[tokio::test]
     async fn bridge_scope_shutdown_removes_server_and_capability_tools() {
-        use test_support::capable_server;
         let registry = ToolHandlerRegistry::new();
-        let manager = fake_manager(vec![capable_server("remote")]);
+        let manager = ManagerFixture::capable(&["remote"]);
         let mut capabilities = CapabilityScopes::new();
         let (mut resource_live, mut prompt_live, mut login_live) = (false, false, false);
         reconcile_capability_tools(
@@ -978,12 +844,11 @@ mod tests {
         assert!(resource_live && prompt_live && login_live);
 
         let mut server_scopes = HashMap::new();
-        let client = Arc::new(crate::mcp::McpClient::new());
         let mut server_scope = ToolRegistrationScope::new("mcp:server:local");
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &registry,
             None,
-            client,
+            unready_binding("local"),
             "local",
             &[mcp_tool("owned")],
             None,
@@ -999,21 +864,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retired_mcp_client_cannot_republish_tools_after_replacement() {
+    async fn retired_mcp_binding_cannot_republish_tools_after_replacement() {
         let registry = ToolHandlerRegistry::new();
         let owner = crate::extension::visibility::PluginInstanceKey::new(
             crate::extension::visibility::ScopeKey::Project(std::path::PathBuf::from("project")),
             "demo".into(),
         );
         let server = crate::extension::mcp_config::plugin_server_id(&owner.runtime_key(), "demo");
-        let old = Arc::new(crate::mcp::McpClient::new());
+        let manager = ManagerFixture::new([server_config(&server)]);
+        let old = manager.connect(&server, Duration::from_secs(30));
+        old.commit(old.empty_snapshot(1));
         let mut previous = ToolRegistrationScope::new("previous");
         let mut current = ToolRegistrationScope::new("current");
         let mut late = ToolRegistrationScope::new("late");
-        let names = register_mcp_tools(
+        let names = register_mcp_binding_tools(
             &registry,
             None,
-            old.clone(),
+            old.binding.clone(),
             &server,
             &[mcp_tool("echo")],
             None,
@@ -1025,10 +892,10 @@ mod tests {
         assert!(registry.capture_entry(name).is_some());
         old.retire();
         dispose_server_scope(previous, &server).await;
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &registry,
             None,
-            Arc::new(crate::mcp::McpClient::new()),
+            unready_binding(&server),
             &server,
             &[mcp_tool("echo"), mcp_tool("other")],
             None,
@@ -1036,10 +903,10 @@ mod tests {
         )
         .await;
         let replacement = registry.capture_entry(name).expect("replacement published");
-        let late_names = register_mcp_tools(
+        let late_names = register_mcp_binding_tools(
             &registry,
             None,
-            old,
+            old.binding,
             &server,
             &[mcp_tool("echo"), mcp_tool("late")],
             None,
@@ -1053,39 +920,18 @@ mod tests {
         assert!(registry.entries_snapshot().is_empty());
     }
 
-    async fn eventually_absent(registry: &ToolHandlerRegistry, name: &str) -> bool {
-        for _ in 0..100 {
-            if !registry.snapshot().contains_key(name) {
-                return true;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        false
-    }
-
     /// **The bridge must reconcile once at startup, not wait for an event.**
     ///
-    /// Boot auto-starts every persisted server inside `McpManagerActor::run`,
-    /// which is spawned well before `spawn_tool_bridge` (the bridge waits for
-    /// the tool catalog). A `broadcast` receiver delivers nothing sent before it
-    /// subscribed, so an events-only bridge learns about *none* of the servers
-    /// the deployment actually has: the manager reports them healthy and
-    /// `mcp.list` shows their tool counts, while the model is offered none of
-    /// their tools until someone restarts a server by hand.
-    ///
-    /// Observed on a live daemon three boots running (2026-08-04, real
-    /// chrome-devtools-mcp: 29 tools healthy, 0 reaching the model).
-    ///
-    /// The assertion is on the registry, not on the call: a stale entry for an
-    /// already-connected server is swept only if `sync_server` actually ran for
-    /// it, and `sync_server` is reached at startup only through the reconcile.
+    /// A broadcast receiver delivers nothing sent before it subscribed.
+    /// Starting the bridge must publish an existing binding's catalog and
+    /// sweep stale entries even if the server never emits another event.
     #[tokio::test]
     async fn a_server_that_connected_before_the_bridge_existed_is_still_reconciled() {
         let registry = Arc::new(ToolHandlerRegistry::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &registry,
             None,
-            Arc::new(crate::mcp::McpClient::new()),
+            unready_binding("srv"),
             "srv",
             &[McpTool {
                 name: "ghost".into(),
@@ -1104,17 +950,24 @@ mod tests {
             "precondition: the registry starts with a stale entry for srv"
         );
 
-        // The fake's client has no transport: `list_tools()` is empty, so a
-        // sync registers nothing and only the stale-entry sweep is observable.
-        let manager = fake_manager(vec![server_info("srv")]);
+        let manager = ManagerFixture::new([server_config("srv")]);
+        let binding = manager.connect("srv", Duration::from_secs(30));
+        let mut snapshot = binding.empty_snapshot(1);
+        snapshot.tools.push(mcp_tool("srv:live"));
+        binding.commit(snapshot);
         let bridge = spawn_tool_bridge(manager.handle.clone(), Arc::clone(&registry), None);
 
-        assert!(
-            eventually_absent(&registry, "srv__ghost").await,
-            "the bridge never reconciled the already-connected server: it is \
-             waiting for an event that was emitted before it subscribed"
-        );
-
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot = registry.snapshot();
+                if snapshot.contains_key("srv__live") && !snapshot.contains_key("srv__ghost") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("startup reconcile publishes the existing binding and removes its stale tool");
         bridge.abort();
     }
 
@@ -1124,26 +977,17 @@ mod tests {
     #[tokio::test]
     async fn sync_disposes_previous_scope_so_a_removed_tool_leaves_the_registry() {
         let registry = ToolHandlerRegistry::new();
-        let manager = fake_manager(vec![server_info("srv")]);
+        let manager = ManagerFixture::new([server_config("srv")]);
         let mut scopes: HashMap<String, ToolRegistrationScope> = HashMap::new();
 
-        // Seed a scope owning a tool the server will no longer advertise.
-        let mut previous = ToolRegistrationScope::new("mcp:server:srv");
-        register_mcp_tools(
-            &registry,
-            None,
-            Arc::new(crate::mcp::McpClient::new()),
-            "srv",
-            &[mcp_tool("old")],
-            None,
-            &mut previous,
-        )
-        .await;
+        let binding = manager.connect("srv", Duration::from_secs(30));
+        let mut initial = binding.empty_snapshot(1);
+        initial.tools.push(mcp_tool("srv:old"));
+        binding.commit(initial);
+        sync_server(&manager.handle, &registry, None, &mut scopes, "srv").await;
         assert!(registry.snapshot().contains_key("srv__old"));
-        scopes.insert("srv".to_string(), previous);
 
-        // The fake client lists no tools, so the sync disposes the old scope
-        // and registers nothing.
+        binding.commit(binding.empty_snapshot(2));
         sync_server(&manager.handle, &registry, None, &mut scopes, "srv").await;
 
         assert!(
@@ -1161,14 +1005,13 @@ mod tests {
     #[tokio::test]
     async fn departure_event_disposes_only_the_departing_servers_scope() {
         let registry = ToolHandlerRegistry::new();
-        let client = Arc::new(crate::mcp::McpClient::new());
         let mut scopes: HashMap<String, ToolRegistrationScope> = HashMap::new();
         for (id, tool) in [("alpha", "a"), ("beta", "b")] {
             let mut scope = ToolRegistrationScope::new(format!("mcp:server:{id}"));
-            register_mcp_tools(
+            register_mcp_binding_tools(
                 &registry,
                 None,
-                Arc::clone(&client),
+                unready_binding(id),
                 id,
                 &[mcp_tool(tool)],
                 None,
@@ -1180,11 +1023,9 @@ mod tests {
         assert!(registry.snapshot().contains_key("alpha__a"));
         assert!(registry.snapshot().contains_key("beta__b"));
 
-        let (tx, _rx) = tokio::sync::mpsc::channel(8);
-        let (event_tx, _) = tokio::sync::broadcast::channel(8);
-        let handle = McpManagerHandle::new(tx, event_tx);
+        let manager = ManagerFixture::new([]);
         apply_event(
-            &handle,
+            &manager.handle,
             &registry,
             None,
             &mut scopes,
@@ -1213,12 +1054,11 @@ mod tests {
     #[tokio::test]
     async fn stale_server_scope_dispose_does_not_remove_a_replacement() {
         let registry = ToolHandlerRegistry::new();
-        let client = Arc::new(crate::mcp::McpClient::new());
         let mut stale = ToolRegistrationScope::new("mcp:server:srv");
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &registry,
             None,
-            Arc::clone(&client),
+            unready_binding("srv"),
             "srv",
             &[mcp_tool("t")],
             None,
@@ -1227,8 +1067,8 @@ mod tests {
         .await;
 
         // A newer registration takes over the same qualified name.
-        let replacement: Arc<dyn ToolHandler> = Arc::new(McpHandler::new(
-            Arc::clone(&client),
+        let replacement: Arc<dyn ToolHandler> = Arc::new(McpHandler::from_binding(
+            unready_binding("srv"),
             "srv".to_string(),
             "t".to_string(),
             "replacement".to_string(),

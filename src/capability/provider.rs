@@ -208,6 +208,7 @@ fn is_allowed(from: ProviderState, to: ProviderState) -> bool {
         (ProviderState::Discovered, ProviderState::Cold)
             | (ProviderState::Disabled, ProviderState::Cold)
             | (ProviderState::Stopped, ProviderState::Cold)
+            | (ProviderState::Cold, ProviderState::Stopped)
             | (ProviderState::Cold, ProviderState::Disabled)
             | (ProviderState::Cold, ProviderState::Starting)
             | (ProviderState::Discovered, ProviderState::Disabled)

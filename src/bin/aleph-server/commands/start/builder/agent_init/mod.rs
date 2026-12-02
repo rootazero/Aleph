@@ -123,6 +123,7 @@ pub(in crate::commands::start) struct AgentHandlersResult {
 pub(in crate::commands::start) async fn register_agent_handlers(
     server: &mut GatewayServer,
     session_store: Arc<dyn alephcore::gateway::session_store::SessionStore>,
+    subagents: Arc<alephcore::gateway::subagents::SubagentsCapability>,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     router: Arc<AgentRouter>,
     full_config: &FullGatewayConfig,
@@ -571,7 +572,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             planner_provider,
             catalog_cache,
             hub_marketplace_configs,
-            hub_mcp_handle,
+            hub_mcp_handle: hub_mcp_handle.clone(),
             // The gateway's own canvas store Arc — see the parameter doc.
             canvas_store: canvas_store.clone(),
             diagnostics_control,
@@ -606,22 +607,14 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 if let Err(e) = ext_manager.ensure_loaded().await {
                     tracing::warn!("Failed to load extensions for plugin tools: {}", e);
                 }
-                // Activation gate (dsh `assertEntriesActivated`, evidence
-                // scan-dsh-cordis.md §5.1): every plugin has been mounted
-                // with every handle present (P1.8), so a plugin still
-                // `Pending` once its servers have answered is waiting on
-                // something that is not coming. `activation_settled` is the
-                // watchers' own completion — no timer. Spawned so a slow
-                // handshake never holds boot; the gate reads status and
-                // never writes it. Daemon posture: one line per plugin + the
-                // `extension/plugins-activated` doctor check; QA profiles set
+                // Assess the mounted rows after passive MCP definitions have been registered.
+                // Daemon posture logs pending or failed plugins; QA profiles set
                 // ALEPH_ACTIVATION_GATE=fatal.
                 let gate_manager = std::sync::Arc::clone(ext_manager);
                 spawned_tasks.push(tokio::spawn(async move {
                     use alephcore::extension::activation_gate::{
                         assess, classify_env_value, GatePosture,
                     };
-                    gate_manager.activation_settled().await;
                     let gate_registry = gate_manager.get_plugin_registry().await;
                     let report = assess(&gate_registry);
                     if report.is_clean() {
@@ -855,8 +848,10 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         };
         let mut engine =
             ExecutionEngine::new(engine_config, provider_registry, tool_registry, tools)
+                .with_subagents(subagents.clone())
                 .with_raw_memory_writer(raw_store.clone())
                 .with_memory_runtime(memory_runtime.clone())
+                .with_mcp_manager(hub_mcp_handle)
                 .with_app_config(app_config_arc.clone())
                 .with_capability_policy(capability_policy.clone())
                 .with_tool_health(tool_health.clone())
@@ -1302,7 +1297,8 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 agent_registry,
                 engine_arc,
                 a2a_policy,
-            );
+            )
+            .with_subagents(subagents.clone());
             // Wire the optional ACP adapter pool so the team dispatcher can
             // route tasks owned by AcpSession members through external CLIs.
             // Supports both structured `TeamMember.kind=AcpSession` (main) and
@@ -1655,12 +1651,15 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     return Err(e);
                 }
             };
-        let gateway_ctx = Arc::new(alephcore::gateway::context::GatewayContext::new(
-            session_store.clone(),
-            fallback_agent_registry.clone(),
-            simple_adapter.clone(),
-            Arc::new(alephcore::gateway::inter_agent_policy::AgentToAgentPolicy::default()),
-        ));
+        let gateway_ctx = Arc::new(
+            alephcore::gateway::context::GatewayContext::new(
+                session_store.clone(),
+                fallback_agent_registry.clone(),
+                simple_adapter.clone(),
+                Arc::new(alephcore::gateway::inter_agent_policy::AgentToAgentPolicy::default()),
+            )
+            .with_subagents(subagents.clone()),
+        );
         if tool_registry
             .gateway_context_cell()
             .set(gateway_ctx)
@@ -1758,6 +1757,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         server,
         &run_manager,
         session_store.clone(),
+        subagents,
         &router,
         &agent_reg,
         full_config,

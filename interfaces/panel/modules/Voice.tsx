@@ -35,6 +35,8 @@ export function Voice(props: { sdk: PanelSdk }) {
   const turn = createVoiceTurn(sdk, audio);
   const status = signal(turn.status());
   const visible = signal(true);
+  const serviceAvailable = signal<boolean | null>(null);
+  let statusRequest = 0;
   let mounted = true;
 
   const release = turn.subscribe(status.set);
@@ -43,9 +45,30 @@ export function Voice(props: { sdk: PanelSdk }) {
     visible.set(event.visible);
     if (!event.visible) turn.cancel();
   });
+  async function refreshService() {
+    const request = ++statusRequest;
+    const result = await sdk.invoke("voice.status").catch(() => null) as {
+      enabled?: boolean; state?: string;
+    } | null;
+    if (!mounted || request !== statusRequest || !sdk.active()) return;
+    const available = result?.enabled === true &&
+      (result.state === "Cold" || result.state === "Starting" || result.state === "Ready");
+    if (!available) turn.cancel();
+    serviceAvailable.set(available);
+  }
+  const unsubscribeCapabilities = sdk.on("capabilities.changed", (event) => {
+    if (event.topic !== "capabilities.changed") return;
+    if ((event.data as { voice_retired?: boolean } | null)?.voice_retired === true) {
+      serviceAvailable.set(null);
+      turn.cancel();
+    }
+    void refreshService();
+  });
+  void refreshService();
   cleanup(() => {
     mounted = false;
     unsubscribeVisibility();
+    unsubscribeCapabilities();
     release();
     turn.dispose();
   });
@@ -58,7 +81,7 @@ export function Voice(props: { sdk: PanelSdk }) {
     if (mounted) availability.set("unavailable");
   });
 
-  const canAct = () => visible() && transport() !== null;
+  const canAct = () => visible() && serviceAvailable() === true && transport() !== null;
   const inactive = () => status().phase === "idle" || status().phase === "error";
   const label = () => {
     const next = status();
@@ -73,7 +96,12 @@ export function Voice(props: { sdk: PanelSdk }) {
           {availability() === "checking" ? "Checking microphone and playback availability" : "Microphone and playback are not available in this host"}
         </Text>
       </If>
-      <If when={transport() !== null}>
+      <If when={serviceAvailable() !== true}>
+        <Text class="text-muted-foreground">
+          {serviceAvailable() === null ? "Checking voice service availability" : "Voice service is unavailable"}
+        </Text>
+      </If>
+      <If when={transport() !== null && serviceAvailable() === true}>
         <Text class="text-foreground">{label()}</Text>
       </If>
       <If when={status().limitReached}>
@@ -91,7 +119,7 @@ export function Voice(props: { sdk: PanelSdk }) {
             </Button>
           </If>
           <If when={status().phase === "listening"}>
-            <Button class="rounded-(--radius) border border-input px-4 py-2" accessibilityLabel="Finish speaking" onPress={() => turn.finish()}>
+            <Button class="rounded-(--radius) border border-input px-4 py-2" accessibilityLabel="Finish speaking" onPress={() => { if (canAct()) turn.finish(); }}>
               <Text class="text-foreground">Finish speaking</Text>
             </Button>
           </If>

@@ -1039,9 +1039,7 @@ async fn cancel_session_cancels_in_flight_delegated_child() {
     // Register that SAME run_id in the tracker under the leader's root
     // session — mirrors the delegate registration wired in Task 8.
     let _reg = crate::agents::background_tracker::RunningRegistration::register(
-        crate::sync_primitives::Arc::clone(
-            &crate::agents::background_tracker::BackgroundAgentTracker::global(),
-        ),
+        engine.subagents.tracker().clone(),
         member_run_id.to_string(),
         tokio_util::sync::CancellationToken::new(),
         "delegated member".to_string(),
@@ -1132,9 +1130,7 @@ async fn cancel_session_cancels_own_run_and_in_flight_delegated_child() {
         .expect("member run must be admitted");
     assert!(matches!(member_outcome, GateOutcome::Admitted(_)));
     let _reg = crate::agents::background_tracker::RunningRegistration::register(
-        crate::sync_primitives::Arc::clone(
-            &crate::agents::background_tracker::BackgroundAgentTracker::global(),
-        ),
+        engine.subagents.tracker().clone(),
         member_run_id.to_string(),
         tokio_util::sync::CancellationToken::new(),
         "delegated member".to_string(),
@@ -1223,9 +1219,7 @@ async fn interrupt_on_fanout_session_cancels_parent_and_children() {
         .expect("member run must be admitted");
     assert!(matches!(member_outcome, GateOutcome::Admitted(_)));
     let _reg = crate::agents::background_tracker::RunningRegistration::register(
-        crate::sync_primitives::Arc::clone(
-            &crate::agents::background_tracker::BackgroundAgentTracker::global(),
-        ),
+        engine.subagents.tracker().clone(),
         member_run_id.to_string(),
         tokio_util::sync::CancellationToken::new(),
         "delegated member".to_string(),

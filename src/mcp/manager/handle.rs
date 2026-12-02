@@ -1,6 +1,6 @@
 //! MCP Manager Handle
 //!
-//! Public API for interacting with the `McpManager` actor.
+//! Public API for the outbound MCP provider manager.
 //!
 //! The handle provides a thread-safe interface for:
 //! - Server lifecycle management (add, remove, start, stop, restart)
@@ -8,73 +8,227 @@
 //! - Aggregating server-provided instructions across healthy servers
 //! - Subscribing to manager events
 
-use crate::sync_primitives::Arc;
+use std::path::PathBuf;
+
+use crate::{
+    extension::{plugin_target::PluginAccess, visibility::ScopeKey},
+    gateway::mcp_provider::McpProviderRuntime,
+    secrets::AsyncSecretResolver,
+    sync_primitives::Arc,
+};
 
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use super::types::{
-    McpCommand, McpManagerConfig, McpManagerEvent, McpServerInfo, McpServerStatusDetail,
+use super::types::{McpManagerConfig, McpManagerEvent, McpServerInfo, McpServerStatusDetail};
+use super::{
+    provider_definitions::DefinitionOwner, provider_manager::ProviderManager, McpBinding,
+    McpPersistentConfig,
 };
 use crate::error::{AlephError, Result};
-use crate::mcp::McpClient;
 
-/// Handle for interacting with the MCP Manager actor
-///
-/// This is the public interface for the `McpManager`. It is cheap to clone
-/// and can be shared across threads. All operations are non-blocking and
-/// communicate with the actor via channels.
-///
-/// # Example
-///
-/// ```ignore
-/// let handle = mcp_manager.handle();
-///
-/// // Add a server
-/// handle.add_server(config).await?;
-///
-/// // List all servers
-/// let servers = handle.list_servers().await?;
-///
-/// // Subscribe to events
-/// let mut events = handle.subscribe();
-/// while let Ok(event) = events.recv().await {
-///     println!("Event: {:?}", event);
-/// }
-/// ```
+/// Cloneable handle for Core's outbound MCP provider manager.
 #[derive(Clone)]
 pub struct McpManagerHandle {
-    /// Command sender for communicating with the actor
-    tx: mpsc::Sender<McpCommand>,
-    /// Event broadcast sender for subscribing to events
-    event_tx: broadcast::Sender<McpManagerEvent>,
+    provider: Arc<ProviderManager>,
+}
+
+#[derive(Clone)]
+pub(crate) struct PluginMcpServer {
+    manager: Arc<ProviderManager>,
+    owner: DefinitionOwner,
+    id: String,
+}
+
+impl PluginMcpServer {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) async fn remove(&self) -> Result<()> {
+        let DefinitionOwner::Transient { scope, token } = &self.owner else {
+            unreachable!("plugin MCP server owns a transient definition");
+        };
+        self.manager
+            .remove_transient(&self.id, scope.clone(), *token)
+            .await
+            .map_err(AlephError::other)
+    }
+
+    pub(crate) async fn call_tool(
+        &self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<crate::mcp::types::McpToolResult> {
+        let access = PluginAccess::for_run();
+        let attempt = self
+            .manager
+            .start_owned(&self.id, &access, false, Some(&self.owner));
+        if let Some(attempt) = attempt {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(15), attempt.wait()).await;
+        }
+        let binding = self
+            .manager
+            .binding_owned(&self.id, Some(&self.owner))
+            .ok_or_else(|| {
+                AlephError::other(format!(
+                    "memory MCP server '{}' not running (method={name})",
+                    self.id
+                ))
+            })?;
+        binding
+            .call_tool(&access, name, args)
+            .await
+            .map_err(|error| AlephError::other(error.to_string()))
+    }
 }
 
 impl McpManagerHandle {
-    /// Create a new handle
-    ///
-    /// This is typically called by the `McpManager` when spawning.
-    pub(crate) const fn new(
-        tx: mpsc::Sender<McpCommand>,
-        event_tx: broadcast::Sender<McpManagerEvent>,
-    ) -> Self {
-        Self { tx, event_tx }
+    pub async fn new_provider(
+        runtime: McpProviderRuntime,
+        config_path: Option<PathBuf>,
+        ownership: Arc<crate::capability::ownership::OwnershipTree>,
+    ) -> Result<(Self, tokio::task::JoinHandle<()>)> {
+        let config_path = config_path.unwrap_or_else(McpPersistentConfig::default_path);
+        let config = McpPersistentConfig::load(&config_path).await?;
+        let (provider, inbox) = ProviderManager::new(runtime, config, config_path, ownership)
+            .map_err(AlephError::other)?;
+        let worker = tokio::spawn(provider.clone().run(inbox));
+        Ok((Self { provider }, worker))
+    }
+
+    pub fn install_secret_resolver(&self, resolver: Arc<dyn AsyncSecretResolver>) {
+        *self
+            .provider
+            .secrets
+            .write()
+            .expect("MCP secret resolver lock poisoned") = Some(resolver);
+    }
+
+    pub(crate) fn resource_leases(
+        &self,
+        access: &PluginAccess,
+    ) -> Vec<crate::capability::facade::BackendLease> {
+        use crate::capability::facade::{BackendLease, BackendSourceEvidence};
+        let provider = &self.provider;
+        let definitions = provider.definitions();
+        definitions
+            .iter()
+            .filter_map(|definition| definition.attempt())
+            .filter(|attempt| !attempt.cancelled.is_cancelled())
+            .filter_map(|attempt| attempt.live.get().map(|live| live.binding.clone()))
+            .filter(|binding| binding.allows(access))
+            .flat_map(|binding| {
+                binding.catalog.resources().into_iter().map(
+                    move |(descriptor, owner_generation)| BackendLease {
+                        owner: descriptor.owner.clone(),
+                        descriptor,
+                        owner_generation,
+                        source: BackendSourceEvidence::McpResource(binding.key().clone()),
+                        required_resources: Vec::new(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn provider_runtime(&self) -> &McpProviderRuntime {
+        &self.provider.runtime
+    }
+
+    pub(crate) fn scoped_server_ids(&self, access: &PluginAccess) -> Vec<String> {
+        self.provider
+            .definitions()
+            .iter()
+            .filter(|row| access.allows(row.scope()))
+            .map(|row| row.config.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn server_in_scope(&self, id: &str, access: &PluginAccess) -> bool {
+        self.provider
+            .definitions()
+            .get(id)
+            .is_some_and(|row| access.allows(row.scope()))
+    }
+
+    pub(crate) async fn prepare_scope(
+        &self,
+        access: &PluginAccess,
+        deadline: tokio::time::Instant,
+    ) -> Result<()> {
+        self.prepare_servers(access, None, deadline).await
+    }
+
+    pub(crate) async fn prepare_servers(
+        &self,
+        access: &PluginAccess,
+        only: Option<&[String]>,
+        deadline: tokio::time::Instant,
+    ) -> Result<()> {
+        self.provider.prepare_scope(access, only, deadline).await;
+        Ok(())
+    }
+
+    pub(crate) fn install_tool_projection_barrier(
+        &self,
+    ) -> Option<mpsc::Receiver<oneshot::Sender<()>>> {
+        let provider = &self.provider;
+        let (sender, receiver) = mpsc::channel(32);
+        provider.tool_barriers.set(sender).ok()?;
+        Some(receiver)
+    }
+
+    pub(crate) async fn wait_for_tool_projection(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<()> {
+        let provider = &self.provider;
+        let sender = provider
+            .tool_barriers
+            .get()
+            .ok_or_else(|| AlephError::other("MCP tool projection is unavailable"))?;
+        tokio::time::timeout_at(deadline, async {
+            let (ack, wait) = oneshot::channel();
+            sender
+                .send(ack)
+                .await
+                .map_err(|_| AlephError::channel_closed("MCP tool bridge closed"))?;
+            wait.await
+                .map_err(|_| AlephError::channel_closed("MCP tool bridge closed"))
+        })
+        .await
+        .map_err(|_| AlephError::other("MCP tool projection did not settle by its deadline"))?
+    }
+
+    pub async fn get_binding(&self, server_id: impl AsRef<str>) -> Result<Option<McpBinding>> {
+        Ok(self.provider.binding(server_id.as_ref()))
+    }
+
+    pub(crate) async fn add_scoped_server(
+        &self,
+        config: McpManagerConfig,
+        scope: ScopeKey,
+    ) -> Result<PluginMcpServer> {
+        let manager = self.provider.clone();
+        let id = config.id.clone();
+        let token = manager
+            .add_transient(config, scope.clone())
+            .await
+            .map_err(AlephError::other)?;
+        Ok(PluginMcpServer {
+            manager,
+            owner: DefinitionOwner::Transient { scope, token },
+            id,
+        })
     }
 
     // ===== Lifecycle Methods =====
 
-    /// Add a new MCP server configuration
-    ///
-    /// The server will be started if `auto_start` is true in the config.
+    /// Adds a persisted MCP definition. The provider connects on eligible demand.
     pub async fn add_server(&self, config: McpManagerConfig) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::AddServer { config, respond_to })
+        self.provider
+            .save_definition(config)
             .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
             .map_err(AlephError::other)
     }
 
@@ -82,81 +236,10 @@ impl McpManagerHandle {
     ///
     /// This will stop the server if running and remove it from the manager.
     pub async fn remove_server(&self, server_id: impl Into<String>) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::RemoveServer {
-                server_id: server_id.into(),
-                respond_to,
-            })
+        let server_id = server_id.into();
+        self.provider
+            .remove_definition(&server_id)
             .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
-            .map_err(AlephError::other)
-    }
-
-    /// Add a **transient** (runtime-only) MCP server.
-    ///
-    /// Like [`Self::add_server`] but the config is never persisted to disk and
-    /// disappears when the process exits. Intended for plugin-owned servers
-    /// whose lifecycle is governed by the plugin system. Idempotent: a no-op if
-    /// a server with the same ID is already running.
-    pub async fn add_transient_server(&self, config: McpManagerConfig) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::AddTransientServer { config, respond_to })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
-            .map_err(AlephError::other)
-    }
-
-    /// Enqueue a transient server start and return the actor's eventual
-    /// answer instead of awaiting it.
-    ///
-    /// `add_transient_server` blocks its caller for the child's `initialize`
-    /// handshake (`actor.rs:603` → `start_server_internal`); the plugin
-    /// lifecycle runs on the boot path and must not. The command is on the
-    /// actor's single queue once this returns, so a `remove_transient_server`
-    /// sent afterwards is processed after it — the caller may dispose
-    /// immediately without racing the start.
-    ///
-    /// `Err` only when the actor is gone (command channel closed).
-    pub async fn add_transient_server_detached(
-        &self,
-        config: McpManagerConfig,
-    ) -> Result<oneshot::Receiver<std::result::Result<(), String>>> {
-        let (respond_to, rx) = oneshot::channel();
-        self.tx
-            .send(McpCommand::AddTransientServer { config, respond_to })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-        Ok(rx)
-    }
-
-    /// Remove a transient server by ID without touching the persisted config.
-    ///
-    /// Stops the running client (if any). Safe to call for plugin-owned servers
-    /// on plugin unload/uninstall — the user's MCP config file is never read or
-    /// written.
-    pub async fn remove_transient_server(&self, server_id: impl Into<String>) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::RemoveTransientServer {
-                server_id: server_id.into(),
-                respond_to,
-            })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
             .map_err(AlephError::other)
     }
 
@@ -164,92 +247,42 @@ impl McpManagerHandle {
     ///
     /// This will stop the server (if running) and start it again.
     pub async fn restart_server(&self, server_id: impl Into<String>) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::RestartServer {
-                server_id: server_id.into(),
-                respond_to,
-            })
+        let server_id = server_id.into();
+        self.provider
+            .stop_server(&server_id)
             .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
+            .map_err(AlephError::other)?;
+        self.provider
+            .start_server(&server_id)
+            .await
             .map_err(AlephError::other)
     }
 
-    /// Start a stopped server
-    ///
-    /// Returns an error if the server is already running.
+    /// Starts a configured server or joins its current connection attempt.
     pub async fn start_server(&self, server_id: impl Into<String>) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::StartServer {
-                server_id: server_id.into(),
-                respond_to,
-            })
+        let server_id = server_id.into();
+        self.provider
+            .start_server(&server_id)
             .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
             .map_err(AlephError::other)
     }
 
-    /// Stop a running server
-    ///
-    /// Returns an error if the server is not running.
+    /// Stops a configured server and suppresses automatic discovery until explicitly started.
     pub async fn stop_server(&self, server_id: impl Into<String>) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::StopServer {
-                server_id: server_id.into(),
-                respond_to,
-            })
+        let server_id = server_id.into();
+        self.provider
+            .stop_server(&server_id)
             .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))?
             .map_err(AlephError::other)
     }
 
     // ===== Query Methods =====
 
-    /// Get the `McpClient` for a specific server
-    ///
-    /// Returns `None` if the server doesn't exist or is not running.
-    pub async fn get_client(&self, server_id: impl Into<String>) -> Result<Option<Arc<McpClient>>> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::GetClient {
-                server_id: server_id.into(),
-                respond_to,
-            })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
-    }
-
     /// List all registered servers
     ///
     /// Returns a lightweight summary of each server.
     pub async fn list_servers(&self) -> Result<Vec<McpServerInfo>> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::ListServers { respond_to })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
+        Ok(self.provider.list_servers())
     }
 
     /// List all persisted server configurations (full config).
@@ -259,15 +292,17 @@ impl McpManagerHandle {
     /// render and edit command/args/env. Transient plugin-owned servers are not
     /// included.
     pub async fn list_server_configs(&self) -> Result<Vec<McpManagerConfig>> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::ListServerConfigs { respond_to })
+        let mut configs: Vec<_> = self
+            .provider
+            .config
+            .lock()
             .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
+            .servers
+            .values()
+            .cloned()
+            .collect();
+        configs.sort_by(|left, right| left.id.cmp(&right.id));
+        Ok(configs)
     }
 
     /// Get detailed status for a specific server
@@ -277,18 +312,8 @@ impl McpManagerHandle {
         &self,
         server_id: impl Into<String>,
     ) -> Result<Option<McpServerStatusDetail>> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::GetStatus {
-                server_id: server_id.into(),
-                respond_to,
-            })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
+        let server_id = server_id.into();
+        Ok(self.provider.status(&server_id))
     }
 
     // ===== Aggregation =====
@@ -300,32 +325,16 @@ impl McpManagerHandle {
     pub async fn aggregate_instructions(
         &self,
     ) -> Result<Vec<crate::thinker::prompt_layer::McpServerInstruction>> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::AggregateInstructions { respond_to })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
+        Ok(self.provider.instructions(&PluginAccess::for_run()))
     }
 
     // ===== Control Methods =====
 
     /// Gracefully shutdown the manager
     ///
-    /// This will stop all running servers and terminate the actor.
+    /// This will stop all running servers and stop the provider worker.
     pub async fn shutdown(&self) -> Result<()> {
-        let (respond_to, rx) = oneshot::channel();
-
-        self.tx
-            .send(McpCommand::Shutdown { respond_to })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
+        self.provider.shutdown().await.map_err(AlephError::other)
     }
 
     // ===== Sampling Methods =====
@@ -344,16 +353,12 @@ impl McpManagerHandle {
     {
         let boxed: crate::mcp::sampling::SamplingCallback =
             Box::new(move |req| Box::pin(callback(req)));
-        let (tx, rx) = oneshot::channel();
-        self.tx
-            .send(McpCommand::SetSamplingCallback {
-                callback: Arc::new(boxed),
-                respond_to: tx,
-            })
-            .await
-            .map_err(|_| AlephError::channel_closed("McpManager command channel closed"))?;
-        rx.await
-            .map_err(|_| AlephError::channel_closed("McpManager response channel closed"))
+        *self
+            .provider
+            .sampling
+            .write()
+            .expect("MCP sampling lock poisoned") = Some(Arc::new(boxed));
+        Ok(())
     }
 
     // ===== Event Subscription =====
@@ -380,131 +385,24 @@ impl McpManagerHandle {
     /// ```
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<McpManagerEvent> {
-        self.event_tx.subscribe()
+        self.provider.events.subscribe()
     }
 
-    /// Check if the manager is still running
-    ///
-    /// Returns false if the command channel has been closed. Test-only —
-    /// production callers should drop the handle and let the actor's
-    /// shutdown flow tear the channels down. Made crate-internal because the
-    /// only consumers live in `manager::{actor,handle}` test modules.
-    #[cfg(test)]
+    /// Whether the manager's worker is still running.
     #[must_use]
     pub(crate) fn is_running(&self) -> bool {
-        !self.tx.is_closed()
+        self.provider.is_running()
     }
 }
 
 impl std::fmt::Debug for McpManagerHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("McpManagerHandle")
-            .field("is_running", &!self.tx.is_closed())
+            .field("is_running", &self.is_running())
             .finish()
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_handle_debug() {
-        let (tx, _rx) = mpsc::channel(1);
-        let (event_tx, _) = broadcast::channel(16);
-        let handle = McpManagerHandle::new(tx, event_tx);
-
-        let debug = format!("{:?}", handle);
-        assert!(debug.contains("McpManagerHandle"));
-        assert!(debug.contains("is_running"));
-    }
-
-    #[tokio::test]
-    async fn test_handle_is_running() {
-        let (tx, rx) = mpsc::channel(1);
-        let (event_tx, _) = broadcast::channel(16);
-        let handle = McpManagerHandle::new(tx, event_tx);
-
-        assert!(handle.is_running());
-
-        // Drop the receiver to close the channel
-        drop(rx);
-
-        // After dropping, is_running should return false
-        // (though it may take a moment for the channel to be marked as closed)
-        // We need to try to send something to detect the closure
-        let _ = handle.tx.try_send(McpCommand::ListServers {
-            respond_to: oneshot::channel().0,
-        });
-
-        // Now it should be detected as closed
-        assert!(!handle.is_running());
-    }
-
-    #[test]
-    fn test_handle_clone() {
-        let (tx, _rx) = mpsc::channel(1);
-        let (event_tx, _) = broadcast::channel(16);
-        let handle = McpManagerHandle::new(tx, event_tx);
-
-        let handle2 = handle.clone();
-        assert!(handle.is_running());
-        assert!(handle2.is_running());
-    }
-
-    #[tokio::test]
-    async fn test_channel_closed_errors() {
-        let (tx, rx) = mpsc::channel(1);
-        let (event_tx, _) = broadcast::channel(16);
-        let handle = McpManagerHandle::new(tx, event_tx);
-
-        // Drop the receiver immediately
-        drop(rx);
-
-        // All methods should return ChannelClosed errors
-        let result = handle.list_servers().await;
-        assert!(matches!(result, Err(AlephError::ChannelClosed(_))));
-
-        let result = handle
-            .add_server(McpManagerConfig::stdio("test", "Test", "/bin/true"))
-            .await;
-        assert!(matches!(result, Err(AlephError::ChannelClosed(_))));
-    }
-
-    #[test]
-    fn test_subscribe() {
-        let (tx, _rx) = mpsc::channel(1);
-        let (event_tx, _) = broadcast::channel(16);
-        let handle = McpManagerHandle::new(tx, event_tx);
-
-        // Should be able to subscribe multiple times
-        let _sub1 = handle.subscribe();
-        let _sub2 = handle.subscribe();
-    }
-
-    #[tokio::test]
-    async fn add_transient_server_detached_returns_the_actors_answer_on_the_receiver() {
-        use super::super::McpManagerActor;
-        let dir = tempfile::tempdir().unwrap();
-        let (actor, handle) = McpManagerActor::new(Some(dir.path().join("mcp.json")))
-            .await
-            .unwrap();
-        tokio::spawn(actor.run());
-        let rx = handle
-            .add_transient_server_detached(McpManagerConfig::stdio(
-                "plugin:qa/never",
-                "never",
-                "qa-nonexistent-mcp-binary-9f3a",
-            ))
-            .await
-            .expect("enqueue");
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(30), rx)
-            .await
-            .expect("actor answers within the spawn timeout")
-            .expect("sender not dropped");
-        assert!(
-            answer.is_err(),
-            "a nonexistent binary fails to start: {answer:?}"
-        );
-    }
-}
+#[path = "test_support.rs"]
+pub(crate) mod test_support;

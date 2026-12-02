@@ -59,7 +59,7 @@ const FUNCTIONS: [&str; 6] = [
 ];
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-// Includes the active ordinary call and callers queued behind the turn lock.
+// Counts active ordinary calls and callers queued behind the turn lock.
 const ORDINARY_RPC_SLOTS: usize = 4;
 // The Core capture may run for 45 seconds plus bounded teardown.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(52);
@@ -122,7 +122,10 @@ struct Shared {
 }
 
 enum AdmittedRpc {
-    Ordinary(OwnedSemaphorePermit),
+    Ordinary {
+        permit: OwnedSemaphorePermit,
+        attempt: u64,
+    },
     Voice(voice::AdmittedVoice),
 }
 
@@ -553,7 +556,8 @@ impl Shared {
                 "ordinary RPC exceeds its wire budget",
             ));
         }
-        Ok(AdmittedRpc::Ordinary(permit))
+        let attempt = self.link().attempt;
+        Ok(AdmittedRpc::Ordinary { permit, attempt })
     }
 
     #[cfg(test)]
@@ -573,14 +577,33 @@ impl Shared {
         params: Option<&Value>,
         admission: AdmittedRpc,
     ) -> Value {
-        let _permit = match admission {
+        let (permit, attempt) = match admission {
             AdmittedRpc::Voice(voice) => return self.voice_rpc(method, params, voice).await,
-            AdmittedRpc::Ordinary(permit) => permit,
+            AdmittedRpc::Ordinary { permit, attempt } => (permit, attempt),
         };
-        let _turn = self.turn.lock().await;
-        let client = self.link().client.clone();
-        let Some(client) = client else {
-            return error_reply(PANEL_HOST_UNAVAILABLE, "the Gateway is not connected");
+        let _permit = permit;
+        // Only these two audited Panel reads may overlap ordinary calls and
+        // each other. They still use the same queue budget and connection fence.
+        let _turn = if matches!(
+            method,
+            "extensions.installed" | "mcp_config.provider_status"
+        ) {
+            None
+        } else {
+            Some(self.turn.lock().await)
+        };
+        let client = {
+            let link = self.link();
+            if link.closed || link.state != "connected" || link.attempt != attempt {
+                return error_reply(
+                    PANEL_HOST_UNAVAILABLE,
+                    "the Gateway connection changed before dispatch",
+                );
+            }
+            let Some(client) = link.client.clone() else {
+                return error_reply(PANEL_HOST_UNAVAILABLE, "the Gateway is not connected");
+            };
+            client
         };
         let result = client
             .call_with_timeout::<_, Value>(method, params, CALL_TIMEOUT)
@@ -823,12 +846,46 @@ mod tests {
         let host = &handle.shared;
         assert!(matches!(
             host.admit_rpc(&json!({ "method": "chat.send" })),
-            Ok(AdmittedRpc::Ordinary(_))
+            Ok(AdmittedRpc::Ordinary { .. })
         ));
         let voice = host.admit_rpc(&json!({ "method": "voice.turn.capture" }));
         assert!(
             matches!(voice, Err(reply) if reply["error"]["message"] == "native voice is unavailable")
         );
+    }
+
+    #[test]
+    fn ordinary_calls_are_rejected_after_gateway_generation_changes() {
+        let handle = Handle::start(
+            HostChannel::default(),
+            Target::Unavailable("test transport is disabled"),
+            true,
+            true,
+            Arc::default(),
+            || {},
+        )
+        .unwrap();
+        let host = &handle.shared;
+        for method in [
+            "config.patch",
+            "extensions.installed",
+            "mcp_config.provider_status",
+        ] {
+            let admission = host.admit_rpc(&json!({ "method": method })).unwrap();
+            {
+                let mut link = host.link();
+                link.attempt += 1;
+                link.state = "connected";
+            }
+            let reply = host
+                .runtime
+                .block_on(host.dispatch_rpc(method, None, admission));
+            assert_eq!(reply["error"]["code"], json!(PANEL_HOST_UNAVAILABLE));
+            assert_eq!(
+                reply["error"]["message"],
+                json!("the Gateway connection changed before dispatch")
+            );
+        }
     }
 
     #[test]

@@ -1611,6 +1611,47 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn spawn_inline_mcp_requires_definition_execution_grant() {
+        use crate::agents::{AgentSource, McpInlineConfig, McpServerSpec};
+
+        let mut agent =
+            agent_with_allowed("scoped", vec!["*"]).with_mcp_servers(vec![McpServerSpec::Inline {
+                name: "private".into(),
+                config: McpInlineConfig {
+                    command: "must-never-start".into(),
+                    args: Vec::new(),
+                    env: Default::default(),
+                },
+            }]);
+        let base = make_base(ScriptedProvider::new(Vec::new()));
+        for source in [AgentSource::User, AgentSource::Project, AgentSource::Plugin] {
+            // The source label does not convey parent-run execution authority.
+            agent.source = source;
+            let req = SpawnRequest {
+                agent_def: &agent,
+                task: "noop",
+                context_summary: None,
+                model: None,
+                timeout_secs: 5,
+                cancel: CancellationToken::new(),
+                spawn_context: None,
+                fork_source: None,
+                isolation: None,
+                strategy: None,
+                session_mode: None,
+                request_id: None,
+            };
+            let err = spawn(&base, req)
+                .await
+                .expect_err("launch requires a grant");
+            assert_eq!(
+                err,
+                "sub-agent failed: mcp scope: inline MCP server 'private' lacks an execution grant for this subagent run; use a configured MCP reference"
+            );
+        }
+    }
+
     // -- Stage J-pre: MeteringProvider wrap -----------------------------------
 
     /// A provider that returns a `ProviderResponse` with `usage: Some(...)`.

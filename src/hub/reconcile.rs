@@ -66,7 +66,7 @@ pub(crate) fn skill_to_entry(s: &SkillStatusEntry) -> ExtensionEntry {
 /// Live-reconciled installed extensions across MCP / plugins / skills.
 ///
 /// Best-effort: a failing or empty backend is logged and skipped — it never
-/// aborts, so a flaky MCP actor cannot blank the catalog or installed views.
+/// aborts, so a unavailable MCP manager cannot blank the catalog or installed views.
 /// All calls are local (no network), so callers stay offline-capable.
 pub(crate) async fn collect_installed(
     mcp: Option<McpManagerHandle>,

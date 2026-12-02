@@ -69,7 +69,7 @@ task_local! {
     pub static EXEC_WORKSPACE: Option<ExecWorkspace>;
     /// Rolling tail of the currently-executing child's output. Scoped by
     /// `bash`'s background spawner around the whole exec call; read by
-    /// [`run_child_with_drain`](crate::sandbox::platforms::common::run_child_with_drain)
+    /// `run_child_with_drain`
     /// which tees every chunk its drain loops read into it. Absent ⇒ nothing is
     /// tee'd and the drain loops behave byte-identically to their pre-live-tail
     /// form (the foreground path, which has no one to show a partial to).

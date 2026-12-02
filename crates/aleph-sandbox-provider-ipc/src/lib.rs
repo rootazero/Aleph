@@ -1,0 +1,286 @@
+//! Private generation-bound Sandbox provider protocol.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+use base64::{prelude::BASE64_STANDARD, Engine};
+use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+
+pub mod capabilities;
+pub mod command;
+pub mod config;
+pub mod deny_globs;
+mod framing;
+pub mod linux_preflight;
+pub mod platform;
+pub mod policy;
+pub mod protected_paths;
+pub mod proxy;
+pub mod queue;
+pub mod safe_regex;
+#[cfg(target_os = "linux")]
+pub mod workspace_fd;
+
+pub use framing::{read_frame, write_frame, MAX_PAYLOAD_BYTES};
+
+pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
+pub const PROTOCOL_VERSION: u16 = 1;
+pub const MAX_STREAM_BYTES: usize = 64 * 1024;
+pub const QUEUE_FRAMES: usize = 16;
+/// Per-generation execution budget, including the existing 32 background jobs.
+/// Both peers enforce this independently of the frame queues.
+pub const MAX_IN_FLIGHT_JOBS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionId {
+    pub generation: u64,
+    pub sequence: u64,
+}
+
+pub struct Sequence {
+    generation: u64,
+    admitted: u64,
+}
+
+impl Sequence {
+    pub fn new(generation: u64) -> Self {
+        Self {
+            generation,
+            admitted: 0,
+        }
+    }
+
+    pub fn admit(&mut self, id: ExecutionId) -> bool {
+        if id.generation == self.generation && self.admitted.checked_add(1) == Some(id.sequence) {
+            self.admitted = id.sequence;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn owns(&self, id: ExecutionId) -> bool {
+        id.generation == self.generation && (1..=self.admitted).contains(&id.sequence)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    Foreground,
+    ControlledShell,
+    FixedJsonl,
+    Managed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovedRoot {
+    pub policy_root: PathBuf,
+    pub cwd: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub fixed_identity: Option<workspace_fd::WorkspaceIdentity>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StdinMode {
+    None,
+    Credited,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionPlan {
+    pub mode: ExecutionMode,
+    pub capabilities: capabilities::SandboxCapabilities,
+    pub root: ApprovedRoot,
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub timeout: Duration,
+    pub expires_at: SystemTime,
+    pub max_output_bytes: usize,
+    pub stdin: StdinMode,
+    pub stdin_bytes: usize,
+    pub live_output: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Debug, Clone)]
+pub struct StreamChunk(Vec<u8>);
+
+impl StreamChunk {
+    pub fn new(bytes: Vec<u8>) -> std::io::Result<Self> {
+        if bytes.is_empty() || bytes.len() > MAX_STREAM_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid sandbox stream chunk length",
+            ));
+        }
+        Ok(Self(bytes))
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl Serialize for StreamChunk {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&BASE64_STANDARD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for StreamChunk {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.len() > MAX_STREAM_BYTES.div_ceil(3) * 4 {
+            return Err(de::Error::custom(
+                "sandbox stream chunk exceeds the encoded length limit",
+            ));
+        }
+        Self::new(BASE64_STANDARD.decode(text).map_err(de::Error::custom)?)
+            .map_err(de::Error::custom)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SandboxRequest {
+    Configure {
+        generation: u64,
+        config: config::NativeSandboxConfig,
+    },
+    Execute {
+        id: ExecutionId,
+        plan: Box<ExecutionPlan>,
+    },
+    Stdin {
+        id: ExecutionId,
+        chunk: StreamChunk,
+    },
+    StdinEof {
+        id: ExecutionId,
+    },
+    OutputCredit {
+        id: ExecutionId,
+        stream: OutputStream,
+    },
+    InputClosed {
+        id: ExecutionId,
+    },
+    Cancel {
+        id: ExecutionId,
+    },
+    Stop {
+        generation: u64,
+    },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Completion {
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub stdout_truncated_bytes: u64,
+    pub stderr_truncated_bytes: u64,
+    pub drain_incomplete: bool,
+    pub duration_ms: u64,
+    pub stopped: bool,
+    pub spawned: bool,
+    pub reaped: bool,
+    pub error: Option<ExecutionFailure>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "error", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExecutionFailure {
+    Disabled,
+    BackendUnavailable { reason: String },
+    CapabilityDenied { reason: String },
+    ProfileGeneration { reason: String },
+    Io { reason: String },
+    Timeout { elapsed_ms: u64 },
+    ExecutionFailed { reason: String },
+    UnsupportedPolicy { feature: String, reason: String },
+    Other { reason: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SandboxEvent {
+    Hello {
+        provider: String,
+        protocol: u16,
+        generation: u64,
+        modes: Vec<ExecutionMode>,
+    },
+    Configured {
+        generation: u64,
+    },
+    StdinCredit {
+        id: ExecutionId,
+    },
+    LivePid {
+        id: ExecutionId,
+        pid: u32,
+    },
+    LiveOutput {
+        id: ExecutionId,
+        stream: OutputStream,
+        chunk: StreamChunk,
+    },
+    Ready {
+        id: ExecutionId,
+        service_pid: Option<u32>,
+    },
+    InputRetired {
+        id: ExecutionId,
+    },
+    Output {
+        id: ExecutionId,
+        stream: OutputStream,
+        chunk: StreamChunk,
+    },
+    OutputEof {
+        id: ExecutionId,
+        stream: OutputStream,
+    },
+    ManagedReaped {
+        id: ExecutionId,
+        exit_code: Option<i32>,
+    },
+    Finished {
+        id: ExecutionId,
+        completion: Completion,
+    },
+    Stopped {
+        generation: u64,
+    },
+}
+
+pub fn execution_modes() -> &'static [ExecutionMode] {
+    match std::env::consts::OS {
+        "linux" => &[
+            ExecutionMode::Foreground,
+            ExecutionMode::ControlledShell,
+            ExecutionMode::FixedJsonl,
+        ],
+        "macos" => &[
+            ExecutionMode::Foreground,
+            ExecutionMode::ControlledShell,
+            ExecutionMode::Managed,
+        ],
+        "windows" => &[ExecutionMode::Foreground, ExecutionMode::ControlledShell],
+        _ => &[],
+    }
+}

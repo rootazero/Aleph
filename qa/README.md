@@ -22,7 +22,55 @@ Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `
 
 [Fixture](skills/provider_lifecycle.py) · [Skills Capability](../docs/reference/SKILLS_CAPABILITY.md)
 
+### MCP Provider lifecycle and memory / MCP Provider 生命周期与内存
+
+The Linux runner uses an isolated Gateway home, a real stdio MCP fixture, and a loopback model endpoint. It verifies lazy startup, first-turn discovery, inbound `/mcp` notifications, stop and crash recovery, and persistent disablement. Supply two equivalent release Gateway builds to compare configured startup, active, and stopped process-tree PSS. / Linux runner 使用隔离的 Gateway 主目录、真实 stdio MCP 夹具和回环模型端点，验证按需启动、首轮发现、入站 `/mcp` 通知、停止与崩溃恢复，以及持久禁用。传入使用相同构建参数的两份 Gateway release 产物，可比较相同配置下的启动、活跃和停止阶段的进程树 PSS。
+
+[Fixture and prerequisites](mcp_provider/README.md) · [MCP Capability](../docs/reference/MCP_CAPABILITY.md)
+
 ### Other fixtures / 其他夹具
+
+## Sandbox Provider QA / Sandbox Provider 验证
+
+使用与平台匹配的已安装服务和 Provider，选用符合运行时制品校验的目录。在 Windows，
+独立安装器回退夹具用本地发布样本检查摘要错误和选择器。Gateway 夹具使用相同的本地模型
+和配置测量基线与候选的启动时间和 Core 工作集，同时验证查询与冷态配置切换。
+
+Use an installed server and provider for the host platform in a directory that
+passes the runtime trust checks. The Windows rollback fixture uses local
+release assets. The Gateway fixture uses the same local model and configuration
+for both binaries, checks passive discovery and cold configuration changes, and
+records readiness time and Core RSS.
+
+```bash
+python qa/sandbox/release_lifecycle.py --server <installed-server> --receipt target/sandbox-release.json
+python qa/sandbox/gateway_startup.py --baseline <baseline-server> --candidate <candidate-server> \
+  --work-root target/sandbox-gateway --receipt target/sandbox-gateway.json
+python qa/sandbox/node_lifecycle.py --server <installed-server> --receipt target/sandbox-node.json
+python qa/sandbox/gateway_execution.py --server <installed-server> --work-root <trusted-windows-qa-directory> --receipt target/sandbox-gateway-execution.json
+python qa/sandbox/windows_release_rollback.py --work-root <trusted-windows-qa-directory>
+```
+
+By default, `release_lifecycle.py` checks the installed digest, passive summary
+and process absence. Add `--native` to exercise command execution and cleanup.
+Add `--crash-core` with `--native` to terminate the fixture Core and observe its
+provider exit. On Windows, `--crash-provider` checks that Core reports a failed
+command and observes Job cleanup after terminating the fixture provider. The
+Node fixture uses a loopback center to run its ordinary `bash` tool and records
+output, disabled denial, and the process lifetime. The Gateway execution fixture
+uses a loopback model, records actual `bash` results, verifies that incompatible
+metadata preserves the incumbent PID, then checks compatible replacement, live
+disable, and return to the installed `bundled` selection. Pass
+`--incompatible-provider` with a fixture executable built for a different wire
+version to exercise handshake rejection against an otherwise valid manifest.
+For managed browser coverage, use the `open` and `reap` scenarios below.
+
+Linux 固定 JSONL 路径可运行 `fixed_jsonl_real_workspace_process`。将测试二进制放在已校验的安装目录，与该安装的 `aleph-providers` 并列。在已委托的 cgroup v2 supervisor 子组中执行测试。 / Run `fixed_jsonl_real_workspace_process` on a Linux host with the fixed system executables and a delegated cgroup v2 supervisor subgroup. Build the Core test executable with `cargo test -p alephcore --lib --no-run`, place it alongside `aleph-providers` in the trusted installation, then run `<core-test-executable> fixed_jsonl_real_workspace_process --ignored`. The fixture checks EOF, stop, timeout, and shutdown through the installed provider. [Linux native fixture](../src/sandbox/fixed_jsonl_provider_tests.rs)
+
+逐平台结果见验收记录。 / The validation record lists results by platform.
+[验收记录 / Validation record](../docs/superpowers/runs/2026-12-02-sandbox-provider-validation.md)
+
+## Runtime fixtures / 运行夹具
 
 ```bash
 ./qa/busy_input/run.sh burst-drain   # §4.8 Round-9 wake edge, RPC face
@@ -1901,8 +1949,10 @@ widened a narrowly-scoped change into that question. Tracked in
   `run.sh` 先 grep 启动横幅再驱动）、`expose` 真从 `config.toml` 读进来、真注册表的 schema 到达了
   `tools/list`、以及**出席探针读的是真连接表**。`deny` 阶段**刻意不开任何 WebSocket**——loopback 的 WS
   客户端本身就是一个 operator 面，开着它去断言「无人可批」等于断言一个没被武装的闸。`list_changed`
-  证的是 `lifecycle.rs::after_transition` 里那一行 `try_mcp_face()` 真的把通知送到了一条打开的 SSE 流上——
-  单测装的是 stub 面，只有真机能证明 boot 装的那个面就是 lifecycle 通知的那个。
+  验证插件切换经已安装的 `ProjectionHost` 改变同一条授权连接可见的工具目录，并触发入站 SSE。
+  `mcp_provider` 的首轮发现阶段另行验证出站目录经同一规范投影触发通知。
+  / `list_changed` verifies that the mounted projection publishes an authorized plugin catalog change to the live inbound SSE stream.
+  The provider journey exercises the same projection after outbound discovery.
 - **`browser_dual`** — 改 `src/browser/engine/`、`src/browser/cdp_backend/`、`src/browser/page_state/`
   或 `crates/aleph-cdp/` 前跑。阶段清单在本文件顶部的命令块与
   `qa/browser_dual/run.sh` 的头注释里（**不在这里再抄一份**）；每个阶段在证明什么、以及几条它**没有**

@@ -27,9 +27,9 @@ use crate::sandbox::shell_input::{
     JSONL_PROGRAM,
 };
 use crate::sandbox::shell_lifecycle::ShellLifecycle;
-use crate::sandbox::shell_policy::ShellPolicy;
-use crate::sandbox::shell_workspace::ShellWorkspace;
-use crate::sandbox::{Sandbox, SandboxCommand, SandboxError, SandboxOutput};
+use crate::sandbox::{
+    Sandbox, SandboxCommand, SandboxError, SandboxOutput, ShellPolicy, ShellWorkspace,
+};
 use crate::session::tool_execution::{ToolExecutionInputEvidence, ToolExecutionSettlement};
 use crate::sync_primitives::Arc;
 use crate::tools::execution_journal::ExecutionJournal;
@@ -97,10 +97,7 @@ impl PairedShellRoute {
             return false;
         };
         self.agent.is_tool_allowed("bash")
-            && self
-                .sandbox
-                .as_workspace()
-                .is_some_and(|workspace| workspace.can_run_fixed_jsonl(&config))
+            && self.sandbox.can_run_fixed_jsonl(&config)
             && self.agents.try_shell_agent_guard(&self.agent).is_ok()
             && self
                 .origin
@@ -372,10 +369,8 @@ impl ShellInputAuthority {
         let (facade, lease) = service.capture_paired_shell()?;
         let sandbox = route.sandbox.clone();
         let policy = sandbox
-            .as_workspace()
-            .and_then(|workspace| workspace.fixed_jsonl_policy())
-            .ok_or(ShellEffectDenied::UnverifiedPolicy)?
-            .clone();
+            .fixed_jsonl_policy()
+            .ok_or(ShellEffectDenied::UnverifiedPolicy)?;
         let session = route.session_guard(None).await?;
         route.check_session(&session)?;
         let identity = session.identity().clone();
@@ -436,13 +431,7 @@ impl ShellInputAuthority {
     /// Run the native child using the exact workspace and policy-bearing
     /// sandbox captured for subsequent approved input effects.
     pub(super) async fn run(&self) -> Result<SandboxOutput, SandboxError> {
-        let sandbox =
-            self.sandbox
-                .as_workspace()
-                .ok_or_else(|| SandboxError::CapabilityDenied {
-                    reason: "fixed JSONL sandbox is unavailable".into(),
-                })?;
-        sandbox
+        self.sandbox
             .execute_fixed_jsonl(
                 self.launch.clone(),
                 &self.workspace,
@@ -683,7 +672,7 @@ pub(super) mod tests {
         };
         use crate::gateway::session_store::types::SessionPatch;
         use crate::sandbox::exec_approval::gate::ApprovalGate;
-        use crate::sandbox::platforms::linux::bwrap::{BubblewrapDriver, LinuxSandboxOptions};
+        use crate::sandbox::provider::SandboxProvider;
         use crate::sandbox::shell_input::{nonblocking_test_pipe, JsonlFrame};
         use crate::tools::adapters::mcp_adapter::McpRegistryTool;
         use crate::tools::descriptor::ToolCapabilityDescriptor;
@@ -745,14 +734,12 @@ pub(super) mod tests {
             .overrides
             .insert("bash".into(), PermissionAction::Allow);
         config.sandbox.enabled = true;
+        config.sandbox.linux.cpu_quota_percent = Some(50);
+        config.sandbox.linux.max_pids = Some(16);
         config.sandbox.workspace_root = root.path().join("sandbox");
         let sandbox = crate::sandbox::build_sandbox(
             &config.sandbox,
-            Arc::new(BubblewrapDriver::with_options(LinuxSandboxOptions {
-                cpu_quota_percent: Some(50),
-                max_pids: Some(16),
-                ..Default::default()
-            })),
+            SandboxProvider::new(config.sandbox.clone()),
             Arc::new(ApprovalGate::new(None)),
             Default::default(),
             &config.security,

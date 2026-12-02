@@ -94,7 +94,7 @@ stage_provider() {
   local staging_dir="$work/stage-$kind" installed="$provider_dir/$revision"
   local staged="$staging_dir/$revision"
   [[ $platform =~ ^(macos|linux|windows)-(aarch64|x86_64)$ ]] || install_fail "invalid provider platform"
-  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu || $kind == browser || $kind == skills ) ]]; then
+  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu || $kind == browser || $kind == skills || $kind == sandbox || $kind == mcp ) ]]; then
     [[ $revision == "dev-$checksum" ]] || install_fail "invalid development revision"
   else
     [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid release revision"
@@ -160,10 +160,11 @@ select_provider() {
 install_main() {
   set -euo pipefail
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
-  local platform triple base resolved dest work server revision
+  local platform triple base resolved dest work server revision explicit_tag=0
   local manifest_revision server_hash helper helper_hash file extra os arch ancestor
-  local kind protocol checksum last_kind=-1 computer_use=0 webhook=0 index position
-  local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills)
+  local kind protocol checksum last_kind=-1 computer_use=0 webhook=0 mcp=0 index position
+  local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice mcp)
+  if [ "$tag" != latest ]; then explicit_tag=1; fi
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -206,7 +207,7 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r -a fields && [[ ${fields[0]:-} == "$revision" && ${#fields[@]} -ge 3 && ${#fields[@]} -le 9 ]] ||
+    read -r -a fields && [[ ${fields[0]:-} == "$revision" && ${#fields[@]} -ge 3 && ${#fields[@]} -le 13 ]] ||
       install_fail "release metadata does not match $tag"
     read -r server_hash file extra && [[ $file == "$server" && -z $extra && $server_hash =~ ^[0-9a-f]{64}$ ]] ||
       install_fail "invalid server checksum entry"
@@ -227,9 +228,38 @@ install_main() {
       case "$kind" in
         computer-use) computer_use=1 ;;
         webhook) webhook=1 ;;
+        mcp) mcp=1 ;;
       esac
     done
     [[ ${kinds[1]} == terminal && $webhook == 1 ]] || install_fail "missing terminal or webhook checksum entry"
+    if [[ $mcp != 1 ]]; then
+      if (( explicit_tag )); then
+        local source_status source_url tag_ref_status tag_ref_url
+        tag_ref_url="https://api.github.com/repos/$repo/git/ref/tags/$tag"
+        if ! tag_ref_status="$(curl -sS -o "$work/tag-ref.json" -w '%{http_code}' "$tag_ref_url")"; then
+          install_fail "could not verify exact GitHub tag $tag"
+        fi
+        [[ $tag_ref_status == 200 ]] || install_fail "could not verify exact GitHub tag $tag (HTTP $tag_ref_status)"
+        grep -Fq "\"ref\": \"refs/tags/$tag\"" "$work/tag-ref.json" ||
+          install_fail "GitHub did not confirm exact tag refs/tags/$tag"
+        source_url="https://raw.githubusercontent.com/$repo/refs/tags/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+        if ! source_status="$(curl -sS -o "$work/mcp-provider-ipc.rs" -w '%{http_code}' "$source_url")"; then
+          install_fail "could not inspect MCP IPC source at pinned release $tag"
+        fi
+        case "$source_status" in
+          404) ;; # The pinned source predates the MCP provider.
+          200)
+            grep -Eq '^pub const PROTOCOL_VERSION: u16 = [1-9][0-9]*;$' "$work/mcp-provider-ipc.rs" &&
+              grep -Fq 'pub const PROVIDER_ID: &str = "aleph-mcp-provider";' "$work/mcp-provider-ipc.rs" ||
+              install_fail "unrecognized MCP IPC source at pinned release $tag"
+            install_fail "pinned release $tag has MCP source but omits its checksum entry"
+            ;;
+          *) install_fail "could not establish MCP support at pinned release $tag (HTTP $source_status)" ;;
+        esac
+      else
+        install_fail "latest release metadata is missing the MCP checksum entry"
+      fi
+    fi
     if [[ $computer_use == 1 && $platform == macos-aarch64 ]]; then
       read -r helper_hash file extra && [[ $file == "$helper" && -z $extra && $helper_hash =~ ^[0-9a-f]{64}$ ]] ||
         install_fail "invalid bridge checksum entry"

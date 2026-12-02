@@ -1,0 +1,19 @@
+[package]
+name = "aleph-subagents-provider"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+license.workspace = true
+description = "Supervised Subagents execution companion"
+
+[dependencies]
+aleph-harness-runtime = { path = "../aleph-harness-runtime" }
+aleph-protocol = { path = "../../shared/protocol" }
+aleph-subagents-provider-ipc = { path = "../aleph-subagents-provider-ipc" }
+async-trait.workspace = true
+tokio = { version = "1.53", features = ["io-std", "macros", "rt", "sync", "time"] }
+tokio-util.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1.53", features = ["process"] }
+uuid = { version = "1.28", default-features = false }

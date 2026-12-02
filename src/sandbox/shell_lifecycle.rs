@@ -59,8 +59,22 @@ impl ShellLifecycle {
         self.cancel.cancelled().await;
     }
 
+    /// The transport accepted a launch. Until the provider answers, assume
+    /// the launch may own a child even if readiness was never reported.
+    pub(crate) fn dispatched_to_provider(&self) {
+        self.phase.store(SPAWNED, Ordering::Release);
+    }
+
+    pub(crate) fn provider_refused_before_spawn(&self, cancelled: bool) {
+        self.phase.store(
+            if cancelled { CANCELLED } else { PREPARING },
+            Ordering::Release,
+        );
+    }
+
     /// Order cancellation against the actual, synchronous OS spawn. Admission,
     /// native setup after spawn, and reaping must stay outside this fence.
+    #[cfg(test)]
     pub(crate) fn spawn<T>(
         &self,
         spawn: impl FnOnce() -> Result<T, SandboxError>,

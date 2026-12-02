@@ -27,7 +27,7 @@
 //! where `fork()` is unsafe — so the host bridge is an async task using
 //! [`tokio::io::copy_bidirectional`]. The **netns half** (the local bridge
 //! forked inside the single-threaded `sandbox-init` helper) lives in
-//! [`crate::sandbox::sandbox_init`].
+//! the provider’s `sandbox-init`.
 //!
 //! The route spec ([`ProxyRouteSpec`]) is the contract between the host and
 //! the netns: it travels as a JSON env var ([`PROXY_ROUTE_SPEC_ENV`]) that the
@@ -38,42 +38,14 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 /// Env var carrying the serialized [`ProxyRouteSpec`] from the host into the
 /// sandbox. Read (and then stripped) by `sandbox-init` before the untrusted
 /// target execs, so the target never sees the routing internals.
-pub const PROXY_ROUTE_SPEC_ENV: &str = "ALEPH_SANDBOX_PROXY_ROUTE_SPEC";
+pub use aleph_sandbox_provider_ipc::proxy::{ProxyRouteSpec, PROXY_ROUTE_SPEC_ENV};
 
 /// Per-run private directory prefix under the socket parent dir. Includes the
 /// owning PID so stale dirs from crashed runs can be reaped.
 const PROXY_SOCKET_DIR_PREFIX: &str = "aleph-sandbox-proxy-";
-
-/// Contract between the host (`aleph-server`) and the netns (`sandbox-init`).
-///
-/// - `uds_path`: the Unix-domain socket the host bridge listens on; the bwrap
-///   driver bind-mounts its parent directory into the sandbox at the same
-///   path, and the netns-side local bridge connects to it.
-/// - `env_keys`: the proxy env vars (`HTTP_PROXY`, …) whose loopback **port**
-///   `sandbox-init` rewrites to the local bridge's port (scheme + structure
-///   preserved). Their pre-rewrite value points at the host proxy.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProxyRouteSpec {
-    pub uds_path: PathBuf,
-    pub env_keys: Vec<String>,
-}
-
-impl ProxyRouteSpec {
-    /// Serialize for transport via [`PROXY_ROUTE_SPEC_ENV`].
-    pub fn to_env_json(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
-
-    /// Parse from the [`PROXY_ROUTE_SPEC_ENV`] value.
-    pub fn from_env_json(value: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(value)
-    }
-}
 
 /// Parent directory for per-run socket dirs. Prefers `~/.aleph/tmp` (a
 /// private, predictable location whose 0700 perms we can guarantee); falls
