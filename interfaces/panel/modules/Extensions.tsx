@@ -15,6 +15,13 @@ type Extension = {
   update_available: boolean;
   config_schema?: { required?: string[]; properties?: Record<string, SchemaField> };
 };
+type ProviderStatus = {
+  state: string;
+  enabled: boolean;
+  desired_revision: string | null;
+  actual_revision: string | null;
+  error: string | null;
+};
 type InstallDisclosure = {
   tier: string;
   risk: string;
@@ -39,6 +46,7 @@ type InstallResult = Partial<Disclosure> & {
 
 export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const installed = signal<Extension[]>([]);
+  const provider = signal<ProviderStatus | null>(null);
   const catalog = signal<Extension[]>([]);
   const showCatalog = signal(false);
   const query = signal("");
@@ -54,8 +62,14 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const active = () => mounted && props.sdk.active();
 
   async function refresh() {
-    const result = await props.sdk.invoke("extensions.installed") as { extensions: Extension[] };
-    if (active()) installed.set(result.extensions);
+    const [result, providerStatus] = await Promise.all([
+      props.sdk.invoke("extensions.installed") as Promise<{ extensions: Extension[] }>,
+      props.sdk.invoke("mcp_config.provider_status") as Promise<ProviderStatus>,
+    ]);
+    if (active()) {
+      installed.set(result.extensions);
+      provider.set(providerStatus);
+    }
     if (showCatalog() && active()) await readCatalog();
     if (active()) writesPaused.set(false);
   }
@@ -142,6 +156,31 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
     }, true);
   }
 
+  async function updateProviderEnabled(enabled: boolean) {
+    await perform(async () => {
+      notice.set(null);
+      const result = await props.sdk.invoke("config.patch", {
+        path: "mcp_provider", patch: { enabled },
+      }) as { status?: string; success?: boolean };
+      if (!active()) return;
+      if (result.status !== "ok" && result.success !== true) {
+        throw new Error("Core did not confirm the provider configuration change.");
+      }
+      await refresh();
+    }, true);
+  }
+
+  async function controlProvider(method: "mcp_config.provider_start" | "mcp_config.provider_stop") {
+    await perform(async () => {
+      notice.set(null);
+      const receipt = await props.sdk.invoke(method, {}) as ProviderStatus;
+      if (!active()) return;
+      if (receipt.error) throw new Error(receipt.error);
+      provider.set(receipt);
+      await refresh();
+    }, true);
+  }
+
   function change(entry: Extension, method: "extensions.toggle" | "extensions.uninstall") {
     void perform(async () => {
       notice.set(null);
@@ -176,6 +215,30 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={notice()}>{(message) => <Text class="text-foreground">{message()}</Text>}</If>
       <If when={pending()}><Text class="text-muted-foreground">Working…</Text></If>
+      <If when={provider()}>
+        {(status) => (
+          <View class="gap-2 rounded border border-border p-3">
+            <Text class="font-semibold text-foreground">MCP Provider</Text>
+            <Text class="text-foreground">State · {status().state}</Text>
+            <Text class="text-muted-foreground">Desired revision · {status().desired_revision ?? "—"}</Text>
+            <Text class="text-muted-foreground">Actual revision · {status().actual_revision ?? "—"}</Text>
+            <If when={status().error}>{(message) => <Text class="text-destructive">Provider error · {message()}</Text>}</If>
+            <View class="flex-row flex-wrap gap-2">
+              <Button disabled={pending() || writesPaused()} accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
+                onPress={() => void updateProviderEnabled(!status().enabled)}>
+                <Text>{status().enabled ? "Disable" : "Enable"} Provider</Text>
+              </Button>
+              <Button disabled={pending() || writesPaused()} accessibilityLabel="Start MCP Provider"
+                onPress={() => void controlProvider("mcp_config.provider_start")}><Text>Start Provider</Text></Button>
+              <Button disabled={pending() || writesPaused()} accessibilityLabel="Stop MCP Provider"
+                onPress={() => void controlProvider("mcp_config.provider_stop")}><Text>Stop Provider</Text></Button>
+              <Button disabled={pending()} accessibilityLabel="Refresh MCP Provider status" onPress={() => void perform(refresh)}>
+                <Text>Refresh Provider status</Text>
+              </Button>
+            </View>
+          </View>
+        )}
+      </If>
       <If when={review()}>
         {(current) => (
           <View class="flex-1 gap-2">
