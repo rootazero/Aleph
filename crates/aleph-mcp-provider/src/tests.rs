@@ -782,6 +782,52 @@ async fn tool_error_suppresses_diagnostic_when_explicit_secret_spans_lines() {
 }
 
 #[tokio::test]
+async fn tool_error_redacts_argv_values_or_suppresses_opaque_arguments() {
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    for (generation, args, expected) in [
+        (
+            1,
+            vec![
+                "--fixture",
+                "synthetic-positional-value",
+                "--fixture=synthetic-long-attached",
+                "/fixture:synthetic-colon-attached",
+                "-p=synthetic-short-attached",
+            ],
+            "runtime rejected operation\n[redacted]\n[redacted]\n[redacted]\n[redacted]\n[redacted]",
+        ),
+        (2, vec!["-psynthetic-compact-attached"], "[redacted]"),
+        (
+            3,
+            vec!["--fixture=prefix synthetic-packed-value"],
+            "[redacted]",
+        ),
+        (
+            4,
+            vec!["-psynthetic-ambiguous=synthetic-operand"],
+            "[redacted]",
+        ),
+    ] {
+        let mut spec = stdio(generation, "argv", None);
+        let ConnectionTransport::Stdio { args: argv, .. } = &mut spec.transport else {
+            unreachable!()
+        };
+        argv.extend(args.into_iter().map(str::to_owned));
+        let key = spec.key.clone();
+        pipe.connect(spec).await;
+        let failure = pipe
+            .request(call(&key, "fixture:tool-1-1", "argv-error"))
+            .await
+            .unwrap_err();
+        let WireFailure::ToolError { diagnostic } = failure else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(diagnostic.as_str(), expected);
+    }
+    pipe.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_sse_auto_fallback_and_separate_reverse_post() {
     let (mut server, base) = http_fixture().await;
     let mut pipe = Pipe::new(local_policy()).await;

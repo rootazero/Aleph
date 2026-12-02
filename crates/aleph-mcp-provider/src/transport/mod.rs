@@ -41,8 +41,9 @@ pub(crate) trait McpTransport: Send + Sync {
     ) -> Result<JsonRpcResponse>;
     async fn send_notification(&self, notification: &JsonRpcNotification) -> Result<()>;
     async fn close(&self) -> Result<()>;
-    fn diagnostic_secrets(&self) -> Vec<String> {
-        Vec::new()
+    /// `None` suppresses remote diagnostic text when secrets cannot be enumerated safely.
+    fn diagnostic_secrets(&self) -> Option<Vec<String>> {
+        Some(Vec::new())
     }
     fn mirrors_param_headers(&self) -> bool {
         false

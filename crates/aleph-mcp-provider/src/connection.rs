@@ -812,25 +812,25 @@ impl McpServerConnection {
 
         // Convert result to Value
         if call_result.is_error.unwrap_or(false) {
-            let secrets = self.transport.diagnostic_secrets();
-            let secrets: Vec<_> = secrets
-                .iter()
-                .map(String::as_str)
-                .chain(extra_headers.iter().map(|(_, value)| value.as_str()))
-                .collect();
-            let diagnostic = if secrets.iter().any(|secret| secret.chars().any(|ch| ch.is_control() || matches!(ch,
-                '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            ))) {
-                // Line-by-line redaction cannot reliably recognize multiline or
-                // control-bearing credentials once the tool formats them.
-                ToolDiagnostic::from_text(["[redacted]"], &[])
-            } else {
+            let diagnostic = self.transport.diagnostic_secrets().and_then(|secrets| {
+                let secrets: Vec<_> = secrets
+                    .iter()
+                    .map(String::as_str)
+                    .chain(extra_headers.iter().map(|(_, value)| value.as_str()))
+                    .collect();
+                if secrets.iter().any(|secret| secret.chars().any(|ch| ch.is_control() || matches!(ch,
+                    '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                ))) {
+                    // Line-by-line redaction cannot reliably recognize multiline or
+                    // control-bearing credentials once the tool formats them.
+                    return None;
+                }
                 let text = call_result.content.iter().filter_map(|content| match content {
                     mcp_types::ToolResultContent::Text { text } => Some(text.as_str()),
                     _ => None,
                 });
-                ToolDiagnostic::from_text(text, &secrets)
-            };
+                Some(ToolDiagnostic::from_text(text, &secrets))
+            }).unwrap_or_else(|| ToolDiagnostic::from_text(["[redacted]"], &[]));
             return Err(EngineError::ToolError(diagnostic));
         }
 
