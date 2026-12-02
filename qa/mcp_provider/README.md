@@ -24,7 +24,9 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 
 - Boot a separate HOME with a real MCP plugin. Require passive mount and remount, discovery through the operator RPC, withdrawal on disable, one stdio initialization per mount, and complete process cleanup at Gateway shutdown. / 使用独立 HOME 启动真实 MCP 插件，验证挂载和重新挂载保持冷态、经管理 RPC 发起发现、禁用时撤回目录、每次挂载只完成一次 stdio 初始化，以及 Gateway 退出时完整回收进程。
 
-The local suite checks actual fixture stdio, loopback HTTP/SSE framing, model-request recording, and Linux process/PSS observations. The production journey uses stdio outbound and SSE inbound. Production outbound HTTP/SSE, OAuth, project scope isolation, and Memory consumers require separate integration evidence. / 本地测试验证真实夹具 stdio、回环 HTTP/SSE 帧、模型请求记录，以及 Linux 进程和 PSS 观测。生产旅程通过 stdio 出站，通过 SSE 入站。生产出站 HTTP/SSE、OAuth、项目作用域隔离和 Memory 消费者需要独立集成证据。
+- With Memory enabled in another isolated HOME, send a normal Gateway turn and require `memory.on_retrieve` to arrive exactly once at the owning plugin's stdio process. Verify that process and its Provider are reaped on shutdown. / 在另一个隔离 HOME 中启用 Memory，通过正常 Gateway 回合触发检索，确认所属插件的 stdio 进程恰好收到一次 `memory.on_retrieve`，并在 Gateway 退出时回收该进程及其 Provider。
+
+The local suite checks actual fixture stdio, loopback HTTP/SSE framing, model-request recording, and Linux process/PSS observations. The production journey uses stdio outbound and SSE inbound. Production outbound HTTP/SSE, OAuth, and project scope isolation require separate integration evidence. / 本地测试验证真实夹具 stdio、回环 HTTP/SSE 帧、模型请求记录，以及 Linux 进程和 PSS 观测。生产旅程通过 stdio 出站，通过 SSE 入站。生产出站 HTTP/SSE、OAuth 和项目作用域隔离需要独立集成证据。
 
 ```sh
 uv run --no-project --with 'websockets>=15' python -B -m unittest discover -s qa/mcp_provider -v

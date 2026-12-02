@@ -16,9 +16,10 @@ RESOURCE_TEXT = 'qa-provider-resource-content'
 PROMPT_NAME = 'provider_prompt'
 PROMPT_PREFIX = 'qa-provider-prompt-content:'
 SAMPLING_MARKER = 'qa-provider-sampling-roundtrip'
+MEMORY_HOOK = 'memory.on_retrieve'
 
 
-def answer(request):
+def answer(request, *, memory=False):
     method = request.get('method')
     params = request.get('params', {})
     if 'id' not in request:
@@ -39,12 +40,18 @@ def answer(request):
         response['result'] = {'messages': [{'role': 'user', 'content': {
             'type': 'text', 'text': PROMPT_PREFIX + message,
         }}]}
+    elif memory and method == 'tools/call' and params.get('name') == MEMORY_HOOK:
+        response['result'] = {'content': [{'type': 'text', 'text': '{"additions":[]}'}]}
     else:
         response = mock.answer(request, LABEL)
         if method == 'initialize':
             response['result']['capabilities'].update(resources={}, prompts={})
         elif method == 'tools/list':
             response['result']['tools'][0]['annotations'] = {'readOnlyHint': True}
+            if memory:
+                response['result']['tools'].append({
+                    'name': MEMORY_HOOK, 'inputSchema': {'type': 'object'},
+                })
     return response
 
 
@@ -62,7 +69,7 @@ def sampling_result(call_id, reply):
     }}
 
 
-def stdio(traffic, hold):
+def stdio(traffic, hold, *, memory=False):
     # Atomic append keeps the dispatch receipt readable across abrupt provider exit.
     pending_sampling = {}
     with traffic.open('ab', buffering=0) as stream:
@@ -71,7 +78,7 @@ def stdio(traffic, hold):
             method = request.get('method')
             params = request.get('params') or {}
             arguments = params.get('arguments') or {}
-            marker = arguments.get('marker')
+            marker = arguments.get('query') if params.get('name') == MEMORY_HOOK else arguments.get('marker')
             if method is None:
                 call_id = pending_sampling.pop(request.get('id'), None)
                 if call_id is not None:
@@ -88,7 +95,7 @@ def stdio(traffic, hold):
                 deadline = time.monotonic() + 15
                 while hold.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-            if (response := answer(request)) is not None:
+            if (response := answer(request, memory=memory)) is not None:
                 print(json.dumps(response), flush=True)
 
 
@@ -96,5 +103,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('traffic', type=Path)
     parser.add_argument('hold', type=Path)
+    parser.add_argument('--memory', action='store_true')
     args = parser.parse_args()
-    stdio(args.traffic, args.hold)
+    stdio(args.traffic, args.hold, memory=args.memory)
