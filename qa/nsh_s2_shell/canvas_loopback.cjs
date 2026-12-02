@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { chromium, expect } = require('@playwright/test');
 const WebSocket = require('ws');
 
-async function seedAsset(origin, data, title, kind = 'image') {
+async function seedAsset(origin, data, title, kind = 'image', marks = []) {
   const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/ws`, { origin });
   let id = 0;
   async function call(method, params) {
@@ -36,9 +36,8 @@ async function seedAsset(origin, data, title, kind = 'image') {
     });
     const shape = { type: kind, id: 'sample-asset', asset_id, z: 'V', x: 16, y: 16, w: 230, h: 110 };
     if (kind === 'image') Object.assign(shape, { w: 64, h: 64, natural_w: 4, natural_h: 4 });
-    await call('canvas.apply', { canvas_id: canvas.id, base_revision: canvas.revision, ops: [{
-      op: 'upsert_shape', shape,
-    }] });
+    await call('canvas.apply', { canvas_id: canvas.id, base_revision: canvas.revision,
+      ops: [shape, ...marks].map(shape => ({ op: 'upsert_shape', shape })) });
     return asset_id;
   } finally {
     socket.close();
@@ -47,7 +46,11 @@ async function seedAsset(origin, data, title, kind = 'image') {
 
 async function readPixel(drawing, x = 48, y = 48) {
   const png = await drawing.screenshot({ scale: 'css' });
-  return drawing.page().evaluate(async ({ base64, x, y }) => {
+  return decodePixel(drawing.page(), png.toString('base64'), x, y);
+}
+
+async function decodePixel(page, encoded, x, y) {
+  return page.evaluate(async ({ base64, x, y }) => {
     const image = new Image();
     image.src = `data:image/png;base64,${base64}`;
     await image.decode();
@@ -57,14 +60,25 @@ async function readPixel(drawing, x = 48, y = 48) {
     const context = surface.getContext('2d');
     context.drawImage(image, 0, 0);
     return [...context.getImageData(x, y, 1, 1).data];
-  }, { base64: png.toString('base64'), x, y });
+  }, { base64: encoded, x, y });
 }
 
 async function main() {
-  const { origin, image, upload, html, realtime, generate } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, image, upload, html, realtime, generate, annotate } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome' });
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
   const page = await context.newPage();
+  const socketCloses = [];
+  await page.addInitScript(() => {
+    globalThis.alephQaSocketCloses = [];
+    const NativeSocket = globalThis.WebSocket;
+    globalThis.WebSocket = class extends NativeSocket {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('close', event => globalThis.alephQaSocketCloses.push({ code: event.code, reason: event.reason }));
+      }
+    };
+  });
   const calls = [];
   const errors = [];
   const consoleWarnings = [];
@@ -158,6 +172,40 @@ async function main() {
       assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
       assert.deepEqual(errors, []);
       console.log(JSON.stringify({ htmlFrame: true, opaqueOrigin: true, interactiveAfterSelection: true, reload: true, legacyAssets: 0 }));
+      return;
+    }
+    if (annotate) {
+      const note = { type: 'note', id: 'overlap', x: 32, y: 32, w: 24, h: 24, z: 'W', text: 'Highlight' };
+      await seedAsset(origin, image, title, 'image', [note, { ...note, id: 'outside', x: 200, text: 'Outside' }]);
+      await page.goto(`${origin}/v1/panel/#/chat`);
+      await mountedCanvas();
+      const drawing = page.getByLabel('Canvas drawing');
+      await expect.poll(() => readPixel(drawing, 22, 22)).toEqual([7, 185, 74, 255]);
+      await drawing.click({ position: { x: 22, y: 22 } });
+      await expect(button('Use mark Outside')).toHaveCount(0);
+      await button('Use mark Highlight').click();
+      await button('Regenerate with annotations').click();
+      await expect.poll(() => calls.some(call => call.method === 'chat.send' && call.reply?.result),
+        { timeout: 15000 }).toBe(true);
+      const send = calls.find(call => call.method === 'chat.send' && call.reply?.result);
+      const [original, annotated] = send.params.attachments;
+      assert.equal(send.params.attachments.length, 2);
+      assert.equal(original.data, image);
+      assert.equal(annotated.mime_type, 'image/png');
+      assert.deepEqual(await decodePixel(page, annotated.data, 8, 8), [7, 185, 74, 255]);
+      assert.deepEqual(await decodePixel(page, annotated.data, 34, 34), [255, 240, 174, 255]);
+      const chunks = calls.filter(call => call.method === 'canvas.asset.put_chunk' && call.reply?.result);
+      assert.equal(chunks.map(call => call.params.data).join(''), annotated.data);
+      assert.ok(annotated.name.includes(chunks.at(-1).reply.result.asset_id));
+      await expect.poll(() => readPixel(drawing, 135, 32), { timeout: 20000 }).toEqual([7, 185, 74, 255]);
+      await page.reload();
+      await mountedCanvas();
+      const last = calls.filter(call => call.method === 'canvas.get' && call.reply?.result).at(-1);
+      const next = last.reply.result.canvas.shapes.find(shape => shape.type === 'image' && shape.id !== 'sample-asset');
+      assert.deepEqual([next.x, next.y, next.w, next.h], [120, 16, 64, 64]);
+      assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ annotated: true, attachments: 2, persisted: true, legacyAssets: 0 }));
       return;
     }
     if (image && !upload) {
@@ -298,7 +346,9 @@ async function main() {
     console.log(JSON.stringify({ created: true, shapeCountAfterReload: reopened.reply.result.canvas.shapes.length, undo: true, redo: true, concurrentRevisionRecovered: !realtime, realtime, applied: mutations().length, legacyAssets: 0 }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1600));
-    console.error('Canvas calls:', calls.filter(call => call.method?.startsWith('canvas.')).map(call => [call.method, call.reply?.error]));
+    console.error('RPCs:', calls.map(({ method, reply, params }) => [method, reply?.error?.code ?? (reply ? 'ok' : 'no reply'), JSON.stringify(params ?? {}).length]));
+    socketCloses.push(...await page.evaluate(() => globalThis.alephQaSocketCloses ?? []));
+    console.error('Socket closes:', socketCloses);
     console.error('Browser errors:', errors);
     throw error;
   } finally {

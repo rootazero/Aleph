@@ -118,18 +118,8 @@ impl Bbox {
     /// points count, so the box is a conservative superset.
     #[must_use]
     pub(super) fn of_shape(shape: &Shape) -> Self {
-        let c = shape.common();
-        let boxed = Self::from_corners((c.x, c.y), (c.x + c.w, c.y + c.h));
-        match shape {
-            Shape::Path { d, .. } => match geo_path::path_extent(d) {
-                Some((x0, y0, x1, y1)) => boxed.union(Self::from_corners(
-                    (c.x + x0, c.y + y0),
-                    (c.x + x1, c.y + y1),
-                )),
-                None => boxed,
-            },
-            _ => boxed,
-        }
+        let [x, y, w, h] = shared_ui_logic::canvas_geometry::shape_bounds(shape);
+        Self { x, y, w, h }
     }
 
     #[must_use]

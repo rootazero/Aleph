@@ -239,22 +239,8 @@ pub(super) fn path_cmds(d: &str, closed: bool) -> Option<Vec<PathCmd>> {
 /// included, so the box is a conservative superset of the drawn curve):
 /// `(min_x, min_y, max_x, max_y)`. `None` for a path with no coordinates or
 /// one that does not parse.
-#[must_use]
-pub(super) fn path_extent(d: &str) -> Option<(f64, f64, f64, f64)> {
-    let cmds = parse_path_d(d).ok()?;
-    let mut extent: Option<(f64, f64, f64, f64)> = None;
-    for cmd in &cmds {
-        let coords = cmd.coords();
-        for pair in coords.chunks(2) {
-            let (px, py) = (pair[0], pair[1]);
-            extent = Some(match extent {
-                None => (px, py, px, py),
-                Some((x0, y0, x1, y1)) => (x0.min(px), y0.min(py), x1.max(px), y1.max(py)),
-            });
-        }
-    }
-    extent
-}
+#[cfg(test)]
+pub(super) use shared_ui_logic::canvas_geometry::path_extent;
 
 /// A path's `d` with every coordinate scaled about the shape origin — what a
 /// resize does to shape-local path data (the `Ink` points' twin). A string

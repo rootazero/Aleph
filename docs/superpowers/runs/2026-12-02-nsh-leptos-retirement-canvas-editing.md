@@ -63,6 +63,18 @@ Chromium loaded the HTML asset from Core and ran its script in a sandbox. The pr
 | NSH live updates engine | `14dfe3aeab16af06638c4f0e645aea4d1b502a940cb2e11568d2cc54d0c87784` |
 | NSH generation engine | `b1d0118fc33d73d50ba3ae259f58ff77c652a7c5a3503e7836d0345a873341d7` |
 
-以独立输出目录分别运行 `qa/nsh_s2_shell/canvas_loopback.py` 的 `--html`、`--image-upload`、`--realtime`、`--generate` 和默认冲突场景。五组浏览器和 Core 退出码均为 0。仍需验证区域标注与最终整包。
+以独立输出目录分别运行 `qa/nsh_s2_shell/canvas_loopback.py` 的 `--html`、`--image-upload`、`--realtime`、`--generate` 和默认冲突场景。五组浏览器和 Core 退出码均为 0。
 
-Run `qa/nsh_s2_shell/canvas_loopback.py` with fresh evidence directories for `--html`, `--image-upload`, `--realtime`, `--generate` and the default conflict case. The browser and Core exited 0 in all five cases. Region annotation and the final packages still require verification.
+Run `qa/nsh_s2_shell/canvas_loopback.py` with fresh evidence directories for `--html`, `--image-upload`, `--realtime`, `--generate` and the default conflict case. The browser and Core exited 0 in all five cases.
+
+## 区域标注 / Region annotation
+
+同一探针的 `--annotate` 模式提交两张参考图，验证了截取区域的像素和新图的相邻放置。相邻结果刷新后仍可读取，旧资源请求计数为零，浏览器和 Core 均退出 0。请求解析器只在 `chat.send` 的 `params.attachments[].data` 接受受限的较长 Base64，其他字段仍受原有字符串上限约束。共享客户端六项解析测试通过。最终整包仍需复验。
+
+The `--annotate` scenario sent two reference images, checked the rasterized region and verified adjacent placement through Core. The result survived reload, no legacy assets were requested and the browser and Core exited 0. The request parser permits bounded longer Base64 only in `chat.send` `params.attachments[].data`. Other fields retain the existing string limit. Six shared client parser tests passed. The final packages require another run.
+
+| 输入或报告 / Input or report | SHA-256 |
+| --- | --- |
+| Core with attachment framing | `a39b3663199667a233e52391ebb2355c5e77c1aa62b8e6af42cefee921930f36` |
+| NSH annotation engine | `f788cc0218bb417d8ee8a8c47c128cee57e87bbafe204547087353d130049587` |
+| Annotation report | `997a95ac1744b4b2704713010adfc57755e648aad36d506ffac298ad85cc8108` |

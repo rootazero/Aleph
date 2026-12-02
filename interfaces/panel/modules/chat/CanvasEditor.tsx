@@ -1,4 +1,4 @@
-import { Canvas, cleanup, host, Image, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
+import { Canvas, cleanup, host, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { CanvasModel } from "aleph/panel";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
@@ -21,6 +21,7 @@ type UploadResult = { next_offset: number; asset_id: string | null };
 type AssetLimits = { chunk: number; uploadChunk: number; max: number; htmlMax: number; images: [string, string][] };
 type CanvasAsset = { kind: "html" | "image"; id: string };
 type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
+type AnnotationTarget = { image: Shape; marks: Shape[]; bounds: [number, number, number, number]; size: [number, number] };
 
 type Drag = { shape: Shape; x: number; y: number };
 
@@ -108,6 +109,7 @@ export function CanvasEditor(props: {
   const assetLimits = model.assetLimits() as AssetLimits;
   const uploading = signal(false);
   const generating = signal(false);
+  const annotation = signal<{ image: string; marks: string[] } | null>(null);
   const generationDraft = signal<{ frame: string; text: string } | null>(null);
   const references = signal<string[]>([]);
   const selection = signal<string | null>(null);
@@ -127,6 +129,11 @@ export function CanvasEditor(props: {
     void loadAssets();
   };
   const selected = () => document()?.canvas.shapes.find((shape) => shape.id === selection()) ?? null;
+  const annotationTarget = () => {
+    const image = selected();
+    return image?.type === "image" ? model.annotationTarget(image.id) as AnnotationTarget | null : null;
+  };
+  const chosenMarks = (image: string) => annotation()?.image === image ? annotation()?.marks ?? [] : [];
   const ordered = () => [...(document()?.canvas.shapes ?? [])].sort((left, right) => {
     if (left.z !== right.z) return left.z < right.z ? -1 : 1;
     return left.id < right.id ? -1 : Number(left.id !== right.id);
@@ -362,8 +369,80 @@ export function CanvasEditor(props: {
     }
   }
 
+  async function uploadImage(file: Pick<Blob, "size" | "slice">, mime: string) {
+    const uploadId = newIdempotencyKey();
+    const parts: string[] = [];
+    let assetId: string | null = null;
+    for (let offset = 0; offset < file.size; offset += assetLimits.uploadChunk) {
+      const next = Math.min(offset + assetLimits.uploadChunk, file.size);
+      const data = encodeBase64(new Uint8Array(await file.slice(offset, next).arrayBuffer()));
+      if (!active()) return null;
+      const result = await props.sdk.invoke("canvas.asset.put_chunk", {
+        ...params(), upload_id: uploadId, mime_type: mime, size: file.size, offset, data,
+        idempotency_key: newIdempotencyKey(),
+      }) as UploadResult;
+      if (result.next_offset !== next || Boolean(result.asset_id) !== (next === file.size)) {
+        throw new Error("Invalid Canvas upload acknowledgement.");
+      }
+      parts.push(data);
+      assetId = result.asset_id;
+    }
+    return active() && assetId ? { id: assetId, data: parts.join("") } : null;
+  }
+
+  async function regenerateImage() {
+    const target = annotationTarget();
+    if (!target || !active() || !ready() || saving() || uploading() || generating() || !props.canSend()) return;
+    const { image, bounds: [x, y, w, h], size: [width, height] } = target;
+    const revision = document()?.canvas.revision;
+    const markIds = chosenMarks(image.id);
+    const marks = target.marks.filter(mark => markIds.includes(mark.id));
+    if (!marks.length || marks.length !== markIds.length) return;
+    const source = assets().get(`image:${image.asset_id}`);
+    const original = source?.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/);
+    if (!source || !original) {
+      notice.set("The original image is unavailable.");
+      return;
+    }
+    generating.set(true);
+    notice.set(null);
+    try {
+      const raster = new OffscreenCanvas(width, height);
+      const context = raster.getContext("2d");
+      context.scale(width / w, height / h);
+      context.translate(-x, -y);
+      drawShape(context, image, false, source);
+      for (const mark of marks) drawShape(context, mark, false);
+      const png = await raster.convertToBlob({ type: "image/png", scale: 1 });
+      if (!active()) return;
+      const originalBytes = Math.floor(original[2].replace(/=+$/, "").length * 3 / 4);
+      if (!png.size || png.size > assetLimits.max || originalBytes + png.size > MAX_ATTACHMENT_BYTES) {
+        throw new Error("The original and annotated images exceed the Chat attachment limit.");
+      }
+      const current = () => ready() && !saving() && document()?.canvas.revision === revision && props.canSend();
+      if (!current()) throw new Error("The canvas or conversation changed. Review the annotations and try again.");
+      const annotated = await uploadImage(png, "image/png");
+      if (!annotated || !active()) return;
+      if (!current()) throw new Error("The canvas or conversation changed. Review the annotations and try again.");
+      const message = model.annotationMessage(image.id, annotated.id);
+      if (!message) return;
+      const result = await props.send(message, [
+        { name: image.asset_id ?? "original", mime_type: original[1], data: original[2] },
+        { name: `annotated-${annotated.id}.png`, mime_type: "image/png", data: annotated.data },
+      ]);
+      if (!active()) return;
+      if (result === "sent") annotation.set(null);
+      else if (result === "refused") notice.set("The conversation did not accept the annotation request.");
+      else notice.set("Check the conversation for the annotation request before sending it again.");
+    } catch (failure) {
+      if (active()) notice.set((failure as Error).message);
+    } finally {
+      if (active()) generating.set(false);
+    }
+  }
+
   async function addImage() {
-    if (!ready() || uploading() || !active()) return;
+    if (!ready() || uploading() || generating() || !active()) return;
     uploading.set(true);
     notice.set(null);
     try {
@@ -375,25 +454,10 @@ export function CanvasEditor(props: {
       const extension = file.name.split(".").at(-1)?.toLowerCase().replace(/^jpeg$/, "jpg");
       const mime = assetLimits.images.find(([mime, suffix]) => mime === file.type || (!file.type && suffix === extension))?.[0];
       if (!mime || file.size <= 0 || file.size > assetLimits.max) throw new Error("Unsupported Canvas image.");
-      const uploadId = newIdempotencyKey();
-      const parts: string[] = [];
-      let assetId: string | null = null;
-      for (let offset = 0; offset < file.size; offset += assetLimits.uploadChunk) {
-        const next = Math.min(offset + assetLimits.uploadChunk, file.size);
-        const data = encodeBase64(new Uint8Array(await file.slice(offset, next).arrayBuffer()));
-        if (!active()) return;
-        const result = await props.sdk.invoke("canvas.asset.put_chunk", {
-          ...params(), upload_id: uploadId, mime_type: mime, size: file.size, offset, data,
-          idempotency_key: newIdempotencyKey(),
-        }) as UploadResult;
-        if (result.next_offset !== next || Boolean(result.asset_id) !== (next === file.size)) {
-          throw new Error("Invalid Canvas upload acknowledgement.");
-        }
-        parts.push(data);
-        assetId = result.asset_id;
-      }
-      if (!active() || !assetId) return;
-      const source = `data:${mime};base64,${parts.join("")}`;
+      const uploaded = await uploadImage(file, mime);
+      if (!uploaded) return;
+      const source = `data:${mime};base64,${uploaded.data}`;
+      const assetId = uploaded.id;
       const { width, height } = await Image.getSize(source);
       if (!active() || !ready()) return;
       if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) {
@@ -485,6 +549,22 @@ export function CanvasEditor(props: {
           if (asset) toggleReference(asset);
         }}><Text>{references().includes(selected()?.asset_id ?? "") ? "Remove reference image" : "Use as reference image"}</Text></Button>
       </If>
+      <If when={annotationTarget()}>{(target) =>
+        <If when={target().marks.length > 0}>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Each of={target().marks} key={mark => mark.id}>{(item, index) =>
+              <Button disabled={generating()} onPress={() => {
+                const image = target().image.id;
+                const id = item().id;
+                const marks = chosenMarks(image);
+                annotation.set({ image, marks: marks.includes(id) ? marks.filter(mark => mark !== id) : [...marks, id] });
+              }}><Text>{chosenMarks(target().image.id).includes(item().id) ? "Remove mark" : "Use mark"} {item().text || item().title || `${item().type} ${index() + 1}`}</Text></Button>
+            }</Each>
+            <Button disabled={!ready() || saving() || uploading() || generating() || !props.canSend() || !chosenMarks(target().image.id).length}
+              onPress={() => void regenerateImage()}><Text>Regenerate with annotations</Text></Button>
+          </View>
+        </If>
+      }</If>
       <If when={selected()?.type === "ai_image_frame" ? selected() : null}>{(frame) =>
         <View class="flex-row flex-wrap items-center gap-2">
           <Input accessibilityLabel="Image prompt" value={promptFor(frame())}
