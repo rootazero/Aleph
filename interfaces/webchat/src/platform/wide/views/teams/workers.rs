@@ -187,6 +187,7 @@ fn SessionCard(snapshot: AcpSessionSnapshot) -> impl IntoView {
     };
     let alive_label = t_string!(i18n, teams.workers_state_alive).to_string();
     let dead_label = t_string!(i18n, teams.workers_state_dead).to_string();
+    let dormant = state == "dormant";
     let liveness_chip = if alive {
         (
             alive_label,
@@ -210,9 +211,11 @@ fn SessionCard(snapshot: AcpSessionSnapshot) -> impl IntoView {
                         <span class=format!("text-xs px-2 py-0.5 rounded-md font-medium {state_chip_class}")>
                             {state}
                         </span>
-                        <span class=format!("text-xs px-2 py-0.5 rounded-md font-medium {}", liveness_chip.1)>
-                            {liveness_chip.0}
-                        </span>
+                        {(!dormant).then(|| view! {
+                            <span class=format!("text-xs px-2 py-0.5 rounded-md font-medium {}", liveness_chip.1)>
+                                {liveness_chip.0}
+                            </span>
+                        })}
                     </div>
                     <div class="text-xs text-text-tertiary truncate" title=cwd>
                         {cwd.clone()}
@@ -227,7 +230,7 @@ fn SessionCard(snapshot: AcpSessionSnapshot) -> impl IntoView {
                     <button
                         class="px-3 py-1 text-xs rounded-md border border-border hover:bg-surface disabled:opacity-50"
                         on:click=on_cancel
-                        disabled=move || busy.get()
+                        disabled=move || busy.get() || !alive
                     >
                         {t!(i18n, teams.workers_cancel)}
                     </button>

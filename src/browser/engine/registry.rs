@@ -1201,8 +1201,8 @@ mod tests {
     /// What it *does* pin: the positive direction of M1's bound — four slow but
     /// ANSWERING calls fit inside one deadline rather than being refused — and
     /// that the bookkeeping is clean on that success path. D2's actual guard is
-    /// `an_outer_timeout_leaks_a_pending_entry_and_bring_ups_connection_has_none`,
-    /// whose first half reddens when an outer wrapper stops stranding an entry.
+    /// `an_outer_timeout_cleans_its_pending_entry_and_bring_up_leaves_none`,
+    /// which also covers cancellation before a CDP response.
     #[tokio::test]
     async fn a_slow_but_answering_attach_succeeds_and_leaves_nothing_pending() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2155,18 +2155,11 @@ mod tests {
     /// checked (判据 §16). So this measures the half that can actually be
     /// observed: the connection that lives.
     ///
-    /// Both halves, because the first is the premise the second rests on —
-    /// an outer wrapper really does leak, which is exactly why the surviving
-    /// connection having zero is worth asserting rather than assumed.
+    /// A cancelled call and a completed bring-up both release their slots.
     #[tokio::test]
-    async fn an_outer_timeout_leaks_a_pending_entry_and_bring_ups_connection_has_none() {
+    async fn an_outer_timeout_cleans_its_pending_entry_and_bring_up_leaves_none() {
         let dir = tempfile::tempdir().expect("tempdir");
 
-        // Half 1 — the premise. Wrapping a CDP call in an OUTER timeout leaves
-        // the entry behind, because the crate's cleanup lives in the arm the
-        // drop skips. This is a property of the CALLER's wrapping, not of
-        // `aleph-cdp` (whose own suite covers the inner arm), so it belongs
-        // here.
         let slow = FakeCdpServer::start(|_: &serde_json::Value| {
             Responder::Delay(
                 Duration::from_secs(2),
@@ -2189,13 +2182,7 @@ mod tests {
         )
         .await;
         assert!(outer.is_err(), "the peer must not have answered that fast");
-        assert_eq!(
-            conn.pending_len(),
-            1,
-            "an outer timeout was expected to strand the entry — if it no longer \
-             does, the reason attach_tab stopped using one has gone away and the \
-             comment there is now wrong"
-        );
+        assert_eq!(conn.pending_len(), 0, "cancelling a CDP reply must reclaim its slot");
         drop(conn);
         slow.shutdown().await;
 

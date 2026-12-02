@@ -67,7 +67,8 @@ impl Default for CoalescingConfig {
 // Internal buffer
 // ---------------------------------------------------------------------------
 
-struct CoalesceBuffer {
+struct CoalesceBuffer<T> {
+    metadata: T,
     messages: Vec<InboundMessage>,
     deadline: Instant,
     /// Timestamp of the first fragment in the current batch. Anchors the hard
@@ -88,14 +89,42 @@ struct CoalesceBuffer {
 ///
 /// Call `push` for every inbound message, then periodically call `tick`
 /// (e.g. every 50-100 ms) to collect merged results.
-pub struct MessageCoalescer {
-    buffers: DashMap<String, CoalesceBuffer>,
+pub struct MessageCoalescer<T = ()> {
+    buffers: DashMap<String, CoalesceBuffer<T>>,
     config: CoalescingConfig,
 }
 
-impl MessageCoalescer {
+impl MessageCoalescer<()> {
     #[must_use]
     pub fn new(config: CoalescingConfig) -> Self {
+        Self::with_metadata(config)
+    }
+
+    pub fn push(&self, msg: InboundMessage) -> Vec<InboundMessage> {
+        self.push_with(msg, (), |_, _| true)
+            .into_iter()
+            .map(|(message, ())| message)
+            .collect()
+    }
+
+    pub fn tick(&self) -> Vec<InboundMessage> {
+        self.tick_with()
+            .into_iter()
+            .map(|(message, ())| message)
+            .collect()
+    }
+
+    pub fn flush_all(&self) -> Vec<InboundMessage> {
+        self.flush_all_with()
+            .into_iter()
+            .map(|(message, ())| message)
+            .collect()
+    }
+}
+
+impl<T: Clone> MessageCoalescer<T> {
+    #[must_use]
+    pub(crate) fn with_metadata(config: CoalescingConfig) -> Self {
         Self {
             buffers: DashMap::new(),
             config,
@@ -104,7 +133,12 @@ impl MessageCoalescer {
 
     /// Ingest a message. Returns any immediately-flushed results when a buffer
     /// exceeds safety limits (`max_fragments` / `max_bytes`).
-    pub fn push(&self, msg: InboundMessage) -> Vec<InboundMessage> {
+    pub(crate) fn push_with(
+        &self,
+        msg: InboundMessage,
+        metadata: T,
+        compatible: impl FnOnce(&T, &T) -> bool,
+    ) -> Vec<(InboundMessage, T)> {
         let now = Instant::now();
         let conversation_id = msg.conversation_id.as_str().to_owned();
 
@@ -149,15 +183,25 @@ impl MessageCoalescer {
         let mut flushed = Vec::new();
 
         // Insert or update the buffer.
-        let mut entry = self.buffers.entry(key).or_insert_with(|| CoalesceBuffer {
+        let make_buffer = |metadata| CoalesceBuffer {
+            metadata,
             messages: Vec::new(),
             deadline: base_deadline,
             first_seen: now,
             total_text_bytes: 0,
             media_group_id: media_group_id.clone(),
-        });
-
+        };
+        let mut entry = self
+            .buffers
+            .entry(key)
+            .or_insert_with(|| make_buffer(metadata.clone()));
         let buf = entry.value_mut();
+        if buf.messages.is_empty() {
+            buf.metadata = metadata;
+        } else if !compatible(&buf.metadata, &metadata) {
+            let previous = std::mem::replace(buf, make_buffer(metadata));
+            flushed.push((Self::merge(previous.messages), previous.metadata));
+        }
         buf.messages.push(msg);
         buf.total_text_bytes += text_len;
         // Roll the debounce window forward, but never past the hard ceiling
@@ -187,7 +231,7 @@ impl MessageCoalescer {
             // subsequent fragments start a fresh ceiling rather than inheriting
             // the (now-elapsed) original anchor.
             buf.first_seen = now;
-            flushed.push(Self::merge(drained));
+            flushed.push((Self::merge(drained), buf.metadata.clone()));
         }
 
         // Drop the entry ref before potential remove (not needed here, but clear intent).
@@ -197,7 +241,7 @@ impl MessageCoalescer {
     }
 
     /// Collect all expired buffers, merge each into a single `InboundMessage`.
-    pub fn tick(&self) -> Vec<InboundMessage> {
+    pub(crate) fn tick_with(&self) -> Vec<(InboundMessage, T)> {
         let now = Instant::now();
         let mut expired_keys = Vec::new();
 
@@ -223,7 +267,7 @@ impl MessageCoalescer {
                         fragment_count = fragment_count,
                         "coalesced message flush on tick",
                     );
-                    results.push(Self::merge(buf.messages));
+                    results.push((Self::merge(buf.messages), buf.metadata));
                 }
             }
         }
@@ -232,7 +276,7 @@ impl MessageCoalescer {
     }
 
     /// Drain every buffer regardless of deadline and return merged messages.
-    pub fn flush_all(&self) -> Vec<InboundMessage> {
+    pub(crate) fn flush_all_with(&self) -> Vec<(InboundMessage, T)> {
         let keys: Vec<String> = self.buffers.iter().map(|e| e.key().clone()).collect();
         if !keys.is_empty() {
             tracing::info!(
@@ -244,7 +288,7 @@ impl MessageCoalescer {
         for key in keys {
             if let Some((_, buf)) = self.buffers.remove(&key) {
                 if !buf.messages.is_empty() {
-                    results.push(Self::merge(buf.messages));
+                    results.push((Self::merge(buf.messages), buf.metadata));
                 }
             }
         }

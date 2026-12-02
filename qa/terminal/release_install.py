@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 
@@ -27,43 +28,55 @@ def verify(installation, assets, triple):
     if triple == 'aarch64-apple-darwin' and server_root.parts[-2:] == ('Contents', 'MacOS'):
         provider_root = server_root.parent / 'Resources'
 
-    settings, server_entry, terminal_entry, computer_use_entry, webhook_entry, graph_entry, *extra = (
+
+    settings, server_entry, *provider_entries = (
         assets / f'aleph-checksums-{triple}.txt'
     ).read_text(encoding='utf-8').splitlines()
-    revision, terminal_protocol, computer_use_protocol, webhook_protocol, graph_protocol = settings.split()
-    assert len(extra) == int(triple == 'aarch64-apple-darwin'), extra
+    revision, *protocols = settings.split()
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', revision) or len(revision) > 128:
+        raise ValueError('Invalid release revision')
+    kinds = ('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills')
+    helper_entry = provider_entries.pop() if triple == 'aarch64-apple-darwin' and provider_entries else None
+    if (triple == 'aarch64-apple-darwin' and helper_entry is None
+            or not 4 <= len(protocols) <= len(kinds) or len(protocols) != len(provider_entries)):
+        raise ValueError('Missing or unexpected provider metadata')
+    for protocol in protocols:
+        if not re.fullmatch(r'[1-9][0-9]{0,4}', protocol) or int(protocol) > 65535:
+            raise ValueError('Invalid provider protocol')
+
 
     def verify_binary(name, root, entry):
         digest, asset = entry.split()
-        assert asset == f'{name}-{triple}{suffix}', asset
-        assert sha256(assets / asset) == digest, asset
+        if asset != f'{name}-{triple}{suffix}' or sha256(assets / asset) != digest:
+            raise ValueError(f'Invalid release asset or digest for {name}')
         installed = root / f'{name}{suffix}'
-        assert sha256(installed) == digest, installed
+        if sha256(installed) != digest:
+            raise ValueError(f'Installed binary digest mismatch for {installed}')
         print(f'{digest}  {installed}')
         return digest
 
     verify_binary('aleph-server', server_root, server_entry)
-    for kind, protocol, entry in (
-        ('terminal', terminal_protocol, terminal_entry),
-        ('computer-use', computer_use_protocol, computer_use_entry),
-        ('webhook', webhook_protocol, webhook_entry),
-        ('graph', graph_protocol, graph_entry),
-    ):
+    for kind, protocol, entry in zip(kinds, protocols, provider_entries):
         provider = provider_root / 'aleph-providers' / kind
-        assert (provider / 'default-revision').read_text(encoding='utf-8').strip() == revision, provider
+        if kind != 'a2a' and (provider / 'default-revision').read_text(encoding='utf-8').strip() != revision:
+            raise ValueError(f'Invalid default provider revision for {provider}')
         root = provider / revision
         digest = verify_binary(f'aleph-{kind}-provider', root, entry)
         expected = {'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest}
-        if kind == 'computer-use' and extra:
-            helper_digest, helper_asset = extra[0].split()
-            assert helper_asset == f'aleph-bridge-{triple}', helper_asset
-            assert sha256(assets / helper_asset) == helper_digest, helper_asset
+        if kind == 'computer-use' and helper_entry:
+            helper_digest, helper_asset = helper_entry.split()
+            if helper_asset != f'aleph-bridge-{triple}' or sha256(assets / helper_asset) != helper_digest:
+                raise ValueError('Invalid release asset or digest for AlephBridge')
             helper = root / 'AlephBridge'
-            assert sha256(helper) == helper_digest, helper
+            if sha256(helper) != helper_digest:
+                raise ValueError(f'Installed binary digest mismatch for {helper}')
             print(f'{helper_digest}  {helper}')
             expected['helper_sha256'] = helper_digest
         manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
-        assert manifest == expected, manifest
+        if manifest != expected:
+            raise ValueError(f'Invalid provider manifest for {provider}')
+
+
 
 
 if __name__ == '__main__':

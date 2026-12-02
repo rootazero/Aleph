@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::HistoryNav;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -158,11 +158,11 @@ impl AlephTool for BrowserNavigateTool {
                         },
                         Err(e) => BrowserNavigateOutput::failed(format!(
                             "Navigation failed: {}",
-                            super::backend_error_text(&self.manager, &e)
+                            super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                     },
                     Err(e) => {
-                        BrowserNavigateOutput::failed(super::backend_error_text(&self.manager, &e))
+                        BrowserNavigateOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)
                     }
                 },
             );
@@ -194,13 +194,10 @@ impl AlephTool for BrowserNavigateTool {
                 }),
                 Err(e) => Ok(BrowserNavigateOutput::failed(format!(
                     "Navigation failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
-            Err(e) => Ok(BrowserNavigateOutput::failed(super::backend_error_text(
-                &self.manager,
-                &e,
-            ))),
+            Err(e) => Ok(BrowserNavigateOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
         }
     }
 }

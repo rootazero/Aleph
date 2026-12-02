@@ -555,10 +555,22 @@ pub(crate) async fn add_extension_inventory(
             .collect();
     }
 
-    inv.skills = manager
-        .skill_system()
-        .full_status()
-        .await
+    let status = match crate::skill::provider::current() {
+        Some(provider) => {
+            match crate::skill::management::Management::global(&provider)
+                .status(false)
+                .await
+            {
+                Ok(status) => status,
+                Err(_) => {
+                    inv.unavailable.push(ExtensionKind::Skill);
+                    return;
+                }
+            }
+        }
+        None => manager.skill_system().full_status().await,
+    };
+    inv.skills = status
         .into_iter()
         .map(|e| {
             let usage = e.usage.as_ref();

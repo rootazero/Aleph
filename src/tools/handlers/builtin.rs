@@ -75,6 +75,9 @@ impl ToolHandler for BuiltinHandler {
                 name: self.name.clone(),
                 cause,
             }),
+            Err(crate::error::AlephError::ToolOutcomeUnknown { .. }) => Err(ToolError::OutcomeUnknown {
+                name: self.name.clone(),
+            }),
             Err(e) => Err(ToolError::Execution {
                 name: self.name.clone(),
                 cause: e.to_string(),
@@ -174,6 +177,9 @@ impl ToolHandler for BuiltinRegistryRouter {
             Err(crate::error::AlephError::Validation(cause)) => Err(ToolError::ValidationFailed {
                 name: self.name.clone(),
                 cause,
+            }),
+            Err(crate::error::AlephError::ToolOutcomeUnknown { .. }) => Err(ToolError::OutcomeUnknown {
+                name: self.name.clone(),
             }),
             Err(e) => Err(ToolError::Execution {
                 name: self.name.clone(),

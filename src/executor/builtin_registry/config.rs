@@ -62,7 +62,7 @@ pub struct BuiltinToolConfig {
     /// Agent manager for persistent agent definition storage (TOML config)
     pub agent_manager: Option<Arc<crate::config::agent_manager::AgentManager>>,
     /// Browser profile manager for browser_* tools
-    pub browser_profile_manager: Option<Arc<crate::browser::manager::ProfileManager>>,
+    pub browser_provider: Option<crate::gateway::browser_provider::BrowserProviderRuntime>,
     /// Browser-live producer from the single composed runtime (the SAME
     /// stores/owner registry the viewer issuer and backend hold). Boot sets it
     /// only when `[gateway] browser_viewer_origin` is explicit and valid
@@ -78,6 +78,8 @@ pub struct BuiltinToolConfig {
     pub extension_manager: Option<Arc<crate::extension::ExtensionManager>>,
     /// ACP harness manager for delegate tools (`claude-code`, codex, `gemini_cli`, `acp_switch`)
     pub acp_manager: Option<Arc<AcpAdapterManager>>,
+    /// Canonical dispatch for ACP delegation in the server composition.
+    pub acp_facade: Option<std::sync::Weak<crate::capability::zahir_facade::ZahirFacade>>,
     /// A2A tool handle for the `a2a_delegate` / `a2a_agents` outbound tools.
     /// Filled by A2A subsystem init *after* the registry is built (late binding).
     /// `None` → A2A outbound tools are not registered.

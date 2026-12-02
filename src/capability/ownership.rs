@@ -281,6 +281,12 @@ pub(crate) struct RegistrationToken {
     binding_nonce: u64,
 }
 
+impl RegistrationToken {
+    pub(crate) fn capability(&self) -> &CapabilityId {
+        &self.capability
+    }
+}
+
 #[derive(Debug)]
 struct Binding {
     owner: OwnerRef,
@@ -514,6 +520,104 @@ impl OwnershipTree {
             });
         }
         Ok(tokens)
+    }
+
+    /// Replace source-owned bindings in one transaction. Incarnations that
+    /// were independently replaced are preserved. A new binding may only
+    /// occupy an absent key or an incarnation owned by this source.
+    ///
+    /// Like revoke/dispose, removing a binding also invalidates its claims.
+    /// Reissuing a key advances its generation so an old lease cannot regain
+    /// authority. The caller publishes its single source change afterward.
+    pub(crate) fn replace_source_bindings(
+        &self,
+        previous: &[RegistrationToken],
+        required: Option<&RegistrationToken>,
+        registrations: impl IntoIterator<
+            Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
+        >,
+    ) -> Result<Option<Vec<RegistrationToken>>, RegisterError> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if required.is_some_and(|token| Self::source_binding(&inner, token).is_none()) {
+            return Ok(None);
+        }
+        let retiring: HashSet<_> = previous
+            .iter()
+            .filter(|token| Self::source_binding(&inner, token).is_some())
+            .map(|token| Self::key(&token.capability, &token.visibility))
+            .collect();
+        let mut pending = HashMap::new();
+        for (capability, owner, lifetime, visibility) in registrations {
+            Self::guard(&inner, &capability, lifetime)?;
+            let key = Self::key(&capability, &visibility);
+            if inner.bindings.contains_key(&key) && !retiring.contains(&key) {
+                return Ok(None);
+            }
+            if pending.insert(key, (owner, lifetime)).is_some() {
+                return Ok(None);
+            }
+        }
+        if !pending.is_empty() {
+            let generation = inner
+                .generation_nonce
+                .checked_add(1)
+                .ok_or(RegisterError::GenerationExhausted)?;
+            inner
+                .binding_nonce
+                .checked_add(pending.len() as u64)
+                .ok_or(RegisterError::GenerationExhausted)?;
+            inner.generation_nonce = generation;
+        }
+        for key in retiring {
+            inner.bindings.remove(&key);
+        }
+        let generation = OwnerGeneration(inner.generation_nonce);
+        let mut tokens = Vec::with_capacity(pending.len());
+        for (key, (owner, lifetime)) in pending {
+            let binding_nonce = inner.binding_nonce;
+            inner.binding_nonce += 1;
+            tokens.push(RegistrationToken {
+                capability: key.capability.clone(),
+                visibility: key.visibility.clone(),
+                owner: owner.clone(),
+                lifetime,
+                generation,
+                binding_nonce,
+            });
+            inner.bindings.insert(
+                key,
+                Binding {
+                    owner,
+                    lifetime,
+                    generation,
+                    binding_nonce,
+                    claims: HashMap::new(),
+                },
+            );
+        }
+        Ok(Some(tokens))
+    }
+
+    /// Read the live generation of an exact source binding, provided its
+    /// lifecycle binding also remains current.
+    pub(crate) fn source_binding_generation(
+        &self,
+        token: &RegistrationToken,
+        lifecycle: &RegistrationToken,
+    ) -> Option<OwnerGeneration> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::source_binding(&inner, lifecycle)?;
+        Self::source_binding(&inner, token).map(|binding| binding.generation)
+    }
+
+    fn source_binding<'a>(
+        inner: &'a OwnershipInner,
+        token: &RegistrationToken,
+    ) -> Option<&'a Binding> {
+        inner
+            .bindings
+            .get(&Self::key(&token.capability, &token.visibility))
+            .filter(|binding| binding.binding_nonce == token.binding_nonce)
     }
 
     /// Remove one binding only when the exact registration incarnation remains

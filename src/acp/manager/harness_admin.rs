@@ -2,8 +2,6 @@
 
 use std::collections::HashMap;
 
-use tracing::warn;
-
 use super::{
     session_closed, AcpAdapterManager, HarnessRegistration, ManagerState, SessionKey,
     SessionSnapshot,
@@ -61,7 +59,7 @@ impl AcpAdapterManager {
         self.state().registrations.get(id)?.adapter.clone()
     }
 
-    pub(super) async fn admitted_adapter(&self, id: &str) -> Result<Arc<dyn AcpAdapter>> {
+    pub(crate) async fn admitted_adapter(&self, id: &str) -> Result<Arc<dyn AcpAdapter>> {
         let state = self.state();
         Self::admitted_registration(&state, id).cloned()
     }
@@ -100,6 +98,28 @@ impl AcpAdapterManager {
             return Err(session_closed());
         }
         Ok(())
+    }
+
+    pub(crate) fn subscribe_registrations(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.state().registration_changes.subscribe()
+    }
+
+    pub(crate) fn agent_registrations(&self) -> Option<(u64, Vec<(String, Arc<dyn AcpAdapter>)>)> {
+        let state = self.state();
+        if state.stopped {
+            return None;
+        }
+        let agents = state
+            .registrations
+            .keys()
+            .filter_map(|id| Some((id.clone(), Self::admitted_registration(&state, id).ok()?.clone())))
+            .collect();
+        let revision = *state.registration_changes.borrow();
+        Some((revision, agents))
+    }
+
+    pub(crate) fn registration_is_current(&self, id: &str, adapter: &Arc<dyn AcpAdapter>) -> bool {
+        Self::check_registration(&self.state(), id, adapter).is_ok()
     }
 
     #[cfg(test)]
@@ -181,6 +201,7 @@ impl AcpAdapterManager {
             .into());
         }
         state.registrations.insert(id, registration);
+        state.publish_registrations();
         Ok(())
     }
 
@@ -199,6 +220,7 @@ impl AcpAdapterManager {
             if state.registrations.remove(id).is_none() {
                 return Err(unknown_harness(id));
             }
+            state.publish_registrations();
             self.withdraw_slots(&mut state, Some(id), true)
         };
         self.finish_retirements(reservations).await
@@ -216,6 +238,7 @@ impl AcpAdapterManager {
                 .get_mut(id)
                 .ok_or_else(|| unknown_harness(id))?;
             *existing = registration;
+            state.publish_registrations();
             self.withdraw_slots(&mut state, Some(id), true)
         };
         self.finish_retirements(reservations).await
@@ -247,49 +270,29 @@ impl AcpAdapterManager {
         self.state().gateway_change_hook = Some(hook);
     }
 
-    /// Seed all associations before using normal native admission to load them.
-    /// A failed load leaves its remote ID available for a later retry or close.
-    pub async fn restore_sessions(&self, persisted: Vec<PersistedAcpSession>) -> Vec<String> {
-        let keys = {
-            let mut state = self.state();
-            if state.stopped {
-                return Vec::new();
-            }
-            let mut keys = Vec::new();
-            for record in persisted {
-                let key = SessionKey::with_name(
-                    &record.harness_id,
-                    &record.cwd,
-                    record.session_name.as_deref(),
-                );
-                let slot = state.slots.entry(key.clone()).or_default();
-                if slot.live.is_none() && slot.saved_id.is_none() && !slot.retiring {
-                    slot.saved_id = Some(record.acp_session_id);
-                    keys.push((key, Arc::clone(&slot.epoch)));
-                }
-            }
-            if !keys.is_empty() {
-                state.publish(None);
-            }
-            keys
-        };
-        let mut restored = Vec::new();
-        for (key, epoch) in keys {
-            let result = async {
-                let adapter = self.admitted_adapter(&key.harness_id).await?;
-                super::lifecycle::require_mode(&*adapter, &key.harness_id, AdapterMode::NativeAcp)?;
-                self.acquire_owner(key.clone(), adapter, false, false, Some(&epoch))
-                    .await
-            }
-            .await;
-            match result {
-                Ok(_) => restored.push(key.harness_id),
-                Err(error) => {
-                    warn!(harness = %key.harness_id, %error, "ACP session restore failed")
-                }
+    /// Index saved associations without starting adapter processes.
+    pub fn index_saved_sessions(&self, persisted: Vec<PersistedAcpSession>) -> usize {
+        let mut state = self.state();
+        if state.stopped {
+            return 0;
+        }
+        let mut indexed = 0;
+        for record in persisted {
+            let key = SessionKey::with_name(
+                &record.harness_id,
+                &record.cwd,
+                record.session_name.as_deref(),
+            );
+            let slot = state.slots.entry(key).or_default();
+            if slot.live.is_none() && slot.saved_id.is_none() && !slot.retiring {
+                slot.saved_id = Some(record.acp_session_id);
+                indexed += 1;
             }
         }
-        restored
+        if indexed != 0 {
+            state.publish(None);
+        }
+        indexed
     }
 
     /// Snapshot without waiting for an active prompt to release the session.
@@ -312,7 +315,14 @@ impl AcpAdapterManager {
                     }
                     Err(_) => (true, AcpSessionState::Busy),
                 },
-                _ if slot.saved_id.is_some() => (false, AcpSessionState::Error),
+                _ if slot.saved_id.is_some() => {
+                    let state = if slot.load_failure.is_some() {
+                        AcpSessionState::Error
+                    } else {
+                        AcpSessionState::Dormant
+                    };
+                    (false, state)
+                }
                 _ => continue,
             };
             snapshots.push(SessionSnapshot {

@@ -109,6 +109,7 @@ fn load_skills(
     skills: RwSignal<Vec<SkillStatusEntry>>,
     loading: RwSignal<bool>,
     error: RwSignal<Option<String>>,
+    refresh: bool,
 ) {
     loading.set(true);
     error.set(None);
@@ -118,14 +119,25 @@ fn load_skills(
             if attempt > 0 {
                 gloo_timers::future::sleep(std::time::Duration::from_millis(500)).await;
             }
-            match state.rpc_call("skills.status", json!({})).await {
+            let method = if refresh {
+                "skills.refresh"
+            } else {
+                "skills.status"
+            };
+            match state.rpc_call(method, json!({})).await {
                 Ok(result) => {
-                    if let Some(list) = result.get("skills") {
-                        if let Ok(parsed) =
-                            serde_json::from_value::<Vec<SkillStatusEntry>>(list.clone())
-                        {
-                            skills.set(parsed);
-                        }
+                    let parsed = result.get("skills").and_then(|list| {
+                        serde_json::from_value::<Vec<SkillStatusEntry>>(list.clone()).ok()
+                    });
+                    skills.set(parsed.unwrap_or_default());
+                    match result.get("catalog").and_then(serde_json::Value::as_str) {
+                        Some("disabled") => error.set(Some(
+                            t_string!(i18n, skills_page.provider_disabled).to_string(),
+                        )),
+                        Some("unavailable") => error.set(Some(
+                            t_string!(i18n, skills_page.provider_unavailable).to_string(),
+                        )),
+                        _ => {}
                     }
                     loading.set(false);
                     return;
@@ -160,9 +172,26 @@ pub fn SkillsView() -> impl IntoView {
     let selected_skill_id = RwSignal::new(Option::<String>::None);
     let show_add_dialog = RwSignal::new(false);
 
+    let subscription = state.subscribe_events(move |event| {
+        if event.topic == "tools.changed"
+            && event.data["scope"] == "skills"
+            && !loading.get_untracked()
+        {
+            load_skills(i18n, state, skills, loading, error, false);
+        }
+    });
+    on_cleanup(move || {
+        state.unsubscribe_events(subscription);
+        spawn_local(async move {
+            let _ = state.unsubscribe_topic("tools.changed").await;
+        });
+    });
     Effect::new(move || {
         if state.is_connected.get() {
-            load_skills(i18n, state, skills, loading, error);
+            spawn_local(async move {
+                let _ = state.subscribe_topic_ephemeral("tools.changed").await;
+            });
+            load_skills(i18n, state, skills, loading, error, true);
         } else {
             loading.set(false);
         }
@@ -203,7 +232,7 @@ pub fn SkillsView() -> impl IntoView {
                     )
                     .await
                 {
-                    Ok(_) => load_skills(i18n, state, skills, loading, error),
+                    Ok(_) => load_skills(i18n, state, skills, loading, error, true),
                     Err(e) => error.set(Some(
                         crate::components::admin_refusal::settings_write_error(i18n, &e, |e| {
                             format!("Failed to toggle skill: {e}")
@@ -228,7 +257,7 @@ pub fn SkillsView() -> impl IntoView {
                     <div class="flex items-center gap-2">
                         <button
                             class="px-3 py-1.5 bg-surface-sunken text-text-secondary rounded hover:bg-surface-sunken text-sm"
-                            on:click=move |_| load_skills(i18n, state, skills, loading, error)
+                            on:click=move |_| load_skills(i18n, state, skills, loading, error, true)
                         >
                             {t!(i18n, skills_page.refresh)}
                         </button>
@@ -267,7 +296,7 @@ pub fn SkillsView() -> impl IntoView {
                 }}
 
                 // Skill List grouped by source
-                <Show when=move || !loading.get()>
+                <Show when=move || !loading.get() && error.get().is_none()>
                     {move || {
                         let list = filtered_skills.get();
                         if list.is_empty() {
@@ -296,7 +325,7 @@ pub fn SkillsView() -> impl IntoView {
                     <SkillDetailDialog
                         skill=skill
                         on_close=move || selected_skill_id.set(None)
-                        on_refresh=move || load_skills(i18n, state, skills, loading, error)
+                        on_refresh=move || load_skills(i18n, state, skills, loading, error, true)
                     />
                 }
             })}
@@ -307,7 +336,7 @@ pub fn SkillsView() -> impl IntoView {
                     on_close=move || show_add_dialog.set(false)
                     on_success=move || {
                         show_add_dialog.set(false);
-                        load_skills(i18n, state, skills, loading, error);
+                        load_skills(i18n, state, skills, loading, error, true);
                     }
                 />
             </Show>

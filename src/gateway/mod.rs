@@ -26,6 +26,7 @@
 
 pub mod admin_api;
 pub mod announce_delivery;
+pub mod browser_provider;
 pub mod btw;
 pub mod capability_events;
 #[cfg(test)]

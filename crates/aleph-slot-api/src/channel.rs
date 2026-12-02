@@ -891,6 +891,11 @@ pub trait Channel: Send + Sync {
         None
     }
 
+    /// Mutable concrete inspection for host-owned lifecycle adapters.
+    fn as_any_mut(&mut self) -> Option<&mut (dyn std::any::Any + Send + Sync)> {
+        None
+    }
+
     /// Whether generic outbound machinery may retry or persist this send.
     ///
     /// `Automatic` preserves ordinary channel retry/replay behavior.

@@ -7,7 +7,7 @@ use super::{current_timestamp_ms, SecurityStore};
 
 /// The implicit owner minted on first boot; adopts all pre-existing
 /// single-user data so the single-machine experience is byte-identical.
-pub const OWNER_USER_ID: &str = "u-owner";
+pub use aleph_slot_api::scope_id::OWNER_USER_ID;
 
 pub(crate) const USERS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -118,6 +118,22 @@ impl SecurityStore {
             row_to_user,
         )
         .optional()
+    }
+
+    /// Serialize a synchronous admission with a linked principal's status update.
+    pub(crate) fn active_user_permit(
+        &self,
+        user_id: &str,
+    ) -> Option<std::sync::MutexGuard<'_, rusqlite::Connection>> {
+        let conn = self.conn.lock().ok()?;
+        let active: bool = conn
+            .query_row(
+                "SELECT status = ?2 FROM users WHERE user_id = ?1",
+                params![user_id, UserStatus::Active.as_str()],
+                |row| row.get(0),
+            )
+            .ok()?;
+        active.then_some(conn)
     }
 
     pub fn list_users(&self) -> SqliteResult<Vec<UserRecord>> {

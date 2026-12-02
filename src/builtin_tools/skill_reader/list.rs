@@ -94,8 +94,13 @@ impl ListSkillsTool {
     /// Create a `ListSkillsTool` with auto-discovery
     #[must_use]
     pub fn with_auto_discover(project_dir: Option<&Path>) -> Self {
-        let skills_dirs =
-            crate::utils::paths::get_all_skills_dirs(project_dir).unwrap_or_else(|_| vec![]);
+        let skills_dirs = if crate::skill::provider::current().is_some() {
+            return Self {
+                skills_dirs: Vec::new(),
+            };
+        } else {
+            crate::utils::paths::get_all_skills_dirs(project_dir).unwrap_or_default()
+        };
 
         if skills_dirs.is_empty() {
             // Fallback to default directory
@@ -178,23 +183,55 @@ impl ListSkillsTool {
         let mut seen_ids = std::collections::HashSet::new();
 
         let filter = args.filter.as_ref().map(|filter| filter.to_lowercase());
-        for root in &self.skills_dirs {
-            #[cfg(test)]
-            crate::utils::paths::assert_not_real_claude_home(root, "skill_list");
-            let selected = root.is_file();
-            for file in crate::utils::paths::skill_manifest_files(root) {
-                let Some(summary) = self.parse_skill_metadata(&file, selected) else {
-                    continue;
-                };
-                if filter.as_ref().is_some_and(|filter| {
-                    ![&summary.id, &summary.name, &summary.description]
-                        .iter()
-                        .any(|value| value.to_lowercase().contains(filter))
-                }) {
+        if let Some(turn) = crate::skill::provider::current_turn() {
+            let catalog = turn
+                .explicit_catalog()
+                .await
+                .map_err(|error| super::super::error::ToolError::Execution(error.to_string()))?;
+            for entry in &catalog.entries {
+                let metadata = &entry.summary.metadata;
+                let id = metadata.id.as_str();
+                if !turn.model_can_read(entry).await
+                    || filter.as_ref().is_some_and(|filter| {
+                        ![id, &metadata.name, &metadata.description]
+                            .iter()
+                            .any(|value| value.to_lowercase().contains(filter))
+                    })
+                {
                     continue;
                 }
-                if seen_ids.insert(summary.id.clone()) {
-                    skills.push(summary);
+                skills.push(SkillSummary {
+                    id: id.to_owned(),
+                    name: metadata.name.clone(),
+                    description: metadata.description.clone(),
+                    location: None,
+                    files: Vec::new(),
+                    source: Some(metadata.source.provenance()),
+                });
+            }
+        } else if crate::skill::provider::current().is_some() {
+            return Err(super::super::error::ToolError::Execution(
+                "Skills requires a turn scope".into(),
+            ));
+        } else {
+            for root in &self.skills_dirs {
+                #[cfg(test)]
+                crate::utils::paths::assert_not_real_claude_home(root, "skill_list");
+                let selected = root.is_file();
+                for file in crate::utils::paths::skill_manifest_files(root) {
+                    let Some(summary) = self.parse_skill_metadata(&file, selected) else {
+                        continue;
+                    };
+                    if filter.as_ref().is_some_and(|filter| {
+                        ![&summary.id, &summary.name, &summary.description]
+                            .iter()
+                            .any(|value| value.to_lowercase().contains(filter))
+                    }) {
+                        continue;
+                    }
+                    if seen_ids.insert(summary.id.clone()) {
+                        skills.push(summary);
+                    }
                 }
             }
         }

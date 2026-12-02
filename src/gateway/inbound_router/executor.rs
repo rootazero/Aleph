@@ -10,12 +10,12 @@ use std::path::PathBuf;
 use tracing::{error, info};
 use uuid::Uuid;
 
-use crate::gateway::execution_engine::RunRequest;
+use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::inbound_context::InboundContext;
 use crate::gateway::reply_emitter::{ReplyEmitter, ReplyEmitterConfig};
 
-use super::types::{ChannelConfig, RoutingError, SLASH_COMMAND_MODE_KEY};
 use super::InboundMessageRouter;
+use super::types::{ChannelConfig, RoutingError, SLASH_COMMAND_MODE_KEY};
 
 /// Resolve the run identity a channel's inbound messages execute under:
 /// the `caller_role` fed to the tool-dispatch config-tier gate, and the
@@ -47,6 +47,17 @@ fn channel_run_identity(
     )
 }
 
+/// Apply the registry's physical channel limits to the executor's reply policy.
+/// Kept as the shared production/test seam for Bound capability projections.
+fn apply_registered_reply_capabilities(
+    reply_config: &mut ReplyEmitterConfig,
+    capabilities: Option<&crate::gateway::channel::ChannelCapabilities>,
+) {
+    if let Some(capabilities) = capabilities {
+        reply_config.apply_channel_capabilities(capabilities);
+    }
+}
+
 impl InboundMessageRouter {
     /// Execute the agent for the given context
     pub(super) async fn execute_for_context(
@@ -72,6 +83,13 @@ impl InboundMessageRouter {
         ctx: &InboundContext,
         slash_command_mode: Option<String>,
     ) -> Result<(), RoutingError> {
+        if ctx
+            .ingress_receipt
+            .as_ref()
+            .is_some_and(|receipt| !receipt.is_live())
+        {
+            return Ok(());
+        }
         // Check if execution support is configured
         let (agent_registry, execution_adapter) = match (
             self.agent_registry.as_ref(),
@@ -164,36 +182,35 @@ impl InboundMessageRouter {
         // Reconcile the global `output_mode` preference with what this channel
         // can physically do: EditBased widens, `editing` floors. The floor is
         // the half that was missing — see `apply_channel_capabilities`.
-        if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
-            let ch = handle.read().await;
-            reply_config.apply_channel_capabilities(ch.capabilities());
-            if let Some(telegram) = ch.as_any().and_then(|channel| {
-                channel.downcast_ref::<crate::gateway::interfaces::telegram::TelegramChannel>()
-            }) {
-                let config = telegram
-                    .inbound_config(&ctx.message)
-                    .map_err(|error| RoutingError::PermissionDenied(error.to_string()))?;
-                // This floor also applies to the generic ReplyEmitter fallback.
-                reply_config.stream_enabled &= config.streaming.enabled
-                    && config.streaming.mode
-                        != crate::gateway::interfaces::telegram::config_v2::StreamingMode::Disabled;
+        let capabilities = self
+            .channel_registry
+            .get_capabilities(&ctx.reply_route.channel_id)
+            .await;
+        apply_registered_reply_capabilities(&mut reply_config, capabilities.as_ref());
+        if capabilities.is_some() {
+            if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
+                let ch = handle.read().await;
+                if let Some(telegram) = ch.as_any().and_then(|channel| {
+                    channel.downcast_ref::<crate::gateway::interfaces::telegram::TelegramChannel>()
+                }) {
+                    let config = telegram
+                        .inbound_config(&ctx.message)
+                        .map_err(|error| RoutingError::PermissionDenied(error.to_string()))?;
+                    // This floor also applies to the generic ReplyEmitter fallback.
+                    reply_config.stream_enabled &= config.streaming.enabled
+                        && config.streaming.mode
+                            != crate::gateway::interfaces::telegram::config_v2::StreamingMode::Disabled;
+                }
             }
         }
 
         let pending_media: crate::gateway::media::PendingMedia =
             Arc::new(tokio::sync::Mutex::new(Vec::new()));
 
-        // Detect feishu/telegram channels and optionally construct custom emitters
-        let (is_feishu, is_telegram) = {
-            if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
-                let ch = handle.read().await;
-                (
-                    ch.channel_type() == "feishu",
-                    ch.channel_type() == "telegram",
-                )
-            } else {
-                (false, false)
-            }
+        let is_telegram = if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
+            handle.read().await.channel_type() == "telegram"
+        } else {
+            false
         };
 
         // Always attach voice deps so that mid-request voice_mode_set
@@ -209,29 +226,17 @@ impl InboundMessageRouter {
         };
 
         let emitter: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync> =
-            if is_feishu {
-                // Try to create FeishuEventEmitter with streaming + typing
-                match self
-                    .try_create_feishu_emitter(
-                        ctx,
-                        &run_id,
-                        reply_config.clone(),
+            if let Some(receipt) = &ctx.ingress_receipt {
+                Arc::new(
+                    ReplyEmitter::with_config(
+                        self.channel_registry.clone(),
+                        ctx.reply_route.clone(),
+                        run_id.clone(),
+                        reply_config,
                         pending_media.clone(),
                     )
-                    .await
-                {
-                    Some(fe) => Arc::new(fe),
-                    None => {
-                        let re = ReplyEmitter::with_config(
-                            self.channel_registry.clone(),
-                            ctx.reply_route.clone(),
-                            run_id.clone(),
-                            reply_config,
-                            pending_media.clone(),
-                        );
-                        Arc::new(attach_voice(re))
-                    }
-                }
+                    .with_ingress_receipt(receipt.clone()),
+                )
             } else if is_telegram {
                 // Capture the global output_mode switch before reply_config is
                 // moved into the fallback ReplyEmitter below.
@@ -320,7 +325,7 @@ impl InboundMessageRouter {
         // treated as operator. An operator opts a channel up to Config tier via
         // `permission_level = "config"` in its config block.
         let (caller_role, channel_workspace, busy_input_mode, channel_tool_permissions) =
-            channel_run_identity(self.channel_policy.get(ctx.message.channel_id.as_str()));
+            channel_run_identity(self.policy_for_context(ctx));
         metadata.insert("caller_role".to_string(), caller_role.to_string());
         // Admission resolved the principal. Room scope can differ from the
         // person speaking, so keep the turn author in its own field.
@@ -337,6 +342,13 @@ impl InboundMessageRouter {
         // Stamp the channel's busy-input policy so the execution engine's busy
         // branch knows whether a message arriving mid-run should steer (default)
         // or interrupt the in-flight run. Absent on Panel/CLI paths → Steer.
+        // The inline steering append keeps neither the incoming cancellation
+        // lineage nor its reply authority. Admit this event in its own run.
+        let busy_input_mode = if ctx.ingress_receipt.is_some() && busy_input_mode == "steer" {
+            "queue"
+        } else {
+            busy_input_mode
+        };
         metadata.insert(
             crate::gateway::execution_engine::BUSY_INPUT_MODE_KEY.to_string(),
             busy_input_mode.to_string(),
@@ -521,8 +533,18 @@ impl InboundMessageRouter {
         let error_channel_registry = self.channel_registry.clone();
         let error_reply_route = ctx.reply_route.clone();
         let error_app_config = self.app_config.clone();
-        tokio::spawn(async move {
-            use crate::gateway::busy_queue::{deliver_with_ticket, DeliveryOutcome};
+        let ingress_receipt = ctx.ingress_receipt.clone();
+        let inherited = ingress_receipt.clone();
+        let run = async move {
+            use crate::gateway::busy_queue::{DeliveryOutcome, deliver::deliver_with_cancellation};
+            let cancellation = ingress_receipt.as_ref().map(|receipt| {
+                crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
+                    &receipt.cancellation,
+                )
+            });
+            let cancellation_token = cancellation
+                .as_ref()
+                .map(|cancellation| cancellation.token());
 
             let outcome = match ticket {
                 // Lane full — reject newest immediately so the sender hears
@@ -543,8 +565,27 @@ impl InboundMessageRouter {
                     // no `RunComplete` to spend the latch on. Any other outcome
                     // returns immediately. If a second retryable error is ever
                     // added here, check what it emits first.
-                    let mut attempt = || {
-                        execution_adapter.execute(request.clone(), agent.clone(), emitter.clone())
+                    let mut attempt = || async {
+                        if let Some(cancellation) = &cancellation {
+                            if ingress_receipt
+                                .as_ref()
+                                .is_some_and(|receipt| !receipt.is_live())
+                            {
+                                return Err(ExecutionError::Cancelled);
+                            }
+                            execution_adapter
+                                .execute_chat_run(
+                                    request.clone(),
+                                    agent.clone(),
+                                    emitter.clone(),
+                                    cancellation.clone(),
+                                )
+                                .await
+                        } else {
+                            execution_adapter
+                                .execute(request.clone(), agent.clone(), emitter.clone())
+                                .await
+                        }
                     };
                     // Same frame from the channel arrival path — the shared
                     // constructor carries the bus-not-channel rule and the
@@ -554,7 +595,14 @@ impl InboundMessageRouter {
                         request.run_id.clone(),
                         request.session_key.to_key_string(),
                     );
-                    deliver_with_ticket(ticket, busy_cfg, &mut attempt, &mut report).await
+                    deliver_with_cancellation(
+                        ticket,
+                        busy_cfg,
+                        &mut attempt,
+                        &mut report,
+                        cancellation_token.as_ref(),
+                    )
+                    .await
                 }
             };
 
@@ -613,59 +661,23 @@ impl InboundMessageRouter {
                 error_reply_route.conversation_id.as_str(),
                 &user_msg,
             );
-            if let Err(send_err) = error_channel_registry
-                .send(&error_reply_route.channel_id, reply)
-                .await
-            {
+            let result = super::send_with_ingress_receipt(
+                &error_channel_registry,
+                &error_reply_route.channel_id,
+                reply,
+                ingress_receipt,
+            )
+            .await;
+            if let Err(send_err) = result {
                 error!("Failed to send error reply: {}", send_err);
             }
-        });
+        };
+        tokio::spawn(super::with_ingress_receipt(inherited, run));
 
         Ok(())
     }
 
-    /// Try to create a `FeishuEventEmitter` for feishu channels.
-    async fn try_create_feishu_emitter(
-        &self,
-        ctx: &InboundContext,
-        run_id: &str,
-        reply_config: ReplyEmitterConfig,
-        pending_media: crate::gateway::media::PendingMedia,
-    ) -> Option<crate::gateway::interfaces::feishu::feishu_outbound::streaming::FeishuEventEmitter>
-    {
-        use crate::gateway::interfaces::feishu::api_handle;
-        use crate::gateway::interfaces::feishu::feishu_outbound::streaming::FeishuEventEmitter;
 
-        let channel_id = ctx.reply_route.channel_id.as_str();
-
-        // Read-only projection: absence must never authenticate or start a provider.
-        let (client, feishu_cfg) = api_handle::get(channel_id)?;
-
-        let inner = ReplyEmitter::with_config(
-            self.channel_registry.clone(),
-            ctx.reply_route.clone(),
-            run_id.to_string(),
-            reply_config,
-            pending_media,
-        );
-
-        let chat_id = ctx.message.conversation_id.as_str().to_string();
-        let reply_to = ctx
-            .reply_route
-            .reply_to
-            .as_ref()
-            .map(|id| id.as_str().to_string());
-
-        Some(FeishuEventEmitter::new(
-            inner,
-            client,
-            ctx.reply_route.clone(),
-            chat_id,
-            reply_to,
-            feishu_cfg.streaming,
-            feishu_cfg.typing_indicator,
-        ))
-    }
 
     /// Try to create a `TelegramEventEmitter` for telegram channels.
     async fn try_create_telegram_emitter(
@@ -676,7 +688,7 @@ impl InboundMessageRouter {
         pending_media: crate::gateway::media::PendingMedia,
     ) -> Option<crate::gateway::interfaces::telegram::streaming::TelegramEventEmitter> {
         use crate::gateway::interfaces::telegram::streaming::TelegramEventEmitter;
-        use crate::gateway::interfaces::telegram::{config_v2::StreamingMode, TelegramChannel};
+        use crate::gateway::interfaces::telegram::{TelegramChannel, config_v2::StreamingMode};
 
         let delivery = {
             let handle = self
@@ -1098,6 +1110,85 @@ mod public_reply_sink_tests {
         ));
         assert!(sent.lock().unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn bound_registration_floors_executor_streaming_and_supplies_max_length() {
+        use crate::capability::descriptor::ProjectionMetadata;
+        use crate::capability::ownership::{
+            LifetimeScope, OwnerRef, OwnershipTree, VisibilityScope,
+        };
+        use crate::gateway::channel_registry::binding::{
+            ChannelInitialState, ChannelLifecycleContract, ChannelLifecycleDeclarationV1,
+        };
+
+        let registry = Arc::new(ChannelRegistry::new());
+        let tree = Arc::new(OwnershipTree::new());
+        let id = ChannelId::new("executor-bound-capabilities");
+        let channel = SinkTransport {
+            info: ChannelInfo {
+                id: id.clone(),
+                name: "Capability test".into(),
+                channel_type: "test".into(),
+                status: ChannelStatus::Disconnected,
+                capabilities: ChannelCapabilities {
+                    editing: false,
+                    max_message_length: 321,
+                    ..Default::default()
+                },
+            },
+            state: ChannelState::new(2),
+            sent: Arc::new(Mutex::new(Vec::new())),
+            fail: false,
+        };
+        let contract = ChannelLifecycleContract::new(
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+            ChannelLifecycleDeclarationV1::schema(),
+            ProjectionMetadata::default(),
+        )
+        .unwrap();
+        registry
+            .register_bound_channel(
+                Box::new(channel),
+                contract,
+                tree.clone(),
+                ChannelInitialState::Cold,
+            )
+            .await
+            .unwrap();
+        let (descriptors, _) = registry
+            .snapshot_bound_channels(&VisibilityScope::default())
+            .await;
+        let descriptor = descriptors
+            .into_iter()
+            .find(|descriptor| descriptor.id.name == id.as_str())
+            .expect("Bound registration publishes its capability descriptor");
+        tree.register(
+            descriptor.id,
+            descriptor.owner,
+            descriptor.lifetime,
+            descriptor.visibility,
+        )
+        .unwrap();
+
+        let capabilities = registry
+            .get_capabilities(&id)
+            .await
+            .expect("Bound registration exposes its capabilities");
+        let mut reply_config = ReplyEmitterConfig {
+            stream_enabled: true,
+            max_message_length: 0,
+            ..Default::default()
+        };
+        apply_registered_reply_capabilities(&mut reply_config, Some(&capabilities));
+
+        assert!(
+            !reply_config.stream_enabled,
+            "editing=false must floor global streaming"
+        );
+        assert_eq!(reply_config.max_message_length, 321);
+    }
 }
 
 #[cfg(test)]
@@ -1281,9 +1372,9 @@ mod trusted_scope_lifecycle_tests {
     //! 2. with no OperatorControl wired in, no scope is opened (E-4).
 
     use super::*;
+    use crate::gateway::telecom::TelecomPublicContext;
     use crate::gateway::telecom::operator_control::OperatorControl;
     use crate::gateway::telecom::public_approval::PublicApprovalLedger;
-    use crate::gateway::telecom::TelecomPublicContext;
 
     fn ctx_for(binding: &str) -> TelecomPublicContext {
         crate::gateway::telecom::public_context::test_support::sample_public_context(binding)

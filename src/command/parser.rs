@@ -101,6 +101,14 @@ pub enum CommandContext {
         /// `execution_engine::slash_skill_scope` warns about.
         allowed_tools: Option<Vec<String>>,
     },
+    /// A Skill capability selected by a human slash request.
+    ProviderSkill {
+        skill_id: String,
+        display_name: String,
+        root_id: String,
+        digest: String,
+        generation: u64,
+    },
     /// Custom command context — an operator-declared `[[rules]]` command.
     ///
     /// A marker, not a payload: the rule's `system_prompt` and `regex`
@@ -117,6 +125,20 @@ pub enum CommandContext {
 pub struct CommandParser {
     /// Tool registry for command resolution
     tool_registry: Arc<ToolCatalog>,
+}
+
+pub(crate) async fn provider_skill_is_invocable(
+    entry: &crate::skill::provider::SkillEntry,
+) -> bool {
+    let metadata = &entry.summary.metadata;
+    metadata.is_user_invocable()
+        && !metadata.id.as_str().is_empty()
+        && metadata
+            .id
+            .as_str()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && crate::skill::provider::is_enabled(metadata).await
 }
 
 impl CommandParser {
@@ -175,6 +197,61 @@ impl CommandParser {
             }
         }
         Some(parsed)
+    }
+
+    /// Discover an otherwise unknown human slash command after the caller's
+    /// request and workspace have been admitted.
+    pub(crate) async fn resolve_provider_skill(
+        &self,
+        input: &str,
+        workspace: Option<&std::path::Path>,
+        agent: &str,
+    ) -> Option<ParsedCommand> {
+        use crate::skill::provider::{SkillAccess, SkillContext};
+
+        let command = input.trim().strip_prefix('/')?;
+        let first = command.split_whitespace().next()?;
+        let id = first.split('@').next()?;
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return None;
+        }
+        let provider = crate::skill::provider::current()?;
+        let context = SkillContext::authorized(workspace, Some(agent), None);
+        let catalog = provider
+            .catalog(&context, SkillAccess::Explicit)
+            .await
+            .ok()?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.summary.metadata.id.as_str() == id)?;
+        if !provider_skill_is_invocable(entry).await {
+            return None;
+        }
+        let metadata = &entry.summary.metadata;
+        let ticket = &entry.summary.ticket;
+        let arguments = command[first.len()..].trim();
+        Some(ParsedCommand {
+            source_type: ToolSourceType::Skill,
+            command_name: id.to_owned(),
+            tool_id: format!(
+                "{}:{}",
+                entry.lease.descriptor.id.namespace, entry.lease.descriptor.id.name
+            ),
+            arguments: (!arguments.is_empty()).then(|| arguments.to_owned()),
+            owning_plugin: None,
+            context: CommandContext::ProviderSkill {
+                skill_id: id.to_owned(),
+                display_name: metadata.name.clone(),
+                root_id: ticket.root_id.clone(),
+                digest: hex::encode(ticket.digest),
+                generation: entry.provider_generation(),
+            },
+        })
     }
 
     async fn parse_resolved(&self, input: &str) -> Option<ParsedCommand> {

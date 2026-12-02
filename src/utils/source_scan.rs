@@ -244,7 +244,12 @@ pub(crate) fn declared_as_a_test_module(path: &std::path::Path) -> bool {
     let path = if path.is_absolute() {
         path
     } else {
-        absolute = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        absolute = manifest.join(path);
+        #[cfg(test)]
+        if !absolute.exists() && env!("CARGO_PKG_NAME") == "aleph-browser-provider" {
+            return declared_as_a_test_module(&manifest.join("../..").join(path));
+        }
         &absolute
     };
     // A directory module is named by its DIRECTORY, and its parent is one
@@ -1032,11 +1037,14 @@ pub(crate) fn rust_sources_under(root: &std::path::Path) -> Vec<(String, String)
     }
     let mut files = Vec::new();
     walk(root, &mut files);
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace = manifest.join("../..");
+    let project = if root.starts_with(&workspace) { workspace.as_path() } else { manifest };
     files
         .into_iter()
         .filter_map(|file| {
             let rel = file
-                .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+                .strip_prefix(project)
                 .unwrap_or(&file)
                 .to_string_lossy()
                 .replace('\\', "/");
@@ -1329,6 +1337,15 @@ pub(crate) fn scan_test_bodies(code: &str, reaches: &dyn Fn(&str) -> bool) -> Te
 
 #[cfg(test)]
 mod tests {
+    fn repository() -> std::path::PathBuf {
+        let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if env!("CARGO_PKG_NAME") == "aleph-browser-provider" {
+            manifest.join("../..")
+        } else {
+            manifest
+        }
+    }
+
     use super::*;
 
     /// [`test_text`] against both shapes, on real files in this repo rather
@@ -1343,7 +1360,7 @@ mod tests {
     /// true, this test says so instead of quietly becoming a tautology.
     #[test]
     fn test_text_sees_a_whole_file_test_module_that_cfg_test_portion_cannot() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = repository();
 
         // Declared by its parent as `#[cfg(test)] mod tests;`.
         let whole = root.join("src/gateway/security/store/tests.rs");
@@ -2121,7 +2138,7 @@ pub fn after() {}
     /// with its code, or "everything is empty" would pass both checks above.
     #[test]
     fn production_text_empties_whole_file_test_modules_and_only_those() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = repository().join("src");
         let sources = rust_sources_under(&root);
         assert!(
             sources.len() > 1000,
@@ -2174,7 +2191,7 @@ pub fn after() {}
             let Some(text) = by_path.get(rel.as_str()) else {
                 continue;
             };
-            let prod = production_text(std::path::Path::new(rel), text);
+            let prod = production_text(&repository().join(rel), text);
             assert!(
                 prod.trim().is_empty(),
                 "{rel} is declared `#[cfg(test)] mod …;` by its parent, so its \
@@ -2220,7 +2237,7 @@ pub fn after() {}
     /// find this crate's own source tree.
     #[test]
     fn rust_sources_under_finds_the_crate_source_tree() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = repository().join("src");
         let files = rust_sources_under(&root);
         assert!(
             files.len() > 100,
@@ -2291,7 +2308,7 @@ pub fn after() {}
             );
         }
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = repository().join("src");
         let mut only_through_an_ancestor: Vec<String> = Vec::new();
         for (rel, _) in rust_sources_under(&root) {
             let path = std::path::Path::new(&rel);
@@ -2309,7 +2326,7 @@ pub fn after() {}
             };
             let stem = stem.to_string_lossy();
             let direct = module_file_declares_under_cfg_test(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir),
+                &repository().join(dir),
                 &format!("mod {stem};"),
             );
             if !direct && declared_as_a_test_module(path) {
@@ -2361,7 +2378,7 @@ pub fn after() {}
                  inline test block; it must not read as a test module"
             );
             let text =
-                std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel))
+                std::fs::read_to_string(repository().join(rel))
                     .expect(rel);
             assert!(
                 production_text(path, &text).contains("pub fn ")
@@ -2428,7 +2445,7 @@ pub fn after() {}
             "found: {found:?}"
         );
 
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let root = repository().join("src");
         let store_readers = files_whose_production_code_reads(&root, "global_session_event_store");
         assert!(
             store_readers.contains("src/session/store.rs"),
@@ -2444,7 +2461,7 @@ pub fn after() {}
     /// by the guards below via [`rust_sources_under`], rather than minting a
     /// second directory walk in this module.
     fn all_sources() -> Vec<(String, String)> {
-        rust_sources_under(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+        rust_sources_under(&repository().join("src"))
     }
 
     fn old_prefix_cut(src: &str) -> String {
@@ -2736,7 +2753,7 @@ pub fn after() {}
     /// line is code at all.
     #[test]
     fn no_module_hand_rolls_the_cfg_test_prefix_cut() {
-        let tests_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        let tests_root = repository().join("tests");
         let mut offenders = Vec::new();
         for (rel, text) in all_sources()
             .into_iter()

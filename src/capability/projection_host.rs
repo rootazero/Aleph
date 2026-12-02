@@ -38,6 +38,7 @@ use crate::capability::diagnostic_control::{
 };
 use crate::capability::facade::{CapabilityChange, Cursor, Scope};
 use crate::capability::ownership::{OwnerGeneration, OwnershipChange, OwnershipTree};
+use crate::capability::provider_registry::SkillPublication;
 use crate::capability::special::{CapabilityHandlerRegistry, SpecialPublication};
 use crate::capability::zahir_facade::{FacadeEntriesSnapshot, ZahirFacade};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
@@ -645,13 +646,31 @@ impl ProjectionHost {
         events: Arc<crate::capability::events::InMemoryEventStream>,
         diagnostics_enabled: bool,
     ) -> Arc<Self> {
-        let facade = ZahirFacade::new_with_memory_and_policy_and_specials_and_events(
+        Self::mount_with_runtime_sources(
+            registry, tree, memory, specials, policy, events, diagnostics_enabled, None,
+        )
+    }
+
+    /// Compose externally managed provider registrations before the initial projection.
+    #[must_use]
+    pub fn mount_with_runtime_sources(
+        registry: ToolHandlerRegistry,
+        tree: Arc<OwnershipTree>,
+        memory: Arc<crate::memory::runtime::MemoryRuntime>,
+        specials: CapabilityHandlerRegistry,
+        policy: Arc<crate::capability::policy::PolicyEngine>,
+        events: Arc<crate::capability::events::InMemoryEventStream>,
+        diagnostics_enabled: bool,
+        browser: Option<&crate::capability::browser_source::BrowserCapabilitySource>,
+    ) -> Arc<Self> {
+        let facade = ZahirFacade::new_with_runtime_sources(
             registry.clone(),
             tree.clone(),
             memory,
             policy,
             specials,
             events,
+            browser,
         );
         Self::mount_sources(
             registry,
@@ -684,6 +703,7 @@ impl ProjectionHost {
         let registry_rx = registry.subscribe_publications();
         let ownership_rx = tree.subscribe_changes();
         let special_rx = specials.subscribe();
+        let skill_rx = facade.subscribe_skill_changes();
 
         let default_scope = Scope::default();
         let initial = HostSnapshot::from_facade(facade.snapshot_entries_in_scope(&default_scope));
@@ -752,6 +772,7 @@ impl ProjectionHost {
             registry_rx,
             ownership_rx,
             special_rx,
+            skill_rx,
         ));
         let applier = tokio::spawn(applier_worker(
             Arc::clone(&default_consumer),
@@ -795,20 +816,24 @@ impl ProjectionHost {
     /// the publisher's initial snapshot. `false` means the host or its source
     /// closed before a usable applied snapshot existed.
     pub async fn wait_until_ready(&self) -> bool {
+        self.wait_for_registry_revision(Cursor(0)).await.is_some()
+    }
+
+    /// Wait for the default consumer to apply at least the registry revision
+    /// captured by the caller. A closed projection cannot satisfy the fence.
+    pub(crate) async fn wait_for_registry_revision(&self, minimum: Cursor) -> Option<HostSnapshot> {
         loop {
-            if self.current_snapshot().is_some() {
-                return true;
-            }
-            if self.inner.closed.load(Ordering::SeqCst) || self.inner.registry.is_closed() {
-                return false;
-            }
             let notified = self.inner.readiness.notified();
-            tokio::pin!(notified);
-            if self.current_snapshot().is_some() {
-                return true;
+            if let Some(snapshot) = self.current_snapshot() {
+                if snapshot.registry_cursor.0 >= minimum.0 {
+                    return Some(snapshot);
+                }
             }
-            if self.inner.closed.load(Ordering::SeqCst) || self.inner.registry.is_closed() {
-                return false;
+            if self.inner.closed.load(Ordering::SeqCst)
+                || self.inner.registry.is_closed()
+                || self.inner.default_consumer.is_closed()
+            {
+                return None;
             }
             notified.await;
         }
@@ -1485,6 +1510,7 @@ fn request_local_close(inner: &Arc<HostInner>) {
             consumer.close_and_discard();
         }
         inner.default_consumer.mark_closed();
+        inner.readiness.notify_waiters();
     }
     drop(_publish);
     // Specials are host-owned records, unlike the shared Tool registry; close
@@ -1590,6 +1616,7 @@ async fn source_worker(
     mut registry_rx: broadcast::Receiver<RegistryPublication>,
     mut ownership_rx: broadcast::Receiver<OwnershipChange>,
     mut special_rx: broadcast::Receiver<SpecialPublication>,
+    mut skill_rx: broadcast::Receiver<SkillPublication>,
 ) {
     let Some(initial_inner) = inner.upgrade() else {
         return;
@@ -1667,6 +1694,22 @@ async fn source_worker(
                         if let Some(inner) = inner.upgrade() {
                             deliver_close(&inner);
                         }
+                        return;
+                    }
+                }
+            }
+            res = skill_rx.recv() => {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                match res {
+                    Ok(publication) => invalidate_matching(&inner, |scope| publication.affects(scope)),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        inner.lag_count.fetch_add(1, Ordering::Relaxed);
+                        invalidate_matching(&inner, SkillPublication::scope_includes_skills);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        deliver_close(&inner);
                         return;
                     }
                 }
@@ -1764,18 +1807,30 @@ fn process_registry_publication(inner: &HostInner, publication: RegistryPublicat
 /// Invalidate every consumer: enqueue `Invalidated` + a fresh snapshot. The
 /// registry cursor is NOT advanced — only the registry advances it.
 fn invalidate_all(inner: &HostInner) {
+    invalidate_matching(inner, |_| true);
+}
+
+fn invalidate_matching(inner: &HostInner, includes: impl Fn(&Scope) -> bool) {
     let _publish = inner.publish.lock().unwrap_or_else(PoisonError::into_inner);
     if inner.closed.load(Ordering::SeqCst) {
         return;
     }
     let registry_cut = inner.registry.snapshot_state();
-    invalidate_all_from_cut(inner, &registry_cut);
+    invalidate_matching_from_cut(inner, &registry_cut, includes);
+}
+
+fn invalidate_all_from_cut(inner: &HostInner, registry_cut: &RegistrySnapshot) {
+    invalidate_matching_from_cut(inner, registry_cut, |_| true);
 }
 
 /// Fan out invalidation snapshots derived from one registry cut. The caller
 /// must hold `publish` and must already have checked the host lifecycle.
-fn invalidate_all_from_cut(inner: &HostInner, registry_cut: &RegistrySnapshot) {
-    if !inner.default_consumer.is_closed() {
+fn invalidate_matching_from_cut(
+    inner: &HostInner,
+    registry_cut: &RegistrySnapshot,
+    includes: impl Fn(&Scope) -> bool,
+) {
+    if !inner.default_consumer.is_closed() && includes(&inner.default_consumer.scope) {
         let snapshot = build_snapshot_from_cut(inner, &inner.default_consumer.scope, registry_cut);
         // The DEFAULT consumer uses the SAME Invalidated + replacement Snapshot
         // semantics as attached consumers (not a bare Snapshot).
@@ -1788,7 +1843,7 @@ fn invalidate_all_from_cut(inner: &HostInner, registry_cut: &RegistrySnapshot) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     for consumer in consumers.by_id.values() {
-        if consumer.is_closed() {
+        if consumer.is_closed() || !includes(&consumer.scope) {
             continue;
         }
         let snapshot = build_snapshot_from_cut(inner, &consumer.scope, registry_cut);
@@ -1876,7 +1931,7 @@ async fn applier_worker(
                             applied.closed = true;
                         }
                     }
-                    inner.readiness.notify_one();
+                    inner.readiness.notify_waiters();
                 }
                 ProjectionEvent::Invalidated => {
                     // Fail closed: clear the applied snapshot so a stale lease
@@ -1896,7 +1951,7 @@ async fn applier_worker(
                         applied.applied_invalidation_count += 1;
                         applied.awaiting_replacement = true;
                     }
-                    inner.readiness.notify_one();
+                    inner.readiness.notify_waiters();
                 }
                 ProjectionEvent::Change(_) => {}
             }
@@ -1906,6 +1961,7 @@ async fn applier_worker(
         if default.is_closed() {
             let mut applied = inner.applied.lock().unwrap_or_else(PoisonError::into_inner);
             applied.closed = true;
+            inner.readiness.notify_waiters();
             return;
         }
         drop(inner);
@@ -3299,6 +3355,41 @@ mod tests {
             host.current_snapshot().is_none(),
             "closed source must fail closed"
         );
+    }
+
+    #[tokio::test]
+    async fn registry_revision_waits_for_applied_addition_and_withdrawal() {
+        let registry = ToolHandlerRegistry::new();
+        let host = ProjectionHost::mount(registry.clone(), Arc::new(OwnershipTree::new()));
+        assert!(host.wait_until_ready().await);
+
+        let first = host.wait_for_registry_revision(Cursor(1));
+        let second = host.wait_for_registry_revision(Cursor(1));
+        tokio::pin!(first, second);
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        let registration = registry
+            .register(desc("markdown-tool"), fake("markdown-tool"))
+            .unwrap();
+        let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(first.as_mut(), second.as_mut())
+        })
+        .await
+        .unwrap();
+        assert!(first.unwrap().entries.contains_key("markdown-tool"));
+        assert!(second.unwrap().entries.contains_key("markdown-tool"));
+
+        let _ = registration.dispose();
+        let withdrawn = tokio::time::timeout(
+            Duration::from_secs(2),
+            host.wait_for_registry_revision(Cursor(2)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!withdrawn.entries.contains_key("markdown-tool"));
+        host.clone().close_and_await().await;
+        assert!(host.wait_for_registry_revision(Cursor(2)).await.is_none());
     }
 
     /// The applier clears the applied snapshot on `Invalidated` (fail-closed)

@@ -39,6 +39,7 @@
 //! | teams | Team management (list, get, disband, delete) |
 //! | kanban | Structured, scope-filterable goal/loop listing for the project Kanban tab |
 
+pub mod a2a_outbound;
 pub mod acp_config;
 pub mod activity;
 pub mod agent;
@@ -205,15 +206,15 @@ pub use config::{handle_get_full_config, handle_patch_config};
 pub use identity::{IdentityHandlerContext, SharedIdentityCtx};
 
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::security::store::SecurityStore;
 use crate::gateway::security::SharedTokenManager;
+use crate::gateway::security::store::SecurityStore;
 use crate::sync_primitives::{Arc, AsyncRwLock};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use super::protocol::{
-    JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
+    INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse, METHOD_NOT_FOUND,
     SERVICE_UNAVAILABLE,
 };
 
@@ -231,8 +232,8 @@ fn service_unavailable(req: JsonRpcRequest, reason: &'static str) -> JsonRpcResp
 /// Each call loads (or creates) the ledger from `~/.aleph/runtimes/ledger.json`.
 /// This avoids threading shared state through the registry while remaining correct —
 /// the ledger is persisted on disk, so concurrent callers see the same data.
-pub fn make_runtime_ledger(
-) -> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
+pub fn make_runtime_ledger()
+-> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
     let dir = crate::runtimes::get_runtimes_dir().map_err(|e| format!("runtimes dir: {e}"))?;
     let ledger = crate::runtimes::ledger::CapabilityLedger::load_or_create(dir.join("ledger.json"));
     Ok(Arc::new(AsyncRwLock::new(ledger)))
@@ -426,9 +427,19 @@ impl HandlerRegistry {
         registry.register("services.status", services::handle_status);
 
         // Mounted terminal handlers replace these static registrations.
-        for method in ["pty.input", "pty.resize", "pty.close", "pty.list", "pty.attach"] {
+        for method in [
+            "pty.input",
+            "pty.resize",
+            "pty.close",
+            "pty.list",
+            "pty.attach",
+        ] {
             registry.register(method, |request| async move {
-                JsonRpcResponse::error(request.id, INTERNAL_ERROR, "terminal source unavailable".to_owned())
+                JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "terminal source unavailable".to_owned(),
+                )
             });
         }
 
@@ -556,6 +567,7 @@ impl HandlerRegistry {
 
         // Unified skill management (via SkillSystem)
         registry.register("skills.status", skills::handle_status);
+        registry.register("skills.refresh", skills::handle_refresh);
         registry.register("skills.update", skills::handle_update);
         registry.register("skills.install_dep", skills::handle_install_dep);
         registry.register("skills.remove", skills::handle_remove);
@@ -1364,7 +1376,10 @@ impl HandlerRegistry {
                 panel_capabilities::project_teams(result);
             }
             if ["projects.list", "projects.get"].iter().all(|method| {
-                matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+                matches!(
+                    self.handlers.get(*method),
+                    Some(RegisteredHandler::Plain(_))
+                )
             }) {
                 panel_capabilities::project_projects(result);
             }
@@ -1440,7 +1455,7 @@ mod tests {
     #[tokio::test]
     async fn panel_snapshot_advertises_teams_only_when_both_handlers_are_mounted() {
         use aleph_protocol::panel::{
-            PanelUiCapabilitySnapshot, PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
+            PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, PanelUiCapabilitySnapshot,
         };
 
         fn has_teams_tab(result: &serde_json::Value) -> bool {
@@ -1669,6 +1684,7 @@ mod tests {
     fn test_skill_system_handlers_registered() {
         let registry = HandlerRegistry::new();
         assert!(registry.has_method("skills.status"));
+        assert!(registry.has_method("skills.refresh"));
         assert!(registry.has_method("skills.update"));
         assert!(registry.has_method("skills.install_dep"));
         assert!(registry.has_method("skills.remove"));

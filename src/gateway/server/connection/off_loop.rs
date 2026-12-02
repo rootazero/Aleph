@@ -80,6 +80,7 @@ pub const OFF_LOOP_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::fr
 pub const OFF_LOOP_METHODS: &[&str] = &[
     "extensions.catalog",
     "extensions.installed",
+    "skills.refresh",
     "skills.status",
     "system.info",
 ];

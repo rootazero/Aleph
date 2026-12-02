@@ -269,6 +269,8 @@ mod tests {
             | BrowserError::TabNotFound(_)
             | BrowserError::NavigationFailed(_)
             | BrowserError::ActionFailed(_)
+            | BrowserError::ProviderFailure { .. }
+            | BrowserError::ProviderOutcomeUnknown
             | BrowserError::Timeout(_)
             | BrowserError::ChromiumNotFound
             | BrowserError::ScreenshotFailed(_)

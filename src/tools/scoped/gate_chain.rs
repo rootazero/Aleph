@@ -504,7 +504,7 @@ impl ScopedToolService {
         &'a self,
         name: &str,
     ) -> Option<crate::config::types::policies::PermissionMatch<'a>> {
-        self.tool_permissions.as_ref()?.explain(name)
+        self.permissions_for_call(name)?.explain(name)
     }
 }
 

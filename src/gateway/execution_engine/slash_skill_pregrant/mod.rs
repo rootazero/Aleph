@@ -82,7 +82,173 @@ mod tests;
 /// restriction, or a skill's pre-grant. `execute.rs` calls this once, for
 /// every request, before the fast path; it is the only writer of either key.
 pub(super) async fn split(request: &mut RunRequest, agent_id: &str) {
+    if let Some(provider) = crate::skill::provider::current() {
+        let Some(mode) = skill_mode(&request.metadata) else {
+            return;
+        };
+        if mode.get("provider_selection").is_some() {
+            admit_provider_skill(request, agent_id, &mode, &provider).await;
+        } else if mode
+            .get("skill_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.contains(':'))
+        {
+            slash_skill_scope::stamp_from_mode(&mut request.metadata, &mode);
+        }
+        return;
+    }
     split_with(request, agent_id, crate::skill::shared_skill_system()).await;
+}
+
+async fn admit_provider_skill(
+    request: &mut RunRequest,
+    agent_id: &str,
+    mode: &Value,
+    provider: &crate::skill::provider::SkillsProvider,
+) {
+    use crate::skill::provider::SkillAccess;
+
+    let admitted = async {
+        if !slash_skill_scope::is_typed(&request.metadata)
+            || !request.session_key.is_interactive()
+            || super::is_unattended(&request.metadata)
+        {
+            return None;
+        }
+        let id = mode.get("skill_id")?.as_str()?;
+        let selection = mode.get("provider_selection")?;
+        let context = request_skill_context(request, agent_id).await;
+        let catalog = provider
+            .catalog(&context, SkillAccess::Explicit)
+            .await
+            .ok()?;
+        let entry = catalog.entries.iter().find(|entry| {
+            let summary = &entry.summary;
+            summary.metadata.id.as_str() == id
+                && summary.metadata.is_user_invocable()
+                && selection.get("generation").and_then(Value::as_u64)
+                    == Some(entry.provider_generation())
+                && selection.get("root").and_then(Value::as_str) == Some(&summary.ticket.root_id)
+                && selection.get("digest").and_then(Value::as_str)
+                    == Some(&hex::encode(summary.ticket.digest))
+        })?;
+        if !crate::skill::provider::is_enabled(&entry.summary.metadata).await {
+            return None;
+        }
+        let document = provider.read(&context, entry).await.ok()?;
+        let declared = document
+            .manifest
+            .allowed_tools()
+            .unwrap_or_default()
+            .to_vec();
+        let mut registered = Vec::new();
+        if entry.summary.unique_source
+            && crate::tools::turn_context::role_is_operator(
+                request.metadata.get("caller_role").map(String::as_str),
+            )
+            && provider_skill_dir_is_operator_owned(&context, &entry.summary.ticket).await
+        {
+            registered.extend(
+                declared
+                    .iter()
+                    .filter_map(|name| crate::skill::frontmatter::pregrant_tool_name(name))
+                    .filter(|name| crate::executor::is_builtin_tool_name(name)),
+            );
+        }
+        if let Some(path) = context.manifest_path(entry) {
+            let id = id.to_owned();
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                if let Some(dir) = crate::skill::usage::sidecar_dir_for_manifest(&path) {
+                    crate::skill::record_use_in_dir(dir, &id);
+                }
+            })
+            .await
+            {
+                tracing::warn!(%error, "Could not record slash Skill use");
+            }
+        }
+        Some((
+            declared,
+            registered,
+            entry.lease.owner_generation.0,
+            entry.summary.ticket.key.input_revision,
+        ))
+    }
+    .await;
+    let mut mode = mode.clone();
+    mode["provider_admitted"] = Value::Bool(admitted.is_some());
+    if let Some((declared, registered, owner_generation, input_revision)) = admitted {
+        mode["provider_owner_generation"] = Value::from(owner_generation);
+        mode["provider_input_revision"] = Value::from(input_revision);
+        slash_skill_scope::stamp_pregrant_from_names(&mut request.metadata, &declared, &registered);
+    }
+    request
+        .metadata
+        .insert(SLASH_COMMAND_MODE_KEY.to_owned(), mode.to_string());
+}
+
+pub(super) fn permits_legacy_pregrant(request: &RunRequest) -> bool {
+    crate::skill::provider::current().is_none()
+        && skill_mode(&request.metadata)
+            .is_some_and(|mode| mode.get("provider_selection").is_none())
+}
+
+pub(super) async fn validate_provider_pregrant(
+    request: &RunRequest,
+    agent_id: &str,
+) -> Option<std::sync::Arc<crate::skill::provider::SkillPregrant>> {
+    use crate::skill::provider::{SkillPregrant, admitted_entry};
+
+    let provider = crate::skill::provider::current()?;
+    let context = request_skill_context(request, agent_id).await;
+    let entry = admitted_entry(&request.metadata, &provider, &context).await?;
+    if !entry.summary.unique_source
+        || !provider_skill_dir_is_operator_owned(&context, &entry.summary.ticket).await
+    {
+        return None;
+    }
+    let grant = SkillPregrant {
+        provider,
+        context,
+        entry,
+    };
+    grant.revalidate().await.then(|| std::sync::Arc::new(grant))
+}
+
+async fn request_skill_context(
+    request: &RunRequest,
+    agent: &str,
+) -> crate::skill::provider::SkillContext {
+    super::run_loop::with_request_scope(request, async {
+        crate::skill::provider::SkillContext::authorized(
+            request.workspace_path(),
+            Some(agent),
+            Some(&request.session_key.to_key_string()),
+        )
+    })
+    .await
+}
+
+async fn provider_skill_dir_is_operator_owned(
+    context: &crate::skill::provider::SkillContext,
+    ticket: &aleph_skills_provider_ipc::SkillTicket,
+) -> bool {
+    let Some(root) = context.roots.iter().find(|root| root.id == ticket.root_id) else {
+        return false;
+    };
+    let path = match root.layout {
+        aleph_skills_provider_ipc::RootLayout::Directory => root
+            .path
+            .as_path()
+            .join(ticket.relative_manifest_path.as_path()),
+        aleph_skills_provider_ipc::RootLayout::Manifest => root.path.as_path().to_path_buf(),
+        aleph_skills_provider_ipc::RootLayout::MarkdownTools => return false,
+    };
+    tokio::task::spawn_blocking(move || {
+        path.parent().is_some_and(|dir| operator_owned(dir).is_ok())
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// [`split`] against `skills` — the process-wide `SkillSystem` in

@@ -70,7 +70,14 @@ pub fn validate_browser_claim(
 ///
 /// Other native policy and authority checks belong to Core.
 pub fn validate_browser_request(request: &BrowserRequest) -> Result<(), BrowserContractError> {
-    if let BrowserOperation::RecordStart { options, .. } = &request.operation {
+    validate_browser_operation(&request.operation)
+}
+
+/// Validate the shared operation invariants without cloning its inputs.
+pub fn validate_browser_operation(
+    operation: &BrowserOperation,
+) -> Result<(), BrowserContractError> {
+    if let BrowserOperation::RecordStart { options, .. } = operation {
         if options.ffmpeg.is_some() {
             return Err(crate::error::AlephError::Validation(
                 "record_start: ffmpeg override is not allowed through the browser contract".into(),

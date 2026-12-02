@@ -78,6 +78,27 @@ impl ToolRegistry for BuiltinToolRegistry {
         })
     }
 
+    fn execute_cancellable_tool(
+        &self,
+        tool_name: &str,
+        arguments: &Value,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>>> {
+        if tool_name != "a2a_delegate" {
+            return None;
+        }
+        let arguments = serde_json::from_value(arguments.clone());
+        let cancel = cancel.clone();
+        Some(Box::pin(async move {
+            let tool = self.a2a_delegate_tool.as_ref().ok_or_else(|| {
+                AlephError::tool("a2a_delegate not available: A2A subsystem not enabled")
+            })?;
+            let args = arguments.map_err(|error| AlephError::tool(error.to_string()))?;
+            let output = tool.call_cancellable(args, cancel).await?;
+            serde_json::to_value(output).map_err(|error| AlephError::tool(error.to_string()))
+        }))
+    }
+
     fn execute_tool(
         &self,
         tool_name: &str,
@@ -1778,7 +1799,7 @@ mod recall_context_identity_tests {
     use crate::builtin_tools::agent_manage::SessionContext;
     use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
     use crate::routing::session_key::SessionKey;
-    use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+    use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
     fn turn_ctx(agent: &str) -> TurnContext {
         TurnContext {

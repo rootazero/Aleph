@@ -6,21 +6,21 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{LocalFree, GENERIC_ALL, GENERIC_WRITE};
+use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetAce, GetTokenInformation, IsValidSid, IsWellKnownSid, TokenUser,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY,
-    TOKEN_USER,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CopySid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetLengthSid, GetTokenInformation, INHERIT_ONLY_ACE, IsValidSid, IsWellKnownSid,
+    OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE,
-    FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES, FILE_WRITE_EA, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+    FILE_WRITE_EA, GetFileInformationByHandle, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -31,10 +31,6 @@ use super::untrusted;
 // and the SID returned by ConvertStringSidToSidW.
 struct LocalAllocation(*mut c_void);
 
-// SAFETY: The pointer uniquely owns process-local memory returned by Windows.
-// Moving the owner preserves its address, and LocalFree has no thread affinity.
-unsafe impl Send for LocalAllocation {}
-
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
         unsafe { LocalFree(self.0) };
@@ -44,18 +40,9 @@ impl Drop for LocalAllocation {
 pub(super) struct Trust {
     // Aligned storage for TOKEN_USER and its SID, which points into the buffer.
     operator: Vec<usize>,
-    installer: LocalAllocation,
+    installer: Vec<u32>,
     operator_install: bool,
 }
-
-// SAFETY: `Trust` is only read after `for_server` returns: `allows` compares
-// SIDs with the thread-safe IsValidSid/IsWellKnownSid/EqualSid calls and
-// `operator_sid` reads the immutable TOKEN_USER bytes that `for_server` filled
-// in. Neither field is mutated once the value is shared, so concurrent
-// validation of the same trust boundary observes the same bytes. The
-// allocations are released only in `Drop`, which requires unique ownership, so
-// sharing the trust boundary cannot free memory under a live reader.
-unsafe impl Sync for Trust {}
 
 impl Trust {
     pub(super) fn for_server(file: &File) -> io::Result<Self> {
@@ -99,9 +86,16 @@ impl Trust {
         if unsafe { ConvertStringSidToSidW(installer_sid.as_ptr(), &mut installer) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        let installer = LocalAllocation(installer);
+        // Keep only the SID bytes in the cross-thread trust policy.
+        let length = unsafe { GetLengthSid(installer.0) };
+        let mut installer_bytes = vec![0u32; (length as usize).div_ceil(size_of::<u32>())];
+        if unsafe { CopySid(length, installer_bytes.as_mut_ptr().cast(), installer.0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
         let mut trust = Self {
             operator,
-            installer: LocalAllocation(installer),
+            installer: installer_bytes,
             operator_install: true,
         };
         let descriptor = Descriptor::read(file)?;
@@ -124,7 +118,7 @@ impl Trust {
                 && IsValidSid(sid) != 0
                 && (IsWellKnownSid(sid, WinLocalSystemSid) != 0
                     || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
-                    || EqualSid(sid, self.installer.0) != 0
+                    || EqualSid(sid, self.installer.as_ptr().cast_mut().cast()) != 0
                     || self.operator_install && EqualSid(sid, self.operator_sid()) != 0)
         }
     }
@@ -230,13 +224,15 @@ pub(super) fn validate(
                     )
                 };
                 if mask & write != 0 && !trust.allows(sid) {
-                    return Err(untrusted("installation DACL grants mutation rights outside the operator trust boundary"));
+                    return Err(untrusted(
+                        "installation DACL grants mutation rights outside the operator trust boundary",
+                    ));
                 }
             }
             _ => {
                 return Err(untrusted(
                     "installation DACL contains an unsupported effective ACE",
-                ))
+                ));
             }
         }
     }
