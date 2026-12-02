@@ -1614,6 +1614,20 @@ async function verifySettledThoughts(page, trace, translation, raw, reply, step)
   step('settled_thoughts', { singleRun: true, translation: true, noLiveReasoning: true });
 }
 
+async function verifyChatHalt(page, prompt, completed, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill(prompt);
+  await composer.press('Enter');
+  const halt = page.getByText('Run ended: hit max iterations', { exact: true });
+  await halt.waitFor();
+  const summary = completed.at(-1)?.summary;
+  assert.equal(summary?.terminate_detail || summary?.terminate_reason, 'hit_max_iterations');
+  await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();
+  await halt.waitFor({ state: 'detached' });
+  step('chat_run_halt', { reason: summary.terminate_reason, detail: summary.terminate_detail });
+}
+
 async function verifyChatCache(page, reply, step) {
   await page.getByLabel('Open Chat', { exact: true }).click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
@@ -2289,6 +2303,7 @@ async function run(fixturePath) {
     const traceFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'trace.by_runs') : null;
     const translationFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'thought.translation.') : [];
     const rawThoughtFrames = fixture.settled_thoughts_reply ? recordTopicFrames(page, 'stream.reasoning') : [];
+    const haltFrames = fixture.chat_halt_prompt ? recordTopicFrames(page, 'stream.run_complete') : [];
     const contextFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'context.breakdown') : null;
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
@@ -2491,6 +2506,7 @@ async function run(fixturePath) {
     if (traceFrames) await verifySettledThoughts(page, traceFrames, translationFrames, rawThoughtFrames, fixture.settled_thoughts_reply, step);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, contextFrames, step, shot, fixture.chat_model_reply);
     if (fixture.chat_cache_reply) await verifyChatCache(page, fixture.chat_cache_reply, step);
+    if (fixture.chat_halt_prompt) await verifyChatHalt(page, fixture.chat_halt_prompt, haltFrames, step);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
