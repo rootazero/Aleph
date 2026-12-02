@@ -16,13 +16,14 @@
 //! its real wall clock), each after its result is committed. Only the failure
 //! memo is updated in input order.
 //!
-//! A wired guardrail registry no longer forces a serial fall-back. The
-//! tool-call guardrail (Block / Sanitize / Pass) is applied sequentially in
-//! `act_parallel`'s PASS 0 — the same prep/execute split Pi uses (sequential
-//! validate + approval, then concurrent execute) — so guardrailed deployments
-//! keep the parallel fast path. Block reuses the cross-batch-dedup
-//! None-future plumbing (the call is skipped and the guardrail emits its own
-//! `ToolError`); Sanitize rewrites the args the execute phase runs.
+//! Both paths take each call through the same three steps: `admit_call`
+//! (request, guardrail, cross-batch refusal, within-batch memo),
+//! `execute_call` (the future, timed from its first poll) and `commit_call`
+//! (budget, stored result, live callback). Only the scheduling differs:
+//! `act_parallel` admits every call in input order first — the prep/execute
+//! split Pi uses — and then executes the admitted ones concurrently. A
+//! guardrail Block settles the call during admission; a Sanitize rewrite
+//! serializes the group, because the claims came from the original args.
 //!
 //! A batch that aborts still answers every call it holds; see `act`.
 //!
@@ -62,8 +63,9 @@ struct Committed {
 /// How admission left a call.
 enum Admission {
     /// Already answered: refused, blocked, or served from the batch memo
-    /// (`executed` is true only for a memo hit).
-    Settled { executed: bool },
+    /// (`executed` is true only for a memo hit). `sanitized` keeps a rewrite
+    /// that preceded the answer, so the group still serializes.
+    Settled { executed: bool, sanitized: bool },
     /// Requested and cleared to execute.
     Ready(AdmittedCall),
 }
@@ -442,7 +444,7 @@ impl AgentHarness {
                 )
                 .await?;
             let mut admitted = match admission {
-                Admission::Settled { executed } => {
+                Admission::Settled { executed, .. } => {
                     executed_count += usize::from(executed);
                     continue;
                 }
@@ -554,7 +556,10 @@ impl AgentHarness {
                     session_id, turn_id, &call, refusal, started, iteration, callback,
                 )
                 .await?;
-                return Ok(Admission::Settled { executed: false });
+                return Ok(Admission::Settled {
+                    executed: false,
+                    sanitized: false,
+                });
             }
             match self
                 .apply_tool_call_guardrail(
@@ -571,7 +576,10 @@ impl AgentHarness {
                     if let Some(ref tracker) = self.stall_tracker {
                         tracker.record_activity().await;
                     }
-                    return Ok(Admission::Settled { executed: false });
+                    return Ok(Admission::Settled {
+                        executed: false,
+                        sanitized: false,
+                    });
                 }
             }
         }
@@ -599,7 +607,10 @@ impl AgentHarness {
             );
             self.emit_cross_batch_refusal(session_id, turn_id, &call, started, iteration, callback)
                 .await?;
-            return Ok(Admission::Settled { executed: false });
+            return Ok(Admission::Settled {
+                executed: false,
+                sanitized,
+            });
         }
 
         // Within-batch dedup: identical (tool_name, canonical_args) pairs
@@ -653,7 +664,10 @@ impl AgentHarness {
             if let Some(ref tracker) = self.stall_tracker {
                 tracker.record_activity().await;
             }
-            return Ok(Admission::Settled { executed: true });
+            return Ok(Admission::Settled {
+                executed: true,
+                sanitized,
+            });
         }
 
         Ok(Admission::Ready(AdmittedCall {
@@ -693,6 +707,8 @@ impl AgentHarness {
         let mut executed_count: usize = 0;
         let no_memo = HashMap::new();
         let mut ready: Vec<AdmittedCall> = Vec::with_capacity(tool_calls.len());
+        // A guardrail rewrite invalidates the batch's claims, so it serializes.
+        let mut rewritten = false;
         for call in tool_calls {
             match self
                 .admit_call(
@@ -700,14 +716,21 @@ impl AgentHarness {
                 )
                 .await?
             {
-                Admission::Settled { executed } => executed_count += usize::from(executed),
-                Admission::Ready(admitted) => ready.push(admitted),
+                Admission::Settled {
+                    executed,
+                    sanitized,
+                } => {
+                    executed_count += usize::from(executed);
+                    rewritten |= sanitized;
+                }
+                Admission::Ready(admitted) => {
+                    rewritten |= admitted.sanitized;
+                    ready.push(admitted);
+                }
             }
         }
 
-        // A guardrail rewrite invalidates the batch's claims, so it serializes.
         let cap = self.deps.parallel_tool_concurrency.unwrap_or(0).max(2);
-        let rewritten = ready.iter().any(|admitted| admitted.sanitized);
         let parallelism = if rewritten { 1 } else { cap };
         // Each future carries its index into `ready`.
         let mut live_futs: Vec<BoxFuture<'static, Option<(usize, JournaledOutcome, u64)>>> =
@@ -921,10 +944,8 @@ impl AgentHarness {
 }
 
 // =============================================================================
-// Shared helpers — used by both the serial path (`act_serial`) and the parallel
-// fast path (`act_parallel`). Extracted to eliminate ~240 LOC of dual-
-// maintenance risk: fixes to budget-spill semantics or event emission only
-// have to land in one place.
+// Helpers both paths use: the turn budget, request and result persistence,
+// and the model-facing error text.
 // =============================================================================
 
 impl AgentHarness {
@@ -1032,14 +1053,9 @@ impl AgentHarness {
         Ok(())
     }
 
-    /// Compose the LLM-facing error body for a failed tool call: the upstream
     /// Synthetic ToolError + emit + stall-tracker poke for a cross-batch
-    /// dedup refusal. Both the serial `act` loop and the parallel `act_parallel`
-    /// PASS 0 hit this when `(tool, args)` already failed earlier in the run;
-    /// only the surrounding `tracing::warn!` differs (parallel suffix). The
-    /// two callers do not share a future, so each must own its own `started`
-    /// — the serial loop's per-call `Instant`, the parallel loop's
-    /// `started_at[idx]`.
+    /// dedup refusal: `(tool, args)` already failed earlier in the run.
+    /// `started` is the admission clock.
     async fn emit_cross_batch_refusal(
         &self,
         session_id: &SessionId,
