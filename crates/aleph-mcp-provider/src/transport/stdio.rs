@@ -1,0 +1,322 @@
+use std::{
+    collections::HashMap,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex},
+};
+
+use aleph_mcp_provider_ipc::Diagnosis;
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
+    sync::{Mutex as AsyncMutex, oneshot},
+    task::{JoinHandle, JoinSet},
+};
+use tokio_util::sync::CancellationToken;
+
+use super::{Events, McpTransport, malformed, process::ChildTree, result_message};
+use crate::{
+    error::{EngineError, Result, mark_dispatched, transport_lost},
+    jsonrpc::{JsonRpcNotification, JsonRpcRequest, JsonRpcResponse},
+};
+
+const MAX_LINE: usize = 8 * 1024 * 1024;
+const MAX_REVERSE_REQUESTS: usize = 16;
+
+const UNSAFE_ENV_KEYS: &[&str] = &[
+    // Dynamic-loader hijacking (glibc / macOS dyld)
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    // Interpreter prelude / module injection
+    "NODE_OPTIONS",
+    "NODE_REPL_EXTERNAL_MODULE",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PYTHONINSPECT",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
+    // Shell startup / tracing hooks
+    "BASH_ENV",
+    "ENV",
+    "SHELLOPTS",
+    "PS4",
+    "GIT_EXTERNAL_DIFF",
+    // JVM / Java agent injection
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "JAVA_OPTS",
+    "JVM_OPTS",
+];
+
+/// Returns `true` if `key` is an interpreter/loader bootstrap variable that
+/// must not be forwarded to a spawned MCP server process. Case-insensitive to
+/// match OS env-var lookup semantics on case-insensitive platforms.
+fn is_unsafe_env_key(key: &str) -> bool {
+    UNSAFE_ENV_KEYS
+        .iter()
+        .any(|denied| denied.eq_ignore_ascii_case(key))
+}
+
+/// Map of in-flight request ids to the channel awaiting their response.
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<JsonRpcResponse>>>>>;
+
+pub(crate) struct StdioTransport {
+    child: AsyncMutex<Child>,
+    tree: ChildTree,
+    input: Arc<AsyncMutex<ChildStdin>>,
+    pending: Pending,
+    reader: AsyncMutex<Option<JoinHandle<ChildStdout>>>,
+    events: Events,
+}
+
+impl StdioTransport {
+    pub async fn spawn(
+        command: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+        cwd: Option<&Path>,
+        runtime: Option<&str>,
+        events: Events,
+    ) -> Result<Self> {
+        check_runtime(runtime, &events).await?;
+        let mut process = Command::new(command);
+        configure_environment(&mut process, env);
+        process
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Some(cwd) = cwd {
+            process.current_dir(cwd);
+        }
+        // Inherit the supervising provider's process group on Unix.
+        ChildTree::configure(&mut process);
+        let mut child = process
+            .spawn()
+            .map_err(|_| EngineError::Local(Diagnosis::ConnectionUnavailable))?;
+        let tree = match ChildTree::attach(&child) {
+            Ok(tree) => tree,
+            Err(error) => {
+                let _ = child.kill().await;
+                return Err(error);
+            }
+        };
+        let input = Arc::new(AsyncMutex::new(child.stdin.take().expect("piped stdin")));
+        let output = child.stdout.take().expect("piped stdout");
+        let pending = Pending::default();
+        let reader = tokio::spawn(read_loop(
+            output,
+            input.clone(),
+            pending.clone(),
+            events.clone(),
+        ));
+        Ok(Self {
+            child: AsyncMutex::new(child),
+            tree,
+            input,
+            pending,
+            reader: AsyncMutex::new(Some(reader)),
+            events,
+        })
+    }
+}
+
+fn configure_environment(command: &mut Command, env: &HashMap<String, String>) {
+    command.env_clear();
+    command.envs(std::env::vars_os().filter(|(key, _)| {
+        let name = key.to_string_lossy();
+        !super::secret_env::is_secret_env(&name) && !is_unsafe_env_key(&name)
+    }));
+    command.envs(env.iter().filter(|(key, _)| !is_unsafe_env_key(key)));
+}
+
+async fn check_runtime(runtime: Option<&str>, events: &Events) -> Result<()> {
+    let kinds = runtime.unwrap_or_default().to_ascii_lowercase();
+    let commands: &[&str] = match kinds.as_str() {
+        "node" | "nodejs" => &["node"],
+        "python" | "python3" => &["python3", "python"],
+        "bun" => &["bun"],
+        "deno" => &["deno"],
+        _ => return Ok(()),
+    };
+    for command in commands {
+        let mut probe = Command::new(command);
+        configure_environment(&mut probe, &HashMap::new());
+        #[cfg(windows)]
+        probe.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        probe
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if let Ok(Ok(status)) = tokio::time::timeout(events.timeout, probe.status()).await
+            && status.success()
+        {
+            return Ok(());
+        }
+    }
+    Err(EngineError::Local(Diagnosis::ConnectionUnavailable))
+}
+
+struct PendingRequest<'a>(&'a Pending, u64);
+
+impl Drop for PendingRequest<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().remove(&self.1);
+    }
+}
+
+async fn write_line(
+    input: &AsyncMutex<ChildStdin>,
+    message: &impl Serialize,
+    lost: &CancellationToken,
+    dispatch: bool,
+) -> Result<()> {
+    let mut bytes =
+        serde_json::to_vec(message).map_err(|_| EngineError::Local(Diagnosis::InvalidRequest))?;
+    if bytes.len() > MAX_LINE {
+        return Err(EngineError::Local(Diagnosis::Capacity));
+    }
+    bytes.push(b'\n');
+    let mut input = input.lock().await;
+    if lost.is_cancelled() {
+        return Err(transport_lost());
+    }
+    let guard = lost.clone().drop_guard();
+    if dispatch {
+        mark_dispatched();
+    }
+    input
+        .write_all(&bytes)
+        .await
+        .map_err(|_| transport_lost())?;
+    guard.disarm();
+    Ok(())
+}
+
+#[async_trait]
+impl McpTransport for StdioTransport {
+    async fn send_request_with_headers(
+        &self,
+        request: &JsonRpcRequest,
+        _: &[(String, String)],
+    ) -> Result<JsonRpcResponse> {
+        let (send, receive) = oneshot::channel();
+        self.pending.lock().unwrap().insert(request.id, send);
+        let _pending = PendingRequest(&self.pending, request.id);
+        tokio::time::timeout(self.events.timeout, async {
+            write_line(&self.input, request, &self.events.lost, true).await?;
+            tokio::select! {
+                biased;
+                response = receive => response.map_err(|_| transport_lost())?,
+                () = self.events.lost.cancelled() => Err(transport_lost()),
+            }
+        })
+        .await
+        .map_err(|_| EngineError::Transport(Diagnosis::TimedOut))?
+    }
+
+    async fn send_notification(&self, notification: &JsonRpcNotification) -> Result<()> {
+        tokio::time::timeout(
+            self.events.timeout,
+            write_line(&self.input, notification, &self.events.lost, false),
+        )
+        .await
+        .map_err(|_| EngineError::Transport(Diagnosis::TimedOut))?
+    }
+
+    async fn close(&self) -> Result<()> {
+        self.events.lost.cancel();
+        // Stop I/O while retaining stdout through the process census. Closing
+        // the pipe first can make a healthy leader exit on a concurrent write.
+        let reader = self
+            .reader
+            .lock()
+            .await
+            .take()
+            .ok_or(EngineError::Cleanup)?;
+        let stdout = reader.await;
+        let cleanup = self.tree.close(&mut *self.child.lock().await).await;
+        drop(stdout.map_err(|_| EngineError::Cleanup)?);
+        cleanup
+    }
+}
+
+async fn read_loop(
+    output: ChildStdout,
+    input: Arc<AsyncMutex<ChildStdin>>,
+    pending: Pending,
+    events: Events,
+) -> ChildStdout {
+    let mut lines = BufReader::new(output);
+    let mut line = Vec::new();
+    let mut replies = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = events.lost.cancelled() => break,
+            _ = replies.join_next(), if !replies.is_empty() => {},
+            result = bounded_line(&mut lines, &mut line) => {
+                match result {
+                    Ok(true) => {},
+                    _ => break,
+                }
+                if let Ok(message) = serde_json::from_slice::<Value>(&line) {
+                    if message.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
+                        match (message.get("method").and_then(Value::as_str), message.get("id")) {
+                            (Some(_), Some(_)) if replies.len() < MAX_REVERSE_REQUESTS => {
+                                let events = events.clone();
+                                let input = input.clone();
+                                replies.spawn(async move {
+                                    let response = events.reply(message).await;
+                                    let _ = tokio::time::timeout(events.timeout, write_line(&input, &response, &events.lost, false)).await;
+                                });
+                            }
+                            (Some(method), None) => events.notification(method),
+                            (None, Some(id)) => {
+                                if let Some(id) = id.as_u64() && let Some(send) = pending.lock().unwrap().remove(&id) {
+                                    let _ = send.send(result_message(message, id));
+                                }
+                            }
+                            _ => {},
+                        }
+                    }
+                }
+                line.clear();
+            }
+        }
+    }
+    events.lost.cancel();
+    replies.shutdown().await;
+    lines.into_inner()
+}
+
+// The buffer retains partial lines across select branches and caps allocation before copying.
+async fn bounded_line(reader: &mut BufReader<ChildStdout>, line: &mut Vec<u8>) -> Result<bool> {
+    loop {
+        let next = reader.fill_buf().await.map_err(|_| transport_lost())?;
+        if next.is_empty() {
+            return Ok(false);
+        }
+        let newline = next.iter().position(|byte| *byte == b'\n');
+        let count = newline.map_or(next.len(), |index| index + 1);
+        if count > MAX_LINE.saturating_sub(line.len()) {
+            return Err(malformed());
+        }
+        line.extend_from_slice(&next[..count]);
+        reader.consume(count);
+        if newline.is_some() {
+            return Ok(true);
+        }
+    }
+}
