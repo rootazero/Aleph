@@ -279,8 +279,20 @@ impl ProviderManager {
             return Err("MCP connection admission ended".into());
         }
         live.binding.catalog.announce(&key, binding.revision);
-        self.update_catalog(attempt, config, deadline).await?;
-        Ok(())
+        loop {
+            tokio::select! {
+                biased;
+                () = attempt.cancelled.cancelled() => return Err("MCP connection admission ended".into()),
+                () = self.shutdown.cancelled() => return Err("MCP manager is shutting down".into()),
+                result = self.update_catalog(attempt, config, deadline) => result?,
+            }
+            if live.binding.catalog.has_current_snapshot() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("MCP initial catalog discovery timed out".into());
+            }
+        }
     }
 
     async fn update_catalog(

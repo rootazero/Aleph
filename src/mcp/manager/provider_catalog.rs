@@ -111,6 +111,15 @@ impl BindingCatalog {
         self.state.borrow().snapshot.clone()
     }
 
+    pub(super) fn has_current_snapshot(&self) -> bool {
+        let state = self.state.borrow();
+        !state.retired
+            && state
+                .snapshot
+                .as_ref()
+                .is_some_and(|snapshot| state.announced_revision == Some(snapshot.revision))
+    }
+
     pub(super) fn ready(&self) -> Option<Arc<CatalogSnapshot>> {
         let state = self.state.borrow();
         let snapshot = state.snapshot.as_ref()?;
@@ -213,6 +222,7 @@ mod tests {
         assert!(catalog.announce(&key, 5));
         assert!(!catalog.announce(&key, 4));
         assert!(!catalog.commit(snapshot(&key, 4)));
+        assert!(!catalog.has_current_snapshot());
         assert!(catalog.ready().is_none());
         assert_eq!(catalog.snapshot().unwrap().revision, 0);
 
@@ -231,6 +241,7 @@ mod tests {
         update.instructions = Some("Follow the new instructions".into());
         assert!(catalog.commit(update));
         assert!(!catalog.commit(snapshot(&key, 6)));
+        assert!(catalog.has_current_snapshot());
         let committed = catalog.ready().unwrap();
         assert_eq!(committed.revision, 6);
         assert_eq!(committed.resources[0].uri, "file:///readme");
