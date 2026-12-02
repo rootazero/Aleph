@@ -120,6 +120,8 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     "policies.spend",
     "policies.terminal",
+    super::live_apply::BROWSER_POLICY_TARGET,
+    super::live_apply::BROWSER_SETTINGS_TARGET,
     super::live_apply::GRAPH_RECOMPUTE_TARGET,
 ];
 

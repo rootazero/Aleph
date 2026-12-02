@@ -8,15 +8,18 @@
 //! - Conflict detection via file mtime
 //! - Atomic backup + save
 
+use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::config::backup::ConfigBackup;
 use crate::config::live_apply::{
-    apply_live_sections_without_terminal, submit_terminal_live, terminal_landed, TerminalLiveApply,
-    TERMINAL_TARGET,
+    apply_live_sections_without_terminal, browser_changed_targets, browser_landed,
+    submit_terminal_live, terminal_landed, TerminalLiveApply, BROWSER_POLICY_TARGET,
+    BROWSER_SETTINGS_TARGET, TERMINAL_TARGET,
 };
 use crate::config::reload_impact::dotted_prefix_matches;
 use crate::config::schema::generate_config_schema;
 use crate::config::{Config, TerminalConfig};
 use crate::error::{AlephError, Result};
+use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
@@ -187,6 +190,7 @@ pub struct ConfigPatcher {
     event_bus: Option<Arc<GatewayEventBus>>,
     /// Existing terminal source; wiring this context does not initialize it.
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
+    browser_source: Option<Arc<BrowserCapabilitySource>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 }
 
@@ -201,6 +205,7 @@ impl ConfigPatcher {
             vault: None,
             event_bus: None,
             terminal_source: None,
+            browser_source: None,
             memory_runtime: None,
         }
     }
@@ -229,6 +234,13 @@ impl ConfigPatcher {
         source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
     ) -> Self {
         self.terminal_source = Some(source);
+        self
+    }
+
+    /// Supply the existing Browser source without activating it.
+    #[must_use]
+    pub fn with_browser_capability_source(mut self, source: Arc<BrowserCapabilitySource>) -> Self {
+        self.browser_source = Some(source);
         self
     }
 
@@ -422,6 +434,33 @@ impl ConfigPatcher {
                     }
                 }
             }
+            let targets = [BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET]
+                .into_iter()
+                .filter(|target| browser_patch_covers(&request, target))
+                .collect::<Vec<_>>();
+            if !targets.is_empty() {
+                let browser = {
+                    let cfg = self.config.read().await;
+                    let desired = BrowserProviderDesired::from_config(&cfg);
+                    let pending = self
+                        .browser_source
+                        .as_ref()
+                        .is_some_and(|source| source.runtime().config_pending(&desired));
+                    if pending {
+                        self.prepare_browser_intent(&cfg)?
+                            .map(|desired| self.submit_browser_intent(desired))
+                    } else {
+                        None
+                    }
+                };
+                browser_landed(
+                    browser,
+                    targets,
+                    &mut result.live_applied,
+                    &mut result.warnings,
+                )
+                .await;
+            }
             self.reconcile_graph_recompute(&request.path, &mut result)
                 .await;
             return Ok(result);
@@ -444,7 +483,7 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        let terminal = self
+        let (terminal, browser, browser_targets) = self
             .commit_patch(&request, &top_section, terminal_patch)
             .await?;
         self.record_mtime().await;
@@ -466,6 +505,8 @@ impl ConfigPatcher {
                 live_applied.push(TERMINAL_TARGET);
             }
         }
+
+        browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
 
         // 14. Optional post-patch verification — probe the affected provider(s)
         // so a credential/endpoint change can be confirmed reachable in the same
@@ -520,7 +561,11 @@ impl ConfigPatcher {
         request: &PatchRequest,
         top_section: &str,
         terminal_patch: bool,
-    ) -> Result<Option<TerminalLiveApply>> {
+    ) -> Result<(
+        Option<TerminalLiveApply>,
+        Option<BrowserProviderApply>,
+        Vec<&'static str>,
+    )> {
         let mut config = self.config.write().await;
 
         // Re-check mtime now that we hold the write lock. The earlier
@@ -538,6 +583,12 @@ impl ConfigPatcher {
         // persisted and installed live under concurrency.
         let final_config = self.validate_candidate(re_patched)?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
+        let browser_targets = browser_changed_targets(&config, &final_config);
+        let browser = if browser_targets.is_empty() {
+            None
+        } else {
+            self.prepare_browser_intent(&final_config)?
+        };
         // Commit to disk first; only swap in-memory on success. If the
         // save fails, restore the previous live config so the in-memory
         // state never diverges from what is on disk.
@@ -555,10 +606,32 @@ impl ConfigPatcher {
                 .terminal_source
                 .as_ref()
                 .is_some_and(|source| source.terminal_config_pending(current));
-        Ok(
-            (pending || terminal_intent_changed(&previous.policies.terminal, current))
-                .then(|| self.submit_terminal_intent(current)),
-        )
+        let terminal = (pending || terminal_intent_changed(&previous.policies.terminal, current))
+            .then(|| self.submit_terminal_intent(current));
+        let browser = browser.map(|desired| self.submit_browser_intent(desired));
+        Ok((terminal, browser, browser_targets))
+    }
+
+    fn prepare_browser_intent(&self, config: &Config) -> Result<Option<BrowserProviderDesired>> {
+        self.browser_source
+            .as_ref()
+            .map(|source| {
+                let desired = BrowserProviderDesired::from_config(config);
+                source
+                    .runtime()
+                    .preflight(&desired)
+                    .map_err(|error| AlephError::invalid_config(error.to_string()))?;
+                Ok(desired)
+            })
+            .transpose()
+    }
+
+    fn submit_browser_intent(&self, desired: BrowserProviderDesired) -> BrowserProviderApply {
+        self.browser_source
+            .as_ref()
+            .expect("prepared Browser intent has a source")
+            .runtime()
+            .submit_reconcile(desired)
     }
 
     fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
@@ -775,10 +848,16 @@ impl ConfigPatcher {
         // 7. Commit to disk first; swap in-memory only on success. The
         //    boot-only offline installation remains disk-owned at save; an
         //    operator's edit does not change the running adapter.
-        let (terminal, terminal_settings_changed) = {
+        let (terminal, terminal_settings_changed, browser, browser_targets) = {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
+            let browser_targets = browser_changed_targets(&config, &restored);
+            let browser = if browser_targets.is_empty() {
+                None
+            } else {
+                self.prepare_browser_intent(&restored)?
+            };
             let previous = config.clone();
             *config = restored;
             if let Err(e) = config.save_to_file(&self.config_path) {
@@ -790,7 +869,8 @@ impl ConfigPatcher {
             let after = &config.policies.terminal;
             let terminal =
                 terminal_intent_changed(before, after).then(|| self.submit_terminal_intent(after));
-            (terminal, before != after)
+            let browser = browser.map(|desired| self.submit_browser_intent(desired));
+            (terminal, before != after, browser, browser_targets)
         };
 
         // The restored file is ours even if live application is cancelled.
@@ -825,6 +905,11 @@ impl ConfigPatcher {
                     live_applied.push(TERMINAL_TARGET);
                 }
             }
+            live_targets.retain(|target| {
+                !matches!(*target, BROWSER_POLICY_TARGET | BROWSER_SETTINGS_TARGET)
+                    || browser_targets.contains(target)
+            });
+            browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
             let complete = live_targets
                 .iter()
                 .all(|target| live_applied.contains(target));
@@ -1010,6 +1095,11 @@ pub(crate) fn deep_merge(target: &mut serde_json::Value, source: &serde_json::Va
 
 /// Build the `PatchResult` for the early-return paths of `apply` (dry-run
 /// and no-op): nothing was persisted, so `live_applied` stays empty.
+fn browser_patch_covers(request: &PatchRequest, target: &str) -> bool {
+    dotted_prefix_matches(target, &request.path)
+        || (dotted_prefix_matches(&request.path, target) && request.patch.get("browser").is_some())
+}
+
 fn terminal_intent_changed(before: &TerminalConfig, after: &TerminalConfig) -> bool {
     before.enabled != after.enabled || before.provider_revision != after.provider_revision
 }
@@ -1442,6 +1532,60 @@ mod tests {
             .unwrap();
         assert!(noop.diff.is_empty(), "precondition: this is the no-op path");
         assert!(noop.live_applied.is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_policy_patch_preflights_a_replacement_and_applies_passively() {
+        use crate::capability::provider::ProviderState;
+        use crate::gateway::browser_provider::BrowserProviderRuntime;
+
+        let tmp = TempDir::new().unwrap();
+        let (patcher, config_path, _) = setup_patcher(&tmp);
+        let runtime = BrowserProviderRuntime::new(
+            tmp.path().join("absent-server"),
+            tmp.path().join("ownership"),
+            BrowserProviderDesired::from_config(&Config::default()),
+        );
+        let patcher = patcher.with_browser_capability_source(Arc::new(
+            BrowserCapabilitySource::new(runtime.clone()),
+        ));
+        patcher.record_mtime().await;
+        let patch = |value| PatchRequest {
+            path: "policies.browser".into(),
+            patch: value,
+            health_check: false,
+            dry_run: false,
+        };
+        let before = std::fs::read(&config_path).unwrap();
+        assert!(patcher
+            .apply(patch(json!({"provider_revision": "missing"})))
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&config_path).unwrap(), before);
+        assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+        assert_eq!(runtime.snapshot().generation, 0);
+
+        let result = patcher
+            .apply(patch(json!({"enabled": false})))
+            .await
+            .unwrap();
+        assert_eq!(result.live_applied, vec![BROWSER_POLICY_TARGET]);
+        assert_eq!(runtime.snapshot().state, ProviderState::Disabled);
+        assert_eq!(runtime.snapshot().generation, 0);
+        assert!(std::fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("enabled = false"));
+        assert!(patcher
+            .apply(patch(json!({"enabled": false})))
+            .await
+            .unwrap()
+            .live_applied
+            .is_empty());
+
+        let result = patcher.rollback(None, false).await.unwrap();
+        assert!(result.live_applied.contains(&BROWSER_POLICY_TARGET));
+        assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+        assert_eq!(runtime.snapshot().generation, 0);
     }
 
     /// A rollback pushes every live section, not just the one the operator was
