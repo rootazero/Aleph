@@ -12,7 +12,10 @@ use crate::{
     sync_primitives::Arc,
 };
 
-use super::{provider_binding::McpBinding, provider_credentials::OAuthGrant, McpManagerConfig};
+use super::{
+    provider_binding::McpBinding, provider_credentials::OAuthGrant,
+    provider_inline::InlineMcpOwner, McpManagerConfig, McpTransportType,
+};
 
 pub(super) struct LiveBinding {
     pub(super) binding: McpBinding,
@@ -23,15 +26,60 @@ pub(super) struct LiveBinding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DefinitionOwner {
     Persisted,
-    Transient { scope: ScopeKey, token: Uuid },
+    Transient {
+        scope: ScopeKey,
+        token: Uuid,
+    },
+    // The only mint is a test fixture until a real parent-run grant exists.
+    #[cfg_attr(not(test), allow(dead_code))]
+    Inline(InlineMcpOwner),
 }
 
 impl DefinitionOwner {
-    fn scope(&self) -> &ScopeKey {
+    pub(super) fn public_scope(&self) -> Option<&ScopeKey> {
         match self {
-            Self::Persisted => &ScopeKey::Global,
-            Self::Transient { scope, .. } => scope,
+            Self::Persisted => Some(&ScopeKey::Global),
+            Self::Transient { scope, .. } => Some(scope),
+            Self::Inline(_) => None,
         }
+    }
+
+    pub(super) fn allows(&self, access: &PluginAccess) -> bool {
+        match self {
+            Self::Inline(owner) => matches!(access, PluginAccess::Scoped(_)) && owner.is_current(),
+            _ => self
+                .public_scope()
+                .is_some_and(|scope| access.allows(scope)),
+        }
+    }
+
+    pub(super) fn is_revoked(&self) -> bool {
+        matches!(self, Self::Inline(owner) if owner.is_revoked())
+    }
+
+    fn connection_cancellation(&self) -> CancellationToken {
+        match self {
+            Self::Inline(owner) => owner.connection_cancellation(),
+            _ => CancellationToken::new(),
+        }
+    }
+
+    pub(super) async fn wait_revoked(&self) {
+        match self {
+            Self::Inline(owner) => owner.wait_revoked().await,
+            _ => std::future::pending().await,
+        }
+    }
+
+    pub(super) fn can_read_catalog(&self) -> bool {
+        match self {
+            Self::Inline(owner) => owner.is_current(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn matches_lookup(&self, owner: Option<&Self>) -> bool {
+        owner.map_or_else(|| self.public_scope().is_some(), |owner| owner == self)
     }
 }
 
@@ -107,6 +155,11 @@ impl Definitions {
         config: McpManagerConfig,
         owner: DefinitionOwner,
     ) -> Result<(), &'static str> {
+        if matches!(&owner, DefinitionOwner::Inline(_))
+            && config.transport != McpTransportType::Stdio
+        {
+            return Err("Inline MCP admission requires stdio transport");
+        }
         if self
             .servers
             .get(&config.id)
@@ -146,9 +199,7 @@ impl Definitions {
         explicit: bool,
     ) -> Option<(Arc<Attempt>, bool)> {
         let row = self.servers.get_mut(id)?;
-        if !access.allows(row.owner.scope())
-            || (!explicit && (row.stopped || !row.config.auto_start))
-        {
+        if !row.owner.allows(access) || (!explicit && (row.stopped || !row.config.auto_start)) {
             return None;
         }
         if let Some(attempt) = &row.attempt {
@@ -160,7 +211,7 @@ impl Definitions {
         self.next_generation = self.next_generation.checked_add(1)?;
         let attempt = Arc::new(Attempt {
             generation: self.next_generation,
-            cancelled: CancellationToken::new(),
+            cancelled: row.owner.connection_cancellation(),
             transport: Mutex::new(()),
             live: OnceCell::new(),
             catalog_changed: Notify::new(),
@@ -175,6 +226,7 @@ impl Definitions {
     pub(super) fn matches(&self, id: &str, attempt: &Arc<Attempt>) -> bool {
         self.servers
             .get(id)
+            .filter(|row| !row.owner.is_revoked())
             .and_then(|row| row.attempt.as_ref())
             .is_some_and(|current| {
                 Arc::ptr_eq(current, attempt) && !current.cancelled.is_cancelled()
@@ -226,11 +278,12 @@ impl Definition {
     }
 
     pub(super) fn eligible(&self, access: &PluginAccess) -> bool {
-        !self.stopped && self.config.auto_start && access.allows(self.owner.scope())
-    }
-
-    pub(super) fn scope(&self) -> &ScopeKey {
-        self.owner.scope()
+        !self.stopped
+            && self.config.auto_start
+            && self
+                .owner
+                .public_scope()
+                .is_some_and(|scope| access.allows(scope))
     }
 }
 
