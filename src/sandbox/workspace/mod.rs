@@ -532,6 +532,31 @@ impl WorkspaceSandbox {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DispatchPaths {
+    workspace_root: PathBuf,
+    requested_cwd: PathBuf,
+    approved_cwd: PathBuf,
+    owned_root: Option<(PathBuf, PathBuf)>,
+}
+
+impl DispatchPaths {
+    pub(crate) fn revalidate(&self) -> Result<PathBuf, SandboxError> {
+        if let Some((path, root)) = &self.owned_root {
+            if resolve_owned_root(path)? != *root {
+                return Err(SandboxError::CapabilityDenied {
+                    reason: "owned worktree root changed while preparing execution".into(),
+                });
+            }
+        }
+        revalidate_cwd_containment(
+            &self.workspace_root,
+            &self.requested_cwd,
+            &self.approved_cwd,
+        )
+    }
+}
+
 /// Everything `execute` / `spawn_managed` need after the one shared admission
 /// pass: the (possibly proxy/DNS-rewritten) command, the checked cwd, the OS
 /// profile and the effective timeout. `active_proxy` must outlive the child.
@@ -920,37 +945,25 @@ impl WorkspaceSandbox {
             });
         }
 
-        // Phase two of the cwd containment check — see `revalidate_cwd_containment`.
-        // Placed here rather than straight after the gate returns so the window
-        // it leaves open is as small as it can be: the proxy spawn and the DNS
-        // pre-resolution above are both awaits too, and DNS in particular is
-        // network-paced. Everything from this line to `run` is machine-paced.
-        if let (Some(path), Some(root)) = (owned_path, owned_root.as_ref()) {
-            if resolve_owned_root(path)? != *root {
-                return Err(SandboxError::CapabilityDenied {
-                    reason: "owned worktree root changed while preparing execution".into(),
-                });
-            }
-        }
-        {
-            let reverified = revalidate_cwd_containment(&ws.cwd, &requested_cwd, &cwd)?;
-            if cmd.cwd.is_some() {
-                // Execute in the path the SECOND check resolved, not the one
-                // the first check did. They are equal or we would have bailed,
-                // but deriving the value from the fresh check is what keeps
-                // this a containment guarantee rather than a logged opinion.
-                cwd = reverified;
-            }
-            // `cmd.cwd == None` keeps the lexical workspace root it was given:
-            // the profile's writable-root rules are built from that exact
-            // string (see the resolution above), so substituting the canonical
-            // form here would silently rewrite the policy.
+        // Recheck after approval, proxy/DNS work and backend startup. The provider
+        // uses these same facts after waiting for transport admission.
+        let dispatch_paths = DispatchPaths {
+            workspace_root: ws.cwd.clone(),
+            requested_cwd,
+            approved_cwd: cwd.clone(),
+            owned_root: owned_path.map(Path::to_owned).zip(owned_root.clone()),
+        };
+        let reverified = dispatch_paths.revalidate()?;
+        // The implicit cwd keeps the lexical workspace root used to build the policy.
+        if cmd.cwd.is_some() {
+            cwd = reverified;
         }
 
         let policy_root = owned_root.as_deref().unwrap_or(&cwd);
-        let profile = self
+        let mut profile = self
             .os_driver
             .execution_policy(&cmd.capabilities, policy_root)?;
+        profile.dispatch_paths = Some(dispatch_paths);
         if let Some(root) = owned_root {
             cmd.env.insert(
                 "CARGO_TARGET_DIR".into(),
@@ -1356,6 +1369,7 @@ mod tests {
             Ok(ExecutionPolicy {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
+                dispatch_paths: None,
             })
         }
 
@@ -1431,6 +1445,7 @@ mod tests {
             Ok(ExecutionPolicy {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
+                dispatch_paths: None,
             })
         }
         async fn run(
@@ -2421,6 +2436,7 @@ mod tests {
             Ok(ExecutionPolicy {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
+                dispatch_paths: None,
             })
         }
 
@@ -3013,6 +3029,7 @@ mod tests {
             Ok(ExecutionPolicy {
                 capabilities: caps.clone(),
                 root: policy_root.to_owned(),
+                dispatch_paths: None,
             })
         }
         async fn run(
@@ -3680,6 +3697,7 @@ mod scrub_integration_tests {
             Ok(ExecutionPolicy {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
+                dispatch_paths: None,
             })
         }
         async fn run(
@@ -3906,6 +3924,7 @@ mod denial_dialect_tests {
             Ok(ExecutionPolicy {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
+                dispatch_paths: None,
             })
         }
         fn denial_signatures(&self) -> &'static [&'static str] {

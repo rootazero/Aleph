@@ -14,6 +14,7 @@ use crate::sandbox::command::{SandboxError, SandboxOutput};
 pub struct ExecutionPolicy {
     pub(crate) capabilities: SandboxCapabilities,
     pub(crate) root: std::path::PathBuf,
+    pub(crate) dispatch_paths: Option<super::workspace::DispatchPaths>,
 }
 
 #[async_trait]
@@ -50,6 +51,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         Ok(ExecutionPolicy {
             capabilities: capabilities.clone(),
             root: cwd.to_owned(),
+            dispatch_paths: None,
         })
     }
 
