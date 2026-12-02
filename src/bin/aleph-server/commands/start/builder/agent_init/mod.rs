@@ -529,7 +529,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             agent_manager: Some(agent_manager.clone()),
             extension_manager: extension_manager.clone(),
             acp_manager: acp_manager.clone(),
-            acp_facade: Some(acp_facade),
+            acp_facade: Some(acp_facade.clone()),
             a2a_tool_handle: a2a_tool_handle.clone(),
             cron_service: cron_service.clone(),
             heartbeat_service: heartbeat_service.clone(),
@@ -1745,6 +1745,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             daemon,
             tool_catalog.clone(),
             canonical_tools,
+            acp_facade.upgrade(),
             capability_policy,
         )
         .await,

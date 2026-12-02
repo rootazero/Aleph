@@ -44,6 +44,7 @@ pub mod events;
 #[cfg(test)]
 mod events_scoped_tests;
 pub mod facade;
+pub mod group;
 pub mod ownership;
 pub mod policy;
 pub mod policy_runtime;

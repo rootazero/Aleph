@@ -234,7 +234,7 @@ async fn failed_persistence_preserves_the_incumbent_admission() {
         ConfigBackup::new(fixture.root.path().join("backups"), 10),
     )
     .with_browser_capability_source(Arc::new(BrowserCapabilitySource::new(runtime.clone())));
-    patcher.record_mtime().await;
+    patcher.record_mtime();
     let lock_path = config_path.with_extension("lock");
     fs::remove_file(&lock_path).unwrap();
     fs::create_dir(lock_path).unwrap();

@@ -273,6 +273,12 @@ pub enum GatewayEventFrame {
         channel_id: ChannelId,
         error: String,
     },
+    CapabilityGroupChanged {
+        id: crate::config::GroupId,
+        revision: crate::capability::group::GroupRevision,
+        member: Option<crate::config::GroupMember>,
+        state: Option<crate::capability::group::ObservedState>,
+    },
     ConfigChanged {
         section: Option<String>,
         value: Value,
@@ -817,6 +823,7 @@ impl GatewayEventFrame {
             Self::ChannelTyping { .. } => "channel.typing",
             Self::ChannelStatusChanged { .. } => "channel.status",
             Self::ChannelError { .. } => "channel.error",
+            Self::CapabilityGroupChanged { .. } => crate::capability::group::TOPIC,
             Self::ConfigChanged { .. } => "config.changed",
             Self::PairingRequested { .. } => "pairing.requested",
             Self::PairingCompleted { .. } => "pairing.completed",
