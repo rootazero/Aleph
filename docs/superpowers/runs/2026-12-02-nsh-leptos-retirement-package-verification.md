@@ -68,8 +68,11 @@ The x64 MSVC build completed on Windows-test. The installed WebView2 rendered NS
 | 原生任务报告 / Interactive task report | `5f26cad256dff72959d640e110d474c862766597a00a7b8a462cd38f58b45ff7` |
 | 停机 SQLite / Stopped SQLite readback | `0dc7bef65f0fd24a5f2c9f84004cc371f1207aba11fc79b154a68ee456d356de` |
 | 原生另存为报告 / Native Save As report | `25a6d66b2c8bbbd18c99e1957407c28726aa6b676b9bce35f78086de792706d0` |
+| 原生 Remote 报告 / Native Remote report | `065e95d4c8dd834d50f3eee1b7587c4bac4937bba535a02eecd239b765a92371` |
 
 Local WebView2 从 NSH 打开原生另存为对话框。第一次取消后无输出，第二次成功保存 44 个字节，SHA-256 `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3`，无临时文件残留。交互任务退出 0，夹具监听关闭。Local WebView2 opened the native Save As dialog from NSH. Cancel produced no file. Save wrote the 44 original bytes with the expected SHA-256 and left no temporary file. The interactive task exited 0 and the fixture listener closed.
+
+同一 ZIP 的原生 Remote 使用已保存的 literal loopback HTTP 目标。通过实际原生控件打开会话并看到 Core 已归档的附件。SSH 在回传输出时断开。重新用固定主机密钥读取报告，核对脚本与报告摘要，确认交互工作进程退出 0、计划任务已移除、监听已关闭。The same ZIP connected from the native Remote view using a saved literal loopback HTTP target. UI Automation opened the conversation and confirmed that its Core-archived attachment was available. The SSH connection dropped during output collection. A second pinned readback verified both digests, worker exit 0, task removal and listener closure.
 
 ## macOS 开发签名预演 / macOS development-signing rehearsal
 
