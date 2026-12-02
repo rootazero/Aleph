@@ -795,7 +795,12 @@ const BUDGETED: [&str; 12] = [
 /// 2026-11-30 — Durable tool delivery moves receipt and orphan-name projection
 /// into `session::projection`. The branch baseline measured 5610 at a ceiling
 /// of 5535. The final surface measures 5501 across the same 12 files.
-const CEILING: usize = 5501;
+/// 2026-12-02 — Loop core stage 1. The branch baseline measured 5517 at a
+/// ceiling of 5501. One terminate reason replaces the `hit_limit` flag and the
+/// repeated forced endings, and `act::dispatch_batch` takes the partition,
+/// cancel and steer decisions once. The surface measures 5423 across the same
+/// 12 files. Ratchet down to the measured value.
+const CEILING: usize = 5423;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
