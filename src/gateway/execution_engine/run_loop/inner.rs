@@ -13,6 +13,7 @@ use crate::sync_primitives::{Arc, AtomicU64};
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
 };
+use crate::config::types::policies::ExecTier;
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
 use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
@@ -641,7 +642,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // see `TurnPermissions::turn_context`.
         let turn_context = turn_permissions.turn_context(request, run_id, unattended);
 
-        if let Some(manager) = &self.mcp_manager {
+        // A cold handshake may start configured processes before any tool dispatch.
+        let mcp_manager = self.mcp_manager.as_ref().filter(|_| {
+            exec_tier != ExecTier::Plan && turn_context.caller_role.as_deref() != Some("guest")
+        });
+        if let Some(manager) = mcp_manager {
             let access = crate::extension::plugin_target::PluginAccess::for_run();
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
             let prepare = async {

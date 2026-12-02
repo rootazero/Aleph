@@ -10,9 +10,9 @@ Gateway owns server definitions, project and plugin visibility, authorization, V
 
 ## 启动和配置 / Activation and configuration
 
-Gateway 启动时读取定义并登记被动资源 `mcp.runtime`。清单查询保持冷态。允许访问的首轮会在构造工具视图前按需尝试发现自动启动的服务。管理面可显式启动或停止 Provider。停止确认涵盖旧进程树的回收。`[mcp_provider].enabled = false` 可持久禁用，`provider_revision` 可选择已安装版本。省略此配置段时沿用旧 `[mcp].enabled`。每个服务的 `auto_start = false` 保留显式连接方式。
+Gateway 启动时读取定义并登记被动资源 `mcp.runtime`。清单查询保持冷态。允许访问的首轮会在构造工具视图前按需尝试发现自动启动的服务。Plan 回合和访客回合保持冷态。管理面可显式启动或停止 Provider。停止确认涵盖旧进程树的回收。`[mcp_provider].enabled = false` 可持久禁用，`provider_revision` 可选择已安装版本。省略此配置段时沿用旧 `[mcp].enabled`。每个服务的 `auto_start = false` 保留显式连接方式。
 
-Gateway reads definitions and registers the passive `mcp.runtime` Resource at startup. Inventory queries leave it cold. Eligible turns attempt discovery of visible auto-start servers before building the tool view. Operators can start or stop the Provider explicitly. A stop receipt accounts for reaping the retired process tree. `[mcp_provider].enabled = false` persists disablement, and `provider_revision` selects an installed revision. Omitting the section preserves the legacy `[mcp].enabled` setting. A server with `auto_start = false` remains available for explicit start.
+Gateway reads definitions and registers the passive `mcp.runtime` Resource at startup. Inventory queries leave it cold. Eligible turns attempt discovery of visible auto-start servers before building the tool view. Plan and guest turns leave a cold provider idle. Operators can start or stop the Provider explicitly. A stop receipt accounts for reaping the retired process tree. `[mcp_provider].enabled = false` persists disablement, and `provider_revision` selects an installed revision. Omitting the section preserves the legacy `[mcp].enabled` setting. A server with `auto_start = false` remains available for explicit start.
 
 管理 RPC 为 `mcp_config.provider_status`、`mcp_config.provider_start` 和 `mcp_config.provider_stop`。共享 Panel 的 Extensions 页显示运行状态、启用开关、目标与实际版本以及错误。补丁、回退和重载验证候选安装后发出运行时变更。版本切换先收回旧代，再复核新进程握手。大小为 16 MiB 的 IPC 帧上限包含整份目录。
 
