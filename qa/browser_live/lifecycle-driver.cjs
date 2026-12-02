@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Real lifecycle driver for the browser-live viewer cases `target-destroy` and
-// `ttl-expiry`. It uses only the production Gateway surface:
+// Real lifecycle driver for browser-live Viewer cases. It uses only the
+// production Gateway surface:
 //   agent.run (mock-LLM fixture turn -> real browser_open -> real
 //   browser.live.resource) -> browser.viewer.resource.decide(safe) ->
 //   browser.viewer.grant.issue(frames) -> spawn `run.sh --case <case>` with the
@@ -9,16 +9,19 @@
 //   target-destroy: browser_tabs list (exact tab_id === bound target_id, else
 //                   abort) -> browser_tabs close {tab_id}; expects the terminal
 //                   event browser.live.closed reason=target_closed.
+//   revoke-live:  revoke the exact grant after its initial frame.
+//   grant-boundary: verify a frame, credential scrubbing and reload in Playwright.
 //   ttl-expiry:     does nothing; waits for the REAL fixed 600 s resource TTL;
 //                   expects browser.live.closed reason=expired. No clock mock.
 // No credential, launch URL or raw WS frame is ever printed: child output is
 // scrubbed of URL fragments; only sanitized numeric timestamps are reported.
 //
 // Env: ALEPH_BROWSER_LIVE_AUTH_FILE   device-token JSON (consumed in-process)
+//      ALEPH_BROWSER_LIVE_FOREIGN_AUTH_FILE optional separate operator for scope checks
 //      ALEPH_BROWSER_LIVE_GATEWAY_WS  default ws://127.0.0.1:18790/ws
 //      ALEPH_BROWSER_LIVE_FIXTURE_URL default http://127.0.0.1:18791/page
 //      ALEPH_BROWSER_LIVE_CHROME_PATH passed through to Playwright
-// Usage: node qa/browser_live/lifecycle-driver.cjs <target-destroy|ttl-expiry> [--probe]
+// Usage: node qa/browser_live/lifecycle-driver.cjs <case> [--probe]
 // Exit: 0 all ok | 2 usage/setup | 3 no resource | 4 decide/grant | 5 target
 //       correlation not proven | 6 tool close failed | 7 no/wrong terminal
 //       event | 8 no ready marker | 10 playwright failed (see pw_exit) | 9 fatal
@@ -29,15 +32,17 @@ const os = require('os');
 const { spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '../..');
-const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
+const WebSocket = require('ws');
 const CASE = process.argv[2];
 const PROBE = process.argv.includes('--probe');
 const CASES = {
   'target-destroy': { reason: 'target_closed', closedWaitMs: 60_000, readyWaitMs: 90_000 },
   'ttl-expiry': { reason: 'expired', closedWaitMs: 720_000, readyWaitMs: 90_000 },
+  'revoke-live': { readyWaitMs: 90_000 },
+  'grant-boundary': {},
 };
 if (!CASES[CASE]) {
-  console.error('usage: lifecycle-driver.cjs <target-destroy|ttl-expiry> [--probe]');
+  console.error(`usage: lifecycle-driver.cjs <${Object.keys(CASES).join('|')}> [--probe]`);
   process.exit(2);
 }
 const WS_URL = process.env.ALEPH_BROWSER_LIVE_GATEWAY_WS || 'ws://127.0.0.1:18790/ws';
@@ -116,8 +121,35 @@ const findSuccess = (v) => walk(v, (o) => (typeof o.success === 'boolean' ? o.su
 
   const dec = await c.call('browser.viewer.resource.decide', { resource_id: res.resource_id, expected_revision: res.revision, decision: 'safe' });
   if (dec.error) { console.error('driver: decide failed', rpcError(dec.error)); process.exit(4); }
+  const grantParams = { resource_id: res.resource_id, permissions: ['frames'] };
+  const foreignAuthFile = process.env.ALEPH_BROWSER_LIVE_FOREIGN_AUTH_FILE;
+  let foreignDenied = null;
+  if (foreignAuthFile) {
+    const auth = JSON.parse(fs.readFileSync(foreignAuthFile, 'utf8'));
+    const foreign = client();
+    await foreign.open();
+    try {
+      const connection = await foreign.call('connect', {
+        client_info: { name: 'e2e-lifecycle-foreign' },
+        device_token: auth.device_token,
+        device_id: auth.device_id,
+      });
+      if (connection.error || !connection.result?.authorized) {
+        throw new Error('fixture foreign operator could not authenticate');
+      }
+      const actual = await foreign.call('browser.viewer.grant.issue', grantParams);
+      const missing = await foreign.call('browser.viewer.grant.issue', {
+        ...grantParams, resource_id: 'unknown-viewer-fixture-resource',
+      });
+      foreignDenied = actual.error?.message === 'denied' &&
+        actual.error.code === missing.error?.code && actual.error.message === missing.error?.message;
+      if (!foreignDenied) throw new Error('foreign Viewer resource grant was distinguishable');
+    } finally {
+      foreign.ws.close();
+    }
+  }
   const grantAskedAt = Date.now();
-  const grant = await c.call('browser.viewer.grant.issue', { resource_id: res.resource_id, permissions: ['frames'] });
+  const grant = await c.call('browser.viewer.grant.issue', grantParams);
   if (grant.error) { console.error('driver: grant.issue failed', rpcError(grant.error)); process.exit(4); }
   const grantIssuedAt = Date.now();
   const launchUrl = grant.result.launch_url; // memory + child env only
@@ -143,18 +175,29 @@ const findSuccess = (v) => walk(v, (o) => (typeof o.success === 'boolean' ? o.su
   const pwDone = new Promise((r) => child.on('close', (code, sig) => { pwExit = code ?? (sig ? 128 : 1); r(); }));
 
   const out = { case: CASE, expected_reason: spec.reason, resource_id: res.resource_id, target_id: boundTarget.target_id, resource_expires_at_ms: resourceExpiresAtMs, grant_expires_at_ms: grantExpiresAtMs, resource_event_at_ms: hit.at, grant_issued_at_ms: grantIssuedAt, grant_request_ms: grantIssuedAt - grantAskedAt, driver_rc: 0 };
+  if (foreignDenied !== null) out.foreign_operator_denied = foreignDenied;
   let rc = 0;
   const fail = (code, msg) => { if (rc === 0) rc = code; out.driver_error = out.driver_error || msg; };
 
   // 1. initial live frame: Playwright writes <case>.ready only after a real JPEG frame is on screen.
   let readyAt = null;
-  for (let i = 0; i < spec.readyWaitMs / 250 && pwExit === null && !fs.existsSync(readyFile); i++) await sleep(250);
-  if (fs.existsSync(readyFile)) { readyAt = Date.now(); out.initial_frame_ready_at_ms = Number(fs.readFileSync(readyFile, 'utf8')) || readyAt; }
-  else fail(8, 'no ready marker (no initial live frame)');
+  if (spec.readyWaitMs) {
+    for (let i = 0; i < spec.readyWaitMs / 250 && pwExit === null && !fs.existsSync(readyFile); i++) await sleep(250);
+    if (fs.existsSync(readyFile)) {
+      readyAt = Date.now();
+      out.initial_frame_ready_at_ms = Number(fs.readFileSync(readyFile, 'utf8')) || readyAt;
+    } else {
+      fail(8, 'no ready marker (no initial live frame)');
+    }
+  }
 
   const matching = () => closed.find((x) => x.c.resource_id === res.resource_id);
   if (readyAt) {
-    if (CASE === 'target-destroy') {
+    if (CASE === 'revoke-live') {
+      const revoked = await c.call('browser.viewer.grant.revoke', { grant_id: grant.result.grant_id });
+      out.revoked = revoked.result?.revoked === true;
+      if (!out.revoked || revoked.error) fail(6, 'browser.viewer.grant.revoke failed');
+    } else if (CASE === 'target-destroy') {
       const l = await c.call('tools.invoke', { tool_name: 'browser_tabs', arguments: { profile: boundTarget.profile, action: 'list' } });
       const tabs = l.error ? null : findTabs(l.result ?? null);
       const exact = tabs ? tabs.filter((t) => t.id === boundTarget.target_id) : [];
@@ -174,7 +217,7 @@ const findSuccess = (v) => walk(v, (o) => (typeof o.success === 'boolean' ? o.su
       out.ttl_wait_started_at_ms = Date.now();
       out.remaining_resource_ttl_ms_at_ready = resourceExpiresAtMs - Date.now();
     }
-    if (rc === 0) {
+    if (spec.reason && rc === 0) {
       const t0 = Date.now();
       while (!matching() && Date.now() - t0 < spec.closedWaitMs && pwExit === null) await sleep(250);
       // Playwright may finish just before we see the event; give the event a short grace.
@@ -182,7 +225,7 @@ const findSuccess = (v) => walk(v, (o) => (typeof o.success === 'boolean' ? o.su
     }
   }
   const ev = matching();
-  if (ev) {
+  if (spec.reason && ev) {
     out.closed_event = { reason: ev.c.reason, at_ms: ev.c.at_ms, received_at_ms: ev.at, resource_id_matches: ev.c.resource_id === res.resource_id, target_matches: JSON.stringify(ev.c.binding?.viewer?.target) === JSON.stringify(boundTarget) };
     if (CASE === 'target-destroy') out.close_to_event_ms = ev.at - out.close_requested_at_ms;
     if (CASE === 'ttl-expiry') {
@@ -192,7 +235,7 @@ const findSuccess = (v) => walk(v, (o) => (typeof o.success === 'boolean' ? o.su
       out.event_minus_grant_expires_ms = ev.c.at_ms - grantExpiresAtMs;
     }
     if (ev.c.reason !== spec.reason || !out.closed_event.target_matches) fail(7, `unexpected terminal event (reason=${ev.c.reason})`);
-  } else if (rc === 0) fail(7, 'no browser.live.closed event for this resource');
+  } else if (spec.reason && rc === 0) fail(7, 'no browser.live.closed event for this resource');
   out.other_closed_events_seen = closed.filter((x) => x.c.resource_id !== res.resource_id).length;
 
   await pwDone;

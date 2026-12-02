@@ -13,6 +13,8 @@
 //! - `fetch` — Full `safe_fetch` with redirect chain validation
 
 pub mod dns;
+#[cfg(feature = "http-client")]
+pub mod fetch;
 pub mod hostname;
 pub mod ip;
 pub mod policy;

@@ -1069,6 +1069,54 @@ pub struct AssetGetResult {
     pub data: String,
 }
 
+/// Web v1 carries at most 65,536 bytes in an ordinary JSON string.
+pub const ASSET_READ_CHUNK_BYTES: usize = 48 * 1024;
+pub const ASSET_PUT_CHUNK_BYTES: usize = ASSET_READ_CHUNK_BYTES;
+
+/// Canonical Canvas asset MIME types and content-addressed filename extensions.
+pub const ASSET_MIME_TABLE: &[(&str, &str)] = &[
+    ("image/png", "png"),
+    ("image/jpeg", "jpg"),
+    ("image/webp", "webp"),
+    ("image/gif", "gif"),
+    ("image/svg+xml", "svg"),
+    ("text/html", "html"),
+];
+
+/// One sequential piece of a connection-scoped upload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AssetPutChunkParams {
+    pub canvas_id: String,
+    pub upload_id: String,
+    pub mime_type: String,
+    pub size: usize,
+    pub offset: usize,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AssetPutChunkResult {
+    pub next_offset: usize,
+    /// Set only once Core has published the complete content-addressed file.
+    pub asset_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AssetReadChunkParams {
+    pub canvas_id: String,
+    pub asset_id: String,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AssetReadChunkResult {
+    pub mime_type: String,
+    pub data: String,
+    pub offset: u64,
+    pub next_offset: u64,
+    pub size: u64,
+}
+
 /// Parameters for `canvas.selection.set` — the Panel pushes its selection so
 /// the model can read it back through `canvas.get`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

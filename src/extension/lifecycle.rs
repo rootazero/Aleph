@@ -29,13 +29,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use super::effects::{async_disposer, DisposeReport, Disposer, EffectScope};
+#[cfg(test)]
+use super::effects::async_disposer;
+use super::effects::{DisposeReport, Disposer, EffectScope};
 use super::error::ExtensionResult;
 use super::manifest::adapter::{AdapterOutput, AdapterRegistry};
 use super::manifest::PluginManifest;
 use super::plugin_state::Activation;
 use super::projection::Views;
-use super::registrar::mcp_registrar::ServerStartReceiver;
 use super::registry::{DiagnosticLevel, PluginDiagnostic};
 use super::runtime_owner::RuntimeOwner;
 use super::types::{LoadSummary, PluginKind, PluginOrigin, PluginRecord, PluginStatus};
@@ -1448,7 +1449,7 @@ impl ExtensionManager {
         // alike — with the operator's configuration layered on at spawn time.
         // A refused or malformed server never reaches here: it failed the
         // adapter parse, and the row carries that error.
-        let mut first_server: Option<String> = None;
+        let mut first_server = None;
         // Every server this plugin declares, started or not: step 6 lets a
         // command name their tools before they reach the catalog.
         let mut declared_mcp_servers: Vec<String> = Vec::new();
@@ -1480,7 +1481,6 @@ impl ExtensionManager {
             }
             mcp_config::provision_data_dir(&runtime_key, &root_dir, &declared_servers);
             let configs = mcp_config::with_operator_env(declared_servers, &settings);
-            first_server = configs.keys().min().cloned();
             declared_mcp_servers = configs.keys().cloned().collect();
             if configs.is_empty() {
                 tracing::warn!(plugin_id = %id, "MCP plugin declares no servers");
@@ -1492,19 +1492,22 @@ impl ExtensionManager {
                     .clone();
                 match handle {
                     None => scope.skip("mcp_server", "MCP manager not attached"),
-                    Some(h) => {
-                        match registrar::mcp_registrar::register_transient_servers(h, configs).await
+                    Some(handle) => {
+                        match registrar::mcp_registrar::register_scoped_servers(
+                            &handle,
+                            configs,
+                            &instance.scope,
+                        )
+                        .await
                         {
-                            Ok((d, receivers)) => {
-                                // Writes `Pending { mcp:<id>… }` now and the terminal
-                                // status when the actor has answered every start. The
-                                // watcher ends in this step's disposer, so its verdict
-                                // never lands on the row of a later mount of this id.
-                                let watcher = self.watch_server_starts(&instance, receivers).await;
-                                scope.effect("mcp_server", stop_watcher_then(watcher, d));
+                            Ok((disposer, server)) => {
+                                scope.effect("mcp_server", disposer);
+                                first_server = server;
                             }
-                            Err(e) => {
-                                return Err(self.fail_mount(scope, shell, "mcp_server", e).await);
+                            Err(error) => {
+                                return Err(self
+                                    .fail_mount(scope, shell, "mcp_server", error)
+                                    .await);
                             }
                         }
                     }
@@ -1526,25 +1529,13 @@ impl ExtensionManager {
                 .clone();
             match registry {
                 None => scope.skip("memory_extension", "memory registry not attached"),
-                Some(r) => {
-                    let handle = self
-                        .mcp_handle
-                        .read()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone();
-                    match loader::register_memory_extension_effect(
-                        m,
-                        first_server.clone(),
-                        &r,
-                        handle,
-                    ) {
-                        Ok(Some(d)) => scope.effect("memory_extension", d),
-                        Ok(None) => {}
-                        Err(e) => {
-                            return Err(self.fail_mount(scope, shell, "memory_extension", e).await);
-                        }
+                Some(r) => match loader::register_memory_extension_effect(m, first_server, &r) {
+                    Ok(Some(d)) => scope.effect("memory_extension", d),
+                    Ok(None) => {}
+                    Err(e) => {
+                        return Err(self.fail_mount(scope, shell, "memory_extension", e).await);
                     }
-                }
+                },
             }
         }
 
@@ -1590,11 +1581,7 @@ impl ExtensionManager {
             .iter()
             .any(|(step, _)| *step == "mcp_server")
         {
-            let status = readiness::derive_readiness(&readiness::ReadinessInputs {
-                manager_attached: false,
-                servers: &[],
-            });
-            readiness::write_readiness(&self.plugin_registry, &instance, status).await;
+            readiness::mark_waiting_for_mcp_manager(&self.plugin_registry, &instance).await;
         }
 
         self.scopes
@@ -1650,135 +1637,6 @@ impl ExtensionManager {
             .write()
             .await
             .register_plugin(shell.with_error(format!("{step}: {reason}")));
-    }
-
-    // ── Server-start watchers (R1.1) ──────────────────────────────────────
-
-    /// One task per plugin that awaits every receiver the `mcp_server` step
-    /// handed back, logs each outcome, and writes the plugin's readiness
-    /// twice: `Pending { mcp:<id>… }` before the task exists (so no caller of
-    /// `mount` can observe `Loaded` for servers still starting) and the
-    /// terminal status once every receiver has answered — under `load_guard`,
-    /// followed by [`Views::after_transition`] when that write changed the
-    /// plugin's activity. The handle is kept so [`Self::activation_settled`]
-    /// can wait for it; the returned [`WatcherStop`] goes into the step's
-    /// disposer ([`stop_watcher_then`]), so the task never outlives the mount
-    /// whose row it writes.
-    async fn watch_server_starts(
-        &self,
-        instance: &PluginInstanceKey,
-        receivers: Vec<(String, ServerStartReceiver)>,
-    ) -> Option<WatcherStop> {
-        if receivers.is_empty() {
-            return None;
-        }
-        // Moment 2: enqueued, unanswered. Inside the mount, like moment 1: no
-        // activity change, and the mount's `after_transition` follows.
-        let unanswered: Vec<(String, readiness::ServerStart)> = receivers
-            .iter()
-            .map(|(id, _)| (id.clone(), readiness::ServerStart::Unanswered))
-            .collect();
-        readiness::write_readiness(
-            &self.plugin_registry,
-            instance,
-            readiness::derive_readiness(&readiness::ReadinessInputs {
-                manager_attached: true,
-                servers: &unanswered,
-            }),
-        )
-        .await;
-
-        let views = self.views();
-        let transitions = Arc::clone(&self.load_guard);
-        let instance = instance.clone();
-        let (alive, gone) = tokio::sync::oneshot::channel::<()>();
-        let handle = tokio::spawn(async move {
-            // Dropped with this future — on completion or on abort — which is
-            // what `WatcherStop::gone` waits for.
-            let _alive = alive;
-            let plugin_id = &instance.plugin_id;
-            let mut servers: Vec<(String, readiness::ServerStart)> =
-                Vec::with_capacity(receivers.len());
-            for (server_id, rx) in receivers {
-                let report = match rx.await {
-                    Ok(Ok(())) => {
-                        tracing::info!(plugin_id = %plugin_id, server_id = %server_id, "plugin MCP server registered (transient)");
-                        readiness::ServerStart::Started
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(plugin_id = %plugin_id, server_id = %server_id, error = %e, "plugin MCP server failed to start");
-                        readiness::ServerStart::Failed(e)
-                    }
-                    Err(_) => {
-                        tracing::warn!(plugin_id = %plugin_id, server_id = %server_id, "MCP manager dropped the start request");
-                        readiness::ServerStart::Unanswered
-                    }
-                };
-                servers.push((server_id, report));
-            }
-            // Moment 3: every receiver settled. Written under the transition
-            // lock like a primitive, so the row and the views it may
-            // invalidate change together. The lock is AWAITED here — a
-            // cancellation point — so a transition that holds it while
-            // disposing this mount ends this task (`stop_watcher_then`)
-            // instead of deadlocking with it.
-            let _transition = transitions.lock().await;
-            let status = readiness::derive_readiness(&readiness::ReadinessInputs {
-                manager_attached: true,
-                servers: &servers,
-            });
-            // The registry write lock is released inside `write_readiness`,
-            // before the recompute takes its own locks.
-            if readiness::write_readiness(&views.plugin_registry, &instance, status).await {
-                // Pending/Loaded → Error: the plugin's skills, agents, hooks and
-                // tools leave the views. Pending → Loaded keeps the plugin
-                // active and changes no view, so it recomputes nothing.
-                views.after_transition().await;
-            }
-        });
-        let stop = WatcherStop {
-            abort: AbortOnDrop(Some(handle.abort_handle())),
-            gone,
-        };
-        let mut watchers = self
-            .activation_watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // Finished tasks are dropped opportunistically so a long-lived daemon
-        // that nobody ever `activation_settled()`s does not grow the vector.
-        watchers.retain(|h| !h.is_finished());
-        watchers.push(handle);
-        Some(stop)
-    }
-
-    /// Completes when every server-start watcher spawned so far has finished
-    /// (or was ended by its mount's disposer). No timer: each receiver is
-    /// bounded by the actor's own handshake cap (`external/connection.rs:348`,
-    /// 60 s per step). A watcher spawned while this is waiting is awaited too
-    /// (the loop re-checks). Never await this while holding `load_guard`: a
-    /// watcher's final write takes that lock, so it would wait for you.
-    pub async fn activation_settled(&self) {
-        loop {
-            let pending: Vec<tokio::task::JoinHandle<()>> = {
-                let mut watchers = self
-                    .activation_watchers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                std::mem::take(&mut *watchers)
-            };
-            if pending.is_empty() {
-                return;
-            }
-            for h in pending {
-                match h.await {
-                    Ok(()) => {}
-                    // Its mount was disposed: `stop_watcher_then` ended it on
-                    // purpose, and that mount's verdict is moot.
-                    Err(e) if e.is_cancelled() => {}
-                    Err(e) => tracing::warn!(error = %e, "server-start watcher task failed"),
-                }
-            }
-        }
     }
 
     // ── Unmount ───────────────────────────────────────────────────────────
@@ -2200,11 +2058,6 @@ impl Views {
             plugin_subagents = projection.subagents.len(),
             "published plugin projections"
         );
-
-        // The MCP face serves the same tool set; tell its clients the list moved.
-        if let Some(face) = crate::gateway::mcp_face::try_mcp_face() {
-            face.notify_tools_list_changed();
-        }
     }
 
     /// The one entry point for a caller outside this module that must
@@ -2222,62 +2075,6 @@ impl Views {
 }
 
 // ── A watcher's lifetime is its mount's ──────────────────────────────────
-
-/// How the `mcp_server` step's disposer ends the server-start watcher of its
-/// mount. `gone` resolves when the task drops its sender — on completion or
-/// on abort — so once it has been awaited the task can no longer write.
-struct WatcherStop {
-    abort: AbortOnDrop,
-    gone: tokio::sync::oneshot::Receiver<()>,
-}
-
-/// The watcher's `AbortHandle`, aborting on drop unless disarmed. The
-/// `mcp_server` disposer disarms it and aborts + waits itself; when that
-/// disposer is dropped UNRUN — the scope of a mount whose future was
-/// cancelled is dropped, never disposed — the drop still ends the watcher,
-/// so no verdict of that abandoned mount lands on a later row. `Drop` cannot
-/// await `gone`, so on a multi-thread runtime a watcher that is mid-poll at
-/// that instant may still finish one write.
-struct AbortOnDrop(Option<tokio::task::AbortHandle>);
-
-impl AbortOnDrop {
-    fn disarm(mut self) -> Option<tokio::task::AbortHandle> {
-        self.0.take()
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
-
-/// The `mcp_server` step's disposer: end the mount's watcher, wait until it
-/// is gone, then remove the servers. Every path that puts a new row under
-/// this id — unmount's `Disabled` put-back, `write_failed_row`, a remount —
-/// runs after this disposer (it precedes `registry_row` in reverse order),
-/// so a verdict about this mount's servers cannot land on a later row.
-/// Awaiting `gone` and not only aborting closes the window where the task is
-/// mid-poll on another worker when `abort` is called. The wait cannot
-/// deadlock: every disposer runs under `load_guard`; while the watcher holds
-/// that lock (its final write + recompute) no disposer can be running, and
-/// while it does not, it waits only on its receivers or on the lock itself —
-/// both cancellation points — so the abort ends it wherever it is parked.
-fn stop_watcher_then(watcher: Option<WatcherStop>, remove_servers: Disposer) -> Disposer {
-    let Some(WatcherStop { abort, gone }) = watcher else {
-        return remove_servers;
-    };
-    async_disposer(move || async move {
-        if let Some(handle) = abort.disarm() {
-            handle.abort();
-        }
-        // `Err(RecvError)` is the expected answer: the sender was dropped.
-        let _ = gone.await;
-        remove_servers().await
-    })
-}
 
 #[cfg(test)]
 mod tests {
@@ -6310,22 +6107,6 @@ handler = "handler"
     }
 
     #[tokio::test]
-    async fn activation_settled_returns_at_once_when_nothing_is_being_watched() {
-        let tmp = tempfile::tempdir().unwrap();
-        let _home = isolated_home(tmp.path());
-        write_static_plugin(tmp.path(), "alpha");
-        let (manager, _) = isolated_manager(tmp.path()).await;
-        manager.load_all().await.unwrap();
-        // A Static plugin enqueues no server, so no watcher exists.
-        tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            manager.activation_settled(),
-        )
-        .await
-        .expect("no watchers → settles immediately");
-    }
-
-    #[tokio::test]
     async fn a_missing_handle_is_a_recorded_skip_not_a_failure() {
         let tmp = tempfile::tempdir().unwrap();
         let _home = isolated_home(tmp.path());
@@ -6526,6 +6307,7 @@ priority = 60
         ExtensionManager,
         std::sync::Arc<crate::memory::extensions::MemoryExtensionRegistry>,
         std::sync::Arc<crate::tool_metadata::ToolCatalog>,
+        crate::mcp::manager::test_support::ManagerFixture,
     ) {
         write_wasm_fixture(tmp);
         write_mcp_fixture(tmp);
@@ -6550,17 +6332,14 @@ priority = 60
         .unwrap();
         let (manager2, _) = isolated_manager(tmp).await;
         drop(manager);
-        let (actor, handle) = crate::mcp::manager::McpManagerActor::new(Some(tmp.join("mcp.json")))
-            .await
-            .unwrap();
-        tokio::spawn(actor.run());
-        manager2.set_mcp_handle(handle);
+        let mcp = crate::mcp::manager::test_support::ManagerFixture::new([]);
+        manager2.set_mcp_handle(mcp.handle.clone());
         let memory = std::sync::Arc::new(crate::memory::extensions::MemoryExtensionRegistry::new());
         manager2.set_memory_registry(memory.clone());
         let catalog = std::sync::Arc::new(crate::tool_metadata::ToolCatalog::new());
         manager2.set_tool_catalog(catalog.clone());
         manager2.load_all().await.unwrap();
-        (manager2, memory, catalog)
+        (manager2, memory, catalog, mcp)
     }
 
     /// G2. A dropped `scope.effect(...)` call fails at `scope_steps`, naming
@@ -6570,12 +6349,12 @@ priority = 60
     /// masked here (the Disabled put-back's `register_plugin`
     /// unregisters-then-inserts, same as a no-op disposer) and is guarded
     /// instead at the producer, `api.rs::register_plugin_row_writes_the_row_and_its_disposer_removes_everything`.
-    /// `mcp_server` is unobservable in-process — P1.15's integration test covers it.
+    /// The typed manager exposes the mounted server definition for the same round trip.
     #[tokio::test]
     async fn g2_mount_then_unmount_returns_every_surface_to_its_baseline() {
         let tmp = tempfile::tempdir().unwrap();
         let _home = isolated_home(tmp.path());
-        let (manager, memory, catalog) = six_effect_bench(tmp.path()).await;
+        let (manager, memory, catalog, mcp_manager) = six_effect_bench(tmp.path()).await;
 
         let before = snapshot(&manager, &memory, &catalog).await;
         assert_eq!(
@@ -6637,24 +6416,21 @@ priority = 60
         }
         assert!(manager.scope_skipped("qa-wasm").unwrap().is_empty());
         assert!(manager.scope_skipped("qa-mcp").unwrap().is_empty());
-        // The MCP half settles (the nonexistent binary fails inside the actor)
-        // without a timer of our own: the actor's handshake cap bounds it.
-        tokio::time::timeout(
-            std::time::Duration::from_secs(90),
-            manager.activation_settled(),
-        )
-        .await
-        .expect("every server-start watcher finished");
+        let definitions = mcp_manager.handle.list_servers().await.unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert!(mcp_manager
+            .handle
+            .get_binding(&definitions[0].id)
+            .await
+            .unwrap()
+            .is_none());
 
         let during = snapshot(&manager, &memory, &catalog).await;
         assert_ne!(during, before);
         assert_eq!(
             during.rows,
             vec![
-                // The actor answered `Err` for the nonexistent binary, and the
-                // watcher wrote it (readiness moment 3). Still mounted: the
-                // other effects are on the surfaces below.
-                ("qa-mcp".to_string(), "error".to_string()),
+                ("qa-mcp".to_string(), "loaded".to_string()),
                 ("qa-wasm".to_string(), "loaded".to_string())
             ]
         );
@@ -6700,6 +6476,7 @@ priority = 60
             .await
             .unwrap()
             .changed());
+        assert!(mcp_manager.handle.list_servers().await.unwrap().is_empty());
         let after = snapshot(&manager, &memory, &catalog).await;
         let mut expected = before;
         expected
@@ -6718,17 +6495,12 @@ priority = 60
     async fn g2_reload_is_a_fixed_point_of_the_surfaces() {
         let tmp = tempfile::tempdir().unwrap();
         let _home = isolated_home(tmp.path());
-        let (manager, memory, catalog) = six_effect_bench(tmp.path()).await;
+        let (manager, memory, catalog, _mcp_manager) = six_effect_bench(tmp.path()).await;
         let _ = manager.set_plugin_enabled("qa-wasm", true).await.unwrap();
         let _ = manager.set_plugin_enabled("qa-mcp", true).await.unwrap();
-        // Settle before each snapshot: qa-mcp's row reads `pending` until the
-        // actor answers and `error` after, and which one a bare snapshot sees
-        // is the scheduler's choice.
-        manager.activation_settled().await;
         let mounted = snapshot(&manager, &memory, &catalog).await;
         let report = manager.reload().await.unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        manager.activation_settled().await;
         assert_eq!(snapshot(&manager, &memory, &catalog).await, mounted);
     }
 
@@ -7000,7 +6772,7 @@ priority = 60
              {before_sources:?}) even though the count matched"
         );
 
-        tokio::time::timeout(WAIT, handle)
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle)
             .await
             .expect("after_transition must finish")
             .unwrap();
@@ -7146,177 +6918,6 @@ priority = 60
         );
     }
 
-    /// Moment 2, observed deterministically: the actor exists (its command
-    /// channel accepts the enqueue — capacity 32, `actor.rs:113`) but is never
-    /// run, so no receiver can be answered. The row is `Pending` on the
-    /// server. Then the actor is dropped: every receiver resolves `Err`
-    /// (sender gone) — "I don't know", which stays a wait, never a failure
-    /// (判据 §8) — and `activation_settled` completes because the watcher has
-    /// nothing left to await.
-    #[tokio::test]
-    async fn mount_with_a_silent_manager_is_pending_on_the_server_and_a_dropped_answer_stays_a_wait(
-    ) {
-        use crate::mcp::manager::McpManagerActor;
-        let dir = tempfile::tempdir().unwrap();
-        let _home = isolated_home(dir.path());
-        write_mcp_project_plugin(dir.path(), "p3-quiet");
-        let (manager, _cfg) = isolated_manager(dir.path()).await;
-        let (actor, handle) = McpManagerActor::new(Some(dir.path().join("mcp.json")))
-            .await
-            .unwrap();
-        manager.set_mcp_handle(handle);
-
-        manager.load_all().await.unwrap();
-        let owner = project_instance(dir.path(), "p3-quiet").runtime_key();
-        let want = PluginStatus::Pending {
-            waiting_on: vec![format!("mcp:plugin:{owner}/srv")],
-        };
-        assert_eq!(
-            manager.get_plugin_record("p3-quiet").await.unwrap().status,
-            want,
-            "enqueued, unanswered"
-        );
-
-        drop(actor);
-        manager.activation_settled().await;
-        assert_eq!(
-            manager.get_plugin_record("p3-quiet").await.unwrap().status,
-            want,
-            "a dropped sender is not a report; the plugin is still waiting on the server"
-        );
-    }
-
-    /// Moment 3 with a running actor: the binary does not exist, so the
-    /// actor answers `Err` and the watcher writes `Error` naming the server.
-    /// `activation_settled` is how the test — and the boot gate — waits for
-    /// that without a timer.
-    #[tokio::test]
-    async fn mount_with_a_running_manager_ends_terminal_when_the_actor_answers() {
-        use crate::mcp::manager::McpManagerActor;
-        let dir = tempfile::tempdir().unwrap();
-        let _home = isolated_home(dir.path());
-        write_mcp_project_plugin(dir.path(), "p3-live");
-        let (manager, _cfg) = isolated_manager(dir.path()).await;
-        let (actor, handle) = McpManagerActor::new(Some(dir.path().join("mcp.json")))
-            .await
-            .unwrap();
-        tokio::spawn(actor.run());
-        manager.set_mcp_handle(handle);
-
-        manager.load_all().await.unwrap();
-        manager.activation_settled().await;
-        let end = manager.get_plugin_record("p3-live").await.unwrap();
-        let owner = project_instance(dir.path(), "p3-live").runtime_key();
-        let server = mcp_config::plugin_server_id(&owner, "srv");
-        match end.status {
-            PluginStatus::Error(ref e) => assert!(e.contains(&server), "{e}"),
-            other => panic!("a nonexistent binary must end in Error, got {other:?}"),
-        }
-        assert_eq!(
-            end.error.as_deref().map(|e| e.contains(&server)),
-            Some(true)
-        );
-    }
-
-    /// The reply channel of one enqueued start, held by the test.
-    type StartReply = tokio::sync::oneshot::Sender<Result<(), String>>;
-
-    /// A scripted MCP actor: removes are answered at once, every start
-    /// request is handed to the test, so the order of answers is the test's.
-    fn scripted_mcp_actor() -> (
-        crate::mcp::manager::McpManagerHandle,
-        tokio::sync::mpsc::UnboundedReceiver<StartReply>,
-    ) {
-        use crate::mcp::manager::{McpCommand, McpManagerHandle};
-        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::channel::<McpCommand>(8);
-        let (event_tx, _) = tokio::sync::broadcast::channel(8);
-        let (start_tx, starts) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(cmd) = cmd_rx.recv().await {
-                match cmd {
-                    McpCommand::AddTransientServer { respond_to, .. } => {
-                        let _ = start_tx.send(respond_to);
-                    }
-                    McpCommand::RemoveTransientServer { respond_to, .. } => {
-                        let _ = respond_to.send(Ok(()));
-                    }
-                    // Nothing else is sent on these paths; dropping the reply
-                    // channel answers "actor gone" if that ever changes.
-                    _ => {}
-                }
-            }
-        });
-        (McpManagerHandle::new(cmd_tx, event_tx), starts)
-    }
-
-    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-    /// A watcher lives exactly as long as the mount that spawned it (判据 §13,
-    /// §15). A scripted actor answers removes at once and hands every start
-    /// request to the test, so the order of answers is the test's: mount #1
-    /// of `p3-stale` enqueues a start; `reload_plugin` disposes mount #1 and
-    /// mounts #2, which enqueues its own. Mount #2's answer is written first;
-    /// THEN mount #1's late answer arrives. A watcher that outlived its mount
-    /// would write `Loaded` — a verdict about a server that was removed — over
-    /// mount #2's `Error`, on a row it does not own, and nothing after it
-    /// would ever correct the row.
-    #[tokio::test]
-    async fn a_disposed_mounts_watcher_never_writes_onto_the_next_mounts_row() {
-        let dir = tempfile::tempdir().unwrap();
-        let _home = isolated_home(dir.path());
-        write_mcp_project_plugin(dir.path(), "p3-stale");
-        let (manager, _cfg) = isolated_manager(dir.path()).await;
-        let (handle, mut starts) = scripted_mcp_actor();
-        manager.set_mcp_handle(handle);
-        let wait = WAIT;
-
-        manager.load_all().await.unwrap();
-        let first = tokio::time::timeout(wait, starts.recv())
-            .await
-            .expect("mount #1 enqueued its start")
-            .unwrap();
-        tokio::time::timeout(wait, manager.reload_plugin("p3-stale"))
-            .await
-            .expect("disposing mount #1 must not wait on its unanswered watcher")
-            .unwrap();
-        let second = tokio::time::timeout(wait, starts.recv())
-            .await
-            .expect("mount #2 enqueued its start")
-            .unwrap();
-
-        second
-            .send(Err("the second mount's answer".into()))
-            .unwrap();
-        tokio::time::timeout(wait, async {
-            loop {
-                let status = manager.get_plugin_record("p3-stale").await.unwrap().status;
-                if matches!(status, PluginStatus::Error(_)) {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("mount #2's watcher wrote its answer");
-
-        // The late answer for the disposed mount. Its receiver is gone when
-        // the watcher ended with its mount, so the send may fail — that IS
-        // the outcome under test.
-        let _ = first.send(Ok(()));
-        tokio::time::timeout(wait, manager.activation_settled())
-            .await
-            .expect("every watcher finished");
-        match manager.get_plugin_record("p3-stale").await.unwrap().status {
-            PluginStatus::Error(e) => assert!(e.contains("the second mount's answer"), "{e}"),
-            other => panic!("mount #1's late answer overwrote mount #2's row: {other:?}"),
-        }
-    }
-
-    // ── A readiness write that changes activity recomputes the views ──────
-
-    /// `write_mcp_project_plugin` plus a skill and a command hook, so the
-    /// plugin shows on two views: the published skill dirs (the set the
-    /// `skill_read` / `<available_skills>` faces read) and the hook executor.
     fn write_mcp_plugin_with_skill_and_hook(root: &Path, id: &str) {
         write_mcp_project_plugin(root, id);
         let plugin_dir = root.join("plugins").join(id);
@@ -7354,185 +6955,32 @@ priority = 60
         (skill, hook)
     }
 
-    /// Spec §3.2: every path that can change a plugin's activation re-derives
-    /// the views. A server that fails to start turns `Pending` (active) into
-    /// `Error` (inactive) long after the mount's own `after_transition` ran;
-    /// the watcher's write must take the plugin's skill and hook off the
-    /// views too, or the model keeps seeing a plugin the row calls broken.
-    /// (`IsolatedAlephHome` also serialises this test against every sibling
-    /// that republishes the process-global skill dirs.)
     #[tokio::test]
-    async fn a_failed_server_start_takes_the_plugins_skills_and_hooks_off_the_views() {
+    async fn passive_mcp_definition_publishes_plugin_views_and_unmount_cleans_them() {
         let dir = tempfile::tempdir().unwrap();
         let _home = isolated_home(dir.path());
         write_mcp_plugin_with_skill_and_hook(dir.path(), "p3-views");
         let (manager, _cfg) = isolated_manager(dir.path()).await;
-        let (handle, mut starts) = scripted_mcp_actor();
-        manager.set_mcp_handle(handle);
-
+        let fixture = crate::mcp::manager::test_support::ManagerFixture::new([]);
+        manager.set_mcp_handle(fixture.handle.clone());
         manager.load_all().await.unwrap();
-        let start = tokio::time::timeout(WAIT, starts.recv())
-            .await
-            .expect("the mount enqueued its start")
-            .unwrap();
-        assert!(matches!(
+
+        assert_eq!(
             manager.get_plugin_record("p3-views").await.unwrap().status,
-            PluginStatus::Pending { .. }
-        ));
-        assert_eq!(
-            on_the_views(&manager, "p3-views").await,
-            (true, true),
-            "Pending is active: skill and hook are live while the server starts"
+            PluginStatus::Loaded
         );
-
-        start.send(Err("spawn: ENOENT".into())).unwrap();
-        tokio::time::timeout(WAIT, manager.activation_settled())
-            .await
-            .expect("the watcher finished");
-        assert!(matches!(
-            manager.get_plugin_record("p3-views").await.unwrap().status,
-            PluginStatus::Error(_)
-        ));
-        assert_eq!(
-            on_the_views(&manager, "p3-views").await,
-            (false, false),
-            "the row says error, so neither its skill nor its hook may stay on the views"
-        );
-    }
-
-    /// The watcher's final write waits for a transition in progress (it takes
-    /// `load_guard` like a primitive), and a transition that disposes the
-    /// mount ends a watcher parked on that lock instead of deadlocking with
-    /// it: the lock is awaited, so aborting the parked task drops it.
-    #[tokio::test]
-    async fn a_watcher_parked_on_the_transition_lock_is_ended_by_the_transition_holding_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let _home = isolated_home(dir.path());
-        write_mcp_project_plugin(dir.path(), "p3-parked");
-        let (manager, _cfg) = isolated_manager(dir.path()).await;
-        let (handle, mut starts) = scripted_mcp_actor();
-        manager.set_mcp_handle(handle);
-
-        manager.load_all().await.unwrap();
-        let start = tokio::time::timeout(WAIT, starts.recv())
-            .await
-            .expect("the mount enqueued its start")
-            .unwrap();
-
-        // A transition is in progress: it holds the lock the final write takes.
-        let transition = manager.load_guard.lock().await;
-        start.send(Ok(())).unwrap();
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            matches!(
-                manager.get_plugin_record("p3-parked").await.unwrap().status,
-                PluginStatus::Pending { .. }
-            ),
-            "the answer is in, but the write waits for the transition"
-        );
-
-        // That transition disposes this mount (what `unmount` does under the lock).
-        let report = tokio::time::timeout(
-            WAIT,
-            manager.unmount_inner(&project_instance(dir.path(), "p3-parked")),
-        )
-        .await
-        .expect("disposing a mount whose watcher waits on the transition lock must not deadlock")
-        .unwrap();
-        assert!(report.all_ok(), "{report:?}");
-        drop(transition);
-        tokio::time::timeout(WAIT, manager.activation_settled())
-            .await
-            .expect("the ended watcher is settled");
-        assert_eq!(
-            manager.get_plugin_record("p3-parked").await.unwrap().status,
-            PluginStatus::Disabled,
-            "the ended watcher wrote nothing after its mount"
-        );
-    }
-
-    /// A scope dropped without `dispose` — what a cancelled mount future
-    /// leaves behind: its `mcp_server` disposer is dropped unrun — still ends
-    /// the watcher (`AbortOnDrop`). The late answer then writes nothing: the
-    /// row keeps the `Pending` it had when the scope was abandoned.
-    #[tokio::test]
-    async fn a_scope_dropped_without_dispose_still_ends_its_watcher() {
-        let dir = tempfile::tempdir().unwrap();
-        let _home = isolated_home(dir.path());
-        write_mcp_project_plugin(dir.path(), "p3-dropped");
-        let (manager, _cfg) = isolated_manager(dir.path()).await;
-        let (handle, mut starts) = scripted_mcp_actor();
-        manager.set_mcp_handle(handle);
-
-        manager.load_all().await.unwrap();
-        let start = tokio::time::timeout(WAIT, starts.recv())
-            .await
-            .expect("the mount enqueued its start")
-            .unwrap();
-        let before = manager
-            .get_plugin_record("p3-dropped")
+        assert_eq!(on_the_views(&manager, "p3-views").await, (true, true));
+        let servers = fixture.handle.list_servers().await.unwrap();
+        assert_eq!(servers.len(), 1);
+        assert!(fixture
+            .handle
+            .get_binding(&servers[0].id)
             .await
             .unwrap()
-            .status;
-        assert!(matches!(before, PluginStatus::Pending { .. }), "{before:?}");
+            .is_none());
 
-        let scope = manager
-            .scopes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&project_instance(dir.path(), "p3-dropped"))
-            .expect("mounted");
-        drop(scope); // never disposed
-
-        // The receiver may or may not be gone yet (the abort is processed
-        // on the task's next poll); either way nothing may be written.
-        let _ = start.send(Ok(()));
-        tokio::time::timeout(WAIT, manager.activation_settled())
-            .await
-            .expect("the watcher is settled");
-        assert_eq!(
-            manager
-                .get_plugin_record("p3-dropped")
-                .await
-                .unwrap()
-                .status,
-            before,
-            "the abandoned mount's watcher wrote its verdict anyway"
-        );
-    }
-
-    /// R6.1: the one line P6 owns inside `after_transition`. The slot is
-    /// install-once and process-global, so this test is the lib binary's one
-    /// installer and asserts it really was (a foreign installer would make
-    /// the assertion below meaningless, not merely fail it).
-    #[tokio::test]
-    async fn after_transition_broadcasts_tools_list_changed_to_the_installed_face() {
-        use crate::gateway::mcp_face::{install_mcp_face, test_support, try_mcp_face};
-
-        let face = Arc::new(test_support::face(&["echo"], true));
-        let session = test_support::session(&face);
-        let mut rx = face
-            .sessions()
-            .attach_stream(&test_support::operator(), &session.id)
-            .expect("known session");
-        install_mcp_face(face.clone());
-        let installed = try_mcp_face().expect("installed");
-        assert!(
-            Arc::ptr_eq(installed, &face),
-            "another test installed a face first; this test cannot observe its own wire"
-        );
-
-        let dir = tempfile::tempdir().unwrap();
-        let _home = isolated_home(dir.path());
-        let (manager, _cfg) = isolated_manager(dir.path()).await;
-        manager.views().after_transition().await;
-
-        let note = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
-            .await
-            .expect("a frame within 2s")
-            .expect("stream open");
-        assert_eq!(note.method, "notifications/tools/list_changed");
+        manager.set_plugin_enabled("p3-views", false).await.unwrap();
+        assert_eq!(on_the_views(&manager, "p3-views").await, (false, false));
+        assert!(fixture.handle.list_servers().await.unwrap().is_empty());
     }
 }

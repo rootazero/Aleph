@@ -280,7 +280,7 @@ fn fence_handler_output(
 /// fence applies, so nothing that used to be inside the single big fence falls
 /// outside the new ones.
 fn fence_mcp_result(mut value: Value, source: &ContentSource) -> Value {
-    // Only the shape `mcp/external/connection.rs::call_tool` produces is walked.
+    // Walk the tool result envelope produced by the MCP provider.
     // Anything else — a capability-gated builtin routed through the same bridge
     // registry, or a future server shape — keeps the old whole-value fence
     // rather than having its structure guessed at.

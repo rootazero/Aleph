@@ -32,6 +32,8 @@ pub(in crate::commands::start) struct StartupResources {
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
+    mcp_manager: Option<alephcore::mcp::McpManagerHandle>,
+    mcp_workers: Vec<tokio::task::JoinHandle<()>>,
     subagents: Option<Arc<alephcore::gateway::subagents::SubagentsCapability>>,
     sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
@@ -66,6 +68,8 @@ impl StartupResources {
             computer_use: None,
             terminal_source: None,
             browser_provider: None,
+            mcp_manager: None,
+            mcp_workers: Vec::new(),
             subagents: None,
             sandbox_provider: None,
             a2a_registry: None,
@@ -166,6 +170,39 @@ impl StartupResources {
         provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
     ) {
         self.browser_provider = Some(provider);
+    }
+
+    pub(in crate::commands::start) fn install_mcp_manager(
+        &mut self,
+        manager: alephcore::mcp::McpManagerHandle,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.mcp_manager = Some(manager);
+        self.track_mcp_worker(worker);
+    }
+
+    pub(in crate::commands::start) fn track_mcp_worker(
+        &mut self,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.mcp_workers.push(worker);
+    }
+
+    async fn shutdown_mcp(&mut self) -> Result<(), AlephError> {
+        if let Some(manager) = &self.mcp_manager {
+            manager.shutdown().await?;
+            self.mcp_manager = None;
+        }
+        let mut failure = None;
+        while let Some(worker) = self.mcp_workers.last_mut() {
+            if let Err(error) = worker.await {
+                failure.get_or_insert_with(|| {
+                    AlephError::other(format!("MCP worker join failed: {error}"))
+                });
+            }
+            self.mcp_workers.pop();
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     pub(in crate::commands::start) fn install_subagents(
@@ -509,6 +546,8 @@ impl StartupResources {
         // A ready Gateway can now announce its stop while the hook's Runtime
         // binding is still live. Startup-failure cleanup has no announcement.
         gateway_stop.await;
+        let mcp_failure = self.shutdown_mcp().await.err();
+        observation_failure = observation_failure.or(mcp_failure);
         if !self.runtime_withdrawn {
             if let Some(host) = &self.projection_host {
                 if let Some(tree) = &self.ownership_tree {

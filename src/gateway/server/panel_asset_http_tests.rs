@@ -19,46 +19,17 @@ use super::panel_asset_route::{panel_asset_routes, PanelAssetRouteState};
 const FIRST: &[u8] = b"export const revision = 1;";
 
 #[tokio::test]
-async fn panel_asset_http_preserves_existing_public_builtin_assets() {
-    // RustEmbed debug serving uses the worktree's public build output. Create a
-    // unique temporary public artifact, never a plugin root or a tracked file.
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("interfaces/webchat/dist/tabs/terminal");
-    std::fs::create_dir_all(&parent).unwrap();
-    let public = tempfile::Builder::new()
-        .prefix("http-compat-")
-        .tempdir_in(&parent)
-        .unwrap();
-    std::fs::write(
-        public.path().join("terminal.js"),
-        b"export const builtin = true;",
-    )
-    .unwrap();
-    let path = format!(
-        "/tabs/terminal/{}/terminal.js",
-        public.path().file_name().unwrap().to_str().unwrap()
-    );
-    let original = crate::gateway::control_plane::server::serve_static_asset(
-        axum::http::HeaderMap::new(),
-        axum::extract::Path(path.trim_start_matches('/').to_owned()),
-    )
-    .await;
-    assert_eq!(original.status(), StatusCode::OK);
+async fn panel_asset_http_does_not_serve_retired_terminal_bundle() {
     let router = super::GatewayServer::new("127.0.0.1:0".parse().unwrap()).build_router();
-    let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    let mut request = Request::builder()
+        .uri("/tabs/terminal/terminal.js")
+        .body(Body::empty())
+        .unwrap();
     request
         .extensions_mut()
         .insert(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()));
     let response = router.oneshot(request).await.unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "community ingress must preserve public built-in assets"
-    );
-    assert_eq!(
-        to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
-        b"export const builtin = true;"
-    );
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 const SECOND: &[u8] = b"export const revision = 2;";

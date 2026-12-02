@@ -3,7 +3,7 @@
 set -euo pipefail
 
 case "${1:-}" in debug|release) profile="$1" ;; *) exit 2 ;; esac
-case "${2:-}" in graph|browser|skills) kind="$2" ;; *) exit 2 ;; esac
+case "${2:-}" in graph|browser|skills|mcp) kind="$2" ;; *) exit 2 ;; esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$root/scripts/install.sh"
 case "$(uname -s)" in

@@ -21,12 +21,17 @@
 //! re-touch, the mime table, the byte caps and asset-id rejection — but they
 //! do NOT drive the in-apply sweep, nor the grace window's expiry.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::SeekFrom;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
-use aleph_protocol::canvas::{MAX_ASSET_BYTES, MAX_HTML_ASSET_BYTES};
+use aleph_protocol::canvas::{
+    AssetPutChunkParams, AssetPutChunkResult, ASSET_MIME_TABLE, ASSET_PUT_CHUNK_BYTES,
+    ASSET_READ_CHUNK_BYTES, MAX_ASSET_BYTES, MAX_HTML_ASSET_BYTES,
+};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tracing::warn;
 
 use super::store::{CanvasError, CanvasStore};
@@ -39,18 +44,6 @@ use super::store::{CanvasError, CanvasStore};
 /// orders of magnitude beyond that gap while still bounding how long deleted
 /// content lingers on disk.
 pub(super) const ORPHAN_GRACE: Duration = Duration::from_secs(60 * 60);
-
-/// The asset mime allowlist and its extension mapping — ONE table, both
-/// directions ([`ext_for_mime`] on upload, [`mime_for_ext`] on read), so the
-/// "supported set" cannot fork into two drifting copies (§0).
-const ASSET_MIME_TABLE: &[(&str, &str)] = &[
-    ("image/png", "png"),
-    ("image/jpeg", "jpg"),
-    ("image/webp", "webp"),
-    ("image/gif", "gif"),
-    ("image/svg+xml", "svg"),
-    ("text/html", "html"),
-];
 
 /// Canonical mime (and its extension) for a caller-supplied mime string.
 /// Matching is case-insensitive and whitespace-tolerant — boundary
@@ -90,7 +83,127 @@ pub(super) fn parse_asset_id(asset_id: &str) -> Option<&'static str> {
     mime_for_ext(ext)
 }
 
+const UPLOAD_IDLE: Duration = Duration::from_secs(60);
+const MAX_PENDING_UPLOADS: usize = 8;
+const MAX_PENDING_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Default)]
+pub(super) struct PendingAssetUploads(HashMap<String, PendingAssetUpload>);
+
+struct PendingAssetUpload {
+    id: uuid::Uuid,
+    canvas_id: String,
+    mime: &'static str,
+    size: usize,
+    bytes: Vec<u8>,
+    updated: Instant,
+}
+
+impl PendingAssetUploads {
+    fn append(
+        &mut self,
+        connection: &str,
+        params: &AssetPutChunkParams,
+        bytes: &[u8],
+    ) -> Result<Option<PendingAssetUpload>, CanvasError> {
+        let (mime, _) = ext_for_mime(&params.mime_type)
+            .ok_or_else(|| CanvasError::Invalid("unsupported asset mime type".into()))?;
+        let id = uuid::Uuid::parse_str(&params.upload_id)
+            .map_err(|_| CanvasError::Invalid("invalid canvas upload id".into()))?;
+        if params.size > asset_limit(mime)
+            || params.offset >= params.size
+            || !params.offset.is_multiple_of(ASSET_PUT_CHUNK_BYTES)
+            || bytes.len() != (params.size - params.offset).min(ASSET_PUT_CHUNK_BYTES)
+        {
+            return Err(CanvasError::Invalid("invalid canvas upload range".into()));
+        }
+        let now = Instant::now();
+        self.0
+            .retain(|_, upload| now.duration_since(upload.updated) < UPLOAD_IDLE);
+        if params.offset == 0 {
+            let mut reserved = params.size;
+            let mut count = 1;
+            for (owner, upload) in &self.0 {
+                if owner != connection {
+                    reserved += upload.size;
+                    count += 1;
+                }
+            }
+            if count > MAX_PENDING_UPLOADS || reserved > MAX_PENDING_UPLOAD_BYTES {
+                return Err(CanvasError::Invalid(
+                    "too many in-progress canvas uploads".into(),
+                ));
+            }
+            self.0.insert(
+                connection.to_owned(),
+                PendingAssetUpload {
+                    id,
+                    canvas_id: params.canvas_id.clone(),
+                    mime,
+                    size: params.size,
+                    bytes: Vec::with_capacity(params.size),
+                    updated: now,
+                },
+            );
+        }
+        let upload = self
+            .0
+            .get_mut(connection)
+            .ok_or_else(|| CanvasError::Invalid("canvas upload is not active".into()))?;
+        if upload.id != id
+            || upload.canvas_id != params.canvas_id
+            || upload.mime != mime
+            || upload.size != params.size
+            || upload.bytes.len() != params.offset
+        {
+            return Err(CanvasError::Invalid(
+                "canvas upload does not match its staged bytes".into(),
+            ));
+        }
+        upload.bytes.extend_from_slice(bytes);
+        upload.updated = now;
+        if upload.bytes.len() == upload.size {
+            Ok(self.0.remove(connection))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+fn asset_limit(mime: &str) -> usize {
+    if mime == "text/html" {
+        MAX_HTML_ASSET_BYTES
+    } else {
+        MAX_ASSET_BYTES
+    }
+}
+
 impl CanvasStore {
+    pub async fn put_asset_chunk(
+        &self,
+        connection: &str,
+        params: &AssetPutChunkParams,
+        bytes: &[u8],
+    ) -> Result<AssetPutChunkResult, CanvasError> {
+        Self::checked_id(&params.canvas_id)?;
+        let complete = self
+            .uploads
+            .lock()
+            .map_err(|_| CanvasError::Internal("canvas upload state is unavailable".into()))?
+            .append(connection, params, bytes)?;
+        let asset_id = match complete {
+            Some(upload) => Some(
+                self.put_asset(&upload.canvas_id, upload.mime, &upload.bytes)
+                    .await?,
+            ),
+            None => None,
+        };
+        Ok(AssetPutChunkResult {
+            next_offset: params.offset + bytes.len(),
+            asset_id,
+        })
+    }
+
     /// Store `bytes` as a content-addressed asset of canvas `id`; returns the
     /// asset id (`<sha256>.<ext>`). Identical bytes deduplicate to the same
     /// id. Runs under the canvas's write lock so it cannot race a concurrent
@@ -119,11 +232,7 @@ impl CanvasStore {
         }
         // The cap is keyed by what the bytes ARE, not one blanket number: an
         // html asset feeds a sandboxed iframe and gets the tighter budget.
-        let cap = if canonical_mime == "text/html" {
-            MAX_HTML_ASSET_BYTES
-        } else {
-            MAX_ASSET_BYTES
-        };
+        let cap = asset_limit(canonical_mime);
         if bytes.len() > cap {
             return Err(CanvasError::Invalid(format!(
                 "{} bytes exceeds the {cap}-byte cap for {canonical_mime}",
@@ -254,6 +363,44 @@ impl CanvasStore {
                 "failed to read asset {asset_id}: {e}"
             ))),
         }
+    }
+
+    pub async fn read_asset_chunk(
+        &self,
+        id: &str,
+        asset_id: &str,
+        offset: u64,
+    ) -> Result<(String, u64, Vec<u8>), CanvasError> {
+        Self::checked_id(id)?;
+        let mime = parse_asset_id(asset_id)
+            .ok_or_else(|| CanvasError::Invalid("invalid asset id".into()))?;
+        let mut file = tokio::fs::File::open(self.assets_dir(id).join(asset_id))
+            .await
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    CanvasError::NotFound("canvas asset not found".into())
+                }
+                _ => CanvasError::Internal(format!("failed to open canvas asset: {error}")),
+            })?;
+        let size = file
+            .metadata()
+            .await
+            .map_err(|error| {
+                CanvasError::Internal(format!("failed to inspect canvas asset: {error}"))
+            })?
+            .len();
+        let chunk = ASSET_READ_CHUNK_BYTES as u64;
+        if size > MAX_ASSET_BYTES as u64 || offset > size || !offset.is_multiple_of(chunk) {
+            return Err(CanvasError::Invalid("invalid canvas asset range".into()));
+        }
+        let mut bytes = vec![0; (size - offset).min(chunk) as usize];
+        file.seek(SeekFrom::Start(offset)).await.map_err(|error| {
+            CanvasError::Internal(format!("failed to seek canvas asset: {error}"))
+        })?;
+        file.read_exact(&mut bytes).await.map_err(|error| {
+            CanvasError::Internal(format!("failed to read canvas asset: {error}"))
+        })?;
+        Ok((mime.to_string(), size, bytes))
     }
 
     /// The sweep body, given an already-computed referenced set. Callers hold
@@ -425,6 +572,68 @@ mod tests {
         assert_eq!(mime, PNG);
         assert_eq!(bytes, payload);
         drop(dir);
+    }
+
+    #[tokio::test]
+    async fn asset_chunks_preserve_bytes_and_reject_unaligned_offsets() {
+        let (_dir, store, id) = store_with_canvas().await;
+        let mut payload = vec![42; ASSET_READ_CHUNK_BYTES];
+        payload.extend_from_slice(&[0, 255]);
+        let asset_id = store.put_asset(&id, PNG, &payload).await.unwrap();
+        let (mime, size, first) = store.read_asset_chunk(&id, &asset_id, 0).await.unwrap();
+        assert_eq!(mime, PNG);
+        assert_eq!(size, payload.len() as u64);
+        assert_eq!(first, &payload[..ASSET_READ_CHUNK_BYTES]);
+        let (_, same_size, last) = store
+            .read_asset_chunk(&id, &asset_id, ASSET_READ_CHUNK_BYTES as u64)
+            .await
+            .unwrap();
+        assert_eq!(size, same_size);
+        assert_eq!(last, [0, 255]);
+        assert!(matches!(
+            store.read_asset_chunk(&id, &asset_id, 1).await,
+            Err(CanvasError::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn upload_publishes_only_after_the_original_connection_supplies_all_bytes() {
+        let (_dir, store, id) = store_with_canvas().await;
+        let mut payload = vec![42; ASSET_PUT_CHUNK_BYTES];
+        payload.extend_from_slice(&[0, 255]);
+        let mut params = AssetPutChunkParams {
+            canvas_id: id.clone(),
+            upload_id: uuid::Uuid::new_v4().to_string(),
+            mime_type: PNG.into(),
+            size: payload.len(),
+            offset: 0,
+            data: String::new(),
+        };
+        let first = store
+            .put_asset_chunk("connection-a", &params, &payload[..ASSET_PUT_CHUNK_BYTES])
+            .await
+            .unwrap();
+        assert_eq!(first.next_offset, ASSET_PUT_CHUNK_BYTES);
+        assert_eq!(first.asset_id, None);
+        assert!(!store.assets_dir(&id).exists());
+
+        params.offset = first.next_offset;
+        let last = &payload[params.offset..];
+        assert!(matches!(
+            store.put_asset_chunk("connection-b", &params, last).await,
+            Err(CanvasError::Invalid(_))
+        ));
+        assert!(!store.assets_dir(&id).exists());
+        let final_chunk = store
+            .put_asset_chunk("connection-a", &params, last)
+            .await
+            .unwrap();
+        assert_eq!(final_chunk.next_offset, payload.len());
+        let asset_id = final_chunk.asset_id.unwrap();
+        assert_eq!(
+            store.read_asset(&id, &asset_id).await.unwrap(),
+            (PNG.into(), payload)
+        );
     }
 
     #[tokio::test]

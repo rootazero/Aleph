@@ -2,11 +2,6 @@ pub(crate) mod artifact_paths;
 pub mod backend;
 #[cfg(test)]
 pub(crate) mod cdp_backend;
-#[cfg(test)]
-pub(crate) mod chrome_mcp;
-#[cfg(test)]
-#[path = "../../crates/aleph-browser-provider/src/browser/chrome_mcp_backend.rs"]
-pub(crate) mod chrome_mcp_backend;
 pub(crate) mod chromium_resolve;
 mod discovery;
 pub mod engine;

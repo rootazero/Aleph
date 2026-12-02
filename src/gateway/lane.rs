@@ -200,7 +200,7 @@ impl Lane {
             // shares the cold shared-skill-system init with the catalog).
             // Its write twins `extensions.install` / `.toggle` / `.uninstall`
             // keep their System / Mutate classification.
-            "extensions.installed" => Some(Self::Query),
+            "extensions.installed" | "mcp_config.provider_status" => Some(Self::Query),
             // agent.resume re-triggers an interrupted run — it starts agent
             // execution exactly like agent.run, it just supplies the input from
             // the session log instead of the request. The `.resume` suffix
@@ -735,6 +735,18 @@ mod tests {
         assert_eq!(Lane::for_method("extensions.install"), Lane::System);
         assert_eq!(Lane::for_method("extensions.uninstall"), Lane::System);
         assert_eq!(Lane::for_method("extensions.toggle"), Lane::Mutate);
+    }
+
+    #[test]
+    fn mcp_provider_status_leaves_mutation_idempotency_to_writes() {
+        assert_eq!(Lane::for_method("mcp_config.provider_status"), Lane::Query);
+        for method in [
+            "mcp_config.provider_start",
+            "mcp_config.provider_stop",
+            "config.patch",
+        ] {
+            assert!(Lane::for_method(method).needs_idempotency(), "{method}");
+        }
     }
 
     #[test]

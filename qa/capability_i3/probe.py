@@ -359,7 +359,7 @@ enabled = false
 ''', encoding="utf-8")
         self.receipt.update(binary_sha256=self.args.sha256.lower(), panel_files=panel_files)
         self.provider = subprocess.Popen([sys.executable, str(ROOT / "qa/memory_lifecycle/provider.py"), str(self.provider_port), os.devnull], cwd=self.root, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.process = subprocess.Popen([str(self.binary), "--config", str(self.config), "--bind", "127.0.0.1", "--port", str(self.port), "--webchat-dir", str(panel), "start"], cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.process = subprocess.Popen([str(self.binary), "--config", str(self.config), "--bind", "127.0.0.1", "--port", str(self.port), "start"], cwd=self.root, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         self.receipt["owned_pid"] = self.process.pid
         self.server_output = ServerOutput(self.process)
 

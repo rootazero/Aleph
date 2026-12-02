@@ -148,6 +148,8 @@ pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
 pub(crate) const BROWSER_SETTINGS_TARGET: &str = "general.browser";
 pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
 pub(crate) const SKILLS_PROVIDER_TARGET: &str = "skills.provider";
+pub(crate) const MCP_PROVIDER_TARGET: &str = "mcp_provider";
+pub(crate) const MCP_EXPOSE_TARGET: &str = "mcp_server.expose";
 
 pub(crate) async fn reconcile_skills_provider(
     config: &Config,
@@ -424,8 +426,10 @@ pub(crate) fn apply_live_sections_without_terminal(
             | BROWSER_POLICY_TARGET
             | BROWSER_SETTINGS_TARGET
             | SKILLS_PROVIDER_TARGET
+            | MCP_PROVIDER_TARGET
             | GRAPH_RECOMPUTE_TARGET
             | SANDBOX_TARGET => continue,
+            MCP_EXPOSE_TARGET => reconcile_mcp_expose(cfg),
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is
@@ -460,6 +464,14 @@ pub(crate) fn apply_live_sections_without_terminal(
     }
 
     applied
+}
+
+pub(crate) fn reconcile_mcp_expose(config: &Config) -> bool {
+    let Some(face) = crate::gateway::mcp_face::try_mcp_face() else {
+        return false;
+    };
+    face.apply_expose(&config.mcp_server.expose);
+    true
 }
 
 /// Classify `config_path`, downgrading a `Live` verdict to `Restart` when the
@@ -513,6 +525,8 @@ mod tests {
             BROWSER_SETTINGS_TARGET,
             GRAPH_RECOMPUTE_TARGET,
             SKILLS_PROVIDER_TARGET,
+            MCP_PROVIDER_TARGET,
+            MCP_EXPOSE_TARGET,
             VOICE_ENABLE_TARGET,
             SANDBOX_TARGET,
         ];

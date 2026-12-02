@@ -1,8 +1,10 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
 // row opens that session in the Chat tab.
 import { cleanup, List, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import type { TeamConversation } from "./chat/TeamConversation";
+import { newIdempotencyKey } from "./chatIdempotency";
 
 type SessionRow = {
   key: string;
@@ -12,11 +14,27 @@ type SessionRow = {
   last_active_at?: string;
 };
 
+function title(row: SessionRow) {
+  return row.topic || row.label || row.key;
+}
+
 export function Sessions(props: {
   sdk: PanelSdk;
-  workspace?: { selected(): string | null; disabled(): boolean; select(key: string): void };
+  workspace?: { selected(): string | null; disabled(): boolean; select(key: string | null): void; openTeam(team: TeamConversation): void };
 }) {
   const sessions = signal<SessionRow[] | null>(null);
+  const teams = signal<TeamConversation[] | null>(null);
+  const showTeams = signal(false);
+  const query = signal("");
+  const needle = () => query().trim().toLowerCase();
+  const displayedSessions = () => {
+    const rows = sessions();
+    return needle() ? rows?.filter((row) => title(row).toLowerCase().includes(needle())) : rows;
+  };
+  const displayedTeams = () => teams()?.filter((team) => team.name.toLowerCase().includes(needle()));
+  const action = signal<{ key: string; kind: "rename" | "delete" } | null>(null);
+  const topic = signal("");
+  const updating = signal(false);
   const error = signal<string | null>(null);
   const navigationFailed = signal(false);
   const loading = signal(false);
@@ -24,19 +42,51 @@ export function Sessions(props: {
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
 
-  async function load() {
+  async function load(teamDirectory = showTeams()) {
     if (loading() || !active()) return;
     loading.set(true);
     error.set(null);
     try {
-      const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
-      if (active()) sessions.set(result?.sessions ?? []);
+      if (teamDirectory) {
+        const result = await props.sdk.invoke("teams.list") as { teams?: TeamConversation[] } | null;
+        if (active()) teams.set(result?.teams ?? []);
+      } else {
+        const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
+        if (active()) sessions.set(result?.sessions ?? []);
+      }
     } catch (failure) {
       if (active()) error.set((failure as Error).message);
     } finally {
       if (active()) loading.set(false);
     }
   }
+  const actionDisabled = () => updating() || (props.workspace?.disabled() ?? false);
+
+  async function save() {
+    const edit = action();
+    if (!edit || actionDisabled() || loading() || !active()) return;
+    const nextTopic = topic().trim();
+    if (edit.kind === "rename" && !nextTopic) return;
+    updating.set(true);
+    error.set(null);
+    try {
+      const params = { session_key: edit.key, idempotency_key: newIdempotencyKey() };
+      if (edit.kind === "rename") {
+        await props.sdk.invoke("sessions.set_topic", { ...params, topic: nextTopic });
+      } else {
+        await props.sdk.invoke("sessions.delete", params);
+      }
+      if (!active()) return;
+      if (edit.kind === "delete" && props.workspace?.selected() === edit.key) props.workspace.select(null);
+      action.set(null);
+      await load();
+    } catch (failure) {
+      if (active()) error.set((failure as Error).message);
+    } finally {
+      if (active()) updating.set(false);
+    }
+  }
+
   void load();
 
   return (
@@ -47,33 +97,77 @@ export function Sessions(props: {
           <Button disabled={loading()} onPress={() => void load()} accessibilityLabel="Refresh sessions"><Text>Refresh</Text></Button>
         </View>
       </If>
+      <View class="flex-row flex-wrap gap-2">
+        <Button disabled={loading() || updating() || !showTeams()} onPress={() => {
+          showTeams.set(false);
+          error.set(null);
+        }}><Text>Conversations</Text></Button>
+        <Button disabled={loading() || updating() || showTeams()} onPress={() => {
+          showTeams.set(true);
+          action.set(null);
+          void load(true);
+        }}><Text>Team conversations</Text></Button>
+      </View>
+      <Input value={query()} onChange={({ value }) => query.set(value)}
+        placeholder="Search conversations" accessibilityLabel="Search conversations" />
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={navigationFailed()}>
         <Text class="text-destructive">Chat is hidden. Show it in Settings to open this conversation.</Text>
       </If>
-      <If when={sessions()} else={<If when={loading()}><Text class="text-muted-foreground">Loading sessions…</Text></If>}>
+      <If when={action()}>{(edit) => (
+        <View class="gap-2 rounded border border-input p-2">
+          <If when={edit().kind === "rename"} else={<Text>Delete this conversation and its history?</Text>}>
+            <Input value={topic()} onChange={({ value }) => topic.set(value)}
+              accessibilityLabel="Conversation title" onSubmit={() => void save()} />
+          </If>
+          <View class="flex-row flex-wrap gap-2">
+            <Button disabled={actionDisabled() || loading() || (edit().kind === "rename" && !topic().trim())}
+              onPress={() => void save()}><Text>{edit().kind === "rename" ? "Save conversation title" : "Delete conversation"}</Text></Button>
+            <Button disabled={updating()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
+          </View>
+        </View>
+      )}</If>
+      <If when={showTeams()}>
+        <If when={displayedTeams()} else={<If when={loading()}><Text>Loading teams…</Text></If>}>
+          {(rows) => <List each={rows()} class="flex-1" keyExtractor={(team) => team.id}
+            empty={<Text class="text-muted-foreground">{needle() ? "No matching teams" : "No teams available"}</Text>}>
+            {(team) => <Button disabled={actionDisabled()} class="justify-start rounded p-2"
+              onPress={() => {
+                if (props.workspace) props.workspace.openTeam(team());
+                else navigationFailed.set(!props.sdk.navigate("aleph:chat", { team_id: team().id, team_name: team().name }));
+              }}><Text>{team().name}</Text></Button>}
+          </List>}
+        </If>
+      </If>
+      <If when={!showTeams() ? displayedSessions() : null} else={<If when={!showTeams() && loading()}><Text class="text-muted-foreground">Loading sessions…</Text></If>}>
         {(rows) => (
           <List
             each={rows()}
             keyExtractor={(row) => row.key}
-            empty={<Text class="text-muted-foreground">No sessions yet</Text>}
+            empty={<Text class="text-muted-foreground">{query().trim() ? "No matching conversations" : "No sessions yet"}</Text>}
             class="flex-1"
           >
             {(row) => (
-              <Button
-                disabled={props.workspace?.disabled() ?? false}
-                onPress={() => {
-                  if (props.workspace) props.workspace.select(row().key);
-                  else navigationFailed.set(!props.sdk.navigate("aleph:chat", { session_key: row().key }));
-                }}
-                accessibilityLabel={`Open chat ${row().label || row().topic || row().key}`}
-                class={props.workspace?.selected() === row().key
-                  ? "flex-row justify-between gap-3 rounded-(--radius) bg-muted px-2 py-2"
-                  : "flex-row justify-between gap-3 rounded-(--radius) px-2 py-2 active:bg-muted"}
-              >
-                <Text class="flex-1 text-foreground">{row().label || row().topic || row().key}</Text>
-                <Text class="text-muted-foreground">{row().message_count ?? 0} messages</Text>
-              </Button>
+              <View class="flex-row items-center gap-1">
+                <Button
+                  disabled={actionDisabled()}
+                  onPress={() => {
+                    if (props.workspace) props.workspace.select(row().key);
+                    else navigationFailed.set(!props.sdk.navigate("aleph:chat", { session_key: row().key }));
+                  }}
+                  accessibilityLabel={`Open chat ${title(row())}`}
+                  class={props.workspace?.selected() === row().key
+                    ? "flex-1 flex-row justify-between gap-2 rounded-(--radius) bg-muted px-2 py-2"
+                    : "flex-1 flex-row justify-between gap-2 rounded-(--radius) px-2 py-2 active:bg-muted"}
+                >
+                  <Text class="flex-1 text-foreground">{title(row())}</Text>
+                  <Text class="text-muted-foreground">{row().message_count ?? 0} messages</Text>
+                </Button>
+                <Button disabled={actionDisabled()} accessibilityLabel={`Rename ${title(row())}`}
+                  onPress={() => { topic.set(title(row())); action.set({ key: row().key, kind: "rename" }); }}><Text>Rename</Text></Button>
+                <Button disabled={actionDisabled()} accessibilityLabel={`Delete ${title(row())}`}
+                  onPress={() => action.set({ key: row().key, kind: "delete" })}><Text>Delete</Text></Button>
+              </View>
             )}
           </List>
         )}

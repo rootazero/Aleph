@@ -56,6 +56,7 @@ function Set-InstallFile($Stage, $Destination) {
 
 $repo = if ($env:ALEPH_REPO) { $env:ALEPH_REPO } else { 'rootazero/Aleph' }
 $tag = if ($env:ALEPH_VERSION) { $env:ALEPH_VERSION } else { 'latest' }
+$explicitTag = $tag -ne 'latest'
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw "Unsupported architecture: $env:PROCESSOR_ARCHITECTURE (the standalone release ships x86_64)"
 }
@@ -94,21 +95,21 @@ try {
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -lt 4 -or $entries.Length -gt 13 -or
-        $entries[0] -cnotmatch "\A$([regex]::Escape($revision))(?: [1-9][0-9]{0,4}){2,11}\z") {
+    if ($entries.Length -lt 4 -or $entries.Length -gt 14 -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision))(?: [1-9][0-9]{0,4}){2,12}\z") {
         throw "Invalid release metadata for $tag"
     }
     $fields = $entries[0] -split ' '
     if ($entries.Length -ne ($fields.Length + 1)) { throw "Invalid release metadata for $tag" }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
-    $orderedKinds = @('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills', 'subagents', 'sandbox', 'voice')
+    $orderedKinds = @('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills', 'subagents', 'sandbox', 'voice', 'mcp')
     $companions = @()
     $lastKind = -1
     for ($i = 1; $i -lt $fields.Length; $i++) {
         $protocol = [int]$fields[$i]
         $entry = $entries[$i + 1]
-        if ($protocol -gt 65535 -or $entry -cnotmatch "\A[0-9a-f]{64} aleph-(terminal|computer-use|webhook|graph|a2a|feishu|browser|skills|subagents|sandbox|voice)-provider-$([regex]::Escape($triple))\.exe\z") {
+        if ($protocol -gt 65535 -or $entry -cnotmatch "\A[0-9a-f]{64} aleph-(terminal|computer-use|webhook|graph|a2a|feishu|browser|skills|subagents|sandbox|voice|mcp)-provider-$([regex]::Escape($triple))\.exe\z") {
             throw "Invalid provider checksum entry for $tag"
         }
         $kind = $Matches[1]
@@ -119,6 +120,34 @@ try {
     }
     if ($companions[0].Kind -cne 'terminal' -or 'webhook' -cnotin $companions.Kind) {
         throw "Missing terminal or webhook checksum entry for $tag"
+    }
+    if ($companions[-1].Kind -cne 'mcp') {
+        if (-not $explicitTag) { throw 'Latest release metadata is missing the MCP checksum entry' }
+        $tagRefUri = "https://api.github.com/repos/$repo/git/ref/tags/$tag"
+        try {
+            $tagRef = Invoke-RestMethod -Uri $tagRefUri -Headers @{ Accept = 'application/vnd.github+json' } -ErrorAction Stop
+        } catch {
+            throw "Could not verify exact GitHub tag ${tag}: $($_.Exception.Message)"
+        }
+        if ($tagRef.ref -cne "refs/tags/$tag") { throw "GitHub did not confirm exact tag refs/tags/$tag" }
+        $sourceUri = "https://raw.githubusercontent.com/$repo/refs/tags/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+        try {
+            $sourceText = (Invoke-WebRequest -UseBasicParsing -Uri $sourceUri).Content
+        } catch {
+            $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($statusCode -eq 404) {
+                $sourceText = $null
+            } else {
+                throw "Could not inspect MCP IPC source at pinned release $tag (HTTP $statusCode): $($_.Exception.Message)"
+            }
+        }
+        if ($null -ne $sourceText) {
+            if ($sourceText -notmatch '(?m)^pub const PROTOCOL_VERSION: u16 = [1-9][0-9]*;$' -or
+                $sourceText -notmatch 'pub const PROVIDER_ID: &str = "aleph-mcp-provider";') {
+                throw "Unrecognized MCP IPC source at pinned release $tag"
+            }
+            throw "Pinned release $tag has MCP source but omits its checksum entry"
+        }
     }
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
     Assert-Digest $stageServer $serverHash

@@ -65,6 +65,18 @@ pub(in crate::commands::start) fn register_canvas_handlers(
     );
     register_handler!(
         server,
+        "canvas.asset.put_chunk",
+        canvas_handlers::handle_asset_put_chunk,
+        canvas_store
+    );
+    register_handler!(
+        server,
+        "canvas.asset.read_chunk",
+        canvas_handlers::handle_asset_read_chunk,
+        canvas_store
+    );
+    register_handler!(
+        server,
         "canvas.selection.set",
         canvas_handlers::handle_selection_set,
         canvas_store

@@ -272,21 +272,14 @@ impl McpCaller for UnboundMcpCaller {
     }
 }
 
-/// Real `McpCaller` backed by the live MCP manager. Routes each hook method
-/// call to the plugin's MCP server via `McpManagerHandle::get_client` →
-/// `McpClient::call_tool`. Constructed at mount by
-/// `register_memory_extension_effect` when the manager handle is available.
+/// Routes hook calls through the exact MCP definition owned by the plugin.
 pub struct ManagerBackedMcpCaller {
-    handle: crate::mcp::McpManagerHandle,
-    server_id: String,
+    server: crate::mcp::manager::PluginMcpServer,
 }
 
 impl ManagerBackedMcpCaller {
-    pub fn new(handle: crate::mcp::McpManagerHandle, server_id: impl Into<String>) -> Self {
-        Self {
-            handle,
-            server_id: server_id.into(),
-        }
+    pub(crate) fn new(server: crate::mcp::manager::PluginMcpServer) -> Self {
+        Self { server }
     }
 
     /// Map an `McpToolResult` to the inner JSON the hook adapters expect.
@@ -306,21 +299,7 @@ impl ManagerBackedMcpCaller {
 #[async_trait]
 impl McpCaller for ManagerBackedMcpCaller {
     async fn call(&self, method: &str, args: Value) -> Result<Value, AlephError> {
-        let client = self
-            .handle
-            .get_client(&self.server_id)
-            .await?
-            .ok_or_else(|| {
-                AlephError::other(format!(
-                    "memory MCP server '{}' not running (method={method})",
-                    self.server_id
-                ))
-            })?;
-        let res = client
-            .call_tool(method, args)
-            .await
-            .map_err(|e| AlephError::other(format!("mcp call_tool '{method}' failed: {e}")))?;
-        Self::map_result(res)
+        Self::map_result(self.server.call_tool(method, args).await?)
     }
 }
 

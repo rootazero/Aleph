@@ -1,8 +1,4 @@
 // Build script for Aleph Core
-//
-// When control-plane feature is enabled:
-// - Watches dist/ so rust-embed re-embeds when WASM assets change
-// - Falls back to trunk build if dist/ is missing (for `cargo run` without justfile)
 
 // `clippy::panic` — which the security workflow raises to deny via `-D warnings`
 // — exists to keep panics out of code that RUNS IN PRODUCTION. A build script is
@@ -71,32 +67,8 @@ fn main() {
     println!("cargo:rerun-if-changed=skills");
     write_official_skills_index().expect("write bundled Skills metadata index");
     println!("cargo:rerun-if-changed=plugins");
-    // The Panel UI (interfaces/webchat/dist) is embedded UNCONDITIONALLY via
-    // rust_embed (src/gateway/control_plane/assets.rs compiles regardless of the
-    // `control-plane` feature). rust_embed emits no rerun-if-changed for its
-    // folder, so without this an incremental `cargo build` after `just wasm`
-    // reuses the cached embed and serves a STALE panel. This MUST stay outside
-    // the `control-plane` cfg block below: production server builds (`just
-    // build`) don't enable that feature, so a gated trigger never fires and the
-    // panel never re-embeds.
-    println!("cargo:rerun-if-changed=interfaces/webchat/dist");
     #[cfg(feature = "bundled-web-panel")]
     println!("cargo:rerun-if-changed=target/nsh-web-panel");
-    // `#[derive(RustEmbed)]` is a hard compile-time error when its `folder`
-    // does not exist, and `dist/` holds only generated artifacts — so a fresh
-    // clone (or anyone who `rm -rf`s it) cannot build alephcore at all. That
-    // requirement used to be carried by a tracked `dist/.gitkeep`, i.e. by a
-    // file whose only purpose lived in a .gitignore comment; it was read as
-    // vestigial and deleted, and main stopped compiling. Build scripts run
-    // before the crate they belong to, so creating the directory here makes
-    // the requirement self-satisfying instead of a convention someone has to
-    // know about.
-    let _ = std::fs::create_dir_all("interfaces/webchat/dist");
-    if let Ok(entries) = std::fs::read_dir("interfaces/webchat/dist") {
-        for entry in entries.flatten() {
-            println!("cargo:rerun-if-changed={}", entry.path().display());
-        }
-    }
     if let Ok(version) = std::fs::read_to_string("VERSION") {
         let version = version.trim();
         println!("cargo:rustc-env=ALEPH_VERSION={version}");
@@ -168,63 +140,6 @@ fn main() {
         // harnesses retain compact unwind because they exercise catch_unwind.
         if std::env::var("PROFILE").as_deref() == Ok("release") {
             println!("cargo:rustc-link-arg-bin=aleph-server=-Wl,-no_compact_unwind");
-        }
-    }
-
-    #[cfg(feature = "control-plane")]
-    {
-        use std::path::Path;
-        use std::process::Command;
-
-        let control_plane_dir = Path::new("interfaces/webchat");
-        let dist_dir = control_plane_dir.join("dist");
-
-        // (dist/ rerun-if-changed is emitted unconditionally above — the embed
-        // is not gated by `control-plane`, so its trigger must not be either.)
-
-        // Watch source for fallback trunk build trigger
-        println!("cargo:rerun-if-changed=interfaces/webchat/src");
-        println!("cargo:rerun-if-changed=interfaces/webchat/Cargo.toml");
-        println!("cargo:rerun-if-changed=interfaces/webchat/index.html");
-
-        if !control_plane_dir.exists() {
-            println!("cargo:warning=Panel directory not found, skipping UI build");
-            return;
-        }
-
-        // If dist/ already has files (built by `just wasm`), skip trunk
-        if dist_dir.exists()
-            && dist_dir
-                .read_dir()
-                .map(|mut d| d.next().is_some())
-                .unwrap_or(false)
-        {
-            println!("cargo:warning=Panel UI assets found in dist/, embedding into binary");
-            return;
-        }
-
-        // Fallback: try trunk build for `cargo run --features control-plane` without justfile
-        println!("cargo:warning=Building Panel UI via trunk...");
-
-        match Command::new("trunk")
-            .args(["build", "--release"])
-            .current_dir(control_plane_dir)
-            .status()
-        {
-            Ok(status) if status.success() => {
-                println!("cargo:warning=Panel UI built successfully");
-            }
-            Ok(_) => {
-                println!("cargo:warning=Panel build failed. Server will run without UI.");
-                println!("cargo:warning=Run `just wasm` first, or fix trunk issues.");
-            }
-            Err(e) => {
-                println!(
-                    "cargo:warning=Failed to execute trunk: {}. Server will run without UI.",
-                    e
-                );
-                println!("cargo:warning=Run `just wasm` first, or install trunk.");
-            }
         }
     }
 }

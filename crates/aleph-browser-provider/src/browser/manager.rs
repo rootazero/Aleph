@@ -1987,10 +1987,11 @@ mod tests {
 
     #[test]
     fn test_get_backend_routes_user_to_chrome_mcp() {
-        let config = BrowserSystemConfig::default();
-        let manager = ProfileManager::new(config);
-        let backend = manager.get_backend("user");
-        assert!(backend.is_ok());
+        let manager = ProfileManager::new(BrowserSystemConfig::default());
+        let backend = manager
+            .get_backend("user")
+            .expect("the user profile routes");
+        assert!(backend.as_ref().as_any().is::<ChromeMcpBackend>());
     }
 
     /// Tracked for the drivers whose browser Aleph launched, never for the

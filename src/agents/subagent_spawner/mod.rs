@@ -419,6 +419,32 @@ pub(crate) async fn spawn_with_provider(
     // P3 Stage H — provision worktree if requested. The handle is held in the
     // outer scope so Drop fires as a safety net on cancel/panic/timeout/error.
     // Explicit cleanup happens on the success path (after harness completes Ok).
+    // Resolve the child tool snapshot before provisioning a worktree.
+    let mcp_scope: Option<crate::extension::registrar::mcp_registrar::McpScope> = if !req
+        .agent_def
+        .mcp_servers
+        .is_empty()
+    {
+        use crate::extension::registrar::mcp_registrar::McpScope;
+
+        McpScope::check_inline_authority(req.agent_def)
+            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?;
+        let registry = base.plugin_registry.as_ref().ok_or_else(|| {
+                "sub-agent failed: mcp scope: SpawnerBase.plugin_registry is None but agent_def.mcp_servers is non-empty".to_string()
+            })?;
+        Some(
+            crate::extension::registrar::mcp_registrar::McpScope::provision(
+                req.agent_def,
+                registry.clone(),
+                base.trace_sink.clone(),
+            )
+            .await
+            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?,
+        )
+    } else {
+        None
+    };
+
     let worktree_handle = match req.isolation {
         Some(crate::agents::IsolationMode::Worktree) => {
             let parent = crate::sandbox::context::current_exec_workspace_binding();
@@ -435,56 +461,6 @@ pub(crate) async fn spawn_with_provider(
             Some(Arc::new(handle))
         }
         None => None,
-    };
-
-    // B4-03: refuse to provision `Inline` MCP specs at spawn time. They are
-    // spawned and snapshotted into the tool catalog (`mcp_registrar::provision`),
-    // but `McpScopedToolService::execute` forwards only to the parent — the
-    // inline process was never registered in `PluginRegistry`, so the parent's
-    // scoped service cannot dispatch to it. Result: the child LLM sees the
-    // tool in its catalog, makes the call, the call bounces to
-    // tool-not-found, the child burns its iteration budget retrying. Fail
-    // loudly so the gap is visible at spawn instead of at the model's first
-    // tool call. `Reference` specs remain unaffected — they reuse already-
-    // registered servers and dispatch works end-to-end.
-    if let Some(inline) = req
-        .agent_def
-        .mcp_servers
-        .iter()
-        .find_map(|spec| match spec {
-            crate::agents::McpServerSpec::Inline { name, .. } => Some(name),
-            _ => None,
-        })
-    {
-        return Err(format!(
-            "sub-agent failed: mcp scope: inline MCP server '{inline}' is not dispatchable — \
-             McpScopedToolService forwards only to the parent tool registry, and inline \
-             servers are not registered there. Use Reference or fix the routing."
-        ));
-    }
-
-    // P3 Stage I — provision per-agent MCP scope. Held in outer scope so Drop
-    // fires as a safety net on cancel/panic/timeout/error. Explicit
-    // shutdown() happens on the success path (after harness completes Ok).
-    let mcp_scope: Option<crate::extension::registrar::mcp_registrar::McpScope> = if !req
-        .agent_def
-        .mcp_servers
-        .is_empty()
-    {
-        let registry = base.plugin_registry.as_ref().ok_or_else(|| {
-                "sub-agent failed: mcp scope: SpawnerBase.plugin_registry is None but agent_def.mcp_servers is non-empty".to_string()
-            })?;
-        Some(
-            crate::extension::registrar::mcp_registrar::McpScope::provision(
-                req.agent_def,
-                registry.clone(),
-                base.trace_sink.clone(),
-            )
-            .await
-            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?,
-        )
-    } else {
-        None
     };
 
     // P3 Stage H deepening — when a worktree is provisioned, publish a per-run
@@ -1099,10 +1075,7 @@ pub(crate) async fn spawn_with_provider(
     // Resource release must also run when a generation exits before its child.
     let mut cleanup_error = None;
     if let Some(scope) = mcp_scope {
-        if let Err(error) = scope.shutdown().await {
-            tracing::error!(%error, "Subagent MCP scope shutdown failed");
-            cleanup_error = Some(error.to_string());
-        }
+        scope.finish();
     }
     if let Some(handle) = worktree_handle {
         match Arc::try_unwrap(handle) {

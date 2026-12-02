@@ -144,7 +144,7 @@ def check_removed_config_knobs_stay_cut():
 
 def check_removed_panel_rows_stay_cut():
     """The Panel row for a removed knob must go with it."""
-    panel = "interfaces/webchat/src/platform/wide/views/settings/channels/definitions.rs"
+    panel = "interfaces/panel/shell/GatewayChannels.tsx"
     absent("gateway/cut", panel, "polling_interval_secs",
            "the config key is gone - the Panel toggle would write a key nobody reads")
 

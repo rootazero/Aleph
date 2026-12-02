@@ -1,22 +1,12 @@
-//! MCP Manager Types
-//!
-//! Types for the `McpManager` actor, including commands, events, and server configuration.
-//!
-//! This module provides the foundational types for MCP orchestration:
-//! - `McpManagerConfig` - Persistence-friendly server configuration
-//! - `McpCommand` - Actor command enum for communication
-//! - `McpManagerEvent` - Extended events for manager lifecycle
-//! - Health tracking types for circuit breaker pattern
+//! Configuration, health, and lifecycle types exposed by the Core MCP manager.
 
-use crate::sync_primitives::Arc;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
 
-use crate::mcp::{McpClient, McpPrompt, McpResource, McpTool, McpToolFilter};
+use crate::mcp::{McpPrompt, McpResource, McpTool, McpToolFilter};
 
 /// Transport type for MCP servers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -41,7 +31,7 @@ impl std::fmt::Display for McpTransportType {
     }
 }
 
-/// MCP server configuration for persistence and actor management
+/// MCP server configuration for persistence and provider management
 ///
 /// This configuration is designed to be serializable for storage in config files
 /// and provides all necessary information to start and manage an MCP server.
@@ -483,204 +473,6 @@ impl Serialize for ServerHealth {
             &self.last_check.map(|i| i.elapsed().as_secs()),
         )?;
         state.end()
-    }
-}
-
-/// Which capability list a server announced as changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListChangeKind {
-    /// The server's `tools/list` changed.
-    Tools,
-    /// The server's `resources/list` changed.
-    Resources,
-    /// The server's `prompts/list` changed.
-    Prompts,
-}
-
-/// Commands for the MCP Manager Actor
-///
-/// These commands are sent via channels to control the manager's behavior.
-/// Each command that expects a response includes a oneshot channel for the reply.
-pub enum McpCommand {
-    /// Add a new server configuration
-    AddServer {
-        /// Server configuration
-        config: McpManagerConfig,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Remove a server by ID
-    RemoveServer {
-        /// Server ID to remove
-        server_id: String,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Add a **transient** (runtime-only) server.
-    ///
-    /// Unlike [`McpCommand::AddServer`], the config is NOT persisted to the
-    /// on-disk MCP config and survives only for the life of the process. Used
-    /// for plugin-owned MCP servers whose lifecycle is governed by the plugin
-    /// system, not the user's MCP config file. Idempotent: a no-op if a server
-    /// with the same ID is already running.
-    AddTransientServer {
-        /// Server configuration (not persisted)
-        config: McpManagerConfig,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Remove a transient server by ID without touching the persisted config.
-    ///
-    /// Stops the running client (if any) and drops its health state. A no-op
-    /// if the server is not running. The persisted MCP config is never read or
-    /// written, so this is safe to call for plugin-owned servers.
-    RemoveTransientServer {
-        /// Transient server ID to remove
-        server_id: String,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Restart a specific server
-    RestartServer {
-        /// Server ID to restart
-        server_id: String,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Start a stopped server
-    StartServer {
-        /// Server ID to start
-        server_id: String,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Stop a running server
-    StopServer {
-        /// Server ID to stop
-        server_id: String,
-        /// Response channel
-        respond_to: oneshot::Sender<Result<(), String>>,
-    },
-
-    /// Get the `McpClient` for a specific server
-    GetClient {
-        /// Server ID
-        server_id: String,
-        /// Response channel (returns Arc`&lt;McpClient&gt;` if available)
-        respond_to: oneshot::Sender<Option<Arc<McpClient>>>,
-    },
-
-    /// List all servers
-    ListServers {
-        /// Response channel
-        respond_to: oneshot::Sender<Vec<McpServerInfo>>,
-    },
-
-    /// List all **persisted** server configurations (full config, not the
-    /// lightweight `McpServerInfo`). Excludes transient plugin-owned servers,
-    /// which live only in `clients`. Used by the Settings MCP page to render
-    /// editable command/args/env without per-server status round-trips.
-    ListServerConfigs {
-        /// Response channel
-        respond_to: oneshot::Sender<Vec<McpManagerConfig>>,
-    },
-
-    /// Get detailed status for a server
-    GetStatus {
-        /// Server ID
-        server_id: String,
-        /// Response channel
-        respond_to: oneshot::Sender<Option<McpServerStatusDetail>>,
-    },
-
-    /// Get aggregated server-provided `instructions` from all servers.
-    /// Feeds `McpInstructionsLayer` so each connected server's usage guidance
-    /// reaches the system prompt.
-    AggregateInstructions {
-        /// Response channel
-        respond_to: oneshot::Sender<Vec<crate::thinker::prompt_layer::McpServerInstruction>>,
-    },
-
-    /// Graceful shutdown
-    Shutdown {
-        /// Response channel (sent when shutdown complete)
-        respond_to: oneshot::Sender<()>,
-    },
-
-    /// Set sampling callback for all servers
-    SetSamplingCallback {
-        callback: Arc<crate::mcp::sampling::SamplingCallback>,
-        respond_to: oneshot::Sender<()>,
-    },
-
-    /// A server announced that one of its capability lists changed.
-    ///
-    /// Sent fire-and-forget from a transport notification handler; the actor
-    /// re-fetches the affected caches and re-broadcasts a typed event.
-    ServerListChanged {
-        /// Server ID that emitted the notification
-        server_id: String,
-        /// Which list changed
-        kind: ListChangeKind,
-    },
-}
-
-impl std::fmt::Debug for McpCommand {
-    // rust-doctor-disable-next-line high-cyclomatic-complexity
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AddServer { config, .. } => {
-                f.debug_struct("AddServer").field("config", config).finish()
-            }
-            Self::RemoveServer { server_id, .. } => f
-                .debug_struct("RemoveServer")
-                .field("server_id", server_id)
-                .finish(),
-            Self::AddTransientServer { config, .. } => f
-                .debug_struct("AddTransientServer")
-                .field("config", config)
-                .finish(),
-            Self::RemoveTransientServer { server_id, .. } => f
-                .debug_struct("RemoveTransientServer")
-                .field("server_id", server_id)
-                .finish(),
-            Self::RestartServer { server_id, .. } => f
-                .debug_struct("RestartServer")
-                .field("server_id", server_id)
-                .finish(),
-            Self::StartServer { server_id, .. } => f
-                .debug_struct("StartServer")
-                .field("server_id", server_id)
-                .finish(),
-            Self::StopServer { server_id, .. } => f
-                .debug_struct("StopServer")
-                .field("server_id", server_id)
-                .finish(),
-            Self::GetClient { server_id, .. } => f
-                .debug_struct("GetClient")
-                .field("server_id", server_id)
-                .finish(),
-            Self::ListServers { .. } => f.debug_struct("ListServers").finish(),
-            Self::ListServerConfigs { .. } => f.debug_struct("ListServerConfigs").finish(),
-            Self::GetStatus { server_id, .. } => f
-                .debug_struct("GetStatus")
-                .field("server_id", server_id)
-                .finish(),
-            Self::AggregateInstructions { .. } => f.debug_struct("AggregateInstructions").finish(),
-            Self::Shutdown { .. } => f.debug_struct("Shutdown").finish(),
-            Self::SetSamplingCallback { .. } => f.debug_struct("SetSamplingCallback").finish(),
-            Self::ServerListChanged { server_id, kind } => f
-                .debug_struct("ServerListChanged")
-                .field("server_id", server_id)
-                .field("kind", kind)
-                .finish(),
-        }
     }
 }
 

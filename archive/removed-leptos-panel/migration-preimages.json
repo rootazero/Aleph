@@ -1,0 +1,75 @@
+[
+  {
+    "revision": "7905a969fc1e85ce78ea5315b6f570512d565e77",
+    "removal_slice": "browser-viewer",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/browser_viewer",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/browser/model.rs",
+      "interfaces/webchat/src/platform/wide/views/browser/session.rs",
+      "interfaces/webchat/src/platform/wide/views/browser/transport.rs"
+    ]
+  },
+  {
+    "revision": "01cda43e46aed284dc274990896265c3f26f6361",
+    "removal_slice": "canvas-operations",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/canvas_ops.rs",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/canvas/ops.rs"
+    ]
+  },
+  {
+    "revision": "5b9638fe913098073bd872f4b92106f5300edb37",
+    "removal_slice": "terminal",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/terminal",
+    "paths": [
+      "interfaces/webchat/tabs/terminal-ui/src/history.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/host.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/keymap.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/recovery.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/render.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/session.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/tabs.rs"
+    ]
+  },
+  {
+    "revision": "055747e46260d371093276dd75c8cb14d23f09a8",
+    "removal_slice": "system-alerts",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/alerts.rs",
+    "paths": [
+      "interfaces/webchat/src/components/sidebar/types.rs",
+      "interfaces/webchat/src/context.rs",
+      "interfaces/webchat/src/state/notifications.rs"
+    ]
+  },
+  {
+    "revision": "f4c1ebb936e999ffec60843166111d67f056d74d",
+    "removal_slice": "browser-settings-runtime",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/browser_settings.rs",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/settings/browser_runtime_banner.rs"
+    ]
+  },
+  {
+    "revision": "e7cbdcedc8dd7ace481f78ec6488d1a08eefe45c",
+    "removal_slice": "reranking-settings-presets",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/reranking.rs",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/settings/reranking_providers/mod.rs"
+    ]
+  },
+  {
+    "revision": "8b7eae4a761638c8780b2896583875e55c4cf6cb",
+    "removal_slice": "channel-settings-definitions",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/channels.rs",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/settings/channels/definitions.rs"
+    ]
+  }
+]

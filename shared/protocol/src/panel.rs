@@ -12,6 +12,30 @@ pub const PANEL_BUILTIN_NAMESPACE: &str = "aleph";
 /// Read-only JSON-RPC method for the canonical Panel capability snapshot.
 pub const PANEL_UI_CAPABILITY_SNAPSHOT_METHOD: &str = "panel.capabilities.snapshot";
 
+/// Read a bounded chunk of a currently published community module.
+pub const PANEL_MODULE_CHUNK_METHOD: &str = "panel.module.get";
+/// A full Base64 chunk fits the v1 ordinary JSON string limit of 65,536 bytes.
+pub const PANEL_MODULE_CHUNK_BYTES: usize = 48 * 1024;
+/// Maximum byte length of a published community Panel module.
+pub const PANEL_MODULE_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct PanelModuleChunkRequest {
+    pub key: PanelTabKey,
+    pub revision: u64,
+    pub project_generation: u64,
+    pub offset: usize,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct PanelModuleChunk {
+    pub bytes_base64: String,
+    pub offset: usize,
+    pub next_offset: usize,
+    pub size: usize,
+}
+
 /// Assign the authenticated device's server-owned Panel project selection.
 pub const PANEL_PROJECT_SELECT_METHOD: &str = "panel.project.select";
 /// Response metadata for host fencing; never accepted as request authorization.
@@ -46,6 +70,15 @@ pub struct PanelTabKey {
 }
 
 impl PanelTabKey {
+    /// Parse the exact legacy community route into its published tab identity.
+    pub fn from_community_path(path: &str) -> Option<Self> {
+        let (plugin_id, tab_id) = path.strip_prefix("/panel/")?.split_once('/')?;
+        if !valid_identity_segment(plugin_id) || !valid_identity_segment(tab_id) {
+            return None;
+        }
+        Some(Self { plugin_id: plugin_id.to_owned(), tab_id: tab_id.to_owned() })
+    }
+
     /// Return the plugin-qualified tab identity.
     pub fn qualified(&self) -> String {
         format!("{}:{}", self.plugin_id, self.tab_id)

@@ -725,64 +725,22 @@ pub async fn handle_toggle(request: JsonRpcRequest, cron: SharedCronService) -> 
 mod tests {
     use super::*;
 
-    /// The Panel's request DTOs, read at compile time. Comparing against the
-    /// *source* is deliberate: a runtime check would need a live Panel build,
-    /// and the failure mode being guarded is a field that exists on one side
-    /// and is never named on the other.
-    const PANEL_CRON_API: &str = include_str!("../../../../interfaces/webchat/src/api/cron.rs");
+    const PANEL_CRON_EDITOR: &str = include_str!("../../../../interfaces/panel/modules/ScheduledJobEditor.tsx");
     const THIS_HANDLER: &str = include_str!("real.rs");
 
-    /// Collect the `pub <name>:` field names of a struct from Rust source.
-    fn struct_fields(source: &str, struct_name: &str) -> Vec<String> {
-        let start = source
-            .find(&format!("pub struct {struct_name} {{"))
-            .unwrap_or_else(|| panic!("{struct_name} not found in the Panel cron API"));
-        let body = &source[start..];
-        let end = body.find("\n}").expect("unterminated struct");
-        body[..end]
+    #[test]
+    fn every_field_sent_by_the_panel_editor_is_read_by_a_handler() {
+        let declaration = PANEL_CRON_EDITOR
             .lines()
-            .filter_map(|line| {
-                let rest = line.trim().strip_prefix("pub ")?;
-                let name = rest.split(':').next()?.trim();
-                (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
-                    .then(|| name.to_string())
-            })
-            .collect()
-    }
-
-    /// Every field the Panel can send must be named by this handler.
-    ///
-    /// "The DTO has the field, the handler never reads it" shipped three
-    /// separate times in this one file (`failure_alert`, `enabled` on create,
-    /// `session_target` on update) and each time the RPC answered `success`
-    /// with the setting discarded. Eyeballing the two field lists does not
-    /// work; this does.
-    #[test]
-    fn every_panel_dto_field_is_read_by_a_handler() {
-        let mut missing = Vec::new();
-        for dto in ["CreateCronJob", "UpdateCronJob"] {
-            for field in struct_fields(PANEL_CRON_API, dto) {
-                let probe = format!("params.get(\"{field}\")");
-                if !THIS_HANDLER.contains(&probe) {
-                    missing.push(format!("{dto}.{field}"));
-                }
-            }
-        }
-        assert!(
-            missing.is_empty(),
-            "Panel cron DTO fields with no reader in real.rs: {missing:?}. \
-             Either read them or delete them from the DTO — a write-only field \
-             is a silent no-op at the call site."
-        );
-    }
-
-    /// Sanity: the extractor actually sees fields, so the guard above cannot
-    /// pass by finding nothing to check.
-    #[test]
-    fn dto_field_extraction_is_not_vacuous() {
-        let fields = struct_fields(PANEL_CRON_API, "CreateCronJob");
+            .find(|line| line.starts_with("type Fields = Partial<Pick<Job, "))
+            .expect("the NSH editor defines the editable job fields");
+        let fields = declaration.split('"').skip(1).step_by(2).collect::<Vec<_>>();
         assert!(fields.len() >= 8, "extracted too few fields: {fields:?}");
-        assert!(fields.iter().any(|f| f == "failure_alert"));
+        assert!(fields.contains(&"failure_alert"));
+        for field in fields {
+            let probe = format!("params.get(\"{field}\")");
+            assert!(THIS_HANDLER.contains(&probe), "the editor sends {field} but the handler does not read it");
+        }
     }
 
     #[test]

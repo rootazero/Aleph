@@ -133,7 +133,16 @@ pub(super) const V1_METHODS: &[&str] = &[
     "gateway.metrics.lanes",
     "gateway.metrics.run_concurrency",
     "subagent.tree",
+    "pty.list",
+    "pty.history",
+    "pty.spawn",
+    "pty.attach",
+    "pty.input",
+    "pty.resize",
+    "pty.close",
     "sessions.list",
+    "sessions.set_topic",
+    "sessions.delete",
     "agents.list",
     "agents.get",
     "agents.create",
@@ -157,8 +166,12 @@ pub(super) const V1_METHODS: &[&str] = &[
     "agents.bindings",
     "agents.teams",
     "skills.status",
+    "skills.refresh",
     "skills.update",
     "teams.list",
+    "teams.chat.history",
+    "teams.chat.send",
+    "teams.chat.cancel",
     "teams.usage",
     "teams.get",
     "teams.rename",
@@ -189,6 +202,77 @@ pub(super) const V1_METHODS: &[&str] = &[
     "extensions.install",
     "extensions.toggle",
     "extensions.uninstall",
+    "browser_config.get",
+    "browser_config.update",
+    "environments.list",
+    "cluster.enroll",
+    "cluster.deregister",
+    "general_config.get",
+    "general_config.update",
+    "config.reload",
+    "generation_config.get",
+    "generation_config.update",
+    "generation_providers.list",
+    "generation_providers.list_presets",
+    "generation_providers.get",
+    "generation_providers.create",
+    "generation_providers.update",
+    "generation_providers.delete",
+    "generation_providers.setDefault",
+    "generation_providers.test",
+    "generation_providers.voices",
+    "rerank_config.get",
+    "rerank_config.update",
+    "rerank_config.test",
+    "search_config.get",
+    "search_config.update",
+    "search_config.test",
+    "search_config.deleteBackend",
+    "fetch_config.get",
+    "fetch_config.update",
+    "fetch_config.test",
+    "mcp_config.list",
+    "mcp_config.get",
+    "mcp_config.create",
+    "mcp_config.update",
+    "mcp_config.delete",
+    "mcp_config.provider_status",
+    "mcp_config.provider_start",
+    "mcp_config.provider_stop",
+    "channels.list",
+    "channel.create",
+    "channel.start",
+    "channel.stop",
+    "channel.delete",
+    "channel.pairing.list",
+    "channel.pairing.approved",
+    "channel.pairing.approve",
+    "channel.pairing.reject",
+    "channel.pairing.revoke",
+    "discord.validate_token",
+    "discord.list_guilds",
+    "discord.list_channels",
+    "discord.audit_permissions",
+    "acp.list",
+    "acp.get",
+    "acp.create",
+    "acp.update",
+    "acp.delete",
+    "acp.test",
+    "acp.sessions.list",
+    "acp.sessions.cancel",
+    "acp.sessions.shutdown",
+    "plugins.list",
+    "plugins.enable",
+    "plugins.disable",
+    "plugins.uninstall",
+    "plugin.update",
+    "plugin.marketplace.list",
+    "plugin.marketplace.browse",
+    "plugin.marketplace.add",
+    "plugin.marketplace.update",
+    "plugin.marketplace.remove",
+    "plugin.marketplace.install",
     "projects.list",
     "projects.get",
     "projects.rename",
@@ -205,17 +289,36 @@ pub(super) const V1_METHODS: &[&str] = &[
     "projects.create",
     "projects.workspace.list",
     "projects.workspace.read",
+    "workspace.list",
+    "workspace.get",
+    "workspace.create",
+    "workspace.update",
+    "workspace.archive",
+    "workspace.unarchive",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
+    aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD,
     aleph_protocol::memory_graph::GRAPH_QUERY_METHOD,
     aleph_protocol::memory_graph::GRAPH_SEARCH_METHOD,
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
     "canvas.list",
+    "canvas.get",
+    "canvas.asset.put_chunk",
+    "canvas.asset.read_chunk",
     "canvas.create",
     "canvas.apply",
     "chat.models.list",
+    "security_config.get",
+    "security_config.update",
+    "gateway.devices.list",
+    "gateway.devices.revoke",
+    "gateway.token.current",
+    "gateway.token.rotate",
+    "gateway.ticket.create",
+    "agents.tools_schema",
     "config.get_tool_permissions",
+    "config.update_tool_permissions",
     "sessions.patch",
     "chat.send",
     "chat.abort",
@@ -227,6 +330,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "telecom.approval.review",
     "telecom.approval.resolve",
     "artifacts.summary",
+    "session.export_html",
     "artifacts.read_text",
     "artifacts.read_image",
     aleph_protocol::artifact::READ_CHUNK_METHOD,
@@ -235,12 +339,79 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,
     aleph_protocol::chat_transcript::CHAT_TRANSCRIPT_DETAILS_METHOD,
+    "trace.by_runs",
+    "thought.translation.engines",
+    "thought.translation.start",
+    "thought.translation.cancel",
     "trace.tool_output",
     "context.breakdown",
 ];
 
 pub(super) fn v1_mounted(method: &str) -> bool {
     V1_METHODS.contains(&method)
+}
+
+fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> bool {
+    use serde_json::Value;
+
+    match request.method.as_str() {
+        "trace.by_runs" => request.params.as_ref().is_some_and(|params| {
+            params.get("thoughts_only").and_then(Value::as_bool) == Some(true)
+                && params.get("run_ids").and_then(Value::as_array).is_some_and(|runs| {
+                    matches!(runs.as_slice(), [Value::String(id)] if !id.is_empty())
+                })
+        }),
+        "config.get" => request.params.as_ref().is_some_and(|params| {
+            matches!(params.get("section").and_then(Value::as_str), Some("acp" | "channels"))
+        }),
+        "config.patch" => request.params.as_ref().is_some_and(|params| {
+            let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
+            let Some(patch) = params.get("patch").and_then(Value::as_object) else { return false };
+            if path == "acp" {
+                return patch.len() == 1 && patch.get("enabled").is_some_and(Value::is_boolean);
+            }
+            path.strip_prefix("channels.").is_some_and(|id| !id.is_empty() && !id.contains('.'))
+                && !patch.is_empty()
+                && patch.keys().all(|key| key != "type" && !key.starts_with("has_"))
+        }),
+        method => v1_mounted(method),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_config_requests_are_scoped_to_panel_settings() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    use serde_json::json;
+
+    let mounted = |method, params| v1_request_mounted(&JsonRpcRequest::notification(method, params));
+    assert!(mounted("config.get", Some(json!({"section": "acp"}))));
+    assert!(!mounted("config.get", None));
+    assert!(!mounted("config.get", Some(json!({"section": "providers"}))));
+    assert!(mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false}}))));
+    assert!(!mounted("config.patch", Some(json!({"path": "acp.adapters", "patch": {"enabled": false}}))));
+    assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false, "adapters": {}}}))));
+    assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": "false"}}))));
+    assert!(mounted("config.get", Some(json!({"section": "channels"}))));
+    assert!(mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"enabled": false}}))));
+    for path in ["channels", "channels.", "channels.fixture.child", "gateway"] {
+        assert!(!mounted("config.patch", Some(json!({"path": path, "patch": {"enabled": false}}))));
+    }
+    assert!(!mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))));
+}
+
+#[cfg(test)]
+#[test]
+fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    use serde_json::json;
+
+    let mounted = |params| v1_request_mounted(&JsonRpcRequest::notification("trace.by_runs", params));
+    assert!(mounted(Some(json!({"session_key": "last", "run_ids": ["run-1"], "thoughts_only": true}))));
+    assert!(!mounted(Some(json!({"run_ids": ["run-1"]}))));
+    assert!(!mounted(Some(json!({"run_ids": ["run-1"], "thoughts_only": false}))));
+    assert!(!mounted(Some(json!({"run_ids": ["run-1", "run-2"], "thoughts_only": true}))));
+    assert!(!mounted(Some(json!({"run_ids": [""], "thoughts_only": true}))));
 }
 
 /// The optional `system.hello` features both v1 entries implement. Granted
@@ -259,8 +430,10 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// Only [`event_admission::V1EventFeed`] can produce the tool presentation
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
+    aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",
     "stream.response_chunk",
+    "stream.context_gauge",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into
@@ -277,7 +450,11 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "cron.job.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
+    aleph_protocol::pty::PTY_SCREEN_TOPIC,
+    aleph_protocol::pty::PTY_EXIT_TOPIC,
+    aleph_protocol::canvas::TOPIC,
     aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC,
+    "acp.sessions.changed",
     "connection.warning",
 ];
 
@@ -302,6 +479,12 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
         .ok()
         .is_some_and(|frame| {
             let (topic, data) = extract_topic_and_data(&frame);
+            if topic == "tools.changed" {
+                return data
+                    .and_then(|payload| payload.get("scope"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("skills");
+            }
             if topic == "stream.agent_trace" {
                 return has_session_store
                     && matches!(
@@ -314,22 +497,17 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
                     );
             }
             V1_EVENT_TOPICS.contains(&topic)
-                || aleph_protocol::team_topic::team_topic_id(topic).is_some_and(|team_id| {
-                    topic["team.".len() + team_id.len()..]
-                        .strip_prefix(".task.")
-                        .is_some_and(|verb| {
-                            matches!(
-                                verb,
-                                "created"
-                                    | "updated"
-                                    | "completed"
-                                    | "failed"
-                                    | "cancelled"
-                                    | "waiting_review"
-                                    | "skipped"
-                                    | "paused"
-                            )
-                        })
+                || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(|(team_id, kind)| {
+                    use aleph_protocol::team_topic::TeamTopicKind;
+                    match kind {
+                        TeamTopicKind::Message | TeamTopicKind::System | TeamTopicKind::Fanout => true,
+                        TeamTopicKind::Task => matches!(
+                            &topic["team.".len() + team_id.len() + ".task.".len()..],
+                            "created" | "updated" | "completed" | "failed" | "cancelled"
+                                | "waiting_review" | "skipped" | "paused"
+                        ),
+                        TeamTopicKind::Activity => false,
+                    }
                 })
         })
 }

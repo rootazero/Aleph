@@ -113,8 +113,8 @@ mod tests {
     #[test]
     fn mcp_names_round_trip_through_alephs_own_naming() {
         let aleph = |server_id: String| {
-            crate::tools::handlers::mcp::McpHandler::new(
-                crate::sync_primitives::Arc::new(crate::mcp::McpClient::new()),
+            crate::tools::handlers::mcp::McpHandler::from_binding(
+                crate::mcp::manager::test_support::unready_binding(&server_id),
                 server_id,
                 "do_thing".into(),
                 String::new(),

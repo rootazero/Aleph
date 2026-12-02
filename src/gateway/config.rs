@@ -152,13 +152,16 @@ pub struct GatewayServerConfig {
     pub browser_viewer_origin: Option<String>,
     /// Directory holding the TSX Panel web package (`nsh package --target
     /// web` output). `None` selects the embedded package when the build
-    /// includes it. Served over native TLS or a trusted HTTPS proxy.
+    /// includes it. Served over native TLS, a trusted HTTPS proxy, or
+    /// a private listener reached through a literal loopback address.
     #[serde(default)]
     pub panel_web_dir: Option<std::path::PathBuf>,
-    /// Serve verified legacy bookmarks from the NSH Web Panel over HTTPS.
+    /// Redirect supported bookmarks to the NSH Panel. Explicit false disables
+    /// these aliases and leaves the canonical `/v1/panel/` route available.
     #[serde(default = "use_bundled_web_entry")]
     pub panel_web_preview_bookmarks: bool,
-    /// Serve the NSH Web Panel from the queryless HTTPS Gateway root.
+    /// Redirect the Gateway root to the NSH Panel. Explicit false leaves `/`
+    /// unmounted and keeps the canonical `/v1/panel/` route available.
     #[serde(default = "use_bundled_web_entry")]
     pub panel_web_root: bool,
     /// Native in-process TLS. See [`GatewayTlsConfig`].
@@ -532,14 +535,19 @@ mod tests {
 
     #[test]
     fn test_bundled_web_entry_can_be_disabled_independently() {
-        let config = GatewayConfig::from_toml("[gateway]\npanel_web_root = false\n").unwrap();
+        let config = GatewayConfig::from_toml(
+            "[gateway]\npanel_web_root = false\n[agents.main]\nmodel = 'claude-opus-4-5'\n",
+        )
+        .unwrap();
         assert!(!config.gateway.panel_web_root);
         assert_eq!(
             config.gateway.panel_web_preview_bookmarks,
             cfg!(feature = "bundled-web-panel")
         );
-        let config =
-            GatewayConfig::from_toml("[gateway]\npanel_web_preview_bookmarks = false\n").unwrap();
+        let config = GatewayConfig::from_toml(
+            "[gateway]\npanel_web_preview_bookmarks = false\n[agents.main]\nmodel = 'claude-opus-4-5'\n",
+        )
+        .unwrap();
         assert!(!config.gateway.panel_web_preview_bookmarks);
         assert_eq!(
             config.gateway.panel_web_root,
