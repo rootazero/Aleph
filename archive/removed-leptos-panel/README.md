@@ -8,6 +8,10 @@ This directory preserves the retired source, the Leptos dist files tracked by Gi
 
 `migration-preimages/` preserves 15 original files totaling 593,129 bytes from before the Viewer, Canvas, Terminal, system alerts and Browser settings runtime migrations. `migration-preimages.json` selects the actual parent commits. Two independent runs produced identical manifests and tarballs. A temporary index verified all 15 modified preimages against the starting commit `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42`. A separate `selection.json` will specify the final removal inputs.
 
+`baseline/` 保存本轮起始提交的完整 `interfaces/webchat` Git 树。`baseline.json` 固定来源和替代目录。两次独立生成的清单与归档逐字节一致，临时解包后对照 Git 对象均通过。共 507 个文件、85,321,969 字节，其中 9 个追踪的 dist 文件独立打包。各自的 SHA-256 见 `baseline/SHA256SUMS`。
+
+`baseline/` preserves the complete `interfaces/webchat` Git tree from the starting commit. `baseline.json` pins the source and replacement directory. Two independent builds produced byte-identical manifests and archives, and both extracted copies matched the Git objects. The 507 files total 85,321,969 bytes. The nine tracked dist files have a separate archive. `baseline/SHA256SUMS` records the digests.
+
 ## 生成和校验 / Reproduce and verify
 
 从仓库根目录运行，使用 Python 3.11 或更新版本。`$SELECTION` 指向固定选择清单，`$OUT` 为新输出目录。用同一环境重复生成并逐字节比较 `SHA256SUMS`。校验器在临时目录解包，逐项比对归档、清单和原始 Git 对象。
