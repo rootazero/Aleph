@@ -268,8 +268,8 @@ impl AgentHarness {
             .any(|(_, private_input)| private_input.is_some());
         let mut groups = Vec::new();
         let mut canonical: Vec<String> = Vec::new();
+        let mut claims = Vec::new();
         if parallel_enabled && calls.len() >= 2 && !has_private_input {
-            let mut claims = Vec::with_capacity(calls.len());
             for (call, _) in &calls {
                 canonical.push(super::canonical_json_string(&call.arguments));
                 claims.push(
@@ -331,6 +331,7 @@ impl AgentHarness {
                     session_id,
                     turn_id,
                     group,
+                    &claims[start..end],
                     callback,
                     iteration,
                     budget_turn_id,
@@ -691,6 +692,7 @@ impl AgentHarness {
         session_id: &SessionId,
         turn_id: TurnId,
         tool_calls: Vec<NativeToolCall>,
+        scheduled: &[crate::tools::concurrency::ConcurrencyClaim],
         callback: &mut dyn HarnessCallback,
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
@@ -699,9 +701,10 @@ impl AgentHarness {
         let mut executed_count: usize = 0;
         let no_memo = HashMap::new();
         let mut ready: Vec<AdmittedCall> = Vec::with_capacity(tool_calls.len());
+        let mut ready_claims = Vec::with_capacity(tool_calls.len());
         // A guardrail rewrite invalidates the batch's claims, so it serializes.
         let mut rewritten = false;
-        for call in tool_calls {
+        for (call, claim) in tool_calls.into_iter().zip(scheduled) {
             match self
                 .admit_call(
                     session_id, turn_id, call, None, &no_memo, callback, iteration,
@@ -718,6 +721,7 @@ impl AgentHarness {
                 Admission::Ready(admitted) => {
                     rewritten |= admitted.sanitized;
                     ready.push(*admitted);
+                    ready_claims.push(claim.clone());
                 }
             }
         }
@@ -739,12 +743,16 @@ impl AgentHarness {
             let (execution, guard) =
                 self.execute_call(session_id, turn_id, admitted, abort.child_token());
             in_flight_guards.extend(guard);
+            // Dispatch re-checks the claim the group was formed by. A rewrite
+            // has already serialized the group, so it carries none.
+            let claim = (!rewritten).then(|| ready_claims[idx].clone());
             let aborting = aborting.clone();
             live_futs.push(Box::pin(async move {
                 if aborting.load(Ordering::SeqCst) {
                     return None;
                 }
-                let (outcome, dur_ms) = execution.await;
+                let (outcome, dur_ms) =
+                    crate::tools::concurrency::with_scheduled_claim(claim, execution).await;
                 Some((idx, outcome, dur_ms))
             }));
         }
