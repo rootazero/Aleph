@@ -89,6 +89,24 @@ Debian 整包在固定 Ubuntu 24.04 amd64 镜像 `sha256:bd3b1d444edb73ca9cd64df
 
 报告和重跑脚本位于退休夹具 `macos-remote-live.6Fjsof/`。脚本复用 S6 `run-macos-v4.py`，每个测试 HOME 起动前写入该测试目标，调用方式仍为 `--server`、`--shell`、`--winlist`、`--out`。最终正式宿主与开发签名整包的验证属于第六阶段。/ The receipt and rerun driver are in `macos-remote-live.6Fjsof/`. The driver uses the S6 runner with saved targets and the same four options. The final release-shell and development-signed package checks belong to phase six.
 
+### Windows 原生 Remote / Windows native Remote
+
+同一阶段源码构建了 x64 MSVC QA ZIP，沿用原包的 Core 与 provider，并为宿主加入进程级夹具 CA。`/ready` 和 Remote 校验证书及 LAN 地址。Windows-test 使用固定 SSH 主机密钥，`zou` Console Session 1 的 Interactive Limited 任务从解包目录启动实际宿主。第一次探测因遮蔽输入框无法读回明文而失败。复跑改用票据提交按钮的启用状态和 Core 上实际配对作为判据。/ The x64 MSVC QA ZIP used the same phase source, original Core and providers, and a process-scoped CA in the shell. Both readiness and Remote verified the certificate and LAN address. Pinned SSH deployed the fixture to Windows-test, where an Interactive Limited task in `zou` Console Session 1 launched the extracted shell. The first probe failed while reading the masked edit control. The rerun verified the enabled Authorize button and successful pairing with Core.
+
+首次连接可见原生配对页。配对后发送普通文本及 Microsoft Pinyin 消息，预编辑为 `n`、`ni`，提交字为 `你`。Core 的会话 SQLite 读回两条用户消息，且 `U+4F60` 恰好一次。重启从保存的目标重新连接，关闭窗口后窗口隐藏。任务与驱动均退出 0，任务清理通过。/ First connect showed the native pairing view. After pairing, the window sent plain text and a Microsoft Pinyin message. Pinyin showed `n` and `ni` in preedit and committed `你`. Core SQLite held two user messages, with `U+4F60` exactly once. A new launch reconnected to the saved target, and closing hid the window. The task and driver exited 0 and the task was removed.
+
+| 对象 / Object | SHA-256 |
+| --- | --- |
+| QA ZIP | `a0dc887dd3e7d86d3d26dfc543d057d3956de7e9a66a6fc80b565597da9c7cb4` |
+| Extracted Shell | `34aa21aef3d491b5086b039c15f2103c789e508fd9d1e7b4ba4a78708c8256d5` |
+| Extracted Windows Core | `aac94364b326aa5e227c0cab7b821d9a3700578bb95c31e1f94b646986f7eb66` |
+| LAN Core | `982d217ca7fcb5afbbd002b925d31d5b24e749d67a4e8063e71dcfde5b920da6` |
+| Interactive worker | `9e6991718478f6962b938185a117323a74a48e5bed836e93fc56be6a513464c6` |
+| Interactive report | `95ff08d101ec5639c8fada3e37ed39038ece40b0719b3330dc00fe2919f69540` |
+| Core SQLite readback | `b91bb1e098027e5c7123c1c3dafc03a51cb08d668a2672fcd5bee060414db7d3` |
+
+重跑脚本和入参在退休夹具 `windows-remote-stage.le0jm1_n/`，运行报告在 `windows-remote-live.7fGOt2/receipt/`。这次回执验证第 2 阶段的真实 Remote 行为。第 6 阶段用最终签名整包复验。/ The runner and inputs are in `windows-remote-stage.le0jm1_n/` and run receipts are in `windows-remote-live.7fGOt2/receipt/`. This run verifies phase two Remote behavior. Phase six repeats the check with the final signed packages.
+
 ## Dashboard 书签 / Dashboard bookmarks
 
 启用 `panel_web_preview_bookmarks` 时，旧 `/dashboard/overview` 和 `/dashboard/subagents` 跳转到各自的 NSH 路由。候选 Core SHA-256 为 `01293383d78254e7e59baac56249bbd949c425d16617ec8035fb4a87017a9f18`。两条路由在实际 Chromium 首次打开和刷新后分别显示健康状态和可见会话内的子代理空态，触发真实 `health` 和 `subagent.tree` RPC，加载旧资产次数为零。上一版候选 Core 未重定向这两条路径。/ With the S6 bookmark option enabled, both old URLs reached their exact NSH routes. Chromium verified the displayed state and real RPCs on navigation and reload with zero requests for legacy assets. The preceding candidate failed the redirect check.
