@@ -460,6 +460,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-mcp-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-mcp-provider-ipc",
+ "aleph-ssrf-connect",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "aleph-mcp-provider-ipc"
 version = "26.9.1"
 dependencies = [
@@ -615,6 +637,7 @@ dependencies = [
 name = "aleph-ssrf-connect"
 version = "26.9.1"
 dependencies = [
+ "reqwest 0.13.5",
  "schemars 1.2.3",
  "serde",
  "serde_json",
