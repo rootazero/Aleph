@@ -14,6 +14,12 @@ async function openExtensions(handlers: Record<string, unknown>) {
 
 const keyOf = (call: RpcCall) => (call.params as { idempotency_key?: unknown }).idempotency_key;
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 test("Extensions manages MCP Provider through the real App route and reports config application", async () => {
   let provider: Status = {
     state: "provider_running", enabled: false, desired_revision: "revision-2", actual_revision: "revision-1", error: null,
@@ -196,77 +202,134 @@ test("Extensions applies a lifecycle receipt before showing its operation error"
   await app.waitFor("Provider error · Directory discovery failed");
 });
 
-test("Extensions retains a delayed Start result across navigation in the same Gateway connection", async () => {
-  let provider: Status = {
-    state: "stopped", enabled: true, desired_revision: "target-5", actual_revision: null, error: null,
-  };
-  let statusUnavailable = false;
-  const calls: RpcCall[] = [];
-  const handlers = {
-    "aleph.connection": () => CONNECTED,
-    "aleph.rpc": async ({ method, params }: RpcCall) => {
-      calls.push({ method, params });
-      if (method === "health") return { result: { status: "healthy" } };
-      if (method === "panel.capabilities.snapshot") return { result: { revision: 1, declarations: [], project_context: { project_id: null, generation: 0 } } };
-      if (method === "extensions.installed") return { result: { extensions: [] } };
-      if (method === "mcp_config.provider_status") {
-        return statusUnavailable
-          ? { error: { code: -32090, message: "Provider status temporarily unavailable" } }
-          : { result: provider };
-      }
-      if (method === "mcp_config.provider_start") return new Promise((resolve) => {
-        setTimeout(() => {
-          provider = { ...provider, state: "ready", actual_revision: "target-5", error: "Directory discovery failed" };
-          statusUnavailable = true;
-          resolve({ result: provider });
-        }, 500);
-      });
-      return { error: { code: -32601, message: "fixture RPC unavailable" } };
-    },
-  };
-  const app = await openExtensions(handlers);
-  await app.waitFor("State · stopped");
-  await app.press("label:Start MCP Provider");
-  await app.waitUntil(() => calls.some(call => call.method === "mcp_config.provider_start"));
-  await app.press("Back to Overview");
-  await app.waitFor("Open Extensions");
+for (const operation of ["start", "stop", "config"] as const) {
+  test(`Extensions consumes delayed Provider ${operation} settlement after remount`, async () => {
+    const method = operation === "config" ? "config.patch" : `mcp_config.provider_${operation}`;
+    const button = { start: "Start", stop: "Stop", config: "Enable" }[operation];
+    const before: Status = {
+      state: operation === "stop" ? "ready" : "stopped", enabled: operation !== "config",
+      desired_revision: "target-5", actual_revision: operation === "stop" ? "target-5" : null, error: null,
+    };
+    const after: Status = {
+      ...before, state: operation === "start" ? "ready" : "stopped", enabled: true,
+      desired_revision: "target-6", actual_revision: operation === "start" ? "target-6" : null,
+      error: operation === "start" ? "Directory discovery failed" : null,
+    };
+    const receipt = deferred<{ result: unknown }>();
+    const staleStatus = deferred<{ result: Status }>();
+    const remountRead = deferred<void>();
+    const calls: RpcCall[] = [];
+    let statusReads = 0;
+    const handlers = {
+      "aleph.connection": () => CONNECTED,
+      "aleph.rpc": async ({ method: called, params }: RpcCall) => {
+        calls.push({ method: called, params });
+        if (called === "health") return { result: { status: "healthy" } };
+        if (called === "panel.capabilities.snapshot") return { result: { revision: 1, declarations: [], project_context: { project_id: null, generation: 0 } } };
+        if (called === "extensions.installed" || called === "extensions.catalog") return { result: { extensions: [] } };
+        if (called === method) return receipt.promise;
+        if (called === "mcp_config.provider_status") {
+          statusReads += 1;
+          if (statusReads === 1) return { result: before };
+          if (statusReads === 2) {
+            remountRead.resolve();
+            return staleStatus.promise;
+          }
+          if (operation === "config") return { result: after };
+          return { error: { code: -32090, message: "Provider status temporarily unavailable" } };
+        }
+        return { error: { code: -32601, message: "fixture RPC unavailable" } };
+      },
+    };
+    const app = await openExtensions(handlers);
+    await app.waitFor(`State · ${before.state}`);
+    const writing = app.press(`label:${button} MCP Provider`);
+    await app.waitUntil(() => calls.some(call => call.method === method));
+    const closing = app.press("Back to Overview");
+    await app.waitFor("Open Extensions");
+    const reopening = app.press("Open Extensions");
+    await remountRead.promise;
 
-  const startCall = calls.find(call => call.method === "mcp_config.provider_start")!;
-  expect(keyOf(startCall)).toMatch(/^[0-9a-f-]{36}$/);
-  await app.waitUntil(() => provider.state === "ready");
-  await app.press("Open Extensions");
-  await app.waitFor("State · ready");
-  await app.waitFor("Provider error · Directory discovery failed");
-  await app.waitFor("Provider start reported an error: Directory discovery failed");
-  await app.waitFor("Provider status unavailable · Provider status temporarily unavailable");
-});
+    const write = calls.find(call => call.method === method)!;
+    expect(keyOf(write)).toMatch(/^[0-9a-f-]{36}$/);
+    receipt.resolve({ result: operation === "config" ? { success: true, live_applied: ["mcp_provider"] } : after });
+    if (operation === "config") {
+      await app.waitFor("Provider configuration saved. Applied live: mcp_provider.");
+    } else {
+      await app.waitFor(operation === "start"
+        ? "Provider start reported an error: Directory discovery failed" : "Provider stop completed.");
+      await app.waitFor("Provider status unavailable · Provider status temporarily unavailable");
+    }
+    await app.waitFor(`State · ${after.state}`);
+    await app.waitFor("Desired revision · target-6");
+    expect(statusReads).toBe(3);
+    expect(calls.filter(call => call.method === "extensions.installed")).toHaveLength(2);
 
-test("Extensions requests Provider status independently of the installed-extensions read", async () => {
-  let installedCompleted = false;
-  let providerReadBeforeInstalledCompletion = false;
-  const handlers = {
-    "aleph.connection": () => CONNECTED,
-    "aleph.rpc": async ({ method }: { method: string }) => {
-      if (method === "health") return { result: { status: "healthy" } };
-      if (method === "panel.capabilities.snapshot") return { result: { revision: 1, declarations: [], project_context: { project_id: null, generation: 0 } } };
-      if (method === "extensions.installed") {
-        await new Promise<void>((resolve) => setTimeout(resolve, 100));
-        installedCompleted = true;
-        return { result: { extensions: [] } };
-      }
-      if (method === "mcp_config.provider_status") {
-        providerReadBeforeInstalledCompletion ||= !installedCompleted;
-        return { result: { state: "ready", enabled: true, desired_revision: "rev-1", actual_revision: "rev-1", error: null } };
-      }
-      return { error: { code: -32601, message: "fixture RPC unavailable" } };
-    },
-  };
-  const app = await openExtensions(handlers);
-  await app.waitFor("State · ready");
-  await app.waitFor("No installed extensions");
-  expect(providerReadBeforeInstalledCompletion).toBe(true);
-  expect(installedCompleted).toBe(true);
-});
+    staleStatus.resolve({ result: before });
+    await Promise.all([writing, closing, reopening]);
+    await app.press("Browse catalog");
+    await app.waitFor("No catalog matches");
+    expect(app.count("Desired revision · target-6")).toBe(1);
+    expect(app.count("Desired revision · target-5")).toBe(0);
+    if (after.error) expect(app.count(`Provider error · ${after.error}`)).toBe(1);
+  });
+}
+
+for (const delayed of ["extensions.installed", "mcp_config.provider_status"] as const) {
+  test(`Extensions leaves the other lane usable while ${delayed} is pending`, async () => {
+    const provider: Status = { state: "ready", enabled: true, desired_revision: "rev-1", actual_revision: "rev-1", error: null };
+    const pending = deferred<void>();
+    const reading = deferred<void>();
+    const wrote = deferred<void>();
+    let holdRead = false;
+    let released = false;
+    let providerState = provider;
+    let enabled = true;
+    const handlers = {
+      "aleph.connection": () => CONNECTED,
+      "aleph.rpc": async ({ method }: { method: string }) => {
+        if (method === "health") return { result: { status: "healthy" } };
+        if (method === "panel.capabilities.snapshot") return { result: { revision: 1, declarations: [], project_context: { project_id: null, generation: 0 } } };
+        if (method === delayed && holdRead) {
+          holdRead = false;
+          reading.resolve();
+          await pending.promise;
+          released = true;
+        }
+        if (method === "extensions.installed") return { result: { extensions: [{ id: "fixture", name: "Fixture", kind: "tool", enabled, installed: true, update_available: false }] } };
+        if (method === "mcp_config.provider_status") return { result: providerState };
+        if (method === "extensions.toggle") {
+          enabled = false;
+          wrote.resolve();
+          return { result: { ok: true } };
+        }
+        if (method === "mcp_config.provider_stop") {
+          providerState = { ...providerState, state: "stopped", actual_revision: null };
+          wrote.resolve();
+          return { result: providerState };
+        }
+        return { error: { code: -32601, message: "fixture RPC unavailable" } };
+      },
+    };
+    const app = await openExtensions(handlers);
+    await app.waitFor("State · ready");
+    await app.waitFor("Fixture");
+    const providerWrite = delayed === "extensions.installed";
+    holdRead = true;
+    const refreshing = app.press(providerWrite ? "Refresh extensions" : "label:Refresh MCP Provider status");
+    await reading.promise;
+    const writing = app.press(providerWrite ? "label:Stop MCP Provider" : "label:Disable Fixture");
+    try {
+      await Promise.race([wrote.promise, writing]);
+      expect(providerWrite ? providerState.state === "stopped" : !enabled).toBe(true);
+      expect(released).toBe(false);
+    } finally {
+      pending.resolve();
+    }
+    await Promise.all([refreshing, writing]);
+    await app.waitFor(providerWrite ? "State · stopped" : "Disabled");
+  });
+}
 
 test("Extensions reuses an unknown Start idempotency key after same-connection remount", async () => {
   const calls: RpcCall[] = [];
