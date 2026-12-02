@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Packages the desktop app with the nsh toolchain, then adds the bundled
-# aleph-server and its terminal companion.
+# Packages the desktop app with the nsh toolchain, then adds aleph-server
+# and the bundled Terminal, Webhook, Graph, and Sandbox providers.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>]
+#                          [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path> --sandbox-provider <path>]
+#                          [--bridge <path>]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -12,11 +13,11 @@
 # the helpers and then the app are signed again (ad hoc), keeping the app's
 # entitlements; without that the bundle no longer verifies and the updater
 # refuses to install it. `--server` and `--bridge` use prebuilt binaries
-# instead of building them. A prebuilt server requires matching terminal, webhook, and graph providers.
+# instead of building them. A prebuilt server requires all four providers.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path> --sandbox-provider <path>] [--bridge <path>]" >&2
     exit 2
 }
 
@@ -31,6 +32,7 @@ server=""
 provider=""
 webhook_provider=""
 graph_provider=""
+sandbox_provider=""
 bridge=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
         --server) server="${2:-}"; shift 2 || usage ;;
         --webhook-provider) webhook_provider="${2:-}"; shift 2 || usage ;;
         --graph-provider) graph_provider="${2:-}"; shift 2 || usage ;;
+        --sandbox-provider) sandbox_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         *) usage ;;
@@ -49,8 +52,9 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" || -n "$graph_provider" ]]; then
+if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$sandbox_provider" ]]; then
     [[ -n "$server" && -n "$provider" && -n "$webhook_provider" && -n "$graph_provider" ]] || usage
+    [ -n "$sandbox_provider" ] || fail 'aleph-sandbox-provider path is required with explicit artifacts'
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -78,10 +82,11 @@ protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*
 
 webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-webhook-provider-ipc/src/lib.rs")"
 graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
+sandbox_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-sandbox-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider \
-        --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider \
+        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-sandbox-provider \
+        --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-sandbox-provider \
         --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
@@ -91,11 +96,13 @@ if [ -z "$server" ]; then
     provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
     webhook_provider="$target_dir/release/aleph-webhook-provider$exe_suffix"
     graph_provider="$target_dir/release/aleph-graph-provider$exe_suffix"
+    sandbox_provider="$target_dir/release/aleph-sandbox-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
 [ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
 [ -f "$webhook_provider" ] || fail "aleph-webhook-provider not found at $webhook_provider"
 [ -f "$graph_provider" ] || fail "aleph-graph-provider not found at $graph_provider"
+[ -f "$sandbox_provider" ] || fail "aleph-sandbox-provider not found at $sandbox_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
         (cd "$root/desktop/macos/bridge" && swift build -c release --product AlephBridge)
@@ -131,16 +138,22 @@ if [ "$target" = macos ]; then
     install -m 755 "$graph_provider" "$work/aleph-graph-provider"
     graph_provider="$work/aleph-graph-provider"
     codesign --force --sign - --identifier ai.aleph.graph-provider "$graph_provider"
+    install -m 755 "$sandbox_provider" "$work/aleph-sandbox-provider"
+    sandbox_provider="$work/aleph-sandbox-provider"
+    codesign --force --sign - --identifier ai.aleph.sandbox-provider "$sandbox_provider"
 fi
 provider_hash="$(sha256_file "$provider")"
 webhook_hash="$(sha256_file "$webhook_provider")"
 graph_hash="$(sha256_file "$graph_provider")"
+sandbox_hash="$(sha256_file "$sandbox_provider")"
 stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
 stage_provider "$provider_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
 stage_provider "$provider_dir" "$work" "$graph_provider" "$target-$arch" "$version" "$graph_protocol" "$graph_hash" graph
+stage_provider "$provider_dir" "$work" "$sandbox_provider" "$target-$arch" "$version" "$sandbox_protocol" "$sandbox_hash" sandbox
 select_provider "$provider_dir" "$work" terminal
 select_provider "$provider_dir" "$work" webhook
 select_provider "$provider_dir" "$work" graph
+select_provider "$provider_dir" "$work" sandbox
 
 case "$target" in
     macos)

@@ -57,20 +57,22 @@ swift-bridge:
 
 # Build the server and companions (release)
 build: wasm swift-bridge
-    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider
-    bash scripts/stage_graph_provider.sh release
+    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-sandbox-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-sandbox-provider
+    bash scripts/stage_dev_provider.sh release graph
+    bash scripts/stage_dev_provider.sh release sandbox
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
-# Build the server and graph companion (debug)
+# Build the server and its Graph and Sandbox companions (debug)
 build-debug: wasm
-    cargo build --locked -p alephcore -p aleph-graph-provider --bin {{server_bin}} --bin aleph-graph-provider
-    bash scripts/stage_graph_provider.sh debug
+    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-sandbox-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-sandbox-provider
+    bash scripts/stage_dev_provider.sh debug graph
+    bash scripts/stage_dev_provider.sh debug sandbox
     @echo "✓ Server (debug): {{debug_dir}}/{{server_bin}}"
 
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───
 
 # Package the desktop app with `nsh package`, then add the release
-# aleph-server and its terminal companion (and AlephBridge on macOS): <out>/Aleph.app or <out>/Aleph/,
+# aleph-server and its provider companions (and AlephBridge on macOS): <out>/Aleph.app or <out>/Aleph/,
 # and <out>/Aleph-<version>-<os>-<arch>.{tar.gz|zip}.
 nsh-package target=os() out="target/nsh-out":
     bash scripts/nsh_package.sh --target {{target}} --out {{out}}
@@ -87,11 +89,11 @@ nsh-dev: build-debug
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
 # Build the server and package the desktop app
-shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="":
+shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" sandbox_provider="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" ]]; then
-        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}"
+    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{sandbox_provider}}" ]]; then
+        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --sandbox-provider "{{sandbox_provider}}"
     else
         just wasm swift-bridge
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}"
