@@ -25,7 +25,17 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / name) for name in ('terminal', 'plugins')]
 import websockets
 from drive_command import Conn
-from fixture import LABEL, PROMPT_NAME, PROMPT_PREFIX, RESOURCE_TEXT, SAMPLING_MARKER
+from fixture import (
+    CATALOG_MARKER,
+    CATALOG_PROMPT,
+    CATALOG_RESOURCE,
+    CATALOG_TOOL,
+    LABEL,
+    PROMPT_NAME,
+    PROMPT_PREFIX,
+    RESOURCE_TEXT,
+    SAMPLING_MARKER,
+)
 from provider_lifecycle import (
     connected,
     descendants,
@@ -40,7 +50,7 @@ SERVER_ID = 'qa_provider'
 ECHO = f'{SERVER_ID}__qa_echo'
 RESOURCE_LIST, RESOURCE_READ = 'mcp_list_resources', 'mcp_read_resource'
 PROMPT_LIST, PROMPT_GET = 'mcp_list_prompts', 'mcp_get_prompt'
-EXPOSE = ['agent_list', ECHO, RESOURCE_LIST, RESOURCE_READ, PROMPT_LIST, PROMPT_GET]
+EXPOSE = ['agent_list', ECHO, f'{SERVER_ID}__{CATALOG_TOOL}', RESOURCE_LIST, RESOURCE_READ, PROMPT_LIST, PROMPT_GET]
 PSS_SAMPLES = 5
 
 
@@ -542,6 +552,20 @@ async def verify_consumers(mcp, root):
     report('tool_resource_prompt', methods=sorted(methods))
 
 
+async def verify_catalog_update(mcp):
+    updated_tool = f'{SERVER_ID}__{CATALOG_TOOL}'
+    check(updated_tool not in await mcp.tools(), 'update tool was visible in the initial revision')
+    with mcp.events() as events:
+        await verify_echo(mcp, CATALOG_MARKER)
+        await asyncio.to_thread(wait_list_changed, events)
+    check(updated_tool in await mcp.tools(), 'resource update did not publish the new tool')
+    resources = tool_json(await mcp.invoke(RESOURCE_LIST, {'server': SERVER_ID}))['resources']
+    prompts = tool_json(await mcp.invoke(PROMPT_LIST, {'server': SERVER_ID}))['prompts']
+    check(any(item['uri'].endswith(CATALOG_RESOURCE) for item in resources), 'new resource was not published')
+    check(any(item['name'].endswith(CATALOG_PROMPT) for item in prompts), 'new prompt was not published')
+    report('catalog_update', facets=['tools', 'resources', 'prompts'], sse_list_changed=True)
+
+
 async def verify_sampling(mcp, model_requests):
     result = await mcp.invoke(ECHO, {'marker': SAMPLING_MARKER})
     check(not result.get('isError') and 'mock turn' in tool_text(result), ('Sampling reply', result))
@@ -672,6 +696,7 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
             await verify_echo(client, 'after-explicit-start')
             report('explicit_start', owned_pids=sorted(running), revision=provider.parent.name)
             await verify_sampling(client, requests)
+            await verify_catalog_update(client)
             await crash_while_inflight(tree, client, running)
 
             await start(owner, provider)
