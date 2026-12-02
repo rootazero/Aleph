@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / name) for name in ('terminal', 'plugins')]
 import websockets
 from drive_command import Conn
-from fixture import LABEL, PROMPT_NAME, PROMPT_PREFIX, RESOURCE_TEXT
+from fixture import LABEL, PROMPT_NAME, PROMPT_PREFIX, RESOURCE_TEXT, SAMPLING_MARKER
 from provider_lifecycle import (
     connected,
     descendants,
@@ -517,6 +517,18 @@ async def verify_consumers(mcp, root):
     report('tool_resource_prompt', methods=sorted(methods))
 
 
+async def verify_sampling(mcp, model_requests):
+    result = await mcp.invoke(ECHO, {'marker': SAMPLING_MARKER})
+    check(not result.get('isError') and 'mock turn' in tool_text(result), ('Sampling reply', result))
+    bodies = [json.loads(line)['body'] for line in model_requests.read_text().splitlines()]
+    matching = [body for body in bodies if SAMPLING_MARKER in json.dumps(body.get('messages', []))]
+    check(len(matching) == 1, ('Sampling Model requests', len(matching)))
+    body, = matching
+    check(body.get('max_tokens') == 4096 and not body.get('tools'),
+          ('Sampling authority', body.get('max_tokens'), body.get('tools')))
+    report('sampling_callback', model_calls=len(matching), max_tokens=body['max_tokens'])
+
+
 async def deny_dispatch(mcp, root, phase):
     marker = f'{phase}-must-not-dispatch'
     check(ECHO not in await mcp.tools(), ('retired tool still listed', phase))
@@ -630,6 +642,7 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
             running = await eventually(lambda: tree.owned(provider), 'explicit start after stop did not launch')
             await verify_echo(client, 'after-explicit-start')
             report('explicit_start', owned_pids=sorted(running), revision=provider.parent.name)
+            await verify_sampling(client, requests)
             await crash_while_inflight(tree, client, running)
 
             await start(owner, provider)
