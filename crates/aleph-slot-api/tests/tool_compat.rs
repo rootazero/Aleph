@@ -165,6 +165,8 @@ fn every_retryable_variant_is_also_transient() {
             waited_ms: 1,
         },
         ToolError::Cancelled { name: "t".into() },
+        // Held back at dispatch, never judged; must not be banned on retry.
+        ToolError::ClaimChanged { name: "t".into() },
     ];
     for err in retryables {
         assert!(err.is_retryable());
@@ -237,6 +239,7 @@ fn typed_and_rendered_classification_agree_on_all_variants() {
             cause: "io".into(),
         },
         ToolError::Cancelled { name: "t".into() },
+        ToolError::ClaimChanged { name: "t".into() },
         ToolError::Duplicate { name: "t".into() },
         ToolError::InvalidDescriptor {
             name: "t".into(),

@@ -162,7 +162,8 @@ pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
     // is the L2 output gate whose `action="notify"` sends the user a message
     // — auto-retrying it after a timeout would double-notify.)
     "heartbeat_list",
-    // Skill reads.
+    // Skill reads. (`skill_read` resolves its claim per argument — see
+    // `skill_read_claim`.)
     "skill_list",
     "skill_read",
     "skill_status",
@@ -320,6 +321,22 @@ fn a2a_agents_claim(input: &Value) -> crate::tools::concurrency::ConcurrencyClai
 /// Resolve the claim for an `inbox_read` call. `peek` / `count_only` modes
 /// are pure reads; the default mode CONSUMES unread state (`mark_read`
 /// defaults to true), so it serializes.
+/// A Markdown skill file (the default `SKILL.md` included) is preprocessed on
+/// read and may splice in the output of the skill's approved inline shell, so
+/// it is `Global`. Any other skill file is returned verbatim, a plain read.
+fn skill_read_claim(input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
+    use crate::tools::concurrency::ConcurrencyClaim;
+    let file_name = input
+        .get("file_name")
+        .and_then(Value::as_str)
+        .unwrap_or("SKILL.md");
+    if file_name.to_ascii_lowercase().ends_with(".md") {
+        ConcurrencyClaim::global()
+    } else {
+        ConcurrencyClaim::Shared
+    }
+}
+
 fn inbox_read_claim(input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
     use crate::tools::concurrency::ConcurrencyClaim;
     let flag = |name: &str| input.get(name).and_then(Value::as_bool).unwrap_or(false);
@@ -378,6 +395,7 @@ pub fn builtin_concurrency_claim(
         "note_schema" => note_schema_claim(input),
         "a2a_agents" => a2a_agents_claim(input),
         "inbox_read" => inbox_read_claim(input),
+        "skill_read" => skill_read_claim(input),
         "session_send" => session_send_claim(input),
         _ => {
             if let Some(path) = bounded_file_writer_path(name, input) {
@@ -1057,6 +1075,30 @@ mod tests {
                 .get("search")
                 .unwrap()
                 .concurrency_claim(&json!({"query": "x"})),
+            ConcurrencyClaim::Shared
+        );
+    }
+
+    /// A Markdown skill read may splice in the output of the skill's approved
+    /// inline shell, so it never joins a parallel group. Other skill files are
+    /// returned verbatim.
+    #[test]
+    fn a_markdown_skill_read_is_global() {
+        use crate::tools::concurrency::ConcurrencyClaim;
+        for input in [
+            json!({"skill_id": "s"}),
+            json!({"skill_id": "s", "file_name": "REFERENCE.MD"}),
+        ] {
+            assert_eq!(
+                builtin_concurrency_claim("skill_read", &input),
+                ConcurrencyClaim::global()
+            );
+        }
+        assert_eq!(
+            builtin_concurrency_claim(
+                "skill_read",
+                &json!({"skill_id": "s", "file_name": "data.json"})
+            ),
             ConcurrencyClaim::Shared
         );
     }

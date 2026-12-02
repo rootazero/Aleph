@@ -697,7 +697,10 @@ impl ToolService for ScopedToolService {
                 // (`concurrency::scheduled_claim`) and refuses a call whose claim
                 // changed, so neither a replacement nor a hook rewrite can widen
                 // a parallel call. MCP handlers are rebound to the request's
-                // servers at dispatch, so their claim is not known here.
+                // servers at dispatch, so their claim is not known here. Only a
+                // `Shared` claim is taken: a mutation's paths are lexical here
+                // and resolved (symlinks, worktree remaps) only when it runs, so
+                // every other claim stays `Global` and keeps the batch serial.
                 let target = if self.live_builtin_allowlist.contains(&name) {
                     Some((name, &crate::tools::service::ToolSource::Builtin))
                 } else {
@@ -712,7 +715,9 @@ impl ToolService for ScopedToolService {
                         && !matches!(source, crate::tools::service::ToolSource::Mcp { .. }))
                     .then(|| entry.handler.concurrency_claim(input))
                 });
-                return claim.unwrap_or_else(ConcurrencyClaim::global);
+                return claim
+                    .filter(|claim| *claim == ConcurrencyClaim::Shared)
+                    .unwrap_or_else(ConcurrencyClaim::global);
             }
         }
         // Approval gates (confirm / permission-Ask / tier-argument / operator /

@@ -6390,9 +6390,17 @@ mod a3 {
             svc.call_concurrency_claim("file_ops", &read).await,
             ConcurrencyClaim::Shared
         );
-        let write_claim = svc.call_concurrency_claim("file_ops", &write).await;
-        assert_eq!(write_claim, entry.handler.concurrency_claim(&write));
-        assert_ne!(write_claim, ConcurrencyClaim::Shared);
+        // Only a read joins a group. A mutation's paths are lexical here and
+        // resolved (symlinks, worktree remaps) only when it runs, so it is
+        // scheduled as `Global` and keeps the batch serial.
+        assert_ne!(
+            entry.handler.concurrency_claim(&write),
+            ConcurrencyClaim::global()
+        );
+        assert_eq!(
+            svc.call_concurrency_claim("file_ops", &write).await,
+            ConcurrencyClaim::global()
+        );
 
         let listed = crate::identity::as_actor(
             "operator",
@@ -7544,7 +7552,7 @@ mod r1a {
         input: Value,
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
         crate::tools::concurrency::with_scheduled_claim(
-            Some(claim),
+            Some(("r1a-scheduled".into(), claim)),
             with_call_identity(
                 Some(identity("r1a-scheduled")),
                 svc.execute_with_cancel_effective("r1a_tool", input, CancellationToken::new()),
@@ -7554,11 +7562,16 @@ mod r1a {
     }
 
     fn assert_not_executed(result: Result<ToolOutput, ToolError>, effective: Option<Value>) {
-        let Err(ToolError::Execution { cause, .. }) = result else {
+        let Err(error) = result else {
             panic!("a call whose claim changed must be refused");
         };
-        assert!(cause.contains("not executed"), "{cause}");
-        assert_eq!(effective, None, "a refused call never crosses the dispatch line");
+        assert!(error.to_string().contains("not executed"), "{error}");
+        // Not a verdict on the call: the failure memo must not ban its retry.
+        assert!(error.is_retryable(), "{error}");
+        assert_eq!(
+            effective, None,
+            "a refused call never crosses the dispatch line"
+        );
     }
 
     #[tokio::test]
@@ -7569,7 +7582,13 @@ mod r1a {
         let entry = real_plugin_entry(&registry, StdArc::clone(&calls_old), false);
         let svc = service(
             &registry,
-            projection("r1a_tool", Some(&entry), "REAL", StdArc::new(AtomicUsize::new(0)), true),
+            projection(
+                "r1a_tool",
+                Some(&entry),
+                "REAL",
+                StdArc::new(AtomicUsize::new(0)),
+                true,
+            ),
         );
         let scheduled = svc.call_concurrency_claim("r1a_tool", &json!({})).await;
         let calls_new = StdArc::new(AtomicUsize::new(0));
@@ -7589,7 +7608,13 @@ mod r1a {
         let entry = real_plugin_entry(&registry, StdArc::clone(&calls), false);
         let svc = service(
             &registry,
-            projection("r1a_tool", Some(&entry), "REAL", StdArc::new(AtomicUsize::new(0)), true),
+            projection(
+                "r1a_tool",
+                Some(&entry),
+                "REAL",
+                StdArc::new(AtomicUsize::new(0)),
+                true,
+            ),
         );
         let scheduled = svc.call_concurrency_claim("r1a_tool", &json!({})).await;
 
@@ -7658,12 +7683,21 @@ mod r1a {
         )]));
         let svc = service(
             &registry,
-            projection("r1a_tool", Some(&entry), "REAL", StdArc::new(AtomicUsize::new(0)), true),
+            projection(
+                "r1a_tool",
+                Some(&entry),
+                "REAL",
+                StdArc::new(AtomicUsize::new(0)),
+                true,
+            ),
         )
         .with_hook_executor(executor, "r1a-rewrite");
         let read = json!({"mode": "read"});
         let scheduled = svc.call_concurrency_claim("r1a_tool", &read).await;
-        assert_eq!(scheduled, crate::tools::concurrency::ConcurrencyClaim::Shared);
+        assert_eq!(
+            scheduled,
+            crate::tools::concurrency::ConcurrencyClaim::Shared
+        );
 
         let (result, effective) = dispatch_scheduled(&svc, scheduled, read).await;
         assert_not_executed(result, effective);
