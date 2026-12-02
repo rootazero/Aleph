@@ -135,13 +135,10 @@ pub fn fmt_duration_ms(ms: u64) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopStatus {
-    /// Ticking: the continuation hook claims a tick after every completed run.
+    /// Running; durable wakeups may be admitted according to this loop's schedule and triggers.
     Active,
-    /// Suspended but intact — caps, tick count, prompt and cadence all survive.
-    /// The hook skips it (`is_active()` is false), so no tick is ever claimed;
-    /// `resume` puts it back to `Active` and the resuming turn's completion
-    /// hook claims the next tick. The reversible half of the lifecycle contract
-    /// (A4), mirroring `goal`'s long-standing `GoalStatus::Paused`.
+    /// Suspended but intact — caps, admitted count, prompt and cadence survive.
+    /// `resume` reactivates the loop without resetting its durable history.
     Paused,
     /// Terminal. Only `start` brings a loop back from here.
     Stopped,
@@ -150,8 +147,8 @@ pub enum LoopStatus {
 impl LoopStatus {
     /// Canonical snake_case name — identical to the
     /// `action='…'` verb that produces it. Single source for every renderer
-    /// (`human_summary` / `stable_summary` / the tool's `list` line), so a new
-    /// variant can never be surfaced in one place and forgotten in another.
+    /// `human_summary` / `stable_summary` / tool listing), so a new variant can
+    /// never be surfaced in one place and forgotten in another.
     /// Mirrors `goal::GoalStatus::as_str`.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
@@ -163,8 +160,8 @@ impl LoopStatus {
     }
 }
 
-/// One session's loop. Immutable-update style: `with_*` / `spent_*` return
-/// new copies, never mutate in place (project immutability rule).
+/// One session's loop. Immutable-update style: `with_*` returns new copies,
+/// never mutates in place (project immutability rule).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopState {
     pub session_id: String,
@@ -175,17 +172,9 @@ pub struct LoopState {
     /// The fixed prompt re-injected verbatim each tick.
     pub prompt: String,
     pub cadence: Cadence,
-    /// Model-paced override (absolute epoch ms of the next wake). `None` →
-    /// fall back to the cadence default. For `Fixed` cadence this is ignored.
+    /// Model-paced override or next durable scheduled wake, as an absolute
+    /// epoch-ms value. `None` means the scheduler has not recorded a wake yet.
     pub next_wake_ms: Option<u64>,
-    /// Absolute epoch-ms fire time of the tick already enqueued by the
-    /// continuation hook. `None` → no tick in flight. Set when a tick is
-    /// enqueued, cleared when it actually fires: an in-flight tick blocks
-    /// further enqueues (every completed run in the session re-enters the
-    /// hook — without this gate each user turn would spawn one more
-    /// self-perpetuating tick chain), and a woken tick only executes if its
-    /// wake still matches (a stop/start during the delay supersedes it).
-    pub pending_tick_wake_ms: Option<u64>,
     #[serde(default)]
     pub(super) wakeup: Option<super::wakeups::WakeIntent>,
     #[serde(default)]
@@ -211,27 +200,17 @@ pub struct LoopState {
     pub token_budget: Option<u64>,
     #[serde(default)]
     pub(crate) settled_tokens: u64,
-    /// Legacy scheduler baseline, used by compatibility tests.
-    /// Seeded lazily by the continuation hook on the first tick that sees a
-    /// budget set (the `loop` tool has no live token counter at creation). Until
-    /// `baseline_captured`, the token budget is not enforced.
-    pub tokens_at_start: u64,
-    /// Whether `tokens_at_start` holds a real session-token baseline yet. Mirrors
-    /// `goal::Goal::baseline_captured`.
-    pub baseline_captured: bool,
     pub status: LoopStatus,
     pub created_at_ms: u64,
-    /// Why the loop last stopped, in user-facing prose. Set by the continuation
-    /// hook when a safety cap (iteration / deadline / token budget) trips, and
-    /// by the failure path when a tick errors. `None` while `Active` or for a
-    /// loop the user stopped by hand. Surfaced by `loop(action='status')` so a
-    /// silently-capped watch loop can explain itself on the next turn — without
-    /// it, the stop reason the hook computes was logged and dropped.
+    /// Why the loop last stopped, in user-facing prose. Set by the durable
+    /// wake settlement path when a safety cap trips, and by the failure path
+    /// when a wake fails. `None` while `Active` or when the user stopped it.
+    /// Surfaced by `loop(action='status')` so a stopped watch explains itself.
     pub stop_reason: Option<String>,
     /// P1 data isolation: the user id that started this loop, stamped once at
     /// `loop(action='start')` time from `scope::current_scope()` inside the
-    /// creating run. Owned by the claim pipeline exactly like `goal::Goal::workspace`
-    /// — preserved across tool updates by `LoopRegistry::commit_field_update`.
+    /// creating run. Preserved across tool updates by
+    /// `LoopRegistry::commit_field_update`.
     /// `None` denotes a legacy or unattended loop without an owning user.
     pub owner_user_id: Option<String>,
     /// The rendered scope boundary (`scope::ScopeId::render()`) paired with
@@ -308,7 +287,6 @@ impl LoopState {
             prompt: prompt.to_string(),
             cadence,
             next_wake_ms: None,
-            pending_tick_wake_ms: None,
             wakeup: None,
             deferred_wake: None,
             last_wake: None,
@@ -322,8 +300,6 @@ impl LoopState {
             deadline_ms: None,
             token_budget: None,
             settled_tokens: 0,
-            tokens_at_start: 0,
-            baseline_captured: false,
             status: LoopStatus::Active,
             created_at_ms: now_ms,
             stop_reason: None,
@@ -337,32 +313,6 @@ impl LoopState {
             bound_source_channel: None,
             telecom_origin: None,
         }
-    }
-
-    /// Count a tick at CLAIM time, so a cap still holds if the tick crashes.
-    #[must_use]
-    pub const fn spent_iteration(mut self) -> Self {
-        self.iterations_used = self.iterations_used.saturating_add(1);
-        self
-    }
-
-    /// Give back a tick that was claimed but provably never executed.
-    ///
-    /// Counting at claim time is the right default (a crashed tick must still
-    /// consume its budget), but two paths retire a tick that is still *asleep*:
-    /// leaving `Active` (`transition`, e.g. `pause`) and a rescheduling
-    /// `update`. Both clear the pending marker so the sleeping task's
-    /// `confirm_fire` mismatches and it is discarded — yet the counter kept the
-    /// claim. Five re-paces of a `max_iterations=5` loop reported `ticks: 5/5`
-    /// and stopped "at the cap" having executed nothing.
-    ///
-    /// Only ever called under the registry lock on an explicit, synchronous
-    /// supersede — never for a tick that could still fire — so the crash-safety
-    /// rationale above is untouched.
-    #[must_use]
-    pub const fn refund_iteration(mut self) -> Self {
-        self.iterations_used = self.iterations_used.saturating_sub(1);
-        self
     }
 
     #[must_use]
@@ -419,51 +369,9 @@ impl LoopState {
         self
     }
 
-    /// Seed the real session-token baseline and mark it captured. Called once by
-    /// the continuation hook on the first tick that sees a budget set. Mirrors
-    /// `goal::Goal::with_baseline` (loop has no `updated_at` to bump).
-    #[must_use]
-    pub const fn with_baseline(mut self, tokens_at_start: u64) -> Self {
-        self.tokens_at_start = tokens_at_start;
-        self.baseline_captured = true;
-        self
-    }
-
-    /// Tokens consumed since the baseline. Saturates on a counter reset so a
-    /// backwards-moving total never reports phantom spend (mirrors `goal`).
-    #[must_use]
-    pub const fn tokens_used(&self, now_total_tokens: u64) -> u64 {
-        now_total_tokens.saturating_sub(self.tokens_at_start)
-    }
-
-    /// True only when a budget is set, the baseline was captured, and spend
-    /// since baseline exceeds it.
-    ///
-    /// Without `baseline_captured`, `tokens_at_start` is the placeholder 0, so
-    /// `tokens_used` would return the session's ENTIRE lifetime token count and
-    /// a fresh loop in a long-running session would read as instantly over
-    /// budget. Every current caller holds this invariant by hand (the claim
-    /// path seeds before enforcing); making it a property of the type means no
-    /// future caller can get it wrong — mirrors `goal::Goal::over_budget`.
-    #[must_use]
-    pub fn over_budget(&self, now_total_tokens: u64) -> bool {
-        match self.token_budget {
-            Some(b) if self.baseline_captured => self.tokens_used(now_total_tokens) > b,
-            _ => false,
-        }
-    }
-
     #[must_use]
     pub const fn with_next_wake_ms(mut self, next_wake_ms: Option<u64>) -> Self {
         self.next_wake_ms = next_wake_ms;
-        self
-    }
-
-    /// Record (or clear) the in-flight tick's scheduled fire time. Paired
-    /// with the registry's claim/confirm cycle; see `pending_tick_wake_ms`.
-    #[must_use]
-    pub const fn with_pending_tick(mut self, wake_ms: Option<u64>) -> Self {
-        self.pending_tick_wake_ms = wake_ms;
         self
     }
 
@@ -476,8 +384,9 @@ impl LoopState {
     }
 
     /// Re-pace the loop in place: change a Fixed interval, or convert a
-    /// model-paced loop to a fixed cadence (and vice-versa). Clears any stale
-    /// `next_wake_ms` when switching to Fixed, where it is meaningless.
+    /// model-paced loop to a fixed cadence (and vice-versa). Switching cadence
+    /// clears the previous next-wake override; durable scheduling then records
+    /// the canonical next wake for the new cadence.
     #[must_use]
     pub fn with_cadence(mut self, cadence: Cadence) -> Self {
         if matches!(cadence, Cadence::Fixed { .. }) {
@@ -492,21 +401,17 @@ impl LoopState {
         self.status == LoopStatus::Active
     }
 
-    /// Suspended-but-intact. The tick pipeline treats `Paused` exactly like
-    /// `Stopped` (both fail `is_active`, so no tick is ever claimed or
-    /// confirmed); this predicate exists for the *lifecycle* callers that must
-    /// tell a reversible pause from a terminal stop — `update`, which re-paces
-    /// a paused loop, and `resume`, which will not resurrect a stopped one.
+    /// Suspended-but-intact. Paused loops cannot receive durable wake admissions;
+    /// this predicate lets lifecycle callers distinguish a reversible pause from
+    /// a terminal stop — `update` may edit a paused loop and `resume` may restart it.
     #[must_use]
     pub fn is_paused(&self) -> bool {
         self.status == LoopStatus::Paused
     }
 
     /// May the `loop` tool mutate this loop's fields in place? A paused loop is
-    /// the whole point of pausing — adjust caps/cadence/prompt while it is
-    /// quiet, then `resume`. A stopped one cannot be re-paced: the hook only
-    /// ever fires `Active` loops, so an "update" there would report success
-    /// over a loop that can never run again.
+    /// adjustable so caps/cadence/prompt can be changed before resume. A stopped
+    /// loop cannot be re-paced because it accepts no further wake admissions.
     #[must_use]
     pub fn is_adjustable(&self) -> bool {
         self.is_active() || self.is_paused()
@@ -516,7 +421,7 @@ impl LoopState {
     /// prose the model can relay verbatim: cadence in human units, ticks done
     /// (vs cap), any caps, the next wake for model-paced loops, and the stop
     /// reason when stopped. `now_ms` (0 = clock unavailable) turns the absolute
-    /// `next_wake_ms` into a relative "in 8m".
+    /// `next_wake_ms` into a relative "in 8m" line when the clock is available.
     ///
     /// This is the **tool-reply** renderer (`loop_manage`), where a live
     /// countdown is exactly what the user asked for. The *prompt* path must not
@@ -537,19 +442,7 @@ impl LoopState {
             }
         }
         if let Some(budget) = self.token_budget {
-            if self.creator_principal.is_some() {
-                parts.push(self.wakeup_budget_summary(budget));
-            } else if self.baseline_captured {
-                parts.push(format!("token budget: {budget}"));
-            } else {
-                // A budget was declared but the session token counter never
-                // produced a number — `try_claim_tick` therefore never enforced
-                // the budget. Surface that explicitly so the operator does not
-                // see "token budget: 50000" and conclude enforcement is on.
-                parts.push(format!(
-                    "token budget: {budget} (declared, unenforced: counter unavailable)"
-                ));
-            }
+            parts.push(self.wakeup_budget_summary(budget));
         }
         if let Some(line) = next_tick_line(self, now_ms) {
             parts.push(line);
@@ -586,15 +479,7 @@ impl LoopState {
             parts.push("deadline: set".to_string());
         }
         if let Some(budget) = self.token_budget {
-            if self.creator_principal.is_some() {
-                parts.push(self.wakeup_budget_summary(budget));
-            } else if self.baseline_captured {
-                parts.push(format!("token budget: {budget}"));
-            } else {
-                parts.push(format!(
-                    "token budget: {budget} (declared, unenforced: counter unavailable)"
-                ));
-            }
+            parts.push(self.wakeup_budget_summary(budget));
         }
         parts.join(", ")
     }
@@ -631,49 +516,27 @@ impl LoopState {
     }
 }
 
-/// Renders the single "next fire" line for the current cadence. Returns
-/// `Some(line)` for model-paced (always) and fixed-cadence with a pending
-/// wake (omitted only when the clock is unavailable — `pending_tick_wake_ms`
-/// is absolute so a relative countdown needs a reference), or `None` when
-/// the cadence has no known wake. Shared by [`LoopState::human_summary`]
-/// (tool reply) and [`LoopState::live_status`] (cache-safe transient tail)
-/// so the two countdowns cannot drift.
+/// Renders the single next-fire line recorded by the durable schedule, or
+/// `None` for event triggers with no clock schedule. Shared by
+/// [`LoopState::human_summary`] (tool reply) and [`LoopState::live_status`]
+/// (cache-safe transient tail) so the two countdowns cannot drift.
 fn next_tick_line(state: &LoopState, now_ms: u64) -> Option<String> {
-    match state.cadence {
-        Cadence::ModelPaced { .. } => {
-            Some(match state.next_wake_ms.or(state.pending_tick_wake_ms) {
-                // `now_ms == 0` (clock unavailable) still gets a sensible line —
-                // "unset" tells the operator the fallback cadence is in effect
-                // rather than swallowing the line.
-                Some(wake) if now_ms != 0 && wake > now_ms => {
-                    format!("next wake: in {}", fmt_duration_ms(wake - now_ms))
-                }
-                Some(_) => "next wake: due now".to_string(),
-                None => "next wake: unset (uses fallback)".to_string(),
-            })
-        }
-        // A fixed-cadence loop knows its next fire too: `try_claim_tick` clears
-        // `next_wake_ms` (meaningless for Fixed) but stamps the absolute wake into
-        // `pending_tick_wake_ms` when it enqueues the tick. Cleared during a firing
-        // tick (`confirm_fire`) → omitted then. "due now" mirrors the model-paced
-        // arm above so the user-visible shape stays in lockstep across cadences.
-        Cadence::Fixed { .. } | Cadence::Calendar { .. } => state
-            .pending_tick_wake_ms
-            .or(state.next_wake_ms)
-            .and_then(|wake| {
-                if now_ms == 0 {
-                    None
-                } else if wake > now_ms {
-                    Some(format!("next tick: in {}", fmt_duration_ms(wake - now_ms)))
-                } else {
-                    Some("next tick: due now".to_string())
-                }
-            }),
+    let wake = state.next_wake_ms?;
+    let label = match state.cadence {
+        Cadence::ModelPaced { .. } => "next wake",
+        Cadence::Fixed { .. } | Cadence::Calendar { .. } => "next tick",
         Cadence::Event { .. }
         | Cadence::Process { .. }
         | Cadence::Workflow { .. }
-        | Cadence::Batch { .. } => None,
-    }
+        | Cadence::Batch { .. } => return None,
+    };
+    Some(if now_ms == 0 {
+        format!("{label}: scheduled")
+    } else if wake > now_ms {
+        format!("{label}: in {}", fmt_duration_ms(wake - now_ms))
+    } else {
+        format!("{label}: due now")
+    })
 }
 
 #[cfg(test)]
@@ -701,14 +564,6 @@ mod tests {
         assert!(l.max_iterations.is_none());
         assert!(l.deadline_ms.is_none());
         assert!(l.next_wake_ms.is_none());
-    }
-
-    #[test]
-    fn spent_iteration_increments_and_returns_new_copy() {
-        let l = sample();
-        let after = l.clone().spent_iteration();
-        assert_eq!(after.iterations_used, 1);
-        assert_eq!(l.iterations_used, 0, "original unchanged");
     }
 
     #[test]
@@ -797,48 +652,6 @@ mod tests {
         assert_eq!(sample().owner_user_id, None);
     }
 
-    #[test]
-    fn new_loop_has_no_baseline() {
-        let l = sample();
-        assert_eq!(l.tokens_at_start, 0);
-        assert!(!l.baseline_captured);
-        assert!(l.token_budget.is_none());
-    }
-
-    #[test]
-    fn with_baseline_seeds_tokens_and_marks_captured() {
-        let l = sample().with_baseline(12_345);
-        assert_eq!(l.tokens_at_start, 12_345);
-        assert!(l.baseline_captured);
-        // original unchanged (immutability)
-        assert_eq!(sample().tokens_at_start, 0);
-    }
-
-    #[test]
-    fn tokens_used_saturates_on_counter_reset() {
-        let l = sample().with_baseline(1_000);
-        assert_eq!(l.tokens_used(1_750), 750);
-        assert_eq!(l.tokens_used(500), 0, "counter going backwards saturates");
-    }
-
-    #[test]
-    fn over_budget_only_when_budget_set_and_exceeded() {
-        let l = sample().with_token_budget(Some(500)).with_baseline(1_000);
-        assert!(!l.over_budget(1_200), "200 spent under a 500 budget");
-        assert!(l.over_budget(1_600), "600 spent over a 500 budget");
-        // No budget → never over budget, even at u64::MAX.
-        assert!(!sample().with_baseline(1_000).over_budget(u64::MAX));
-    }
-
-    #[test]
-    fn over_budget_is_inert_without_captured_baseline() {
-        // tokens_at_start is the placeholder 0 until the claim path seeds the
-        // baseline — the session's lifetime total must never read as loop
-        // spend (type-level guard, goal hardening ⑨ parity).
-        let l = sample().with_token_budget(Some(500));
-        assert!(!l.over_budget(u64::MAX));
-    }
-
     /// `stable_summary` is the only renderer allowed into the system prompt, so
     /// it must be a pure function of the loop state — feeding it two different
     /// clocks must not change a byte. A countdown there re-keys the whole
@@ -886,34 +699,29 @@ mod tests {
         assert!(l.human_summary(4_000).contains("time left: 6s"));
     }
 
-    /// A budget declared but never enforced (the session token counter never
-    /// produced a number) must read in BOTH renderers as "declared,
-    /// unenforced". The previous wording printed "token budget: 50000" and
-    /// let the operator assume enforcement was on — exactly the lie the type
-    /// invariant `baseline_captured ⇒ enforced` exists to forbid.
     #[test]
-    fn token_budget_unenforced_is_visible_in_both_renderers() {
-        let l = sample().with_token_budget(Some(50_000));
-        // baseline_captured stays false (the constructor never captures it;
-        // only the first claim that sees a budget + a total does).
-        let human = l.human_summary(1_000);
+    fn token_budget_summary_uses_durable_settled_usage() {
+        let mut state = sample().with_token_budget(Some(50_000));
+        state.settled_tokens = 12_345;
+        let summary = state.human_summary(1_000);
+        assert!(summary.contains("token budget: 50000, measured: 12345"));
+        state.token_budget_needs_confirmation = true;
         assert!(
-            human.contains("declared, unenforced"),
-            "human_summary must surface unenforced: {human}"
+            state
+                .stable_summary()
+                .contains("token budget: 50000, measured: 12345 (confirmation required)")
         );
-        let stable = l.stable_summary();
-        assert!(
-            stable.contains("declared, unenforced"),
-            "stable_summary must surface unenforced (it is the only renderer \
-             allowed into the system prompt): {stable}"
-        );
+    }
 
-        // Once the baseline is captured, the unenforced hint disappears.
-        let captured = l.with_baseline(1_000);
-        assert!(captured
-            .human_summary(1_000)
-            .contains("token budget: 50000"));
-        assert!(!captured.stable_summary().contains("unenforced"));
+    #[test]
+    fn legacy_timer_fields_are_ignored_when_loading_persisted_state() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value["pending_tick_wake_ms"] = serde_json::json!(1234);
+        value["tokens_at_start"] = serde_json::json!(999);
+        value["baseline_captured"] = serde_json::json!(true);
+        let restored: LoopState = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.next_wake_ms, None);
+        assert_eq!(restored.iterations_used, 0);
     }
 
     #[test]
@@ -935,19 +743,19 @@ mod tests {
             .describe(),
             "every 5m"
         );
-        assert!(Cadence::ModelPaced {
-            fallback_ms: 600_000
-        }
-        .describe()
-        .contains("model-paced"));
+        assert!(
+            Cadence::ModelPaced {
+                fallback_ms: 600_000
+            }
+            .describe()
+            .contains("model-paced")
+        );
     }
 
     #[test]
-    fn paused_is_inert_to_the_tick_pipeline_but_still_adjustable() {
-        // The whole safety argument for Paused: it fails `is_active`, so
-        // `try_claim_tick` / `confirm_fire` / `get_active` treat it exactly like
-        // Stopped and no tick can ever fire. What it keeps is adjustability —
-        // that is what separates a pause from a stop.
+    fn paused_is_inert_but_still_adjustable() {
+        // A paused loop cannot receive durable admissions, but remains editable
+        // so the user can resume it after adjusting its controls.
         let paused = sample().with_status(LoopStatus::Paused);
         assert!(!paused.is_active(), "a paused loop must never fire");
         assert!(paused.is_paused());
@@ -966,11 +774,9 @@ mod tests {
     fn paused_loop_keeps_its_accumulated_progress() {
         // Pause is reversible: unlike stop→start, the tick count, caps, prompt
         // and cadence all survive so `resume` continues where it left off.
-        let paused = sample()
-            .with_max_iterations(Some(20))
-            .spent_iteration()
-            .spent_iteration()
-            .with_status(LoopStatus::Paused);
+        let mut paused = sample().with_max_iterations(Some(20));
+        paused.iterations_used = 2;
+        let paused = paused.with_status(LoopStatus::Paused);
         assert_eq!(paused.iterations_used, 2);
         assert_eq!(paused.max_iterations, Some(20));
         let resumed = paused.with_status(LoopStatus::Active);
@@ -1018,11 +824,8 @@ mod tests {
     }
 
     #[test]
-    fn human_summary_shows_next_tick_for_fixed_with_pending() {
-        // A fixed loop with a tick enqueued (pending_tick_wake_ms set) reports the
-        // known next fire — the gap this arm closes: before it, only model-paced
-        // loops rendered a next-fire countdown. sample() is a Fixed 5m loop.
-        let l = sample().with_pending_tick(Some(10_000));
+    fn human_summary_shows_next_tick_from_durable_schedule() {
+        let l = sample().with_next_wake_ms(Some(10_000));
         assert!(
             l.human_summary(4_000).contains("next tick: in 6s"),
             "{}",
@@ -1030,18 +833,20 @@ mod tests {
         );
         // No pending (a firing tick cleared it) → no next-tick line.
         assert!(!sample().human_summary(4_000).contains("next tick"));
-        // Clock unavailable (0) → no misleading countdown.
-        assert!(!l.human_summary(0).contains("next tick"));
+        // The schedule remains visible when the clock is unavailable, without
+        // inventing a relative countdown.
+        assert!(l.human_summary(0).contains("next tick: scheduled"));
     }
 
     #[test]
-    fn live_status_shows_next_tick_for_fixed_with_pending() {
-        let l = sample().with_pending_tick(Some(10_000));
-        assert!(l
-            .live_status(4_000)
-            .iter()
-            .any(|s| s.contains("next tick: in 6s")));
-        // No pending and no deadline → nothing to relocate onto the tail.
+    fn live_status_shows_next_tick_from_durable_schedule() {
+        let l = sample().with_next_wake_ms(Some(10_000));
+        assert!(
+            l.live_status(4_000)
+                .iter()
+                .any(|s| s.contains("next tick: in 6s"))
+        );
+        // No durable schedule and no deadline → nothing to relocate onto the tail.
         assert!(sample().live_status(4_000).is_empty());
     }
 
