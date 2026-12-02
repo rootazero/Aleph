@@ -14,7 +14,7 @@
 //!
 //! * [`crate::builtin_tools::scratchpad_registry`] — an in-memory process-global
 //!   table mirrored write-through to disk via [`crate::utils::atomic_io`] and
-//!   reloaded at boot. Persistence is **opt-in**: until [`init_and_reconcile`]
+//!   reloaded at boot. Persistence is **opt-in**: until [`BackgroundRunStore::init_and_reconcile`]
 //!   runs, every entry point here is a zero-I/O no-op and the tracker behaves
 //!   exactly as before.
 //! * `swarm::tasks::store::runs::abandon_orphaned_runs` — the boot reconcile
@@ -99,32 +99,14 @@ const MAX_ORPHAN_SUMMARY_CHARS: usize = 16 * 1024;
 /// they exist.
 static MASKER: LazyLock<SecretMasker> = LazyLock::new(SecretMasker::new);
 
-/// Root directory for the sidecar. `None` = persistence disabled (every entry
-/// point is a no-op), which is the state in CLI processes, tests, and any
-/// embedding that never calls [`init_and_reconcile`].
-static STORE_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
-
-/// Records visible to [`lookup`]: everything loaded from disk at boot, plus
-/// every run started in this process — terminal ones included, for as long as
-/// their tombstone survives on disk.
-///
-/// Settled runs used to be *removed* here, on the theory that "the live tracker
-/// answers for it (non-destructively, until its own TTL)". The second half of
-/// that sentence was the bug: when the TTL expires — or when
-/// `MAX_COMPLETED_RESULTS` evicts the entry — nobody hands the record back, and
-/// `lookup` never falls through to disk. So a background sub-agent that
-/// finished normally became addressable, then un-addressable an hour later,
-/// then addressable again after a restart (boot reloads terminal records right
-/// back into this map), with the middle window answering the exact
-/// `"No background sub-agent found"` this module exists to eliminate.
-///
-/// There is no "two answers" hazard in the real call order: `lookup` is only
-/// reached from the tool's not-found branches, i.e. after the tracker has
-/// already said it does not know the id. Bound: the same
-/// `RECORD_RETENTION_MS` sweep that bounds the on-disk tombstones, applied at
-/// boot — not a second, shorter budget invented here.
-static INDEX: LazyLock<Mutex<HashMap<String, PersistedRun>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Durable records and their index scoped to one Core. The default store
+/// performs no filesystem operations until it is initialized.
+#[derive(Default)]
+pub(crate) struct BackgroundRunStore {
+    directory: Mutex<Option<PathBuf>>,
+    // Terminal records remain discoverable after live tracker eviction.
+    index: Mutex<HashMap<String, PersistedRun>>,
+}
 
 /// Lifecycle phase of a persisted background run.
 #[non_exhaustive]
@@ -137,7 +119,7 @@ pub enum RunPhase {
     Settled,
     /// Found `Running` on disk with no live process behind it — the daemon
     /// that owned it is gone. A verdict about the *process*, never about the
-    /// work: see [`init_and_reconcile`].
+    /// work: see [`BackgroundRunStore::init_and_reconcile`].
     Abandoned,
 }
 
@@ -165,6 +147,7 @@ pub fn settled_label(record: &PersistedRun) -> &'static str {
             Some("failed") => "failed",
             Some("timed_out") => "timed_out",
             Some("cancelled") => "cancelled",
+            Some("effect_outcome_unknown") => "effect_outcome_unknown",
             _ => "settled_unknown",
         },
     }
@@ -185,6 +168,8 @@ pub struct PersistedRun {
     pub agent: String,
     pub started_ms: u64,
     pub phase: RunPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<aleph_protocol::subagents_provider::GenerationId>,
     /// Unix ms at which the run reached `Settled` / `Abandoned`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_ms: Option<u64>,
@@ -265,160 +250,156 @@ pub struct RecoveredRun {
 // Boot
 // ============================================================================
 
-/// Enable persistence at `dir` and reconcile whatever a previous process left
-/// behind. Returns the runs that were tombstoned by this call.
-///
-/// The live set is empty by construction: this runs at boot, before any
-/// sub-agent is spawned, so *every* `Running` record on disk is an orphan — the
-/// same reasoning `abandon_orphaned_runs` uses when its live task-id list is
-/// empty. Each orphan gets a terminal `Abandoned` state written over it (never
-/// deleted): a record that only ever says "finished" cannot distinguish "never
-/// ran" from "ran and the write was lost".
-///
-/// **Two kinds of run are recovered, not one.** `Running` is the orphan case
-/// above. `Settled` with no `announced_boot` is the run that *finished* and whose
-/// completion notice died with the process somewhere in `announce_one`'s
-/// 0/30/120s retry ladder: nothing is wrong with its result, but the parent was
-/// promised an announcement at spawn time and never got one. Reconciling only
-/// `Running` left that promise silently withdrawn with the answer sitting on
-/// disk. The two are distinguishable downstream by `record.phase`, so the
-/// notification can say the honest thing in each case.
-///
-/// Idempotent. Returns an empty vec when the directory cannot be created —
-/// persistence stays off rather than failing boot (P7).
-pub fn init_and_reconcile(dir: PathBuf) -> Vec<RecoveredRun> {
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        tracing::warn!(error = %e, dir = %dir.display(), "background_persistence: disabled (cannot create store dir)");
-        return Vec::new();
-    }
-
-    let now = now_ms();
-    let mut recovered = Vec::new();
-    let mut index = HashMap::new();
-
-    for record in read_all(&dir) {
-        // Retention sweep. Terminal records outlive their run so a restart can
-        // still answer for them; they do not outlive the retention window.
-        if record.phase != RunPhase::Running
-            && record
-                .ended_ms
-                .is_some_and(|t| now.saturating_sub(t) > RECORD_RETENTION_MS)
-        {
-            if let Err(e) = std::fs::remove_dir_all(dir.join(slug(&record.request_id))) {
-                tracing::debug!(
-                    error = %e,
-                    request_id = %record.request_id,
-                    "background_persistence: retention sweep could not remove run dir"
-                );
-            }
-            continue;
+impl BackgroundRunStore {
+    /// Enable persistence at `dir` and reconcile whatever a previous process left
+    /// behind. Returns the runs that were tombstoned by this call.
+    ///
+    /// The live set is empty by construction: this runs before the Core admits any
+    /// sub-agent is spawned, so *every* `Running` record on disk is an orphan — the
+    /// same reasoning `abandon_orphaned_runs` uses when its live task-id list is
+    /// empty. Each orphan gets a terminal `Abandoned` state written over it (never
+    /// deleted): a record that only ever says "finished" cannot distinguish "never
+    /// ran" from "ran and the write was lost".
+    ///
+    /// **Two kinds of run are recovered, not one.** `Running` is the orphan case
+    /// above. `Settled` with no `announced_boot` is the run that *finished* and whose
+    /// completion notice died with the process somewhere in `announce_one`'s
+    /// 0/30/120s retry ladder: nothing is wrong with its result, but the parent was
+    /// promised an announcement at spawn time and never got one. Reconciling only
+    /// `Running` left that promise silently withdrawn with the answer sitting on
+    /// disk. The two are distinguishable downstream by `record.phase`, so the
+    /// notification can say the honest thing in each case.
+    ///
+    /// Idempotent. Returns an empty vec when the directory cannot be created —
+    /// persistence stays off rather than failing boot (P7).
+    pub(crate) fn init_and_reconcile(&self, dir: PathBuf) -> Vec<RecoveredRun> {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(error = %e, dir = %dir.display(), "background_persistence: disabled (cannot create store dir)");
+            return Vec::new();
         }
 
-        if record.phase == RunPhase::Running {
-            let trail = read_trail(&dir, &record);
-            let tombstone = PersistedRun {
-                phase: RunPhase::Abandoned,
-                ended_ms: Some(now),
-                ..record.clone()
-            };
-            write_state(&dir, &tombstone);
-            recovered.push(RecoveredRun {
-                last_activity_ms: trail.last_ms.unwrap_or(tombstone.started_ms),
-                partial_result: trail.text,
-                record: tombstone.clone(),
-            });
-            index.insert(tombstone.request_id.clone(), tombstone);
-        } else {
-            // Finished, but the parent was never told: hand the result over now
-            // rather than leaving it addressable-only-if-asked.
-            //
-            // This pass records an ATTEMPT, not a delivery. Stamping "announced"
-            // here — which is what it used to do — described a broadcast that
-            // had not happened yet, so a daemon that died between this write and
-            // the parent turn withdrew the promise in silence with the answer on
-            // disk. The stamp now belongs to `record_announced`, called from the
-            // delivery itself; this counter is what stops the retry from being
-            // unbounded.
-            if record.phase == RunPhase::Settled && record.announced_boot.is_none() {
-                if record.announce_attempts >= MAX_ANNOUNCE_ATTEMPTS {
-                    // Out of attempts. The record stays on disk and stays
-                    // addressable by `check_status` — giving up on the proactive
-                    // turn is not giving up on the answer.
-                    index.insert(record.request_id.clone(), record);
-                    continue;
+        let now = now_ms();
+        let mut recovered = Vec::new();
+        let mut index = HashMap::new();
+
+        for record in read_all(&dir) {
+            // Retention sweep. Terminal records outlive their run so a restart can
+            // still answer for them; they do not outlive the retention window.
+            if record.phase != RunPhase::Running
+                && record
+                    .ended_ms
+                    .is_some_and(|t| now.saturating_sub(t) > RECORD_RETENTION_MS)
+            {
+                if let Err(e) = std::fs::remove_dir_all(dir.join(slug(&record.request_id))) {
+                    tracing::debug!(
+                        error = %e,
+                        request_id = %record.request_id,
+                        "background_persistence: retention sweep could not remove run dir"
+                    );
                 }
-                let trail = read_trail(&dir, &record);
-                let attempted = PersistedRun {
-                    announce_attempts: record.announce_attempts.saturating_add(1),
-                    ..record.clone()
-                };
-                write_state(&dir, &attempted);
-                recovered.push(RecoveredRun {
-                    last_activity_ms: trail.last_ms.unwrap_or(attempted.started_ms),
-                    partial_result: trail.text,
-                    record: attempted.clone(),
-                });
-                index.insert(attempted.request_id.clone(), attempted);
                 continue;
             }
-            index.insert(record.request_id.clone(), record);
+
+            if record.phase == RunPhase::Running {
+                let trail = read_trail(&dir, &record);
+                let tombstone = PersistedRun {
+                    phase: RunPhase::Abandoned,
+                    ended_ms: Some(now),
+                    ..record.clone()
+                };
+                write_state(&dir, &tombstone);
+                recovered.push(RecoveredRun {
+                    last_activity_ms: trail.last_ms.unwrap_or(tombstone.started_ms),
+                    partial_result: trail.text,
+                    record: tombstone.clone(),
+                });
+                index.insert(tombstone.request_id.clone(), tombstone);
+            } else {
+                // Finished, but the parent was never told: hand the result over now
+                // rather than leaving it addressable-only-if-asked.
+                //
+                // This pass records an ATTEMPT, not a delivery. Stamping "announced"
+                // here — which is what it used to do — described a broadcast that
+                // had not happened yet, so a daemon that died between this write and
+                // the parent turn withdrew the promise in silence with the answer on
+                // disk. The stamp now belongs to `record_announced`, called from the
+                // delivery itself; this counter is what stops the retry from being
+                // unbounded.
+                if record.phase == RunPhase::Settled && record.announced_boot.is_none() {
+                    if record.announce_attempts >= MAX_ANNOUNCE_ATTEMPTS {
+                        // Out of attempts. The record stays on disk and stays
+                        // addressable by `check_status` — giving up on the proactive
+                        // turn is not giving up on the answer.
+                        index.insert(record.request_id.clone(), record);
+                        continue;
+                    }
+                    let trail = read_trail(&dir, &record);
+                    let attempted = PersistedRun {
+                        announce_attempts: record.announce_attempts.saturating_add(1),
+                        ..record.clone()
+                    };
+                    write_state(&dir, &attempted);
+                    recovered.push(RecoveredRun {
+                        last_activity_ms: trail.last_ms.unwrap_or(attempted.started_ms),
+                        partial_result: trail.text,
+                        record: attempted.clone(),
+                    });
+                    index.insert(attempted.request_id.clone(), attempted);
+                    continue;
+                }
+                index.insert(record.request_id.clone(), record);
+            }
         }
-    }
 
-    *store_lock() = Some(dir);
-    *index_lock() = index;
+        *self.store_lock() = Some(dir);
+        *self.index_lock() = index;
 
-    if !recovered.is_empty() {
-        tracing::info!(
-            orphans = recovered.len(),
-            "background_persistence: tombstoned background sub-agents orphaned by a previous process"
-        );
-    }
-    recovered
-}
-
-/// Boot entry point: reconcile, then tell each affected parent session **once**.
-///
-/// One notification per parent session, not one per orphan: a `SubAgentCompleted`
-/// event drives a whole proactive parent turn (`gateway::subagent_announce`), so
-/// N events for one session would be N runs of the same agent all saying "your
-/// children died". The event is addressed to a session, so grouping any coarser
-/// than per-session would have nowhere to go.
-///
-/// Returns the number of orphans reconciled.
-pub async fn init_and_announce_orphans(dir: PathBuf) -> usize {
-    let recovered = init_and_reconcile(dir);
-    if recovered.is_empty() {
-        return 0;
-    }
-    let total = recovered.len();
-
-    let mut by_session: HashMap<String, Vec<RecoveredRun>> = HashMap::new();
-    for run in recovered {
-        if run.record.root_session.is_empty() {
-            // No parent session to announce into; the record is still on disk
-            // and `check_status` can still explain it.
-            continue;
+        if !recovered.is_empty() {
+            tracing::info!(
+                orphans = recovered.len(),
+                "background_persistence: tombstoned background sub-agents orphaned by a previous process"
+            );
         }
+        recovered
+    }
+
+    /// Boot entry point: reconcile, then tell each affected parent session **once**.
+    ///
+    /// One notification per parent session, not one per orphan: a `SubAgentCompleted`
+    /// event drives a whole proactive parent turn (`gateway::subagent_announce`), so
+    /// N events for one session would be N runs of the same agent all saying "your
+    /// children died". The event is addressed to a session, so grouping any coarser
+    /// than per-session would have nowhere to go.
+    ///
+    pub(crate) fn reconcile_notices(&self, dir: PathBuf) -> Vec<crate::event::GlobalEvent> {
+        let recovered = self.init_and_reconcile(dir);
+
+        let mut by_session: HashMap<String, Vec<RecoveredRun>> = HashMap::new();
+        for run in recovered {
+            if run.record.root_session.is_empty()
+                || (run.record.phase == RunPhase::Abandoned && run.record.generation.is_some())
+            {
+                // A generation-scoped intent without a terminal record stays
+                // queryable after recovery without starting a parent turn.
+                continue;
+            }
+            by_session
+                .entry(run.record.root_session.clone())
+                .or_default()
+                .push(run);
+        }
+
         by_session
-            .entry(run.record.root_session.clone())
-            .or_default()
-            .push(run);
+            .into_iter()
+            .map(|(session, runs)| {
+                let agent_id = crate::routing::session_key::SessionKey::from_key_string(&session)
+                    .map_or_else(|| "primary".to_string(), |k| k.agent_id().to_string());
+                let event =
+                    crate::event::AlephEvent::SubAgentCompleted(orphan_notice(&agent_id, &runs));
+                crate::event::GlobalEvent::new(agent_id, session, event, 0)
+            })
+            .collect()
     }
-
-    for (session, runs) in by_session {
-        let agent_id = crate::routing::session_key::SessionKey::from_key_string(&session)
-            .map_or_else(|| "primary".to_string(), |k| k.agent_id().to_string());
-        let event = orphan_notice(&agent_id, &runs);
-        crate::event::GlobalBus::global()
-            .broadcast(
-                &agent_id,
-                &session,
-                crate::event::AlephEvent::SubAgentCompleted(event),
-            )
-            .await;
-    }
-    total
 }
 
 /// The one boot notice a session's orphans earn, built in one place so the
@@ -590,117 +571,174 @@ fn render_orphan_runs(out: &mut String, group: &[&RecoveredRun], budget: &mut us
 // Write path (called by BackgroundAgentTracker)
 // ============================================================================
 
-/// Record the start of a background sub-agent. No-op when persistence is off.
-///
-/// `started_ms` is stamped here rather than accepted from the caller: the
-/// tracker stamps its own with the same clock, and a second parameter would be
-/// a second answer to "when did this run begin".
-pub fn record_start(request_id: &str, root_session: &str, task: &str, agent: &str) {
-    let Some(dir) = store_dir() else { return };
-    let started_ms = now_ms();
-    if request_id.is_empty() {
-        return;
+impl BackgroundRunStore {
+    /// Record the start of a background sub-agent. No-op when persistence is off.
+    ///
+    /// `started_ms` is stamped here rather than accepted from the caller: the
+    /// tracker stamps its own with the same clock, and a second parameter would be
+    /// a second answer to "when did this run begin".
+    #[cfg(test)]
+    pub(crate) fn record_start(
+        &self,
+        request_id: &str,
+        root_session: &str,
+        task: &str,
+        agent: &str,
+    ) {
+        self.record_intent(request_id, root_session, task, agent, None)
+            .unwrap();
     }
-    let record = PersistedRun {
-        request_id: request_id.to_string(),
-        root_session: root_session.to_string(),
-        // The task text is model-authored and can quote a credential it was
-        // handed; it lands in the same file the trail does, so it takes the
-        // same gate.
-        task: mask_line(task),
-        agent: agent.to_string(),
-        started_ms,
-        phase: RunPhase::Running,
-        ended_ms: None,
-        outcome: None,
-        partial_result_file: Some(RESULT_FILE.to_string()),
-        announce_attempts: 0,
-        announced_boot: None,
-    };
-    write_state(&dir, &record);
-    index_lock().insert(record.request_id.clone(), record);
-}
 
-/// Append one activity line to a run's trail. No-op when persistence is off or
-/// the run was never registered here.
-pub fn record_activity(request_id: &str, text: &str) {
-    let Some(dir) = store_dir() else { return };
-    if text.trim().is_empty() {
-        return;
-    }
-    if !index_lock().contains_key(request_id) {
-        return;
-    }
-    append_trail(&dir, request_id, text);
-}
-
-/// Record a terminal outcome. The tombstone stays on disk for the retention
-/// window **and** stays in the index, so this id keeps answering for exactly as
-/// long as its record exists — see `INDEX`.
-pub fn record_settled(request_id: &str, outcome: &str, final_text: &str) {
-    let Some(dir) = store_dir() else { return };
-    // Membership is proven BEFORE anything is written: `append_trail` creates
-    // the run directory, and a directory that carries no `state.json` is
-    // invisible to the retention sweep (which walks the recorded runs, not
-    // the directory tree) — an unknown id would leave that directory behind
-    // forever. The index is the only authority on which ids exist.
-    let record = {
-        let mut index = index_lock();
-        let Some(record) = index.get_mut(request_id) else {
-            return;
+    pub(crate) fn record_intent(
+        &self,
+        request_id: &str,
+        root_session: &str,
+        task: &str,
+        agent: &str,
+        generation: Option<aleph_protocol::subagents_provider::GenerationId>,
+    ) -> std::io::Result<()> {
+        let Some(dir) = self.store_dir() else {
+            return match generation {
+                Some(_) => Err(std::io::Error::other(
+                    "subagent intent storage is unavailable",
+                )),
+                None => Ok(()),
+            };
         };
+        let started_ms = now_ms();
+        if request_id.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "empty subagent request ID",
+            ));
+        }
+        let record = PersistedRun {
+            request_id: request_id.to_string(),
+            root_session: root_session.to_string(),
+            // The task text is model-authored and can quote a credential it was
+            // handed; it lands in the same file the trail does, so it takes the
+            // same gate.
+            task: mask_line(task),
+            agent: agent.to_string(),
+            started_ms,
+            phase: RunPhase::Running,
+            generation,
+            ended_ms: None,
+            outcome: None,
+            partial_result_file: Some(RESULT_FILE.to_string()),
+            announce_attempts: 0,
+            announced_boot: None,
+        };
+        let mut index = self.index_lock();
+        write_state_checked(&dir, &record)?;
+        index.insert(record.request_id.clone(), record);
+        Ok(())
+    }
+
+    /// Append one activity line to a run's trail. No-op when persistence is off or
+    /// the run was never registered here.
+    pub(crate) fn record_activity(&self, request_id: &str, text: &str) {
+        let Some(dir) = self.store_dir() else { return };
+        if text.trim().is_empty() {
+            return;
+        }
+        if !self.index_lock().contains_key(request_id) {
+            return;
+        }
+        append_trail(&dir, request_id, text);
+    }
+
+    /// Record a terminal outcome. The tombstone stays on disk for the retention
+    /// window **and** stays in the index, so this id keeps answering for exactly as
+    /// long as its record exists — see the store index.
+    #[cfg(test)]
+    pub(crate) fn record_settled(&self, request_id: &str, outcome: &str, final_text: &str) {
+        self.record_terminal(request_id, None, outcome, final_text, false)
+            .unwrap();
+    }
+
+    pub(crate) fn record_terminal(
+        &self,
+        request_id: &str,
+        generation: Option<aleph_protocol::subagents_provider::GenerationId>,
+        outcome: &str,
+        final_text: &str,
+        suppress_notice: bool,
+    ) -> std::io::Result<()> {
+        let Some(dir) = self.store_dir() else {
+            return match generation {
+                Some(_) => Err(std::io::Error::other(
+                    "subagent terminal storage is unavailable",
+                )),
+                None => Ok(()),
+            };
+        };
+        let mut index = self.index_lock();
+        let current = index.get_mut(request_id).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "subagent intent is missing")
+        })?;
+        if current.generation != generation || current.phase != RunPhase::Running {
+            return Err(std::io::Error::other(
+                "subagent intent is no longer current",
+            ));
+        }
+        let mut record = current.clone();
         record.phase = RunPhase::Settled;
         record.ended_ms = Some(now_ms());
         record.outcome = Some(outcome.to_string());
-        record.clone()
-    };
-    if !final_text.trim().is_empty() {
-        append_trail(&dir, request_id, final_text);
-    }
-    write_state(&dir, &record);
-}
-
-/// Mark that this run's completion is accounted for and must not be
-/// re-delivered by a later process.
-///
-/// Called from the three chokepoints that own that fact: the announce path's
-/// success arm, the tracker's `mark_consumed` (the shared "the parent accounted
-/// for this" gate behind `check_status` / `wait` / `cancel`), and
-/// `subagent_tool::spawn`'s settle task when it suppresses the announce for a
-/// cancelled child — a completion nobody will ever be told about is
-/// indistinguishable on disk from one whose notice died in flight, and the boot
-/// reconcile would deliver it. Without this stamp, `phase == Settled` cannot
-/// tell those apart — see [`PersistedRun::announced_boot`].
-///
-/// Called **after** the delivery it records, never before. The boot reconcile
-/// used to stamp the flag in advance of the broadcast it was about to make,
-/// which is how a notice that never landed came to read as delivered.
-pub fn record_announced(request_id: &str) {
-    let Some(dir) = store_dir() else { return };
-    let record = {
-        let mut index = index_lock();
-        let Some(record) = index.get_mut(request_id) else {
-            return;
-        };
-        if record.announced_boot.is_some() {
-            return; // already durable; do not pay a write per poll
+        if suppress_notice {
+            record.announced_boot = record.ended_ms;
         }
-        record.announced_boot = Some(now_ms());
-        record.clone()
-    };
-    write_state(&dir, &record);
-}
+        if !final_text.trim().is_empty() {
+            append_trail_checked(&dir, request_id, final_text)?;
+        }
+        write_state_checked(&dir, &record)?;
+        *current = record;
+        Ok(())
+    }
 
-/// Stamp every id a grouped announcement actually delivered.
-///
-/// The boot notice is one event per parent session carrying N children, so the
-/// delivery callback has N facts to record and the single `request_id` the
-/// event used to carry could only record one of them — leaving the other N-1
-/// to be re-announced at the next boot. `SubAgentCompletionEvent::request_ids`
-/// is the carrier; this is the writer.
-pub fn on_delivered(request_ids: &[String]) {
-    for id in request_ids {
-        record_announced(id);
+    /// Mark that this run's completion is accounted for and must not be
+    /// re-delivered by a later process.
+    ///
+    /// Called from the three chokepoints that own that fact: the announce path's
+    /// success arm, the tracker's `mark_consumed` (the shared "the parent accounted
+    /// for this" gate behind `check_status` / `wait` / `cancel`), and
+    /// `subagent_tool::spawn`'s settle task when it suppresses the announce for a
+    /// cancelled child — a completion nobody will ever be told about is
+    /// indistinguishable on disk from one whose notice died in flight, and the boot
+    /// reconcile would deliver it. Without this stamp, `phase == Settled` cannot
+    /// tell those apart — see [`PersistedRun::announced_boot`].
+    ///
+    /// Called **after** the delivery it records, never before. The boot reconcile
+    /// used to stamp the flag in advance of the broadcast it was about to make,
+    /// which is how a notice that never landed came to read as delivered.
+    pub(crate) fn record_announced(&self, request_id: &str) {
+        let Some(dir) = self.store_dir() else { return };
+        let record = {
+            let mut index = self.index_lock();
+            let Some(record) = index.get_mut(request_id) else {
+                return;
+            };
+            if record.announced_boot.is_some() {
+                return; // already durable; do not pay a write per poll
+            }
+            record.announced_boot = Some(now_ms());
+            record.clone()
+        };
+        write_state(&dir, &record);
+    }
+
+    /// Stamp every id a grouped announcement actually delivered.
+    ///
+    /// The boot notice is one event per parent session carrying N children, so the
+    /// delivery callback has N facts to record and the single `request_id` the
+    /// event used to carry could only record one of them — leaving the other N-1
+    /// to be re-announced at the next boot. `SubAgentCompletionEvent::request_ids`
+    /// is the carrier; this is the writer.
+    pub(crate) fn on_delivered(&self, request_ids: &[String]) {
+        for id in request_ids {
+            self.record_announced(id);
+        }
     }
 }
 
@@ -708,24 +746,26 @@ pub fn on_delivered(request_ids: &[String]) {
 // Read path (called by the subagent tool's not-found branches)
 // ============================================================================
 
-/// Look up a run this process does not know about, scoped to `scope` the same
-/// way the live tracker's addressing face is.
-///
-/// `scope = None` (a caller with no session identity, e.g. a CLI) sees
-/// everything, matching `BackgroundAgentTracker::addressable`.
-#[must_use]
-pub fn lookup(request_id: &str, scope: Option<&str>) -> Option<RecoveredRun> {
-    let dir = store_dir()?;
-    let record = index_lock().get(request_id).cloned()?;
-    if !addressable(&record, scope) {
-        return None;
+impl BackgroundRunStore {
+    /// Look up a run this process does not know about, scoped to `scope` the same
+    /// way the live tracker's addressing face is.
+    ///
+    /// `scope = None` (a caller with no session identity, e.g. a CLI) sees
+    /// everything, matching `BackgroundAgentTracker::addressable`.
+    #[must_use]
+    pub(crate) fn lookup(&self, request_id: &str, scope: Option<&str>) -> Option<RecoveredRun> {
+        let dir = self.store_dir()?;
+        let record = self.index_lock().get(request_id).cloned()?;
+        if !addressable(&record, scope) {
+            return None;
+        }
+        let trail = read_trail(&dir, &record);
+        Some(RecoveredRun {
+            last_activity_ms: trail.last_ms.unwrap_or(record.started_ms),
+            partial_result: trail.text,
+            record,
+        })
     }
-    let trail = read_trail(&dir, &record);
-    Some(RecoveredRun {
-        last_activity_ms: trail.last_ms.unwrap_or(record.started_ms),
-        partial_result: trail.text,
-        record,
-    })
 }
 
 /// May a caller owning `scope` see this record?
@@ -742,57 +782,79 @@ fn addressable(record: &PersistedRun, scope: Option<&str>) -> bool {
     scope.is_none_or(|want| record.root_session == want)
 }
 
-/// Every record this scope may see, minus the ids the caller already knows
-/// about.
-///
-/// The `list` face of the same question `lookup` answers by id. Without it the
-/// directory reads only the event log, which — because `SubagentSpawned` is
-/// emitted *after* the spawner takes its concurrency permit — cannot see a
-/// child that died while still queued, even though the sidecar recorded its
-/// start before the task was spawned. Scoped by the same `addressable`
-/// predicate as `lookup`: an enumeration face that answered more broadly than
-/// the by-id face would be a way to discover ids it then refuses to read.
-#[must_use]
-pub fn list_for_scope(scope: Option<&str>, exclude: &[String]) -> Vec<RecoveredRun> {
-    let Some(dir) = store_dir() else {
-        return Vec::new();
-    };
-    let records: Vec<PersistedRun> = index_lock()
-        .values()
-        .filter(|r| addressable(r, scope) && !exclude.iter().any(|id| id == &r.request_id))
-        .cloned()
-        .collect();
-    let mut out: Vec<RecoveredRun> = records
-        .into_iter()
-        .map(|record| {
-            let trail = read_trail(&dir, &record);
-            RecoveredRun {
-                last_activity_ms: trail.last_ms.unwrap_or(record.started_ms),
-                partial_result: trail.text,
-                record,
-            }
-        })
-        .collect();
-    // Oldest first, so a caller that keeps the tail keeps the most recent —
-    // the same ordering `list`'s live half uses.
-    out.sort_by_key(|r| r.last_activity_ms);
-    out
+impl BackgroundRunStore {
+    /// Every record this scope may see, minus the ids the caller already knows
+    /// about.
+    ///
+    /// The `list` face of the same question `lookup` answers by id. Without it the
+    /// directory reads only the event log, which — because `SubagentSpawned` is
+    /// emitted *after* the spawner takes its concurrency permit — cannot see a
+    /// child that died while still queued, even though the sidecar recorded its
+    /// start before the task was spawned. Scoped by the same `addressable`
+    /// predicate as `lookup`: an enumeration face that answered more broadly than
+    /// the by-id face would be a way to discover ids it then refuses to read.
+    #[must_use]
+    pub(crate) fn list_for_scope(
+        &self,
+        scope: Option<&str>,
+        exclude: &[String],
+    ) -> Vec<RecoveredRun> {
+        let Some(dir) = self.store_dir() else {
+            return Vec::new();
+        };
+        let records: Vec<PersistedRun> = self
+            .index_lock()
+            .values()
+            .filter(|r| addressable(r, scope) && !exclude.iter().any(|id| id == &r.request_id))
+            .cloned()
+            .collect();
+        let mut out: Vec<RecoveredRun> = records
+            .into_iter()
+            .map(|record| {
+                let trail = read_trail(&dir, &record);
+                RecoveredRun {
+                    last_activity_ms: trail.last_ms.unwrap_or(record.started_ms),
+                    partial_result: trail.text,
+                    record,
+                }
+            })
+            .collect();
+        // Oldest first, so a caller that keeps the tail keeps the most recent —
+        // the same ordering `list`'s live half uses.
+        out.sort_by_key(|r| r.last_activity_ms);
+        out
+    }
 }
 
 // ============================================================================
 // Internals
 // ============================================================================
 
-fn store_lock() -> crate::sync_primitives::MutexGuard<'static, Option<PathBuf>> {
-    STORE_DIR.lock().unwrap_or_else(|e| e.into_inner())
-}
+impl BackgroundRunStore {
+    fn store_lock(&self) -> crate::sync_primitives::MutexGuard<'_, Option<PathBuf>> {
+        self.directory.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-fn index_lock() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, PersistedRun>> {
-    INDEX.lock().unwrap_or_else(|e| e.into_inner())
-}
+    fn index_lock(&self) -> crate::sync_primitives::MutexGuard<'_, HashMap<String, PersistedRun>> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
-fn store_dir() -> Option<PathBuf> {
-    store_lock().clone()
+    fn store_dir(&self) -> Option<PathBuf> {
+        self.store_lock().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_for_test(&self, dir: PathBuf) {
+        std::fs::create_dir_all(&dir).expect("test store dir");
+        *self.store_lock() = Some(dir);
+        self.index_lock().clear();
+    }
+
+    #[cfg(test)]
+    fn reset_for_test(&self) {
+        *self.store_lock() = None;
+        self.index_lock().clear();
+    }
 }
 
 fn now_ms() -> u64 {
@@ -829,42 +891,33 @@ fn mask_line(text: &str) -> String {
 }
 
 fn write_state(dir: &Path, record: &PersistedRun) {
-    let run_dir = dir.join(slug(&record.request_id));
-    if let Err(e) = std::fs::create_dir_all(&run_dir) {
-        tracing::debug!(error = %e, "background_persistence: cannot create run dir");
-        return;
-    }
-    let bytes = match serde_json::to_vec_pretty(record) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::debug!(error = %e, "background_persistence: cannot serialize record");
-            return;
-        }
-    };
-    if let Err(e) = crate::utils::atomic_io::write_atomic(&run_dir.join(STATE_FILE), &bytes) {
-        tracing::debug!(error = %e, "background_persistence: state write failed");
+    if let Err(error) = write_state_checked(dir, record) {
+        tracing::debug!(%error, "background_persistence: state write failed");
     }
 }
 
+fn write_state_checked(dir: &Path, record: &PersistedRun) -> std::io::Result<()> {
+    let run_dir = dir.join(slug(&record.request_id));
+    std::fs::create_dir_all(&run_dir)?;
+    let bytes = serde_json::to_vec_pretty(record).map_err(std::io::Error::other)?;
+    crate::utils::atomic_io::write_atomic(&run_dir.join(STATE_FILE), &bytes)
+}
+
 fn append_trail(dir: &Path, request_id: &str, text: &str) {
-    let run_dir = dir.join(slug(request_id));
-    if let Err(e) = std::fs::create_dir_all(&run_dir) {
-        tracing::debug!(error = %e, "background_persistence: cannot create run dir");
-        return;
+    if let Err(error) = append_trail_checked(dir, request_id, text) {
+        tracing::debug!(%error, "background_persistence: trail append failed");
     }
+}
+
+fn append_trail_checked(dir: &Path, request_id: &str, text: &str) -> std::io::Result<()> {
+    let run_dir = dir.join(slug(request_id));
+    std::fs::create_dir_all(&run_dir)?;
     let line = format!("{}\t{}\n", now_ms(), mask_line(text));
-    match std::fs::OpenOptions::new()
+    let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(run_dir.join(RESULT_FILE))
-    {
-        Ok(mut f) => {
-            if let Err(e) = f.write_all(line.as_bytes()) {
-                tracing::debug!(error = %e, "background_persistence: trail append failed");
-            }
-        }
-        Err(e) => tracing::debug!(error = %e, "background_persistence: trail open failed"),
-    }
+        .open(run_dir.join(RESULT_FILE))?;
+    file.write_all(line.as_bytes())
 }
 
 struct Trail {
@@ -954,43 +1007,9 @@ fn read_all(dir: &Path) -> Vec<PersistedRun> {
     out
 }
 
-/// Serializes every test that points the sidecar somewhere: the store root is
-/// process-global by design (one daemon, one store), so two tests aiming it at
-/// different tempdirs at once would read each other's records. Exposed
-/// crate-wide because the tool-level integration test in
-/// `agents::subagent_tool::tests` drives the same global.
-#[cfg(test)]
-static TEST_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Acquire [`TEST_GATE`]. Poison-tolerant (P7): a panicking test must not wedge
-/// every later one.
-#[cfg(test)]
-pub(crate) fn test_gate() -> std::sync::MutexGuard<'static, ()> {
-    TEST_GATE.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Test-only: point the sidecar at `dir` without running the boot reconcile,
-/// and drop whatever a previous test left in the index.
-#[cfg(test)]
-pub(crate) fn enable_for_test(dir: PathBuf) {
-    std::fs::create_dir_all(&dir).expect("test store dir");
-    *store_lock() = Some(dir);
-    index_lock().clear();
-}
-
-/// Test-only: turn persistence back off so unrelated tests keep their zero-I/O
-/// behaviour once this test's tempdir is gone.
-#[cfg(test)]
-pub(crate) fn disable_for_test() {
-    *store_lock() = None;
-    index_lock().clear();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use super::test_gate as gate;
 
     /// The core of W24: a run left `Running` on disk by a dead process must
     /// come back as a tombstone that still carries what the child produced.
@@ -1001,17 +1020,17 @@ mod tests {
     /// orphan forever.
     #[test]
     fn boot_reconcile_tombstones_orphans_and_keeps_their_partial_result() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
 
-        record_start("req-orphan", "agent:a:peer:user", "research X", "default");
-        record_activity("req-orphan", "called web_search");
-        record_activity("req-orphan", "found three candidate papers");
-        disable_for_test();
+        store.record_start("req-orphan", "agent:a:peer:user", "research X", "default");
+        store.record_activity("req-orphan", "called web_search");
+        store.record_activity("req-orphan", "found three candidate papers");
+        store.reset_for_test();
 
         // A fresh daemon boots against the same directory.
-        let recovered = init_and_reconcile(tmp.path().to_path_buf());
+        let recovered = store.init_and_reconcile(tmp.path().to_path_buf());
         // Keyed by id, not by count: the store root is process-global, so a
         // concurrently-running test that spawns a real background sub-agent
         // legitimately lands its own record in this same directory.
@@ -1031,16 +1050,54 @@ mod tests {
         );
 
         // The tombstone is on disk, so a SECOND boot reports nothing new.
-        let second = init_and_reconcile(tmp.path().to_path_buf());
+        let second = store.init_and_reconcile(tmp.path().to_path_buf());
         assert!(
             !second.iter().any(|r| r.record.request_id == "req-orphan"),
             "a tombstoned orphan must not be re-reported on the next boot: {second:?}"
         );
         // ...and it is still answerable.
-        let looked_up = lookup("req-orphan", Some("agent:a:peer:user")).expect("still on disk");
+        let looked_up = store
+            .lookup("req-orphan", Some("agent:a:peer:user"))
+            .expect("still on disk");
         assert_eq!(looked_up.record.phase, RunPhase::Abandoned);
         assert_eq!(settled_label(&looked_up.record), "interrupted_by_restart");
-        disable_for_test();
+        store.reset_for_test();
+    }
+
+    #[test]
+    fn generation_intents_fail_closed_and_unconfirmed_recovery_remains_queryable() {
+        use aleph_protocol::subagents_provider::GenerationId;
+
+        let store = BackgroundRunStore::default();
+        let generation = GenerationId {
+            core_instance: uuid::Uuid::new_v4(),
+            sequence: 1,
+        };
+        let root = "agent:a:peer:user";
+        assert!(store
+            .record_intent("req", root, "work", "default", Some(generation))
+            .is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        store.enable_for_test(dir.path().to_path_buf());
+        store
+            .record_intent("req", root, "work", "default", Some(generation))
+            .unwrap();
+        let stale = GenerationId {
+            sequence: 2,
+            ..generation
+        };
+        assert!(store
+            .record_terminal("req", Some(stale), "completed", "stale", false)
+            .is_err());
+
+        let restarted = BackgroundRunStore::default();
+        assert!(restarted
+            .reconcile_notices(dir.path().to_path_buf())
+            .is_empty());
+        let row = restarted.lookup("req", Some(root)).unwrap();
+        assert_eq!(settled_label(&row.record), "interrupted_by_restart");
+        assert!(!row.partial_result.contains("stale"));
     }
 
     /// §5.1 — this file is a new egress for sub-agent output. Asserted on the
@@ -1048,18 +1105,18 @@ mod tests {
     /// writing the clear text would pass any assertion made on `partial_result`.
     #[test]
     fn the_activity_trail_is_redacted_before_it_reaches_the_disk() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
 
         let secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz012345";
-        record_start(
+        store.record_start(
             "req-secret",
             "agent:a:peer:user",
             "read the vault",
             "default",
         );
-        record_activity("req-secret", &format!("tool returned: {secret}"));
+        store.record_activity("req-secret", &format!("tool returned: {secret}"));
 
         let on_disk =
             std::fs::read_to_string(tmp.path().join("req-secret").join(RESULT_FILE)).unwrap();
@@ -1068,7 +1125,7 @@ mod tests {
             "a credential must never land in the sidecar: {on_disk}"
         );
         assert!(on_disk.contains("REDACTED"), "got: {on_disk}");
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// The sidecar is process-global, so its read face has to be scoped exactly
@@ -1076,21 +1133,25 @@ mod tests {
     /// reads another session's output back out of it.
     #[test]
     fn lookup_is_scoped_to_the_owning_session() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
 
-        record_start("req-scope", "agent:owner:peer:user", "t", "default");
-        assert!(lookup("req-scope", Some("agent:owner:peer:user")).is_some());
+        store.record_start("req-scope", "agent:owner:peer:user", "t", "default");
+        assert!(store
+            .lookup("req-scope", Some("agent:owner:peer:user"))
+            .is_some());
         assert!(
-            lookup("req-scope", Some("agent:stranger:peer:user")).is_none(),
+            store
+                .lookup("req-scope", Some("agent:stranger:peer:user"))
+                .is_none(),
             "another session must not read this run out of the sidecar"
         );
         assert!(
-            lookup("req-scope", None).is_some(),
+            store.lookup("req-scope", None).is_some(),
             "an unscoped caller sees it"
         );
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// A run that settles normally leaves a terminal record, not a `Running`
@@ -1099,15 +1160,15 @@ mod tests {
     /// never rewritten to `Abandoned`.
     #[test]
     fn a_settled_run_is_not_tombstoned_by_the_next_boot() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
 
-        record_start("req-done", "agent:a:peer:user", "t", "default");
-        record_settled("req-done", "completed", "the answer is 42");
-        disable_for_test();
+        store.record_start("req-done", "agent:a:peer:user", "t", "default");
+        store.record_settled("req-done", "completed", "the answer is 42");
+        store.reset_for_test();
 
-        let recovered = init_and_reconcile(tmp.path().to_path_buf());
+        let recovered = store.init_and_reconcile(tmp.path().to_path_buf());
         let row = recovered
             .iter()
             .find(|r| r.record.request_id == "req-done")
@@ -1117,11 +1178,13 @@ mod tests {
             RunPhase::Settled,
             "recovering it must not rewrite the verdict to Abandoned"
         );
-        let looked_up = lookup("req-done", None).expect("terminal record is retained");
+        let looked_up = store
+            .lookup("req-done", None)
+            .expect("terminal record is retained");
         assert_eq!(looked_up.record.phase, RunPhase::Settled);
         assert_eq!(looked_up.record.outcome.as_deref(), Some("completed"));
         assert!(looked_up.partial_result.contains("the answer is 42"));
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// The window this closes: `record_settled` writes the tombstone, then the
@@ -1136,15 +1199,15 @@ mod tests {
     /// sitting on disk. Three boots may try; the fourth stops asking.
     #[test]
     fn a_finished_run_whose_announce_never_landed_is_retried_then_bounded() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
-        record_start("req-silent", "agent:a:peer:user", "t", "default");
-        record_settled("req-silent", "completed", "done, nobody heard");
-        disable_for_test();
+        store.enable_for_test(tmp.path().to_path_buf());
+        store.record_start("req-silent", "agent:a:peer:user", "t", "default");
+        store.record_settled("req-silent", "completed", "done, nobody heard");
+        store.reset_for_test();
 
         for attempt in 1..=usize::from(MAX_ANNOUNCE_ATTEMPTS) {
-            let boot = init_and_reconcile(tmp.path().to_path_buf());
+            let boot = store.init_and_reconcile(tmp.path().to_path_buf());
             let row = boot
                 .iter()
                 .find(|r| r.record.request_id == "req-silent")
@@ -1159,10 +1222,10 @@ mod tests {
                 row.record.announced_boot, None,
                 "nothing has been delivered yet — that stamp belongs to the delivery"
             );
-            disable_for_test();
+            store.reset_for_test();
         }
 
-        let exhausted = init_and_reconcile(tmp.path().to_path_buf());
+        let exhausted = store.init_and_reconcile(tmp.path().to_path_buf());
         assert!(
             !exhausted
                 .iter()
@@ -1170,11 +1233,11 @@ mod tests {
             "past the attempt bound the record stops asking for a proactive turn"
         );
         assert!(
-            lookup("req-silent", None).is_some(),
+            store.lookup("req-silent", None).is_some(),
             "…but it stays on disk and stays addressable: giving up on the turn \
              is not giving up on the answer"
         );
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// A completion the announce path actually delivered is stamped by the
@@ -1183,17 +1246,17 @@ mod tests {
     /// boot.
     #[test]
     fn on_delivered_stamps_every_id_the_notice_spoke_for() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
         for id in ["req-a", "req-b"] {
-            record_start(id, "agent:a:peer:user", "t", "default");
-            record_settled(id, "completed", "done");
+            store.record_start(id, "agent:a:peer:user", "t", "default");
+            store.record_settled(id, "completed", "done");
         }
-        on_delivered(&["req-a".to_string(), "req-b".to_string()]);
-        disable_for_test();
+        store.on_delivered(&["req-a".to_string(), "req-b".to_string()]);
+        store.reset_for_test();
 
-        let recovered = init_and_reconcile(tmp.path().to_path_buf());
+        let recovered = store.init_and_reconcile(tmp.path().to_path_buf());
         // Scoped to the two ids the notice spoke for, NOT to "the directory is
         // empty". The store's directory is process-global while it is enabled,
         // and `gate()` only serialises the tests that take it — a test in
@@ -1210,7 +1273,7 @@ mod tests {
                 .any(|r| ["req-a", "req-b"].contains(&r.record.request_id.as_str())),
             "both ids were stamped by the delivery: {recovered:?}"
         );
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// A run the parent already acknowledged is not re-announced after a
@@ -1218,20 +1281,20 @@ mod tests {
     /// chokepoints this record would look identical to one nobody ever saw.
     #[test]
     fn an_announced_run_is_not_handed_back_at_the_next_boot() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
-        record_start("req-seen", "agent:a:peer:user", "t", "default");
-        record_settled("req-seen", "completed", "the answer is 42");
-        record_announced("req-seen");
-        disable_for_test();
+        store.enable_for_test(tmp.path().to_path_buf());
+        store.record_start("req-seen", "agent:a:peer:user", "t", "default");
+        store.record_settled("req-seen", "completed", "the answer is 42");
+        store.record_announced("req-seen");
+        store.reset_for_test();
 
-        let recovered = init_and_reconcile(tmp.path().to_path_buf());
+        let recovered = store.init_and_reconcile(tmp.path().to_path_buf());
         assert!(
             !recovered.iter().any(|r| r.record.request_id == "req-seen"),
             "an acknowledged run is not an orphan: {recovered:?}"
         );
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// `record_settled` used to drop the record from the index, so this lookup
@@ -1239,17 +1302,18 @@ mod tests {
     /// while the tombstone sat on disk for seven days.
     #[test]
     fn a_settled_run_stays_addressable_in_the_same_process() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
 
-        record_start("req-live", "agent:a:peer:user", "t", "default");
-        record_settled("req-live", "completed", "still reachable");
-        let found = lookup("req-live", Some("agent:a:peer:user"))
+        store.record_start("req-live", "agent:a:peer:user", "t", "default");
+        store.record_settled("req-live", "completed", "still reachable");
+        let found = store
+            .lookup("req-live", Some("agent:a:peer:user"))
             .expect("a run that just settled must still answer for its own id");
         assert_eq!(found.record.phase, RunPhase::Settled);
         assert!(found.partial_result.contains("still reachable"));
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// The tail slice kept the LAST CHARACTER instead of the last 8 KiB: the
@@ -1258,17 +1322,17 @@ mod tests {
     /// branch, which is why only a large one catches it.
     #[test]
     fn a_trail_larger_than_the_tail_budget_keeps_the_tail_not_one_character() {
-        let _g = gate();
+        let store = BackgroundRunStore::default();
         let tmp = tempfile::tempdir().unwrap();
-        enable_for_test(tmp.path().to_path_buf());
+        store.enable_for_test(tmp.path().to_path_buf());
 
-        record_start("req-big", "agent:a:peer:user", "t", "default");
+        store.record_start("req-big", "agent:a:peer:user", "t", "default");
         for i in 0..400 {
-            record_activity("req-big", &format!("progress line {i} {}", "x".repeat(60)));
+            store.record_activity("req-big", &format!("progress line {i} {}", "x".repeat(60)));
         }
-        record_activity("req-big", "FINAL MARKER");
+        store.record_activity("req-big", "FINAL MARKER");
 
-        let found = lookup("req-big", None).expect("record present");
+        let found = store.lookup("req-big", None).expect("record present");
         assert!(
             found.partial_result.len() > PARTIAL_RESULT_TAIL_BYTES / 2,
             "expected roughly a tail's worth of trail, got {} bytes",
@@ -1278,19 +1342,19 @@ mod tests {
             found.partial_result.contains("FINAL MARKER"),
             "the tail must end with the most recent activity"
         );
-        disable_for_test();
+        store.reset_for_test();
     }
 
     /// Persistence is opt-in. With no store dir configured nothing is written
     /// and `lookup` answers `None` — the pre-existing behaviour, byte for byte.
     #[test]
     fn every_entry_point_is_a_no_op_while_persistence_is_off() {
-        let _g = gate();
-        disable_for_test();
-        record_start("req-off", "s", "t", "a");
-        record_activity("req-off", "x");
-        record_settled("req-off", "completed", "y");
-        assert!(lookup("req-off", None).is_none());
+        let store = BackgroundRunStore::default();
+        store.reset_for_test();
+        store.record_start("req-off", "s", "t", "a");
+        store.record_activity("req-off", "x");
+        store.record_settled("req-off", "completed", "y");
+        assert!(store.lookup("req-off", None).is_none());
     }
 
     /// A request id is attacker-adjacent input as far as the filesystem is

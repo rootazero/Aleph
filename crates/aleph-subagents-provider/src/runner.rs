@@ -312,7 +312,9 @@ impl HarnessPorts for WorkerPorts<'_> {
             Limit::Stall(elapsed) => {
                 HarnessLimit::Stall(elapsed.as_millis().try_into().unwrap_or(u64::MAX))
             }
-            Limit::TurnTimeout(_) => HarnessLimit::ThinkTimeout,
+            Limit::TurnTimeout(elapsed) => {
+                HarnessLimit::ThinkTimeout(elapsed.as_millis().try_into().unwrap_or(u64::MAX))
+            }
             Limit::ConsecutiveFailures(turns) => {
                 HarnessLimit::ConsecutiveFailures(wire_count(turns))
             }

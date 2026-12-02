@@ -182,12 +182,17 @@ pub(crate) fn dotted_prefix_matches(prefix: &str, path: &str) -> bool {
 pub(crate) fn live_target_for(config_path: &str) -> Option<&'static str> {
     // Keep the existing shared apply target without endorsing startup-captured
     // fields merely because the concurrency update succeeded.
+    if config_path == crate::config::live_apply::SUBAGENTS_TARGET {
+        return Some(crate::config::live_apply::SUBAGENTS_TARGET);
+    }
     if dotted_prefix_matches("execution", config_path) {
         return matches!(
             config_path,
             "execution.max_runs_global"
                 | "execution.max_runs_per_agent"
                 | "execution.max_concurrent_subagents"
+                | "execution.subagents_enabled"
+                | "execution.subagents_provider_revision"
         )
         .then_some("execution");
     }

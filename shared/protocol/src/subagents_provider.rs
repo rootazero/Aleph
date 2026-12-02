@@ -263,7 +263,7 @@ pub enum HarnessOperation {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum HarnessLimit {
     Stall(u64),
-    ThinkTimeout,
+    ThinkTimeout(u64),
     ConsecutiveFailures(u32),
     VerifierVeto(u32),
     CostBudget,

@@ -773,6 +773,7 @@ dependencies = [
  "aleph-skills-provider-ipc",
  "aleph-slot-api",
  "aleph-ssrf-connect",
+ "aleph-subagents-provider-ipc",
  "aleph-terminal-provider-ipc",
  "aleph-webhook-provider-ipc",
  "anyhow",

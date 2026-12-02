@@ -20,7 +20,9 @@ use crate::error::{AlephError, Result};
 use crate::gateway::context::GatewayContext;
 use crate::sync_primitives::Arc;
 use crate::teams::artifacts::{ArtifactStore, ArtifactType, NewArtifact, TaskStatus};
-use crate::teams::dispatcher::{execute_member_task, MemberDispatchTarget, MemberRunStatus};
+use crate::teams::dispatcher::{
+    execute_member_task, MemberDispatchTarget, MemberRunOutcome, MemberRunStatus,
+};
 use crate::teams::TeamStore;
 use crate::tools::AlephTool;
 
@@ -340,6 +342,22 @@ impl AlephTool for TeamDelegateTool {
             }
         }
 
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let lease = context
+            .subagents()
+            .acquire(&cancel)
+            .await
+            .map_err(|fault| AlephError::other(format!("{fault:?}")))?;
+        let _scope = match &lease {
+            Some(lease) => Some(
+                lease
+                    .hold_core_scope()
+                    .await
+                    .map_err(|fault| AlephError::other(format!("{fault:?}")))?,
+            ),
+            None => None,
+        };
+
         // 2. Create the task record. No `managed_by` flag is set — the
         //    autonomous dispatcher must not pick up a task that `team_delegate`
         //    runs itself.
@@ -421,9 +439,9 @@ impl AlephTool for TeamDelegateTool {
         let member_run_id = uuid::Uuid::new_v4().to_string();
         let running_reg = caller_session.as_deref().map(|caller| {
             crate::agents::background_tracker::RunningRegistration::register(
-                crate::agents::background_tracker::BackgroundAgentTracker::global(),
+                context.subagents().tracker().clone(),
                 member_run_id.clone(),
-                tokio_util::sync::CancellationToken::new(),
+                cancel.clone(),
                 format!("team_delegate → {}: {}", args.agent_id, args.task),
                 crate::agents::background_tracker::SpawnMeta {
                     parent_id: None,
@@ -439,22 +457,55 @@ impl AlephTool for TeamDelegateTool {
         // `team_delegate` is the synchronous leader-driven path (one task
         // at a time, leader awaits), so worktree isolation is unnecessary:
         // omit the worktree project source.
-        let outcome = execute_member_task(
-            context,
-            &target,
-            &args.team_id,
-            &task.id,
-            args.task.clone(),
-            member_run_id,
-            args.timeout_seconds,
-            None,
-            // team_delegate is the synchronous leader path with no per-step
-            // model or effort override — keep the member on its default
-            // model and thinking depth.
-            None,
-            None,
-        )
-        .await;
+        let outcome = {
+            let member_run = execute_member_task(
+                context,
+                &target,
+                &args.team_id,
+                &task.id,
+                args.task.clone(),
+                member_run_id.clone(),
+                args.timeout_seconds,
+                None,
+                // team_delegate is the synchronous leader path with no per-step
+                // model or effort override — keep the member on its default
+                // model and thinking depth.
+                None,
+                None,
+            );
+            tokio::pin!(member_run);
+            let cancelled = async {
+                if let Some(lease) = &lease {
+                    tokio::select! {
+                        _ = lease.revoked() => {},
+                        _ = cancel.cancelled() => {},
+                    }
+                } else {
+                    cancel.cancelled().await;
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = cancelled => {
+                    if !is_acp {
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                            let _ = context.execution_adapter().cancel(&member_run_id).await;
+                            member_run.as_mut().await
+                        }).await;
+                    }
+                    MemberRunOutcome {
+                        status: MemberRunStatus::Cancelled,
+                        reply: None,
+                        error: Some(if is_acp {
+                            "Subagents delegation was revoked while awaiting ACP; effect outcome unknown".into()
+                        } else {
+                            "Subagents delegation was cancelled".into()
+                        }),
+                    }
+                }
+                outcome = member_run.as_mut() => outcome,
+            }
+        };
         // The member run has settled — the fence's job is done (the normal
         // bookkeeping below owns the terminal write), and the running-only
         // entry delists so the demote guard stops reading the leader as busy.
@@ -506,7 +557,12 @@ impl AlephTool for TeamDelegateTool {
                 let error = outcome
                     .error
                     .unwrap_or_else(|| "Run cancelled before completion".to_string());
-                info!(task_id = %task.id, "team_delegate: member run cancelled; task left claimable");
+                if lease.as_ref().is_some_and(|lease| !lease.accepting()) {
+                    self.finish_task(&task.id, CoordTaskStatus::Cancelled, error.clone())
+                        .await;
+                } else {
+                    info!(task_id = %task.id, "team_delegate: member run cancelled; task left claimable");
+                }
                 Ok(TeamDelegateOutput {
                     task_id: task.id,
                     status: DelegateStatus::Cancelled,
@@ -565,7 +621,8 @@ mod tests {
 
     #[test]
     fn delegate_style_registration_is_discoverable_by_leader_walk() {
-        let tracker = crate::agents::background_tracker::BackgroundAgentTracker::global();
+        let tracker =
+            std::sync::Arc::new(crate::agents::background_tracker::BackgroundAgentTracker::new());
         let leader = "agent:leader-disc-test:main";
         let run_id = "engine-run-xyz";
         let _reg = crate::agents::background_tracker::RunningRegistration::register(

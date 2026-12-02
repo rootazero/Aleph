@@ -1,11 +1,11 @@
 //! `BackgroundAgentTracker` — tracks sub-agents running in background tokio tasks.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::agents::background_persistence::BackgroundRunStore;
 use crate::agents::progress::{ProgressKind, SubagentProgress};
-use crate::agents::subagent_tree_events;
+use crate::agents::subagent_tree_events::{self, SubagentEvents};
 use crate::sync_primitives::{Arc, RwLock};
 use aleph_protocol::subagent_tree::{NodeLifecycle, SubagentNode};
 use tokio::sync::Notify;
@@ -39,12 +39,6 @@ const PROGRESS_TAIL_LEN: usize = 10;
 /// `loop_tool::LIST_RESULT_PREVIEW_CHARS` (200) for visual consistency
 /// between the tree row and the `list` directory row.
 const RESULT_PREVIEW_CHARS: usize = 200;
-
-/// Process-global tracker. Every `ExecutionEngine` and the `subagent.tree` RPC
-/// share this one instance, so a panel sees every background sub-agent
-/// regardless of which run spawned it (the tracker was always documented as
-/// "engine-lifetime, process-global"; this makes it literally so).
-static GLOBAL_TRACKER: OnceLock<Arc<BackgroundAgentTracker>> = OnceLock::new();
 
 /// Wall-clock unix milliseconds, saturating on clock errors.
 fn now_unix_ms() -> u64 {
@@ -164,6 +158,8 @@ pub struct BackgroundAgentTracker {
     /// `builtin_tools::process_registry` completion notifier so a single shared
     /// signal is cheaper than one channel per background agent.
     completion: Notify,
+    store: BackgroundRunStore,
+    pub(crate) events: SubagentEvents,
 }
 
 struct RunningAgent {
@@ -398,17 +394,13 @@ impl BackgroundAgentTracker {
             running: RwLock::new(HashMap::new()),
             completed: RwLock::new(HashMap::new()),
             completion: Notify::new(),
+            store: BackgroundRunStore::default(),
+            events: SubagentEvents::default(),
         }
     }
 
-    /// The process-global tracker instance (lazily created). Shared by every
-    /// `ExecutionEngine` and the `subagent.tree` RPC so the live tree the panel
-    /// reads is the same one the spawn path writes.
-    #[must_use]
-    pub fn global() -> Arc<BackgroundAgentTracker> {
-        GLOBAL_TRACKER
-            .get_or_init(|| Arc::new(BackgroundAgentTracker::new()))
-            .clone()
+    pub(crate) fn store(&self) -> &BackgroundRunStore {
+        &self.store
     }
 
     /// Register a new background agent (back-compat 3-arg path; no tree
@@ -1045,7 +1037,7 @@ impl BackgroundAgentTracker {
                 // path's success arm. A model that polled the result itself has
                 // been told just as surely as one that received an announce, so
                 // a restart must not re-deliver it.
-                crate::agents::background_persistence::record_announced(request_id);
+                self.store.record_announced(request_id);
                 return;
             }
         }
@@ -1356,7 +1348,7 @@ impl BackgroundAgentTracker {
         // Filtered by `background_persistence` to ids it knows about, so sync
         // fan-out / presence-only registrations write nothing; a complete
         // no-op until the boot path enables persistence.
-        crate::agents::background_persistence::record_activity(request_id, &trail_line);
+        self.store.record_activity(request_id, &trail_line);
         Some(tool_count)
     }
 
@@ -1875,6 +1867,7 @@ mod tests {
         assert_eq!(ids, vec!["a".to_string(), "b".to_string()]);
     }
 
+    use crate::agents::background_persistence::BackgroundRunStore;
     use crate::agents::progress::{ProgressKind, SubagentProgress};
     use std::time::SystemTime;
 

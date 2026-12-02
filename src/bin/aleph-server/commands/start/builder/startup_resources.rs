@@ -30,6 +30,7 @@ pub(in crate::commands::start) struct StartupResources {
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
+    subagents: Option<Arc<alephcore::gateway::subagents::SubagentsCapability>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
     a2a_outbound: Option<Arc<alephcore::a2a::provider::A2AProviderRuntime>>,
     a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
@@ -60,6 +61,7 @@ impl StartupResources {
             computer_use: None,
             terminal_source: None,
             browser_provider: None,
+            subagents: None,
             a2a_registry: None,
             a2a_outbound: None,
             a2a_bridge: None,
@@ -144,6 +146,13 @@ impl StartupResources {
         provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
     ) {
         self.browser_provider = Some(provider);
+    }
+
+    pub(in crate::commands::start) fn install_subagents(
+        &mut self,
+        subagents: Arc<alephcore::gateway::subagents::SubagentsCapability>,
+    ) {
+        self.subagents = Some(subagents);
     }
 
     async fn shutdown_browser(&mut self) -> Result<(), AlephError> {
@@ -414,6 +423,9 @@ impl StartupResources {
                     observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
                 }
             }
+        }
+        if let Some(subagents) = self.subagents.take() {
+            subagents.shutdown().await;
         }
         let terminal_failure = self.shutdown_terminal().await.err();
         observation_failure = observation_failure.or(terminal_failure);

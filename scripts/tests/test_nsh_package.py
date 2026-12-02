@@ -55,7 +55,7 @@ class StandaloneStaging(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
             dest = Path(work) / "installed"
             dest.mkdir()
-            for kind in ("webhook", "graph", "feishu", "browser", "skills"):
+            for kind in ("webhook", "graph", "feishu", "browser", "skills", "subagents"):
                 downloaded = Path(work) / kind
                 downloaded.write_text(kind)
                 subprocess.run(
@@ -144,7 +144,7 @@ class WindowsInstaller(unittest.TestCase):
             out = root / "release output"
             server = root / "aleph-server.exe"
             server.write_text("server")
-            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills"):
+            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "subagents"):
                 (root / f"aleph-{kind}-provider.exe").write_text(kind)
             stubs = {
                 tools / "nsh": 'out=${@: -1}\nmkdir -p "$out/Aleph"\ntouch "$out/Aleph.iss"\necho stale > "$out/Aleph-setup.exe"',
@@ -171,7 +171,8 @@ class WindowsInstaller(unittest.TestCase):
                  "--a2a-provider", str(root / "aleph-a2a-provider.exe"),
                  "--feishu-provider", str(root / "aleph-feishu-provider.exe"),
                  "--browser-provider", str(root / "aleph-browser-provider.exe"),
-                 "--skills-provider", str(root / "aleph-skills-provider.exe")],
+                 "--skills-provider", str(root / "aleph-skills-provider.exe"),
+                 "--subagents-provider", str(root / "aleph-subagents-provider.exe")],
                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
                      "SYSTEMROOT": str(root)},
                 capture_output=True, text=True, check=False,
@@ -180,7 +181,7 @@ class WindowsInstaller(unittest.TestCase):
             self.assertEqual((out / "Aleph-setup.exe").read_bytes(), server.read_bytes())
             bundled = out / "Aleph" / "aleph-providers" / "a2a" / VERSION
             self.assertEqual((bundled / "aleph-a2a-provider.exe").read_bytes(), b"a2a")
-            for kind in ("browser", "skills"):
+            for kind in ("browser", "skills", "subagents"):
                 provider = out / "Aleph" / "aleph-providers" / kind
                 self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
                 self.assertEqual((provider / VERSION / f"aleph-{kind}-provider.exe").read_text(), kind)
@@ -197,7 +198,7 @@ class MacosPackage(unittest.TestCase):
         bridge = work / "AlephBridge"
         tiny_executable(server)
         tiny_executable(bridge)
-        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills"):
+        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "subagents"):
             tiny_executable(work / f"aleph-{kind}-provider")
         cls.result = subprocess.run(
             [
@@ -211,6 +212,7 @@ class MacosPackage(unittest.TestCase):
                 "--feishu-provider", str(work / "aleph-feishu-provider"),
                 "--browser-provider", str(work / "aleph-browser-provider"),
                 "--skills-provider", str(work / "aleph-skills-provider"),
+                "--subagents-provider", str(work / "aleph-subagents-provider"),
             ],
             cwd=ROOT,
             capture_output=True,
@@ -234,7 +236,7 @@ class MacosPackage(unittest.TestCase):
 
     def test_bundle_carries_the_signed_companions(self):
         with tarfile.open(self.archive()) as archive:
-            for kind in ("graph", "browser", "skills"):
+            for kind in ("graph", "browser", "skills", "subagents"):
                 root = self.app / "Contents" / "Resources" / "aleph-providers" / kind
                 self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
                 executable = root / VERSION / f"aleph-{kind}-provider"

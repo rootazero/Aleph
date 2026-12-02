@@ -101,6 +101,7 @@ pub(crate) async fn reload_with_terminal_source(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -114,6 +115,7 @@ pub(crate) async fn reload_with_sources(
     browser_source: Option<Arc<BrowserCapabilitySource>>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
 ) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
@@ -147,6 +149,21 @@ pub(crate) async fn reload_with_sources(
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
                 let mut config_guard = app_config.write().await;
+                if let Some(capability) = &subagents {
+                    if let Err(error) = capability
+                        .preflight_settings(&config_guard.execution, &new_app_config.execution)
+                        .await
+                    {
+                        new_app_config.execution.subagents_provider_revision =
+                            config_guard.execution.subagents_provider_revision.clone();
+                        new_app_config.execution.subagents_enabled =
+                            config_guard.execution.subagents_enabled;
+                        failed.push((
+                            crate::config::live_apply::SUBAGENTS_TARGET.to_owned(),
+                            error.to_string(),
+                        ));
+                    }
+                }
                 let browser = browser_source.as_ref().and_then(|source| {
                     let runtime = source.runtime();
                     let desired = BrowserProviderDesired::from_config(&new_app_config);
@@ -201,6 +218,13 @@ pub(crate) async fn reload_with_sources(
                     crate::config::live_apply::TERMINAL_TARGET.to_string(),
                     error.to_string(),
                 )),
+            }
+            if let Some(subagents) = &subagents {
+                use crate::config::live_apply::SUBAGENTS_TARGET;
+                match subagents.sync_provider_config(&app_config).await {
+                    Ok(()) => live_applied.push(SUBAGENTS_TARGET),
+                    Err(error) => failed.push((SUBAGENTS_TARGET.into(), format!("{error:?}"))),
+                }
             }
             let desired = app_config.read().await.policies.computer_use.clone();
             match crate::config::live_apply::reconcile_computer_use(&desired).await {
