@@ -360,15 +360,17 @@ async fn verified_replacement_retires_incumbent_only_after_preflight_and_retains
 }
 
 #[tokio::test]
-async fn replacement_waits_until_incumbent_process_tree_settles() {
+async fn persisted_replacement_waits_until_incumbent_process_tree_settles() {
     let fixture = Fixture::new("drain");
     let runtime = &fixture.runtime;
     let incumbent = runtime.ensure_ready().await.unwrap();
     let incumbent_pid = fixture.pids(FIXTURE_REVISION)[0];
     fixture.install_script(REPLACEMENT, "normal");
-    let owner = runtime.clone();
-    let replacement =
-        tokio::spawn(async move { owner.reconcile(enabled(Some(REPLACEMENT))).await });
+    let replacement = runtime
+        .reserve_policy(enabled(Some(REPLACEMENT)))
+        .await
+        .unwrap()
+        .submit();
     wait_for_file(&fixture.install_dir(FIXTURE_REVISION).join("draining")).await;
     assert!(incumbent.is_closed());
     assert!(!runtime.snapshot().accepting);

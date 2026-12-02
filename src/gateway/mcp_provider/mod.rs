@@ -102,14 +102,27 @@ pub(crate) struct PendingProviderPolicy {
 impl PendingProviderPolicy {
     pub(crate) fn submit(self) -> oneshot::Receiver<ProviderReceipt> {
         let (reply, receipt) = oneshot::channel();
-        self.pending_retirements.send_modify(|pending| {
-            *pending += 1;
-            self.permit.send(Command::Reconcile {
-                desired: self.desired,
-                reply,
-            });
+        let command = Command::Reconcile {
+            desired: self.desired,
+            reply,
+        };
+        enqueue(command, &self.pending_retirements, |command| {
+            self.permit.send(command);
         });
         receipt
+    }
+}
+
+fn enqueue(command: Command, retirement: &watch::Sender<usize>, send: impl FnOnce(Command)) {
+    if command.retires_startup() {
+        // Use the same gate that publishes Ready. Accepted retirement survives
+        // cancellation of the caller waiting for the receipt.
+        retirement.send_modify(|pending| {
+            *pending += 1;
+            send(command);
+        });
+    } else {
+        send(command);
     }
 }
 
@@ -350,16 +363,9 @@ impl McpProviderRuntime {
             .reserve()
             .await
             .map_err(|_| ProviderError::Unavailable)?;
-        if command.retires_startup() {
-            // Submit the intent and queue entry under the same gate used to
-            // publish Ready. An accepted retirement survives caller cancellation.
-            self.0.pending_retirements.send_modify(|pending| {
-                *pending += 1;
-                permit.send(command);
-            });
-        } else {
+        enqueue(command, &self.0.pending_retirements, |command| {
             permit.send(command);
-        }
+        });
         Ok(())
     }
 }

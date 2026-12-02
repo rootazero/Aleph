@@ -633,10 +633,24 @@ async def verify_live_expose(owner, mcp, root):
         await asyncio.to_thread(wait_list_changed, events)
     await verify_echo(mcp, 'live-expose-restored')
     check('agent_delete' in await mcp.tools(), 'approval fixture tool is missing from the live whitelist')
-    denied = await mcp.invoke('agent_delete', {'agent_id': 'qa-no-such-agent'})
-    check(denied.get('isError') and '(Unavailable)' in tool_text(denied), ('approval availability', denied))
+    check(not (await owner.result('exec.approvals.pending'))['pending'], 'unexpected pending approval')
+    call = asyncio.create_task(mcp.invoke('agent_delete', {'agent_id': 'qa-no-such-agent'}))
+    try:
+        async with asyncio.timeout(8):
+            while not (pending := (await owner.result('exec.approvals.pending'))['pending']):
+                check(not call.done(), 'confirmation-gated call completed without an approval')
+                await asyncio.sleep(0.1)
+        check(len(pending) == 1 and not call.done(), ('approval state', pending, call.done()))
+        resolved = await owner.result('exec.approval.resolve', {'id': pending[0]['record']['id'], 'decision': 'deny'})
+        check(resolved.get('ok'), ('approval resolution', resolved))
+        denied = await call
+        check(denied.get('isError') and '(Denied)' in tool_text(denied), ('approval denial', denied))
+    finally:
+        if not call.done():
+            call.cancel()
+            await asyncio.gather(call, return_exceptions=True)
     report('live_expose', denied_without_dispatch=True, restored=True, sse_list_changed=True)
-    report('approval_unavailable', rejected=True)
+    report('approval_denied', rejected=True)
 
 
 async def deny_controls(owner, port):
@@ -652,8 +666,11 @@ async def deny_controls(owner, port):
 
 
 async def crash_while_inflight(tree, client, identities):
-    provider_pid, identity = next((pid, row) for pid, row in identities.items()
-                                  if row[2] in tree.paths and not is_stdio_guardian(row))
+    provider_paths = {provider_process_path(path) for path in tree.paths}
+    providers_in_generation = [(pid, row) for pid, row in identities.items()
+                               if row[2] in provider_paths and not is_stdio_guardian(row)]
+    check(len(providers_in_generation) == 1, ('expected one Provider leader', providers_in_generation))
+    provider_pid, identity = providers_in_generation[0]
     hold = tree.root / 'hold'
     hold.touch()
     call = asyncio.create_task(client.invoke(ECHO, {'marker': 'hold-for-provider-exit'}))
