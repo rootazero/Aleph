@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -158,6 +159,7 @@ def main():
     parser.add_argument('--provider', type=Path, required=True)
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--parent-net', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--prepared', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.work_dir.resolve()
     current_net = Path('/proc/self/ns/net').stat().st_ino
@@ -174,8 +176,13 @@ def main():
     routes = subprocess.check_output(['ip', 'route', 'show', 'default'], text=True)
     check(current_net != args.parent_net and [link['ifname'] for link in interfaces] == ['lo']
           and not routes.strip(), 'remote fixture requires a disposable loopback-only network namespace')
-    subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
-    subprocess.run(['ip', 'address', 'add', f'{FIXTURE_HOST}/32', 'dev', 'lo'], check=True)
+    if not args.prepared:
+        subprocess.run(['ip', 'link', 'set', 'lo', 'up'], check=True)
+        subprocess.run(['ip', 'address', 'add', f'{FIXTURE_HOST}/32', 'dev', 'lo'], check=True)
+        os.execvp('setpriv', ['setpriv', '--inh-caps=-all', '--ambient-caps=-all', '--no-new-privs',
+                              sys.executable, '-B', *sys.argv, '--prepared'])
+    proc_status = dict(line.split(':', 1) for line in Path('/proc/self/status').read_text().splitlines())
+    check(not int(proc_status['CapEff'], 16), 'remote fixture must launch the Gateway without capabilities')
     with ThreadingHTTPServer((FIXTURE_HOST, 0), RemoteFixture) as fixture:
         fixture.origin = f'http://{FIXTURE_HOST}:{fixture.server_port}'
         fixture.receipts = []
@@ -186,6 +193,7 @@ def main():
         finally:
             fixture.shutdown()
             thread.join()
+            (root / 'remote-receipts.json').write_text(json.dumps(fixture.receipts) + '\n')
 
 
 if __name__ == '__main__':
