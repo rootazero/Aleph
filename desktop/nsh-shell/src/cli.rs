@@ -63,21 +63,10 @@ pub fn run() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    let status_qa = match std::env::var_os("ALEPH_PANEL_QA_STATUS") {
-        None => false,
-        Some(value)
-            if value == "1"
-                && cfg!(all(debug_assertions, feature = "qa-service"))
-                && endpoint.is_some()
-                && nonce.is_some() =>
-        {
-            true
-        }
-        Some(_) => {
-            eprintln!("NSH host refused Panel status QA without its isolated debug context");
-            return ExitCode::FAILURE;
-        }
-    };
+    if std::env::var_os("ALEPH_PANEL_QA_STATUS").is_some() {
+        eprintln!("NSH host refused Panel status QA because the observer was retired");
+        return ExitCode::FAILURE;
+    }
     let panel_mode = std::env::var_os("ALEPH_SHELL_PANEL");
     let (settings, rejected_address) = if args.is_empty()
         && endpoint.is_none()
@@ -117,8 +106,6 @@ pub fn run() -> ExitCode {
     let qa = settings.qa_nonce.is_some().then(|| QaLaunch {
         run_id: std::env::var("ALEPH_PANEL_QA_RUN_ID").unwrap_or_default(),
         message: std::env::var("ALEPH_PANEL_QA_MESSAGE").unwrap_or_default(),
-        status: status_qa,
-        status_labels: std::env::var("ALEPH_PANEL_QA_STATUS_LABELS").unwrap_or_default(),
         window_data_dir: cfg!(debug_assertions)
             .then(|| std::env::var_os("ALEPH_NSH_QA_WINDOW_DATA_DIR"))
             .flatten()
