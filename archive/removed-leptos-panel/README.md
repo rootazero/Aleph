@@ -4,9 +4,9 @@
 
 This directory preserves the retired source, the Leptos dist files tracked by Git, and the original versions of mixed files touched by the removal. Each selection `revision` is a full commit ID. The archiver reads bytes from that commit's tree and blobs, retaining repository-relative paths and Git file modes. The manifest identifies deleted files and the preimages of modified files. The S6 receipt identifies the signed product rollback packages, which follow the release contract. [S6 final package receipt](../../docs/superpowers/runs/2026-12-01-nsh-s6-final-package-receipt.md) · [Release](../../docs/reference/RELEASE.md)
 
-`migration-preimages/` 保存 Viewer、Canvas、Terminal、系统提醒和 Browser 设置运行时依赖五次共享逻辑迁移前的 15 份原件，共 593,129 字节。输入由 `migration-preimages.json` 指定，逐个指向实际修改的父提交。两次独立生成的清单和压缩包逐字节一致，临时索引以本轮起始提交 `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42` 为基线核对了 15 处修改。最终删除的输入将由独立的 `selection.json` 记录。
+`migration-preimages/` 保存 Viewer、Canvas、Terminal、系统提醒、Browser 运行时依赖和 Reranking 预设迁移前的 16 份原件，共 605,315 字节。输入由 `migration-preimages.json` 指定，逐个指向实际修改的父提交。两次独立生成的清单和压缩包逐字节一致，临时索引以本轮起始提交 `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42` 为基线核对了 16 处修改。最终删除的输入将由独立的 `selection.json` 记录。
 
-`migration-preimages/` preserves 15 original files totaling 593,129 bytes from before the Viewer, Canvas, Terminal, system alerts and Browser settings runtime migrations. `migration-preimages.json` selects the actual parent commits. Two independent runs produced identical manifests and tarballs. A temporary index verified all 15 modified preimages against the starting commit `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42`. A separate `selection.json` will specify the final removal inputs.
+`migration-preimages/` preserves 16 original files totaling 605,315 bytes from before the Viewer, Canvas, Terminal, system alerts, Browser runtime dependency and Reranking preset migrations. `migration-preimages.json` selects the actual parent commits. Two independent runs produced identical manifests and tarballs. A temporary index verified all 16 modified preimages against the starting commit `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42`. A separate `selection.json` will specify the final removal inputs.
 
 `baseline/` 保存本轮起始提交的完整 `interfaces/webchat` Git 树。`baseline.json` 固定来源和替代目录。两次独立生成的清单与归档逐字节一致，临时解包后对照 Git 对象均通过。共 507 个文件、85,321,969 字节，其中 9 个追踪的 dist 文件独立打包。各自的 SHA-256 见 `baseline/SHA256SUMS`。
 
