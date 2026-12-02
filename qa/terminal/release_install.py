@@ -20,10 +20,10 @@ def sha256(path):
 
 def verify(installation, assets, triple):
     platform, suffix = PLATFORMS[triple]
-    settings, server_entry, terminal_entry, webhook_entry, graph_entry = (
+    settings, server_entry, terminal_entry, webhook_entry, graph_entry, sandbox_entry = (
         assets / f'aleph-checksums-{triple}.txt'
     ).read_text(encoding='utf-8').splitlines()
-    revision, terminal_protocol, webhook_protocol, graph_protocol = settings.split()
+    revision, terminal_protocol, webhook_protocol, graph_protocol, sandbox_protocol = settings.split()
 
     def verify_binary(name, root, entry):
         digest, asset = entry.split()
@@ -39,6 +39,7 @@ def verify(installation, assets, triple):
         ('terminal', terminal_protocol, terminal_entry),
         ('webhook', webhook_protocol, webhook_entry),
         ('graph', graph_protocol, graph_entry),
+        ('sandbox', sandbox_protocol, sandbox_entry),
     ):
         provider_root = installation
         if installation.name == 'MacOS' and installation.parent.name == 'Contents':
