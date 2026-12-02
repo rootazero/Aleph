@@ -4,10 +4,9 @@
 Two entries are watched in `tools.catalog`: the plugin's slash command
 (`qa-scope:qa-scope-cmd`, registered by the `slash_command` effect) and the
 mock server's tool (name ends with `__qa_echo`; the exact prefix is the
-sanitised server id, which this driver does not re-derive). Presence is
-polled, because the MCP half is asynchronous on purpose: the mount enqueues
-the server start and the tool bridge registers the tool when the handshake
-completes.
+sanitised server id, which this driver does not re-derive). Mount publishes
+only the definition. The operator starts discovery, and the tool appears in
+`tools.catalog` after the Provider commits its directory.
 
 Every claim about a flip is settled on the catalogue a client reads, never on
 `plugin_manage`'s own return value — the RPC saying "disabled" is the call,
@@ -60,17 +59,25 @@ def watched(cat):
     return SLASH in cat, any(n.endswith(ECHO_SUFFIX) for n in cat)
 
 
-async def poll(rpc, want_present, label, seconds=30):
-    """Poll until both watched entries are (present|absent), or time out."""
+async def poll(rpc, expected, label, seconds=30):
+    """Poll until the slash command and tool have the expected presence."""
     for _ in range(seconds * 2):
         slash, echo = watched(await catalog(rpc))
-        if slash == want_present and echo == want_present:
+        if (slash, echo) == expected:
             L.check(label, True, f"slash={slash} echo={echo}")
             return True
         await asyncio.sleep(0.5)
     slash, echo = watched(await catalog(rpc))
     L.check(label, False, f"timed out after {seconds}s; slash={slash} echo={echo}")
     return False
+
+
+async def warm(rpc):
+    reply = await rpc.call("mcp_config.provider_start", {})
+    result = reply.get("result") or {}
+    L.check("operator discovered eligible MCP definitions",
+            result.get("state") == "ready" and result.get("error") is None,
+            str(reply)[:200])
 
 
 async def row(rpc):
@@ -147,10 +154,12 @@ async def main():
         # this row said 0 beside a running server: the count's reader dropped
         # the absolute `sys.executable` command the spawn's reader ran.
         n = r.get("mcp_servers_count") if r else None
-        L.check("plugins.list counts the one server the mount spawns", n == 1, str(n))
+        L.check("plugins.list counts the one MCP definition", n == 1, str(n))
         st = r.get("status") if r else None
         L.check("plugins.list shows qa-scope loaded", st == "loaded", str(st))
-        await poll(rpc, True, "slash command AND mock tool are in tools.catalog after boot")
+        await poll(rpc, (True, False), "boot mounted the slash command and left MCP cold")
+        await warm(rpc)
+        await poll(rpc, (True, True), "discovery published the mock tool beside the slash command")
 
         selector = r.get("selector") if r else None
         L.check("global row exposes an exact selector", selector == f"g:{PLUGIN}", str(selector))
@@ -165,17 +174,19 @@ async def main():
             L.check(f"{method} refuses an unknown exact selector", "error" in reply, str(reply)[:200])
         st = await status(rpc)
         L.check("unknown selectors leave the incumbent loaded", st == "loaded", str(st))
-        await poll(rpc, True, "unknown selectors leave both live contributions in the catalog")
+        await poll(rpc, (True, True), "unknown selectors leave both live contributions in the catalog")
 
         L.log("\n--- disable ---")
         await flip(rpc, "disable")
         st = await status(rpc)
         L.check("plugins.list shows disabled", st == "disabled", str(st))
-        await poll(rpc, False, "both entries left tools.catalog on disable")
+        await poll(rpc, (False, False), "both entries left tools.catalog on disable")
 
         L.log("\n--- enable again (the direction that used to do nothing) ---")
         await flip(rpc, "enable")
-        await poll(rpc, True, "both entries are back in tools.catalog on enable")
+        await poll(rpc, (True, False), "remount registered a passive MCP definition")
+        await warm(rpc)
+        await poll(rpc, (True, True), "both entries are back in tools.catalog after discovery")
         for _ in range(100):
             st = await status(rpc)
             if st != "pending":
@@ -188,14 +199,16 @@ async def main():
         })
         L.check("Hub disables by exact row ID", (reply.get("result") or {}).get("ok") is True,
                 str(reply)[:200])
-        await poll(rpc, False, "the exact Hub toggle withdraws both live contributions")
+        await poll(rpc, (False, False), "the exact Hub toggle withdraws both live contributions")
         reply = await rpc.call("plugins.enable", {"selector": selector})
         L.check("plugin RPC enables by selector alone", (reply.get("result") or {}).get("ok") is True,
                 str(reply)[:200])
-        await poll(rpc, True, "the exact plugin toggle restores both live contributions")
+        await poll(rpc, (True, False), "the exact plugin toggle restores a passive MCP definition")
+        await warm(rpc)
+        await poll(rpc, (True, True), "the exact plugin toggle restores both live contributions after discovery")
 
         await check_installs(rpc)
-        await poll(rpc, True, "the incumbent stays live after other installations and removals")
+        await poll(rpc, (True, True), "the incumbent stays live after other installations and removals")
 
     return L.verdict()
 
