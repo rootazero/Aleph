@@ -244,14 +244,18 @@ def gateway_sandbox(root, home, install):
             line = ':'.join(fields)
         lines.append(line)
     passwd.write_text('\n'.join(lines) + '\n')
-    # Bubblewrap's user namespace makes host root-owned ancestors appear
-    # unowned. Give the staged installation an operator-owned ancestor while
-    # retaining the production verifier's checks on every installation entry.
-    command = ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--proc', '/proc',
-               '--dev-bind', '/dev', '/dev', '--bind', str(root), str(root),
-               '--perms', '0755', '--tmpfs', '/mnt',
-               '--ro-bind', str(install), str(sandbox_install(install)),
-               '--ro-bind', str(passwd), '/etc/passwd']
+    # Bubblewrap's user namespace makes the host root owner unmapped.
+    # Use its private root and an operator-owned mount for the installation.
+    command = ['bwrap', '--die-with-parent', '--proc', '/proc', '--dev-bind', '/dev', '/dev']
+    for name in ('bin', 'sbin', 'lib', 'lib64', 'usr', 'etc', 'home', 'opt', 'tmp', 'var', 'sys', 'nix'):
+        path = Path('/') / name
+        if path.is_symlink():
+            command.extend(['--symlink', os.readlink(path), str(path)])
+        elif path.is_dir():
+            command.extend(['--ro-bind', str(path), str(path)])
+    command.extend(['--bind', str(root), str(root), '--dir', '/mnt',
+                    '--ro-bind', str(install), str(sandbox_install(install)),
+                    '--ro-bind', str(passwd), '/etc/passwd'])
     real_home = Path(account.pw_dir)
     for name in ('.agents', '.aleph', '.claude'):
         path = real_home / name
