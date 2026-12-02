@@ -736,6 +736,43 @@ async def run_base(root, server, model_port, requests):
             return {'cold': cold, 'configured_boot': configured_boot, 'active': active, 'stopped': stopped}
 
 
+async def run_plugin(root, server, provider):
+    port = free_port()
+    configure(root, port, provider, outbound_fixture=False)
+    scripts = HERE.parent / 'plugins'
+    installed = root / 'home/.aleph/plugins/installed'
+    factory = await asyncio.create_subprocess_exec(
+        sys.executable, '-B', str(scripts / 'plant_scope.py'), str(installed),
+        str(HERE / 'fixture.py'),
+    )
+    check(await factory.wait() == 0, 'failed to plant the MCP plugin')
+    declaration = installed / 'qa-scope/.mcp.json'
+    definition = fixture_config(root)
+    declaration.write_text(json.dumps({'mcpServers': {'mock': {
+        'command': definition['command'], 'args': definition['args'],
+    }}}))
+
+    async with gateway(root, server, port, 'gateway.log') as pid:
+        with (root / 'scope.log').open('wb') as log:
+            driver = await asyncio.create_subprocess_exec(
+                sys.executable, '-B', str(scripts / 'drive_scope.py'), f'ws://{HOST}:{port}/ws',
+                cwd=root, stdout=log, stderr=log,
+            )
+            try:
+                async with asyncio.timeout(150):
+                    check(await driver.wait() == 0, f'plugin scope journey failed; see {log.name}')
+            finally:
+                if driver.returncode is None:
+                    driver.kill()
+                    await driver.wait()
+        tree = Tree(root, pid, [provider])
+        identities = await eventually(lambda: tree.owned(provider), 'remounted plugin did not own its stdio')
+        initializations = [row for row in read_traffic(root) if row['method'] == 'initialize']
+        check(len(initializations) == 3, ('plugin mount and remount handshakes', initializations))
+    await eventually(lambda: tree.settled(identities), 'plugin processes survived Gateway shutdown')
+    report('plugin_scope', initializations=len(initializations), reaped_pids=sorted(identities))
+
+
 async def clean_orphans(trees):
     async with asyncio.timeout(5):
         while True:
@@ -784,6 +821,9 @@ async def run(args, root):
             report('pss_comparison', base_gateway_sha256=digest(baseline), base=base_pss,
                    feature=feature_pss, delta_kib=delta, configured_boot_delta_kib=configured_boot_delta,
                    samples_per_phase=PSS_SAMPLES)
+        plugin = root / 'plugin'
+        trees.append((plugin, {str(provider)}))
+        await run_plugin(plugin, server, provider)
     finally:
         await clean_orphans(trees)
 
