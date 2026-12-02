@@ -94,7 +94,7 @@ stage_provider() {
   local staging_dir="$work/stage-$kind" installed="$provider_dir/$revision"
   local staged="$staging_dir/$revision"
   [[ $platform =~ ^(macos|linux|windows)-(aarch64|x86_64)$ ]] || install_fail "invalid provider platform"
-  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu ) ]]; then
+  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu || $kind == browser || $kind == skills ) ]]; then
     [[ $revision == "dev-$checksum" ]] || install_fail "invalid development revision"
   else
     [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid release revision"
