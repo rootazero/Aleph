@@ -24,12 +24,12 @@ python3 archive/removed-leptos-panel/archive_leptos.py create "$SELECTION" "$OUT
 python3 archive/removed-leptos-panel/archive_leptos.py verify "$SELECTION" "$OUT"
 ```
 
-删除切片进入暂存区后，用最后一个活动源码提交作为 `$BEFORE`，核对所有删除项以及每份混合文件原件的路径、模式和 Git blob。
+删除切片进入暂存区后，用最后一个活动源码提交作为 `$BEFORE`，核对每项删除及修改的路径、模式和 Git blob。核验分批的迁移前原件时，可省略 `--require-all-preimages`。
 
-Once the removal is staged, set `$BEFORE` to the last active source commit to check all deleted paths and every mixed-file preimage against their previous modes and Git blobs.
+Once the removal is staged, set `$BEFORE` to the last active source commit to check each deletion and modification against its previous path, mode, and Git blob. For archives that preserve only a slice of migration preimages, omit `--require-all-preimages`.
 
 ```sh
-python3 archive/removed-leptos-panel/archive_leptos.py verify "$SELECTION" "$OUT" --against "$BEFORE"
+python3 archive/removed-leptos-panel/archive_leptos.py verify "$SELECTION" "$OUT" --against "$BEFORE" --require-all-preimages
 ```
 
 恢复时先通过上述校验，再将需要的归档解到空目录。使用清单的 `source_commit` 与 `source_tree` 重建完整旧检出，或选取记录的仓库相对路径恢复个别文件。

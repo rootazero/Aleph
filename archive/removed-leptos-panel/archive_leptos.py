@@ -155,7 +155,7 @@ def verify(entries, output):
             raise RuntimeError('git cat-file failed')
 
 
-def verify_staged_removal(entries, before):
+def verify_staged_removal(entries, before, require_all_preimages=False):
     changes = git('diff', '--cached', '--raw', '--no-abbrev', '-z', '--no-renames', before, '--')
     fields = changes[:-1].decode().split('\0') if changes else []
     staged = {}
@@ -169,10 +169,17 @@ def verify_staged_removal(entries, before):
             f'Archive and staged deletions differ. Missing from archive: {sorted(removed - retired)}. '
             f'Not staged for deletion: {sorted(retired - removed)}.'
         )
+    if require_all_preimages:
+        preimages = {entry['path'] for entry in entries if entry['disposition'] == 'preimage'}
+        modified = {path for path, (status, _, _) in staged.items() if status in ('M', 'T')}
+        if missing := modified - preimages:
+            raise ValueError(f'Staged modifications lack archive preimages: {sorted(missing)}')
+
     stale = []
     for entry in entries:
-        status = 'D' if entry['disposition'] == 'deleted' else 'M'
-        if staged.get(entry['path']) != (status, entry['git_mode'], entry['git_blob']):
+        expected_status = ('D',) if entry['disposition'] == 'deleted' else ('M', 'T')
+        status, mode, blob = staged.get(entry['path'], (None, None, None))
+        if status not in expected_status or (mode, blob) != (entry['git_mode'], entry['git_blob']):
             stale.append(entry['path'])
     if stale:
         raise ValueError(f'Archive sources differ from the index comparison preimages: {sorted(stale)}')
@@ -185,9 +192,13 @@ def main():
     parser.add_argument('selection', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--against', metavar='COMMIT', help='Compare the index with the commit before removal')
+    parser.add_argument('--require-all-preimages', action='store_true',
+                        help='Require a preimage for every staged modification when comparing the index')
     args = parser.parse_args()
     if args.against and args.operation != 'verify':
         parser.error('--against requires verify')
+    if args.require_all_preimages and not args.against:
+        parser.error('--require-all-preimages requires --against')
     entries = record_selection(json.loads(args.selection.read_text(encoding='utf-8')))
     if not entries:
         raise ValueError('Empty Git selection')
@@ -197,7 +208,7 @@ def main():
         verify(entries, args.output)
         if args.against:
             before = git('rev-parse', '--verify', '--end-of-options', f'{args.against}^{{commit}}').decode().strip()
-            verify_staged_removal(entries, before)
+            verify_staged_removal(entries, before, args.require_all_preimages)
     print(f'{args.operation}: {len(entries)} files, {sum(entry["size"] for entry in entries)} bytes')
 
 
