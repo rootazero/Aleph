@@ -93,6 +93,19 @@
       "sha256": "6f1c7a04d4ef293ed4d268dd4b4a8c150f830981939fc8099d6a3bbceb887676"
     },
     {
+      "path": "interfaces/webchat/src/platform/wide/views/settings/channels/definitions.rs",
+      "source_commit": "8b7eae4a761638c8780b2896583875e55c4cf6cb",
+      "source_tree": "33134c261dde056a6ad0bb96ff6b9a340de6a576",
+      "git_mode": "100644",
+      "git_blob": "8a65167e19e20480c211a480f4686715820c0690",
+      "size": 55405,
+      "removal_slice": "channel-settings-definitions",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "shared/ui_logic/src/channels.rs",
+      "sha256": "72d5a95ccbcc494f6d3fe90b9b89fe9d1b0fe945f23a84df8802c3c810c06f4b"
+    },
+    {
       "path": "interfaces/webchat/src/platform/wide/views/settings/reranking_providers/mod.rs",
       "source_commit": "e7cbdcedc8dd7ace481f78ec6488d1a08eefe45c",
       "source_tree": "8c3095b9f049217c249af5ed022d66cb0be8f9b2",

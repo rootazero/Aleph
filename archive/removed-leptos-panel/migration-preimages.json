@@ -62,5 +62,14 @@
     "paths": [
       "interfaces/webchat/src/platform/wide/views/settings/reranking_providers/mod.rs"
     ]
+  },
+  {
+    "revision": "8b7eae4a761638c8780b2896583875e55c4cf6cb",
+    "removal_slice": "channel-settings-definitions",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/channels.rs",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/settings/channels/definitions.rs"
+    ]
   }
 ]
