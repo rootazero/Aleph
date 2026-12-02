@@ -38,3 +38,16 @@ At 390 px Chromium showed `Cache 75%` through both native TLS and a trusted prox
 | NSH engine | `9ad5044ee0b0777e2242c934221f29853bb886e28d9cecb7b7203f35702ebd75` |
 | Native TLS report | `26225dfa94bf8454a35af2b4e304eaaac51f4db52d65283468d876d55c2259a9` |
 | Proxy TLS report | `5bf50ef3aa00668847fccccbe17032cb1d5f06afc79301671df65f49f0435008` |
+
+## 运行中止原因 / Run halt detail
+
+真实 Chromium 在 390 px 上分别连接原生 TLS 和受信代理。夹具让 Core 达到三次迭代上限，实际 `stream.run_complete` 返回 `budget_exhausted_partial_result` 和 `hit_max_iterations`。Chat 显示 `Run ended: hit max iterations`，切换到新会话后标签消失。两组浏览器及 Core 均退出 0。
+
+Chromium reached the three-iteration Core cap through native TLS and a trusted proxy at 390 px. The actual completion event contained `budget_exhausted_partial_result` and its `hit_max_iterations` detail. Chat displayed `Run ended: hit max iterations` and cleared it on starting a new conversation. Both browser and Core processes exited 0. Reproduce with `qa/nsh_s2_shell/run.py --web-only --viewport-width 390 --chat-halt`, adding `--reverse-proxy` for the second transport.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `a39b3663199667a233e52391ebb2355c5e77c1aa62b8e6af42cefee921930f36` |
+| NSH engine | `27aa41556e13ea8296e3ec529b8cd6982fedc15828ad628ad7b754f35cb575cc` |
+| Native TLS browser report | `9f999e068425514d42d8271277835b39cb321e0ae2c55a2b8401a75075a113be` |
+| Proxy TLS browser report | `a25ba10cc5f53c58bc3fd65307b01fca95c5cadfaf1ff7a6a302c3aa3d169658` |

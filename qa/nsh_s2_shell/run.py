@@ -574,7 +574,19 @@ def receipt(args):
         if args.conversation_files and not args.chat_attachments:
             raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
-                        or args.chat_approval or args.chat_attachments or args.settled_thoughts or args.chat_cache)
+                        or args.chat_approval or args.chat_attachments or args.settled_thoughts or args.chat_cache or args.chat_halt)
+        halt_prompt = 'Exercise the fixture iteration cap'
+        if args.chat_halt:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[execution]\nmax_iterations = 3\n')
+            subprocess.run([sys.executable, str(HERE.parent / 'plan_handoff' / 'add_overrides.py'),
+                            str(aleph / 'config.toml'), 'bash=allow'], check=True)
+
+        def halt_turn(messages, tools):
+            if tools and any(halt_prompt in str(message.get('content', ''))
+                             for message in messages if message.get('role') == 'user'):
+                return (f'qa_halt_{len(messages)}', 'bash', {'cmd': 'true'})
+            return None
         if fixture_chat or preview_usage:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
@@ -582,6 +594,7 @@ def receipt(args):
                                                 root / 'web-release', out / 'provider.log',
                                                 alternate_model='qa-s5-alternate' if args.chat_model else None,
                                                 settled_thoughts=args.settled_thoughts,
+                                                tool_turn=halt_turn if args.chat_halt else None,
                                                 cache_read_tokens=300 if args.chat_cache else 0)
             resources.callback(provider.server_close)
             resources.callback(provider.shutdown)
@@ -827,6 +840,7 @@ verified = true'''), encoding='utf-8')
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'settled_thoughts_reply': fixture_provider.REPLY if args.settled_thoughts else None,
                     'chat_cache_reply': fixture_provider.REPLY if args.chat_cache else None,
+                    'chat_halt_prompt': halt_prompt if args.chat_halt else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'phone_alerts': args.phone_alerts,
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
@@ -1175,6 +1189,7 @@ def main():
     parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
     parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
     parser.add_argument('--skill-settings', action='store_true', help='verify Core-backed Skill enablement and scope settings')
+    parser.add_argument('--chat-halt', action='store_true', help='verify the actual Core iteration cap in Chat')
     parser.add_argument('--chat-cache', action='store_true', help='verify per-call cache usage in the current Chat')
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')

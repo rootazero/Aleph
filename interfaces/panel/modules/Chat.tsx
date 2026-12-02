@@ -88,6 +88,7 @@ export function Chat(props: {
   const showContext = signal(false);
   const occupancy = signal<Occupancy | null>(null);
   const cachePercentage = signal<number | null>(null);
+  const haltLabel = signal<string | null>(null);
   const showFiles = signal(false);
   const showCanvas = signal(false);
   const canvasOpen = () => horizontalSizeClass() !== "compact" && showCanvas();
@@ -349,7 +350,10 @@ export function Chat(props: {
     if (run && data?.run_id === run) {
       ++liveRevision;
       const terminal = event.topic === "stream.run_complete";
-      if (terminal) companionComplete.set(true);
+      if (terminal) {
+        companionComplete.set(true);
+        haltLabel.set(data.summary ? model.haltLabel(data.summary) ?? null : null);
+      }
       if (event.topic === "stream.agent_trace" && data.event?.kind === "provider_usage") {
         const percentage = model.cachePercentage(data.event);
         if (percentage != null) cachePercentage.set(percentage);
@@ -389,6 +393,7 @@ export function Chat(props: {
       sessionKey.set(key);
       occupancy.set(null);
       cachePercentage.set(null);
+      haltLabel.set(null);
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
@@ -633,6 +638,9 @@ export function Chat(props: {
         <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
         <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
         <If when={recovering() && !historyFailed()}><Text class="text-muted-foreground">Resyncing conversation…</Text></If>
+        <If when={haltLabel()}>
+          <Text class="text-muted-foreground" accessibilityLiveRegion="polite">{() => "Run ended: " + haltLabel()}</Text>
+        </If>
         <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
         <If when={!fullscreen() && historyFailed()}>
           <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
