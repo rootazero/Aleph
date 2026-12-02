@@ -4,8 +4,10 @@ import argparse
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import os
 from pathlib import Path
 import sqlite3
+import ssl
 import sys
 import tempfile
 import time
@@ -85,8 +87,20 @@ class WakeupModel(Model):
                        for kind, fields in events).encode()
 
 
+async def connect_fixture_tls(process, root, port):
+    certificate = root / "home/.aleph/data/tls/cert.pem"
+    async with asyncio.timeout(75):
+        while process.returncode is None:
+            try:
+                context = ssl.create_default_context(cafile=str(certificate))
+                return await websockets.connect(f"wss://{HOST}:{port}/ws", proxy=None, ssl=context)
+            except (ConnectionRefusedError, FileNotFoundError):
+                await asyncio.sleep(0.05)
+    raise RuntimeError(f"Gateway exited with {process.returncode} before accepting TLS connections")
+
+
 @asynccontextmanager
-async def gateway(server, root, env, port, label, *, desktop_endpoint=None, abrupt=False):
+async def gateway(server, root, env, port, label, *, desktop_endpoint=None, abrupt=False, tls=False):
     with (root / f"{label}.log").open("wb") as log:
         args = [str(server), "--port", str(port)]
         if desktop_endpoint is not None:
@@ -95,7 +109,8 @@ async def gateway(server, root, env, port, label, *, desktop_endpoint=None, abru
             *args, "start", cwd=root, env=env, stdout=log, stderr=log,
         )
         try:
-            async with await connect(process, port) as socket:
+            connection = await connect_fixture_tls(process, root, port) if tls else await connect(process, port)
+            async with connection as socket:
                 rpc = Gateway(socket)
                 await rpc.result("connect", {"client_type": "cli"})
                 yield rpc
@@ -437,19 +452,67 @@ def read_model(model):
     return read
 
 
+async def browser_scenario(server, root, panel_dir, node_modules):
+    model = WakeupModel()
+    async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
+        port = socket_port()
+        config, env = configure(root, port, model_server.sockets[0].getsockname()[1])
+        config.write_text(config.read_text().replace(
+            f"port = {port}\n", f"port = {port}\npanel_web_dir = {json.dumps(str(panel_dir))}\n"
+            '[gateway.tls]\nenabled = true\n', 1,
+        ).replace("[memory]\nenabled = true", "[memory]\nenabled = false")
+            .replace("[skills]\nenabled = false\n", ""), encoding="utf-8")
+        async with gateway(server, root, env, port, "gateway-panel", tls=True) as rpc:
+            seed = await rpc.result("chat.send", {"message": "QA browser seed", "channel": "gui:loop-browser"})
+            await wait_until(read_model(model), lambda requests: any(
+                "QA browser seed" in json.dumps(messages) for messages in requests
+            ), "Panel fixture session did not reach the model")
+            session = seed["session_key"]
+            owner = (await rpc.result("users.me"))["user"]["user_id"]
+            ticket = (await rpc.result("gateway.ticket.create", {"user_id": owner}))["ticket"]
+            browser_env = dict(os.environ, NODE_PATH=str(node_modules))
+            script = Path(__file__).with_name("session_wakeups_web.cjs")
+            browser = await asyncio.create_subprocess_exec(
+                "node", str(script), f"https://{HOST}:{port}", session, str(root),
+                stdin=asyncio.subprocess.PIPE, env=browser_env,
+            )
+            try:
+                await asyncio.wait_for(browser.communicate(ticket.encode()), timeout=90)
+            finally:
+                if browser.returncode is None:
+                    browser.kill()
+                    await browser.wait()
+            assert browser.returncode == 0, f"Packaged Panel journey failed ({browser.returncode})"
+            result = await rpc.result("loop.wakeup.manage", {"action": "status", "session": session})
+            assert result["row"]["status"] == "stopped", result
+            return {"panel_wakeup": result["row"]["key"], "status": "stopped"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--extended", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--extended", action="store_true")
+    mode.add_argument("--panel-dir", type=Path, help="Run Chromium against this packaged Panel instead")
+    parser.add_argument("--node-modules", type=Path, help="Directory containing Playwright for --panel-dir")
     args = parser.parse_args()
+    if args.panel_dir and not args.node_modules:
+        parser.error("--panel-dir requires --node-modules")
     evidence = args.out.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="aleph-wakeups-qa-", dir=evidence))
     print(f"Isolated wakeup evidence: {root}", flush=True)
-    receipt = asyncio.run(scenario(args.server.resolve(), root, extended=args.extended))
+    if args.panel_dir:
+        receipt = asyncio.run(browser_scenario(
+            args.server.resolve(), root, args.panel_dir.resolve(), args.node_modules.resolve(),
+        ))
+        message = "PASS packaged Web Panel create, pause, resume, and stop over V1"
+    else:
+        receipt = asyncio.run(scenario(args.server.resolve(), root, extended=args.extended))
+        message = "PASS real Gateway slash, same-session wake, scope, Cron and restart"
     (root / "report.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    print("PASS real Gateway slash, same-session wake, scope, Cron and restart")
+    print(message)
 
 
 if __name__ == "__main__":
