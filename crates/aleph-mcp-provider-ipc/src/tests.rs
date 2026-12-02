@@ -344,6 +344,110 @@ fn catalog_snapshot_includes_every_facet_and_changed_notice_keeps_scope() {
     assert_eq!(revision, 11);
 }
 
+fn assert_redacted_debug(value: &dyn fmt::Debug, label: &str, hidden: &[&str]) {
+    for output in [format!("{value:?}"), format!("{value:#?}")] {
+        assert!(output.contains(label), "missing {label} in {output}");
+        for &field in hidden {
+            assert!(!output.contains(field), "unexpected {field} in {output}");
+        }
+    }
+}
+
+#[test]
+fn connection_identity_is_absent_from_direct_and_nested_debug() {
+    let key = ConnectionKey {
+        provider_generation: 761_430_291,
+        connection_generation: 829_104_673,
+        scope_token: "scope-token-debug-fixture".into(),
+        owner_token: "owner-token-debug-fixture".into(),
+        server_id: "logical-server-debug-fixture".into(),
+    };
+    let hidden: [&str; 5] = [
+        &key.provider_generation.to_string(),
+        &key.connection_generation.to_string(),
+        &key.scope_token,
+        &key.owner_token,
+        &key.server_id,
+    ];
+    let decoded_key = round_trip(&key);
+    assert_eq!(decoded_key, key);
+    let hello = round_trip(&Hello::new(key.provider_generation));
+    assert_eq!(hello.validate(key.provider_generation), Ok(()));
+    let target = round_trip(&PreflightTarget::Remote {
+        key: key.clone(),
+        url: "https://host.invalid/".into(),
+        headers: AccessHeaders::default(),
+    });
+    let spec = round_trip(&ConnectionSpec {
+        key: key.clone(),
+        transport: ConnectionTransport::Remote {
+            url: "https://host.invalid/".into(),
+            headers: AccessHeaders::default(),
+            preference: TransportPreference::Sse,
+        },
+        timeout_seconds: None,
+        sampling_enabled: false,
+    });
+    let binding = round_trip(&BindingSummary {
+        key: key.clone(),
+        revision: 1,
+        status: ConnectionStatus::Ready,
+    });
+    let snapshot = round_trip(&CatalogSnapshot {
+        key: key.clone(),
+        revision: 1,
+        status: ConnectionStatus::Ready,
+        tools: vec![],
+        resources: vec![],
+        resource_templates: vec![],
+        prompts: vec![],
+        instructions: None,
+    });
+    let notice = round_trip(&ProviderFrame::CatalogChanged {
+        key: key.clone(),
+        revision: 1,
+    });
+    for (value, label) in [
+        (&decoded_key as &dyn fmt::Debug, "ConnectionKey"),
+        (&hello, "Hello"),
+        (&target, "Remote"),
+        (&spec, "ConnectionSpec"),
+        (&binding, "BindingSummary"),
+        (&snapshot, "CatalogSnapshot"),
+        (&notice, "CatalogChanged"),
+    ] {
+        assert_redacted_debug(value, label, &hidden);
+    }
+}
+
+#[test]
+fn forward_frame_and_cancel_debug_hide_request_ids() {
+    let id = 147_205_638;
+    let request_id = 297_501_846;
+    let cancel = round_trip(&Request::Cancel { request_id });
+    let request = round_trip(&CoreFrame::Request {
+        id,
+        request: cancel.clone(),
+    });
+    let response = round_trip(&ProviderFrame::Response {
+        id,
+        result: Ok(Response::Cancel { cancelled: true }),
+    });
+    let hidden: [&str; 2] = [&id.to_string(), &request_id.to_string()];
+    let request_wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(request_wire["id"], id);
+    assert_eq!(request_wire["request"]["request_id"], request_id);
+    assert_redacted_debug(&cancel, "Cancel", &hidden);
+    assert_redacted_debug(&request, "Request", &hidden);
+    assert_redacted_debug(&request, "Cancel", &hidden);
+    assert_redacted_debug(&response, "Response", &hidden);
+    assert_redacted_debug(&response, "Cancel", &hidden);
+    assert!(matches!(
+        response.into_response(id),
+        Ok(Ok(Response::Cancel { cancelled: true }))
+    ));
+}
+
 #[test]
 fn transport_and_reverse_credentials_round_trip_but_are_absent_from_diagnostics() {
     let secret = "credential-fixture-value";
@@ -467,41 +571,65 @@ fn mrtr_sampling_preserves_input_id_and_returns_typed_sampling_result() {
         "messages": [{"role": "user", "content": {"type": "text", "text": "ask"}}], "maxTokens": 16
     }))
     .unwrap();
-    let callback = ProviderFrame::CallbackRequest {
-        id: 3,
-        key: key(),
-        request: CallbackRequest::MrtrSampling {
-            input_id: "server-slot".into(),
-            request: params,
-        },
+    let id = 394_817_605;
+    let input_id = "mrtr-input-debug-fixture";
+    let diagnostic_key = ConnectionKey {
+        server_id: "callback-server-debug-fixture".into(),
+        ..key()
     };
-    let ProviderFrame::CallbackRequest {
+    let hidden: [&str; 3] = [&id.to_string(), input_id, &diagnostic_key.server_id];
+    let request = CallbackRequest::MrtrSampling {
+        input_id: input_id.into(),
+        request: params,
+    };
+    assert_redacted_debug(&request, "MrtrSampling", &hidden);
+    let callback = round_trip(&ProviderFrame::CallbackRequest {
         id,
+        key: diagnostic_key.clone(),
+        request,
+    });
+    let callback_wire = serde_json::to_value(&callback).unwrap();
+    assert_eq!(callback_wire["id"], id);
+    assert_eq!(callback_wire["request"]["input_id"], input_id);
+    assert_eq!(callback_wire["request"]["type"], "mrtr_sampling");
+    assert_redacted_debug(&callback, "CallbackRequest", &hidden);
+    assert_redacted_debug(&callback, "MrtrSampling", &hidden);
+    let ProviderFrame::CallbackRequest {
+        id: decoded_id,
         key: callback_key,
-        request: CallbackRequest::MrtrSampling { input_id, request },
-    } = round_trip(&callback)
+        request: CallbackRequest::MrtrSampling { request, .. },
+    } = callback
     else {
         panic!("expected MRTR sampling callback");
     };
     assert_eq!(
-        (id, callback_key, input_id.as_str(), request.max_tokens),
-        (3, key(), "server-slot", Some(16))
+        (decoded_id, &callback_key, request.max_tokens),
+        (id, &diagnostic_key, Some(16))
     );
     let response: SamplingResponse = serde_json::from_value(json!({
         "role": "assistant", "content": {"type": "text", "text": "answer"}, "model": "host"
     }))
     .unwrap();
-    let reply = CoreFrame::CallbackResponse {
-        id: 3,
-        key: key(),
-        result: Ok(CallbackResponse::MrtrSampling { input_id, response }),
+    let response = CallbackResponse::MrtrSampling {
+        input_id: input_id.into(),
+        response,
     };
-    let Ok(Ok(CallbackResponse::MrtrSampling { input_id, response })) =
-        round_trip(&reply).into_callback_response(3, &key())
+    assert_redacted_debug(&response, "MrtrSampling", &hidden);
+    let reply = round_trip(&CoreFrame::CallbackResponse {
+        id,
+        key: diagnostic_key.clone(),
+        result: Ok(response),
+    });
+    assert_redacted_debug(&reply, "CallbackResponse", &hidden);
+    assert_redacted_debug(&reply, "MrtrSampling", &hidden);
+    let Ok(Ok(CallbackResponse::MrtrSampling {
+        input_id: decoded_input_id,
+        response,
+    })) = reply.into_callback_response(id, &diagnostic_key)
     else {
         panic!("expected MRTR sampling response");
     };
-    assert_eq!(input_id, "server-slot");
+    assert_eq!(decoded_input_id, input_id);
     let SamplingContent::Text { text } = response.content else {
         panic!("expected text");
     };
