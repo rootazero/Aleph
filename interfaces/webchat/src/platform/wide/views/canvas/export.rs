@@ -52,9 +52,6 @@ use crate::state::canvas::CanvasState;
 
 /// World-unit padding around an exported selection.
 pub(super) const EXPORT_PAD: f64 = 16.0;
-/// Longest raster edge, px — past this the bitmap scales down (canvas
-/// allocations near the browser's texture limits fail silently).
-pub(super) const RASTER_MAX_EDGE: f64 = 4096.0;
 
 // Export palette — hex on purpose (module doc). Light-theme readings of the
 // slots `shape_view::palette_var` maps to theme tokens.
@@ -194,19 +191,7 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Raster size for a world-unit box: 1 world unit = 1 px, capped so the long
-/// edge stays within [`RASTER_MAX_EDGE`], floored at 1×1.
-#[must_use]
-pub(super) fn raster_dimensions(w: f64, h: f64) -> (u32, u32) {
-    let long = w.max(h).max(1.0);
-    let scale = if long > RASTER_MAX_EDGE {
-        RASTER_MAX_EDGE / long
-    } else {
-        1.0
-    };
-    let px = |v: f64| (v * scale).round().max(1.0) as u32;
-    (px(w.max(1.0)), px(h.max(1.0)))
-}
+pub(super) use shared_ui_logic::canvas_geometry::raster_dimensions;
 
 /// `\n`-split text as stacked `<text>` lines — the string twin of
 /// `shape_view::text_block`.

@@ -44,11 +44,18 @@ def generation_turn(messages, tools):
                               r'Prompt: Fixture green square\n', text)
             if match:
                 frame_id, canvas_id = match.groups()
-                data = base64.b64encode(sample_png()).decode('ascii')
-                return ('qa_canvas_insert', 'canvas', {
-                    'action': 'insert_image', 'canvas_id': canvas_id, 'frame_id': frame_id,
-                    'location': f'data:image/png;base64,{data}',
-                })
+                placement = {'frame_id': frame_id}
+            else:
+                match = re.search(r'\[canvas\] Regenerate the image sample-asset on canvas (cv-[\w-]+) ', text)
+                if not match:
+                    continue
+                canvas_id = match.group(1)
+                placement = {'x': 120, 'y': 16, 'w': 64, 'h': 64}
+            data = base64.b64encode(sample_png()).decode('ascii')
+            return ('qa_canvas_insert', 'canvas', {
+                'action': 'insert_image', 'canvas_id': canvas_id, **placement,
+                'location': f'data:image/png;base64,{data}',
+            })
     return None
 
 
@@ -62,6 +69,7 @@ def main():
     scenario.add_argument('--html', action='store_true')
     scenario.add_argument('--realtime', action='store_true')
     scenario.add_argument('--generate', action='store_true')
+    scenario.add_argument('--annotate', action='store_true')
     args = parser.parse_args()
     server, assets, evidence = (path.resolve() for path in (args.server, args.assets, args.evidence))
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -76,7 +84,7 @@ def main():
         config = aleph / 'config.toml'
         config.write_text(config.read_text().replace('[gateway.tls]\nenabled = true', '[gateway.tls]\nenabled = false'))
         provider = None
-        if args.generate:
+        if args.generate or args.annotate:
             sys.path.insert(0, str(scratch.parent / 'nsh_s3_chat'))
             from fixture_provider import install
 
@@ -91,8 +99,9 @@ def main():
                     'html': args.html,
                     'realtime': args.realtime,
                     'generate': args.generate,
+                    'annotate': args.annotate,
                 }
-                if args.image or args.image_upload:
+                if args.image or args.image_upload or args.annotate:
                     fixture['image'] = base64.b64encode(sample_png()).decode('ascii')
                     fixture['upload'] = args.image_upload
                 subprocess.run(['node', str(scratch / 'canvas_loopback.cjs')], check=True, text=True,

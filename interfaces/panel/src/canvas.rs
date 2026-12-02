@@ -118,6 +118,45 @@ impl CanvasModel {
         ))
     }
 
+    pub fn annotation_target(&self, image_id: String) -> JsonValue {
+        use aleph_protocol::canvas::Shape;
+        use shared_ui_logic::canvas_geometry::{overlaps, raster_dimensions, shape_bounds};
+
+        let Some(canvas) = self.envelope.as_ref().map(|envelope| &envelope.canvas) else {
+            return JsonValue::Null;
+        };
+        let Some(image @ Shape::Image { .. }) = canvas.shapes.iter().find(|shape| shape.id() == image_id) else {
+            return JsonValue::Null;
+        };
+        let bounds @ [_, _, w, h] = shape_bounds(image);
+        if !(w > 0.0 && h > 0.0) {
+            return JsonValue::Null;
+        }
+        let mut marks: Vec<_> = canvas.shapes.iter().filter(|shape| {
+            !matches!(shape, Shape::Image { .. } | Shape::Html { .. }) && overlaps(bounds, shape_bounds(shape))
+        }).collect();
+        marks.sort_by(|left, right| {
+            left.common().z.cmp(&right.common().z).then_with(|| left.id().cmp(right.id()))
+        });
+        json!({"image": image, "marks": marks, "bounds": bounds, "size": raster_dimensions(w, h)})
+    }
+
+    pub fn annotation_message(&self, image_id: String, asset_id: String) -> Option<String> {
+        use aleph_protocol::canvas::Shape;
+
+        let canvas = &self.envelope.as_ref()?.canvas;
+        let image = canvas.shapes.iter().find(|shape| shape.id() == image_id)?;
+        if !matches!(image, Shape::Image { .. }) {
+            return None;
+        }
+        Some(shared_ui_logic::canvas_prompt::annotation_message(
+            &canvas.id,
+            &image_id,
+            shared_ui_logic::canvas_geometry::shape_bounds(image),
+            &asset_id,
+        ))
+    }
+
     pub fn asset_limits(&self) -> JsonValue {
         json!({
             "chunk": aleph_protocol::canvas::ASSET_READ_CHUNK_BYTES,
