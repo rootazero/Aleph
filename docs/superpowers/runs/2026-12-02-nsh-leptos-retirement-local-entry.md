@@ -73,6 +73,22 @@ Debian 整包在固定 Ubuntu 24.04 amd64 镜像 `sha256:bd3b1d444edb73ca9cd64df
 
 在固定 Debian-test 主机密钥下，解包上表 SHA-256 的整包，重跑 `ubuntu24-native-remote-on-debian.py <checkout>/qa/nsh_s3_chat <unpacked>/Aleph <private-run>`。驱动 SHA-256 `e07a328c805e77c8e76e5e5803038121f1cd522bbdb935ad08e82b351be19d96`，壳 SHA-256 `ec4fe13be6d454dfdff4a91ba560b80f74ed79a2dfd46112d290aefda291be80`，报告 SHA-256 `83f2b952e089d012ccc8f08d7ee2c9950dc3073bb334e8c66ecd417c43ff2f71`。报告和真实 Chat 截图位于 `zou` 目录下的 `aleph-nsh-retirement-799d6208d048-cbpbdc/debian-remote.Ss5ZDa`。 / With the pinned Debian-test key, extract the digest-verified package and run the command above inside the private display and network fixture. The exact driver, shell and report digests identify the run and its Chat screenshot.
 
+### macOS 原生 Remote / macOS native Remote
+
+从同一阶段源 `799d6208d048ee9b3a8f2d8defb4afd1dddaca25` 组装隔离 QA 应用，复用原阶段包的 Core 与 provider。宿主使用 S6 夹具 CA 补丁 `e6f58bc85216f5c2116e418eb8a13e04f9dbaa0ab1a35fddcab8eb0567cf179d`，`/ready` 与 Remote 连接都校验证书与 LAN 地址。系统信任设置保持原样。`codesign --verify --deep --strict` 通过。/ The isolated QA app was assembled from the same phase source and Core/provider artifacts. The S6 process-scoped CA patch verified certificates and addresses for both readiness and Remote. The app passed strict deep code-signature verification.
+
+打包入口从独立测试 HOME 的 `.aleph/.desktop-shell-target` 加载目标。首次启动用一次性票据进入原生 Chat、发送消息并收到夹具回复。第二次启动无须再次输入票据，沿用已保存设备；独立配置验证共享 token 及重启接续，第三个配置验证 TLS literal loopback 无凭据。停机 SQLite 读到一个设备及一个哈希凭据，Core 与夹具均退出 0。窗口驱动按自身子进程收尾。/ The packaged launcher read the saved target under an isolated HOME. A one-time ticket opened native Chat and the fixture replied. The next launch reused the saved device. Separate homes exercised a shared token with restart and credential-free TLS literal loopback. The stopped SQLite store held one device and one hashed credential. Core and the fixture exited 0. The window driver terminated its own child processes.
+
+| 对象 / Object | SHA-256 |
+| --- | --- |
+| QA tar.gz | `7a97a6975d6449c2016fb3635be92302609cf6c4e35ac3022c56431d2514f75b` |
+| QA Shell | `118ce19f8602d272ec0626a880ab1c82f38e6355bfd27f03e363f55c1698e589` |
+| Core | `982d217ca7fcb5afbbd002b925d31d5b24e749d67a4e8063e71dcfde5b920da6` |
+| Installed driver | `0fb545a1cefa00c086abb9e083fb9441d6d21b31421f85b1b697f03533b0887d` |
+| Report | `cff07943633b106265768588c39ad20dd3e2ee066b08e12d625835b0e41a44b7` |
+
+报告和重跑脚本位于退休夹具 `macos-remote-live.6Fjsof/`。脚本复用 S6 `run-macos-v4.py`，每个测试 HOME 起动前写入该测试目标，调用方式仍为 `--server`、`--shell`、`--winlist`、`--out`。最终正式宿主与开发签名整包的验证属于第六阶段。/ The receipt and rerun driver are in `macos-remote-live.6Fjsof/`. The driver uses the S6 runner with saved targets and the same four options. The final release-shell and development-signed package checks belong to phase six.
+
 ## Dashboard 书签 / Dashboard bookmarks
 
 启用 `panel_web_preview_bookmarks` 时，旧 `/dashboard/overview` 和 `/dashboard/subagents` 跳转到各自的 NSH 路由。候选 Core SHA-256 为 `01293383d78254e7e59baac56249bbd949c425d16617ec8035fb4a87017a9f18`。两条路由在实际 Chromium 首次打开和刷新后分别显示健康状态和可见会话内的子代理空态，触发真实 `health` 和 `subagent.tree` RPC，加载旧资产次数为零。上一版候选 Core 未重定向这两条路径。/ With the S6 bookmark option enabled, both old URLs reached their exact NSH routes. Chromium verified the displayed state and real RPCs on navigation and reload with zero requests for legacy assets. The preceding candidate failed the redirect check.
