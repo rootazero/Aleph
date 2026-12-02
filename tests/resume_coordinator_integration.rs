@@ -788,9 +788,10 @@ async fn crash_loop_cap_abandons_instead_of_retriggering() {
     // collateral-blocked.
     let goals = shared_goal_store();
     goals
-        .put(
+        .put_with_origin(
             &alephcore::goal::Goal::new(&sid.to_key_string(), "keep shipping", 0, now_ms() as u64)
                 .with_pursuit(alephcore::goal::PursuitMode::Active { max_iterations: 5 }),
+            None,
         )
         .unwrap();
 
@@ -845,12 +846,15 @@ async fn crash_loop_cap_abandons_instead_of_retriggering() {
     // an unrelated abandon (its recovery never depended on the coordinator).
     let passive_sid = SessionKey::main("cap-passive");
     goals
-        .put(&alephcore::goal::Goal::new(
-            &passive_sid.to_key_string(),
-            "interactive only",
-            0,
-            now_ms() as u64,
-        ))
+        .put_with_origin(
+            &alephcore::goal::Goal::new(
+                &passive_sid.to_key_string(),
+                "interactive only",
+                0,
+                now_ms() as u64,
+            ),
+            None,
+        )
         .unwrap();
     let passive_store: Arc<dyn SessionEventStore> = {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -1090,9 +1094,10 @@ async fn too_old_candidate_abandons_and_blocks_the_goal() {
 
     let goals = shared_goal_store();
     goals
-        .put(
+        .put_with_origin(
             &alephcore::goal::Goal::new(&sid.to_key_string(), "stale pursuit", 0, now_ms() as u64)
                 .with_pursuit(alephcore::goal::PursuitMode::Active { max_iterations: 5 }),
+            None,
         )
         .unwrap();
 
@@ -2243,6 +2248,7 @@ async fn seed_unanswered_with_carrier(
     if let Some((bound, telecom_provenance)) = carrier {
         events.push(SessionEvent::SeedProvenance {
             turn_id: bound.unwrap_or(tid),
+            source_run_id: None,
             telecom_provenance,
             at: at + 1,
         });
@@ -2389,6 +2395,7 @@ async fn a_carrier_is_not_inherited_by_a_later_carrierless_message() {
         },
         SessionEvent::SeedProvenance {
             turn_id: tid,
+            source_run_id: None,
             telecom_provenance: PersistedTelecomMarker::Ordinary,
             at: at + 1,
         },
