@@ -26,3 +26,15 @@ Chromium 在隔离的明文回环入口显示原像素图案。新浏览器存�
 Chromium rendered the original sprite on private loopback. A fresh browser context imported `aleph-pixel-companion=off`, hid the sprite, enabled it from Appearance and retained the change after reload. The browser and Core exited 0 for `qa/nsh_s2_shell/plain_loopback.py <core> <web> <out> --appearance`. The 24 shared preference tests and 50 Web host tests passed.
 
 The report SHA-256 is `33cf49e63a327a9b325c0e7bf94acc84b5c99e4f933278742206279e86d9f243`. The served NSH engine SHA-256 is `e4b657b3a2f79aebadeb90a2a8f4c2d617ef8354d29adb9b102868406eab4da6`.
+
+## 单次调用缓存命中 / Per-call cache hit rate
+
+真实 Chromium 以 390 px 分别连接原生 TLS 和受信代理。在隔离供应商返回 100 个输入 token 与 300 个缓存读取 token 后，两端显示 `Cache 75%`。进入新会话后读数清空。此前的 NSH 构建在同一检查处失败。两组候选浏览器及 Core 均退出 0。
+
+At 390 px Chromium showed `Cache 75%` through both native TLS and a trusted proxy after the fixture provider reported 100 input tokens and 300 cache reads. Opening a new conversation cleared the value. The prior NSH build failed at the same assertion. Both candidate runs and their Core processes exited 0. Reproduce with `qa/nsh_s2_shell/run.py --web-only --viewport-width 390 --chat-cache`, adding `--reverse-proxy` for the second transport.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| NSH engine | `9ad5044ee0b0777e2242c934221f29853bb886e28d9cecb7b7203f35702ebd75` |
+| Native TLS report | `26225dfa94bf8454a35af2b4e304eaaac51f4db52d65283468d876d55c2259a9` |
+| Proxy TLS report | `5bf50ef3aa00668847fccccbe17032cb1d5f06afc79301671df65f49f0435008` |

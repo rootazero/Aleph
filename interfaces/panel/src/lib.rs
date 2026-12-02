@@ -168,6 +168,10 @@ impl ChatModel {
         }
     }
 
+    pub fn cache_percentage(&self, event: JsonValue) -> Option<u64> {
+        shared_ui_logic::transcript::provider_cache_percentage(&event)
+    }
+
     pub fn context_view(&self, breakdown: JsonValue) -> JsonValue {
         serde_json::from_value(breakdown).map_or(JsonValue::Null, |report| {
             shared_ui_logic::transcript::panel_context_view(&report)

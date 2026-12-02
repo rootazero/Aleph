@@ -54,7 +54,7 @@ def verify_archived_attachment(aleph, source):
 
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
-            settled_thoughts=False):
+            settled_thoughts=False, cache_read_tokens=0):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -141,7 +141,10 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             event('message_start', message={
                 'id': f'msg_s3_{request}', 'type': 'message', 'role': 'assistant',
                 'model': body.get('model', 'qa-s3-model'), 'content': [],
-                'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': 100, 'output_tokens': 1},
+                'stop_reason': None, 'stop_sequence': None, 'usage': {
+                    'input_tokens': 100, 'output_tokens': 1,
+                    **({'cache_read_input_tokens': cache_read_tokens} if cache_read_tokens else {}),
+                },
             })
             index = 0
             if thinking:

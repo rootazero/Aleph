@@ -87,6 +87,7 @@ export function Chat(props: {
   const thoughtTarget = signal<{ session: string; run: string } | null>(null);
   const showContext = signal(false);
   const occupancy = signal<Occupancy | null>(null);
+  const cachePercentage = signal<number | null>(null);
   const showFiles = signal(false);
   const showCanvas = signal(false);
   const canvasOpen = () => horizontalSizeClass() !== "compact" && showCanvas();
@@ -343,12 +344,16 @@ export function Chat(props: {
   };
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as { run_id?: string; summary?: object } | undefined;
+    const data = event.data as { run_id?: string; summary?: object; event?: { kind?: string } } | undefined;
     const run = activeRun();
     if (run && data?.run_id === run) {
       ++liveRevision;
       const terminal = event.topic === "stream.run_complete";
       if (terminal) companionComplete.set(true);
+      if (event.topic === "stream.agent_trace" && data.event?.kind === "provider_usage") {
+        const percentage = model.cachePercentage(data.event);
+        if (percentage != null) cachePercentage.set(percentage);
+      }
       const measurement = terminal ? data.summary : event.topic === "stream.context_gauge" ? data : undefined;
       if (measurement) {
         const next = model.contextOccupancy(measurement, terminal) as Occupancy | null;
@@ -383,6 +388,7 @@ export function Chat(props: {
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
       occupancy.set(null);
+      cachePercentage.set(null);
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
@@ -559,6 +565,9 @@ export function Chat(props: {
                   <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Context"
                     onPress={() => showContext.set(true)}>
                     <Text>Context</Text>
+                    <If when={cachePercentage() !== null}>
+                      <Text class="text-muted-foreground">{() => "Cache " + cachePercentage() + "%"}</Text>
+                    </If>
                     <If when={occupancy()}>{(measure) => <Text class="text-muted-foreground">
                       {() => {
                         const { used, window } = measure();
