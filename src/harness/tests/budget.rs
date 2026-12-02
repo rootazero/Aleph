@@ -800,7 +800,11 @@ const BUDGETED: [&str; 12] = [
 /// repeated forced endings, and `act::dispatch_batch` takes the partition,
 /// cancel and steer decisions once. The surface measures 5423 across the same
 /// 12 files. Ratchet down to the measured value.
-const CEILING: usize = 5423;
+/// 2026-12-02 — Loop core stage 2. Serial and parallel Act share one per-call
+/// flow (`admit_call`, `execute_call`, `commit_call`), replacing the two
+/// copies of request, guardrail, dedup, execution and commit. The surface
+/// measures 5367 across the same 12 files. Ratchet down to the measured value.
+const CEILING: usize = 5367;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

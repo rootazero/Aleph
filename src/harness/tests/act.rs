@@ -4134,7 +4134,8 @@ async fn a_repaired_name_joins_the_parallel_group() {
 }
 
 /// Two identical calls in one batch execute once; the second answer is the
-/// first result with zero latency.
+/// first result with zero latency. The tool claims `Shared`, so only the
+/// duplicate check keeps the batch off the parallel path.
 #[tokio::test]
 async fn duplicate_calls_in_one_batch_run_once() {
     let calls: Vec<NativeToolCall> = ["dup-0", "dup-1"]
@@ -4142,13 +4143,14 @@ async fn duplicate_calls_in_one_batch_run_once() {
         .map(|id| NativeToolCall {
             thought_signature: None,
             id: (*id).into(),
-            name: "read_file".into(),
-            arguments: serde_json::json!({ "path": "a.txt" }),
+            name: "sleep_tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 0 }),
         })
         .collect();
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("read")]);
-    let tools = ScriptedTools::new_capturing(vec![Ok(ok_output(serde_json::json!("A")))]);
-    let mut deps = capturing_deps(session.clone(), tools.clone(), calls);
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let tools = Arc::new(RepairableSleepTools::default());
+    let mut deps = scoped_deps(session.clone(), tools.clone());
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
     deps.parallel_tool_concurrency = Some(4);
 
     let state = AgentHarness::new(deps)
@@ -4158,7 +4160,7 @@ async fn duplicate_calls_in_one_batch_run_once() {
     assert_eq!(state, TurnState::Continue);
 
     assert_eq!(
-        tools.calls().await.len(),
+        tools.names.lock().await.len(),
         1,
         "the duplicate must not execute"
     );

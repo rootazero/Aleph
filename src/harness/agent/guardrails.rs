@@ -100,10 +100,10 @@ impl AgentHarness {
     /// persist the `ToolError`, close the live `ToolStart` with a matching
     /// `ToolEnd`, push the timeline entry, and emit the trace event.
     ///
-    /// Both callers of `apply_tool_call_guardrail` (`act`'s serial loop and
-    /// `act_parallel`'s PASS 0) treat [`ToolCallGuardOutcome::Block`] as
-    /// "the guardrail already emitted ToolError + trace" and do nothing
-    /// themselves — so the bookkeeping has to hang off the **outcome value**,
+    /// The caller of `apply_tool_call_guardrail` (`admit_call`, for the serial
+    /// and the parallel path) treats [`ToolCallGuardOutcome::Block`] as
+    /// "the guardrail already emitted ToolError + trace" and does nothing
+    /// itself — so the bookkeeping has to hang off the **outcome value**,
     /// not off one decision variant. It previously hung off
     /// `GuardrailDecision::Block` alone, and the second producer of the same
     /// outcome — the fail-closed sanitize-reparse path above — returned a bare
