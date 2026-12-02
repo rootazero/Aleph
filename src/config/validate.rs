@@ -63,6 +63,7 @@ impl Config {
     /// Checks:
     /// - Default provider exists (if specified)
     /// - Regex patterns are valid
+    /// - Capability groups are well formed (no member in two groups)
     ///
     /// Deliberately NOT checked, and the older wording claiming otherwise was
     /// wrong:
@@ -88,6 +89,7 @@ impl Config {
         self.validate_group_chat_and_personas()?;
         self.validate_policies()?;
         self.validate_browser_config()?;
+        self.validate_capability_groups()?;
         if let Some(history) = &self.telecom_public_history {
             history
                 .validate()
