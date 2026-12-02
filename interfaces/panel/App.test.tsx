@@ -422,6 +422,107 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
+test("session wakeups create edit pause resume stop and open", async () => {
+  const requests: Record<string, unknown>[] = [];
+  const rows: Record<string, unknown>[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "loop.list": () => ({ loops: [], rows: rows.map((row) => ({ ...row })) }),
+    "loop.wakeup.manage": (params) => {
+      const request = params as Record<string, unknown>;
+      requests.push(request);
+      const action = request.action;
+      if (action === "list") {
+        return { type: "rows", rows: rows.map((row) => ({ ...row })), success: true, message: "" };
+      }
+      const current = rows[0] ?? {};
+      if (action === "start" || action === "update") {
+        const trigger = request.trigger as { kind?: string; interval_ms?: number };
+        const row = { key: { session_id: "s-1", instance_id: 1 }, revision: 1, prompt: request.prompt,
+          status: "active", cadence: { kind: "fixed", interval_ms: 300000 }, next_wake_ms: 1700000300000,
+          iterations_used: 0, max_iterations: 10, deadline_ms: null, token_budget: 1000, stop_reason: null,
+          scope_id: "owner", allowed_actions: ["update", "pause", "resume", "stop"], trigger,
+          cleanup_pending: false, last_wake_ms: null };
+        rows.splice(0, rows.length, row);
+        return { type: "row", row, success: true, message: "" };
+      }
+      const row = { ...current, status: action === "pause" ? "paused" : action === "resume" ? "active" : "stopped",
+        allowed_actions: action === "pause" ? ["update", "resume", "stop"]
+          : action === "resume" ? ["update", "pause", "stop"] : ["update"] };
+      rows.splice(0, rows.length, row);
+      return { type: "row", row, success: true, message: "" };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.press("label:Session wakeups tab");
+  await app.waitFor("No session wakeups.");
+  await app.press("New session wakeup");
+  await app.press("label:Wakeup session Release notes");
+  await app.type("label:Session wakeup prompt", "Check the release");
+  await app.press("Create session wakeup");
+  await app.waitFor("Session wakeup created.");
+  await app.waitFor("Release notes · active");
+  expect(requests).toContainEqual({ action: "start", session: "s-1", prompt: "Check the release",
+    trigger: { kind: "fixed", interval_ms: 300000 }, interval: "5m" });
+  await app.press("label:Open session wakeup Release notes");
+  await app.waitFor("Status · active");
+  await app.waitFor("Trigger · Fixed · every 5m");
+  await app.waitFor("Target session · s-1");
+  await app.press("Pause session wakeup");
+  await app.waitFor("Session wakeup paused.");
+  await app.waitFor("Status · paused");
+  await app.press("Resume session wakeup");
+  await app.waitFor("Session wakeup resumed.");
+  await app.press("Stop session wakeup");
+  await app.waitFor("Session wakeup stopped.");
+  await app.waitFor("Status · stopped");
+  expect(requests).toContainEqual({ action: "pause", session: "s-1" });
+  expect(requests).toContainEqual({ action: "resume", session: "s-1" });
+  expect(requests).toContainEqual({ action: "stop", session: "s-1" });
+  await app.press("Edit session wakeup");
+  await app.waitFor("Save session wakeup");
+  await app.type("label:Session wakeup prompt", " again");
+  await app.press("Save session wakeup");
+  await app.waitFor("Session wakeup updated.");
+  expect(requests).toContainEqual({ action: "update", session: "s-1", prompt: "Check the release again",
+    trigger: { kind: "fixed", interval_ms: 300000 }, interval: "5m", max_iterations: 10, token_budget: 1000 });
+  await app.press("Open session");
+  await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === "s-1"));
+});
+
+test("session wakeups resnapshot on commit and reconnect", async () => {
+  let prompt = "Original prompt";
+  let status = "active";
+  const app = await openPanel({ host: { handlers: gateway({
+    "loop.list": () => ({ loops: [], rows: [{ key: { session_id: "s-1", instance_id: 1 }, revision: 1, prompt,
+      status, cadence: { kind: "fixed", interval_ms: 300000 }, next_wake_ms: 1700000300000,
+      allowed_actions: ["update", "pause"], trigger: { kind: "fixed", interval_ms: 300000 },
+      cleanup_pending: false }] }),
+    "loop.wakeup.manage": (params) => {
+      const request = params as Record<string, unknown>;
+      if (request.action === "list") return { type: "rows", rows: [], success: true, message: "" };
+      return { type: "row", row: null, success: true, message: "" };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.press("label:Session wakeups tab");
+  await app.waitFor("Release notes · active");
+  const before = rpcCalls(app, "loop.list");
+  prompt = "Prompt after commit";
+  status = "paused";
+  await app.host.send("aleph.event", { topic: "loop.wakeup.changed", data: { scope_id: "owner" } });
+  await app.waitFor("Release notes · paused");
+  expect(rpcCalls(app, "loop.list")).toBe(before + 1);
+  await app.host.send("aleph.connection", { state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.press("label:Session wakeups tab");
+  await app.waitFor("Release notes · paused");
+  expect(rpcCalls(app, "loop.list")).toBeGreaterThan(before + 1);
+});
+
 test("Dashboard subagents refreshes the scoped tree after an event or live gap", async () => {
   const root = {
     node_id: "root", parent_id: null, task: "Inspect primary session", root_session: "agent:main:qa",
