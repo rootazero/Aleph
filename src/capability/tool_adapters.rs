@@ -729,7 +729,7 @@ fn descriptor_with_visibility(
     owner: OwnerRef,
     visibility: VisibilityScope,
 ) -> CapabilityDescriptor {
-    let mut descriptor = descriptor(kind, schema, "aleph/tools/terminal_capability");
+    let mut descriptor = descriptor(kind, schema, id("aleph/tools/terminal_capability"));
     descriptor.id = id;
     descriptor.lifetime = lifetime;
     descriptor.owner = owner;
@@ -880,13 +880,13 @@ fn tool_descriptor(definition: &ToolDefinition) -> ToolCapabilityDescriptor {
 pub(crate) fn descriptor(
     kind: CapabilityKind,
     schema: &Value,
-    value: &str,
+    id: CapabilityId,
 ) -> CapabilityDescriptor {
     let canonical = super::special::canonical_schema_bytes(schema);
     let mut fingerprint = [0_u8; 32];
     fingerprint.copy_from_slice(Sha256::digest(canonical).as_slice());
     CapabilityDescriptor {
-        id: id(value),
+        id,
         kind,
         schema: SchemaRef {
             version: 1,
@@ -964,7 +964,7 @@ pub(crate) fn register_canonical_adapters_with_tools_bundle(
     ] {
         let input_schema = schema(kind);
         let handle = match registry.register_with_handle(SpecialRegistration::new(
-            descriptor(kind, &input_schema, canonical_id),
+            descriptor(kind, &input_schema, id(canonical_id)),
             input_schema.clone(),
             Arc::new(UnavailableHandler {
                 source: (kind == CapabilityKind::Terminal).then(|| registry.terminal_source_slot()),
