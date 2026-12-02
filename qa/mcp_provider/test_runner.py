@@ -27,6 +27,7 @@ from drive import (
     kill_execution,
     local_model,
     process_table,
+    provider_process_path,
     read_traffic,
     sample,
     stage_gateway,
@@ -128,11 +129,12 @@ class RunnerTests(unittest.TestCase):
         self.assertIn(ECHO, config['mcp_server']['expose'])
 
     def test_provider_tree_requires_guardian_parent_of_stdio(self):
-        provider = self.root / 'release' / 'aleph-mcp-provider'
+        provider = self.root / 'install/aleph-providers/mcp/rev/aleph-mcp-provider'
+        sandbox_provider = provider_process_path(provider)
         fixture_args = '\0'.join([fixture_config(self.root)['command'], *fixture_config(self.root)['args'], ''])
         table = {11: (1, 'gateway', '/aleph-server', ''),
-                 12: (11, 'provider', str(provider), f'{provider}\0--stdio\0'),
-                 13: (12, 'guardian', str(provider), f'{provider}\0--internal-stdio-supervisor\0'),
+                 12: (11, 'provider', sandbox_provider, f'{sandbox_provider}\0--stdio\0'),
+                 13: (12, 'guardian', sandbox_provider, f'{sandbox_provider}\0--internal-stdio-supervisor\0'),
                  14: (13, 'stdio', '/usr/bin/python3', fixture_args)}
         with patch('drive.process_table', return_value=table):
             tree = Tree(self.root, 11, [provider])
