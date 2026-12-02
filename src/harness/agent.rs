@@ -26,33 +26,32 @@ use crate::sync_primitives::{AtomicU32, AtomicU64, Mutex, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use aleph_harness_runtime::{HarnessLoop, HarnessOutcome, HarnessRunRequest};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::harness::agent::think::{GraceReason, MAX_OUTPUT_TOKENS_RECOVERY_LIMIT};
+use crate::harness::agent::think::GraceReason;
 use crate::harness::callback::HarnessCallback;
 use crate::harness::deps::HarnessDeps;
-use crate::harness::trait_def::{HarnessError, TurnState, TurnStep};
+use crate::harness::trait_def::HarnessError;
 use crate::orchestrator::dispatch::{TerminateReason, TokenBreakdown, ToolInvocation};
 use crate::providers::adapter::NativeToolCall;
 
 use crate::session::events::{SessionEvent, SessionEventRecord, TurnId};
 use crate::session::service::SessionId;
-use crate::verification::{ToolCallSummary, TOOL_HISTORY_WINDOW};
 
 mod act;
+mod control;
 mod guardrails;
+mod phases;
 pub(crate) mod prompt;
+pub(crate) mod remote;
 pub(crate) mod think;
 
 /// Dedicated short budget for the timeout-salvage grace turn. A per-turn /
 /// stall timeout means a step is likely slow or hung, so the salvage call must
 /// not itself wait another full `turn_timeout`. Fail-soft on expiry.
 const GRACE_TIMEOUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Max times a `Done` turn may be overridden by a late user message, so an
-/// appender that keeps writing cannot spin the loop forever.
-const MAX_FOLLOWUP_CONTINUATIONS: usize = 8;
 
 /// Stage 5b tool-call guardrail outcome. `Block` means the helper already
 /// fired `on_safety_block` + emitted `ToolError`; the caller `continue`s.
@@ -356,7 +355,7 @@ impl AgentHarness {
 
     /// Forget a recorded reason: a follow-up message reopened the run, so the
     /// degraded turn before it is not how the run ended.
-    fn clear_terminate_reason(&self) {
+    pub(super) fn clear_terminate_reason(&self) {
         *self
             .terminate_reason
             .lock()
@@ -367,7 +366,7 @@ impl AgentHarness {
     ///
     /// After a timeout the underlying step is likely slow or hung, so that grace
     /// turn runs under [`GRACE_TIMEOUT_BUDGET`] as a whole.
-    async fn force_done(
+    pub(super) async fn force_done(
         &self,
         session: &SessionId,
         callback: &mut dyn HarnessCallback,
@@ -499,334 +498,33 @@ impl AgentHarness {
         // when the same harness is reused — single-run instances see one
         // entry only.
         let _ = self.started_at.set(Instant::now());
-        // Track which session the loop is currently driving. Starts as the
-        // caller's session; rebinds to the child session when a SplitSession
-        // directive succeeds. Stored in `final_session_id` at loop exit.
-        // Split-safety: StallTracker is time-based (Instant) with no session id — split-safe.
-        // TraceSink receives LoopTraceEvent payloads that carry no session id field — split-safe.
-        let mut current_session: SessionId = session_id.clone();
-        // Only messages appended by this invocation can be its final reply.
-        // An unavailable boundary yields no fallback rather than old text.
-        let mut reply_boundary = self
-            .deps
-            .session
-            .attach(session_id.clone())
-            .await
-            .ok()
-            .map(|h| h.head_seq);
-        let cap = self.deps.max_iterations;
-        let mut iterations: usize = 0;
-        let mut tool_calls_made: usize = 0;
-        let mut verifier_veto_count: usize = 0;
-        let mut consecutive_failure_turns: usize = 0;
-        let mut consecutive_truncated_turns: u32 = 0;
-        // Pi `getFollowUpMessages` parity: how many times a `Done` turn has been
-        // overridden because a steering message arrived after the model's final
-        // turn.
-        let mut followup_continuations: usize = 0;
-        let mut tool_history: std::collections::VecDeque<ToolCallSummary> =
-            std::collections::VecDeque::with_capacity(TOOL_HISTORY_WINDOW);
-        let result: Result<(), HarnessError> = loop {
-            if cancel.is_cancelled() {
-                self.set_terminate_reason(TerminateReason::Cancelled);
-                break Err(HarnessError::Cancelled);
-            }
-            if let Some(ref tracker) = self.stall_tracker {
-                if tracker.is_stalled().await {
-                    let elapsed = tracker.elapsed().await;
-                    tracing::warn!(
-                        ?current_session,
-                        ?elapsed,
-                        "stall watchdog tripped; forcing Done with hit_limit",
-                    );
-                    self.force_done(
-                        &current_session,
-                        callback,
-                        iterations,
-                        TerminateReason::StallTimeout {
-                            elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
-                        },
-                        GraceReason::Timeout,
-                        cancel,
-                    )
-                    .await;
-                    break Ok(());
-                }
-            }
-            match self
-                .run_turn_internal(
-                    &current_session,
-                    callback,
-                    iterations,
-                    tool_calls_made,
-                    &mut tool_history,
-                    cancel,
-                )
-                .await
-            {
-                Err(HarnessError::StalledTurn { elapsed }) => {
-                    tracing::warn!(
-                        ?current_session,
-                        ?elapsed,
-                        "per-turn timeout tripped; forcing Done with hit_limit",
-                    );
-                    self.force_done(
-                        &current_session,
-                        callback,
-                        iterations,
-                        TerminateReason::TurnTimeout {
-                            phase: "Think".into(),
-                            elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
-                        },
-                        GraceReason::Timeout,
-                        cancel,
-                    )
-                    .await;
-                    break Ok(());
-                }
-                Err(e) => {
-                    // Only a genuine cancel records `Cancelled`. The blanket
-                    // overwrite that used to stand here erased causes the loop
-                    // had already recorded — most visibly
-                    // `ReactiveCompactExhausted`, whose sole producer
-                    // (`RescueHost::mark_rescue_exhausted`) sets it and then
-                    // returns the very error that lands in this arm. That
-                    // variant exists so an exhausted compact-and-retry stops
-                    // leaking out as an anonymous `HarnessError::Llm`; setting
-                    // it and overwriting it three frames later undid the wiring
-                    // its own doc points at, and every other error path was
-                    // being told to call itself a user cancellation.
-                    if matches!(e, HarnessError::Cancelled) {
-                        self.set_terminate_reason(TerminateReason::Cancelled);
-                    }
-                    break Err(e);
-                }
-                Ok(TurnStep {
-                    state: TurnState::Continue,
-                    executed,
-                    vetoed,
-                    split_child,
-                    truncated,
-                }) => {
-                    // A split turn's tail lives in the CHILD session, so the
-                    // parent-watermark fetch in the watchdog below would read
-                    // an empty/mismatched tail as a clean turn and silently
-                    // reset the consecutive-failure streak. Skip the watchdog
-                    // entirely on split turns.
-                    let split = split_child.is_some();
-                    if let Some(child) = split_child {
-                        current_session = child;
-                        reply_boundary = self
-                            .deps
-                            .session
-                            .attach(current_session.clone())
-                            .await
-                            .ok()
-                            .map(|h| h.head_seq);
-                        // Reset the prompt watermark when switching sessions:
-                        // `last_prompt_seq` was captured from the PARENT's
-                        // event log, but the child's seqs are independent.
-                        // Using a parent watermark on the child's log makes
-                        // `has_unanswered_user_message` fetch the wrong tail
-                        // (or an empty one when the parent's seq exceeds the
-                        // child's), silently suppressing follow-up detection
-                        // on the child until a second user message arrives
-                        // (H3 in review/harness-statics). Resetting to 0 is
-                        // the safe default — the next Think on the child
-                        // re-captures a proper watermark, and the follow-up
-                        // check returns false until then.
-                        self.last_prompt_seq.store(0, Ordering::Relaxed);
-                    }
-                    self.record_activity().await;
-                    iterations = iterations.saturating_add(1);
-                    tool_calls_made = tool_calls_made.saturating_add(executed);
-                    if truncated {
-                        consecutive_truncated_turns += 1;
-                        if consecutive_truncated_turns > MAX_OUTPUT_TOKENS_RECOVERY_LIMIT {
-                            self.set_terminate_reason(TerminateReason::MaxOutputTokensExhausted);
-                            break Ok(());
-                        }
-                    } else {
-                        consecutive_truncated_turns = 0;
-                    }
-                    // Consecutive-failure watchdog (structural). Count this
-                    // turn's tool errors vs successful executions over the
-                    // events since the last assistant message.
-                    if !vetoed && !split && !truncated {
-                        // Fetch only the just-finished turn's tail (everything
-                        // appended past its prompt boundary: the assistant
-                        // message plus tool results), not the full log — keeps
-                        // the per-turn cost proportional to the turn instead of
-                        // O(session length) every iteration.
-                        let prompt_seq = self.last_prompt_seq.load(Ordering::Relaxed);
-                        let tail = self
-                            .deps
-                            .session
-                            .get_events(&current_session, Some(prompt_seq.saturating_add(1)), None)
-                            .await;
-                        let events = match tail {
-                            Ok(events) => events,
-                            Err(error) => break Err(HarnessError::Session(error)),
-                        };
-                        let last_assistant_idx = events
-                            .iter()
-                            .rposition(|r| matches!(r.event, SessionEvent::AssistantMessage { .. }))
-                            .unwrap_or(0);
-                        let errors = events
-                            .get(last_assistant_idx..)
-                            .unwrap_or(&[])
-                            .iter()
-                            .filter(|r| matches!(r.event, SessionEvent::ToolError { .. }))
-                            .count();
-                        // Inlined from the deleted `is_clean_turn` /
-                        // `is_failure_turn` const fns (each used exactly
-                        // once). A "clean turn" resets the streak (zero
-                        // errors); a "failure turn" advances it (errors
-                        // outnumber executions). Structural counts only —
-                        // no judgment about whether a successful call was
-                        // actually useful (R10-safe).
-                        if errors == 0 {
-                            consecutive_failure_turns = 0;
-                        } else if errors > executed {
-                            consecutive_failure_turns = consecutive_failure_turns.saturating_add(1);
-                            if let Some(cap) = self.deps.consecutive_failure_cap {
-                                // Soft landing: one turn before the hard cap,
-                                // inject a synthetic reminder so the model can
-                                // self-correct or wrap up (mirrors the G1
-                                // max-steps hint). Structural trigger, R10-safe.
-                                if cap > 1 && consecutive_failure_turns == cap - 1 {
-                                    let warn = SessionEvent::synthetic_user(
-                                        uuid::Uuid::new_v4(),
-                                        crate::thinker::nudges::SOFT_FAILURE_WARNING.to_string(),
-                                    );
-                                    if let Err(e) =
-                                        self.deps.session.emit_event(&current_session, warn).await
-                                    {
-                                        tracing::warn!(
-                                            ?current_session,
-                                            ?e,
-                                            "soft-failure warning emit failed"
-                                        );
-                                    }
-                                }
-                                if consecutive_failure_turns >= cap {
-                                    tracing::warn!(
-                                        ?current_session,
-                                        cap,
-                                        "consecutive failure cap reached; forcing Done",
-                                    );
-                                    self.force_done(
-                                        &current_session,
-                                        callback,
-                                        iterations,
-                                        TerminateReason::ConsecutiveFailureCap {
-                                            consecutive: consecutive_failure_turns
-                                                .try_into()
-                                                .unwrap_or(u32::MAX),
-                                        },
-                                        GraceReason::ConsecutiveFailureCap,
-                                        cancel,
-                                    )
-                                    .await;
-                                    break Ok(());
-                                }
-                            }
-                        }
-                        // else: minority-failure turn — neither reset nor
-                        // increment (hold the streak).
-                    }
-                    if vetoed {
-                        verifier_veto_count = verifier_veto_count.saturating_add(1);
-                        if verifier_veto_count >= self.deps.robustness_profile.steer_max {
-                            tracing::warn!(
-                                ?current_session,
-                                max_vetos = self.deps.robustness_profile.steer_max,
-                                "verifier veto limit reached; forcing Done to prevent infinite loop",
-                            );
-                            // Surface a context-rich terminal message instead
-                            // of a silent HitLimit break. The remaining steps are
-                            // already in the prompt (the `[verifier veto]` events).
-                            self.force_done(
-                                &current_session,
-                                callback,
-                                iterations,
-                                TerminateReason::VerifierVeto {
-                                    vetos: verifier_veto_count.try_into().unwrap_or(u32::MAX),
-                                },
-                                GraceReason::VerifierVeto,
-                                cancel,
-                            )
-                            .await;
-                            // Cap-hit is the counter's terminal state. The
-                            // local drops on `run()` return — §13 (constraint
-                            // lifetime must not be shorter than what it
-                            // constrains) is satisfied by the drop itself, so
-                            // we don't write `= 0` here (rustc would warn the
-                            // value is never read). The control-flow's
-                            // terminal-ness is encoded by the `break` that
-                            // follows, not by a redundant assignment.
-                            break Ok(());
-                        }
-                    } else if !truncated {
-                        verifier_veto_count = 0;
-                    }
-                }
-                Ok(TurnStep {
-                    state: TurnState::Done,
-                    ..
-                }) => {
-                    // Pi `getFollowUpMessages` parity. A steering message that
-                    // landed during this run's final turn was not in that turn's
-                    // prompt (the boundary race in
-                    // `gateway::execution_engine::steering`). Before handing
-                    // control back, re-read the log: if a genuine user message
-                    // arrived past the final turn's prompt boundary
-                    // (`last_prompt_seq`), the model has not seen it —
-                    // continue the loop so it is answered in this same run
-                    // instead of waiting for the user to send a second message.
-                    // The watermark catches messages injected *during* the final
-                    // LLM call too, which land *before* the just-committed
-                    // assistant message and so escape a naive "user after last
-                    // assistant" test. Purely positional (R10-safe) and bounded
-                    // so a pathological appender cannot spin forever.
-                    //
-                    // `hit_limit()` separates "the model chose to stop" from
-                    // "the loop was forced to stop": a verifier `Halt` is a
-                    // permanent stop, so a message that landed during the halted
-                    // turn must not resume the run.
-                    // Cheap check first so the common path never pays the
-                    // seq-ranged store read.
-                    if self.hit_limit()
-                        || followup_continuations >= MAX_FOLLOWUP_CONTINUATIONS
-                        || !self.has_unanswered_user_message(&current_session).await
-                    {
-                        break Ok(());
-                    }
-                    followup_continuations = followup_continuations.saturating_add(1);
-                    consecutive_truncated_turns = 0;
-                    self.clear_terminate_reason();
-                    self.record_activity().await;
-                    iterations = iterations.saturating_add(1);
-                }
-            }
-            // Both ways of going round again are bounded here. The grace turn
-            // gives a run that ended on an unresolved tool_use a terminal
-            // summary; it skips itself when the last turn already has text.
-            if cap.is_some_and(|limit| iterations >= limit) {
-                self.force_done(
-                    &current_session,
-                    callback,
-                    iterations,
-                    TerminateReason::HitMaxIterations {
-                        used: iterations.try_into().unwrap_or(u32::MAX),
-                    },
-                    GraceReason::MaxIterations,
-                    cancel,
-                )
-                .await;
-                break Ok(());
-            }
+        let request = HarnessRunRequest {
+            session: session_id.clone(),
+            max_iterations: self.deps.max_iterations,
+            consecutive_failure_cap: self.deps.consecutive_failure_cap,
+            verifier_veto_cap: self.deps.robustness_profile.steer_max,
         };
+        let outcome = HarnessLoop
+            .run(
+                request,
+                &mut control::NativeControl::new(self, callback),
+                cancel,
+            )
+            .await?;
+        self.finish_run(outcome).await.0
+    }
+
+    async fn finish_run(
+        &self,
+        outcome: HarnessOutcome<SessionId, HarnessError>,
+    ) -> (Result<(), HarnessError>, Option<String>) {
+        let HarnessOutcome {
+            session: current_session,
+            reply_boundary,
+            iterations,
+            tool_calls: tool_calls_made,
+            result,
+        } = outcome;
 
         // P2: read the last AssistantMessage text once at exit so the
         // SessionCompleted trace event is self-sufficient. Trace consumers
@@ -857,11 +555,11 @@ impl AgentHarness {
         let tool_timeline = self.tool_timeline();
 
         let (outcome, hit_limit) = match &result {
-            Ok(()) if terminate_reason.is_hit_limit() => (
+            Ok(_) if terminate_reason.is_hit_limit() => (
                 crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
                 true,
             ),
-            Ok(()) => (
+            Ok(_) => (
                 crate::harness::trace::LoopTraceSessionOutcome::Completed,
                 false,
             ),
@@ -890,14 +588,14 @@ impl AgentHarness {
             total_tokens: usize::try_from(self.total_tokens.load(Ordering::Relaxed))
                 .unwrap_or(usize::MAX),
             hit_limit,
-            final_text,
+            final_text: final_text.clone(),
             terminate_reason: Some(terminate_reason),
             duration_ms,
             token_breakdown,
             tool_timeline,
         });
 
-        result
+        (result.map(|_| ()), final_text)
     }
 }
 

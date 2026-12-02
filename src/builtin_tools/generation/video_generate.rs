@@ -97,7 +97,10 @@ impl VideoGenerateTool {
         let mut request = GenerationRequest::video(&args.prompt);
         request.params.aspect_ratio = args.aspect_ratio;
 
-        let output = provider.generate(request).await.map_err(AlephError::from)?;
+        let output = provider
+            .generate(request)
+            .await
+            .map_err(crate::generation::error::into_aleph_error)?;
 
         let duration_ms = start.elapsed().as_millis() as u64;
 

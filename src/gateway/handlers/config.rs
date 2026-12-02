@@ -5,18 +5,18 @@
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
-use crate::config::{Config, ConfigUiHints, generate_config_schema_json};
+use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::hot_reload::ConfigWatcher;
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 
 #[cfg(test)]
 mod terminal_tests;
@@ -102,6 +102,9 @@ pub(crate) async fn reload_with_terminal_source(
         None,
         None,
         None,
+        None,
+        None,
+        None,
     )
     .await
 }
@@ -113,8 +116,11 @@ pub(crate) async fn reload_with_sources(
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
+    mcp_provider: Option<crate::gateway::mcp_provider::McpProviderRuntime>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
+    sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     patcher: Option<Arc<crate::ConfigPatcher>>,
 ) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
@@ -145,28 +151,58 @@ pub(crate) async fn reload_with_sources(
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            let (mut live_applied, terminal, browser) = {
-                use crate::capability::group::{TerminalRefresh, assignment};
-                use crate::config::GroupMember;
+            let (mut live_applied, terminal, browser, sandbox, mcp) = {
+                use crate::capability::group::{assignment, TerminalRefresh};
                 use crate::config::live_apply::{
-                    BROWSER_POLICY_TARGET, apply_live_sections_without_terminal,
-                    submit_terminal_live,
+                    apply_live_sections_without_terminal, sandbox_selection_changed,
+                    submit_sandbox_live, submit_terminal_live, BROWSER_POLICY_TARGET,
+                    MCP_PROVIDER_TARGET,
                 };
+                use crate::config::GroupMember;
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
+                if let Some(capability) = &subagents {
+                    if let Err(error) = capability
+                        .preflight_settings(&config_guard.execution, &new_app_config.execution)
+                        .await
+                    {
+                        new_app_config.execution.subagents_provider_revision =
+                            config_guard.execution.subagents_provider_revision.clone();
+                        new_app_config.execution.subagents_enabled =
+                            config_guard.execution.subagents_enabled;
+                        failed.push((
+                            crate::config::live_apply::SUBAGENTS_TARGET.to_owned(),
+                            error.to_string(),
+                        ));
+                    }
+                }
+                if let Some(group) = group_runtime {
+                    if let Err(error) = group.preflight(&config_guard, &new_app_config) {
+                        failed.push(("app_config".into(), error.to_string()));
+                        drop(config_guard);
+                        break 'app;
+                    }
+                }
+                let desired_mcp = new_app_config.effective_mcp_provider_policy();
+                let mut mcp = None;
+                if let Some(runtime) = &mcp_provider {
+                    if desired_mcp != config_guard.effective_mcp_provider_policy() {
+                        match runtime.reserve_policy(desired_mcp).await {
+                            Ok(pending) => mcp = Some(pending),
+                            Err(error) => {
+                                new_app_config.mcp_provider = config_guard.mcp_provider.clone();
+                                new_app_config.mcp.enabled = config_guard.mcp.enabled;
+                                failed.push((MCP_PROVIDER_TARGET.into(), error.to_string()));
+                            }
+                        }
+                    }
+                }
                 if let Some(patcher) = &patcher {
                     if mtime.is_some() && mtime != patcher.disk_mtime() {
                         failed.push((
                             "app_config".into(),
                             "Configuration changed while reloading; retry".into(),
                         ));
-                        drop(config_guard);
-                        break 'app;
-                    }
-                }
-                if let Some(group) = group_runtime {
-                    if let Err(error) = group.preflight(&config_guard, &new_app_config) {
-                        failed.push(("app_config".into(), error.to_string()));
                         drop(config_guard);
                         break 'app;
                     }
@@ -184,6 +220,8 @@ pub(crate) async fn reload_with_sources(
                         }
                     }
                 });
+                let sandbox_changed =
+                    sandbox_selection_changed(&config_guard.sandbox, &new_app_config.sandbox);
                 let grouped_terminal = group_runtime.as_ref().is_some_and(|group| {
                     group.commit(
                         &config_guard,
@@ -195,6 +233,7 @@ pub(crate) async fn reload_with_sources(
                         || assignment(&new_app_config, GroupMember::Terminal).is_some()
                 });
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                let mcp = mcp.map(crate::gateway::mcp_provider::PendingProviderPolicy::submit);
                 if let Some(patcher) = &patcher {
                     patcher.accept_mtime(mtime.or_else(|| patcher.disk_mtime()));
                 }
@@ -207,10 +246,17 @@ pub(crate) async fn reload_with_sources(
                         true,
                     )
                 });
+                let sandbox = (sandbox_changed
+                    || sandbox_owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.selection_pending(&config_guard.sandbox)))
+                .then(|| submit_sandbox_live(&config_guard.sandbox, sandbox_owner.as_ref()));
                 (
                     apply_live_sections_without_terminal(&config_guard, &targets),
                     terminal,
                     browser,
+                    sandbox,
+                    mcp,
                 )
             };
             drop(config_guard);
@@ -234,6 +280,25 @@ pub(crate) async fn reload_with_sources(
                     )),
                 }
             }
+            if let Some(mcp) = mcp {
+                use crate::config::live_apply::MCP_PROVIDER_TARGET;
+                match mcp.await {
+                    Ok(receipt) if receipt.applied && receipt.error.is_none() => {
+                        live_applied.push(MCP_PROVIDER_TARGET);
+                    }
+                    Ok(receipt) => failed.push((
+                        MCP_PROVIDER_TARGET.into(),
+                        receipt.error.map_or_else(
+                            || "MCP supervisor rejected the policy".into(),
+                            |error| error.to_string(),
+                        ),
+                    )),
+                    Err(_) => failed.push((
+                        MCP_PROVIDER_TARGET.into(),
+                        "MCP supervisor receipt was lost".into(),
+                    )),
+                }
+            }
             if let Some(terminal) = terminal {
                 match terminal.wait().await {
                     Ok(true) => live_applied.push(crate::config::live_apply::TERMINAL_TARGET),
@@ -242,6 +307,13 @@ pub(crate) async fn reload_with_sources(
                         crate::config::live_apply::TERMINAL_TARGET.to_string(),
                         error.to_string(),
                     )),
+                }
+            }
+            if let Some(subagents) = &subagents {
+                use crate::config::live_apply::SUBAGENTS_TARGET;
+                match subagents.sync_provider_config(&app_config).await {
+                    Ok(()) => live_applied.push(SUBAGENTS_TARGET),
+                    Err(error) => failed.push((SUBAGENTS_TARGET.into(), format!("{error:?}"))),
                 }
             }
             let desired = app_config.read().await.policies.computer_use.clone();
@@ -253,6 +325,13 @@ pub(crate) async fn reload_with_sources(
                 )),
                 Err(error) => failed.push(("policies.computer_use".into(), error)),
             }
+            if let Some(apply) = sandbox {
+                use crate::config::live_apply::SANDBOX_TARGET;
+                match apply.wait().await {
+                    Ok(()) => live_applied.push(SANDBOX_TARGET),
+                    Err(error) => failed.push((SANDBOX_TARGET.into(), error)),
+                }
+            }
             if let Some(runtime) = &memory_runtime {
                 use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
                 match runtime.reconcile_graph_recompute().await {
@@ -263,7 +342,7 @@ pub(crate) async fn reload_with_sources(
             }
             {
                 use crate::config::live_apply::{
-                    SKILLS_PROVIDER_TARGET, reconcile_skills_provider,
+                    reconcile_skills_provider, SKILLS_PROVIDER_TARGET,
                 };
                 let config = app_config.read().await;
                 match reconcile_skills_provider(&config).await {
@@ -344,6 +423,7 @@ pub(crate) async fn reload_with_sources(
             })),
             "skills_provider": crate::skill::provider::current().map(|provider| provider.status()),
             "computer_use_provider": crate::config::live_apply::computer_use_runtime_projection(),
+            "sandbox_provider": sandbox_owner.as_ref().map(|owner| owner.status()),
         }),
     )
 }
@@ -358,6 +438,39 @@ fn terminal_provider_status(
         "desired_revision": snapshot.desired_revision,
         "active_revision": snapshot.active_revision,
     }))
+}
+
+/// Apply the current file's Sandbox selectors after a validated watcher event.
+pub async fn reload_sandbox_selection_from_watcher(
+    path: &std::path::Path,
+    app_config: &RwLock<Config>,
+    owner: &Arc<crate::sandbox::provider::SandboxProvider>,
+) -> Result<bool, String> {
+    use crate::config::live_apply::{sandbox_selection_changed, submit_sandbox_live};
+    use crate::sandbox::config::SandboxConfig;
+
+    #[derive(serde::Deserialize)]
+    struct WatchedSandbox {
+        #[serde(default)]
+        sandbox: SandboxConfig,
+    }
+
+    let apply = {
+        let mut current = app_config.write().await;
+        // Re-read under the same lock used by patch and explicit reload. A file
+        // event can describe a snapshot older than an authorized patch.
+        let contents = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let new = toml::from_str::<WatchedSandbox>(&contents)
+            .map_err(|error| format!("invalid watched Sandbox configuration: {}", error.message()))?
+            .sandbox;
+        if !sandbox_selection_changed(&current.sandbox, &new) {
+            return Ok(false);
+        }
+        current.sandbox.enabled = new.enabled;
+        current.sandbox.provider_revision = new.provider_revision;
+        submit_sandbox_live(&current.sandbox, Some(owner))
+    };
+    apply.wait().await.map(|()| true)
 }
 
 /// Handle config.validate RPC request
@@ -753,12 +866,10 @@ pub async fn handle_patch_config(
     match serde_json::to_value(&result) {
         Ok(mut v) => {
             if !feishu_failures.is_empty() {
-                v["feishu_reconcile_failures"] = json!(
-                    feishu_failures
-                        .iter()
-                        .map(|(id, error)| (id.as_str(), error))
-                        .collect::<Vec<_>>()
-                );
+                v["feishu_reconcile_failures"] = json!(feishu_failures
+                    .iter()
+                    .map(|(id, error)| (id.as_str(), error))
+                    .collect::<Vec<_>>());
             }
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`
@@ -1124,6 +1235,48 @@ mod tests {
     use std::time::Duration;
     use tempfile::NamedTempFile;
 
+    #[tokio::test]
+    async fn sandbox_watcher_applies_only_the_current_file_selectors() {
+        use crate::capability::provider::ProviderState;
+        use crate::sandbox::provider::SandboxProvider;
+
+        let config = Config::default();
+        let boot_timeout = config.sandbox.default_timeout_seconds;
+        let owner = SandboxProvider::new(config.sandbox.clone());
+        let config = RwLock::new(config);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[sandbox]\nenabled = false\nprovider_revision = 'candidate'\ndefault_timeout_seconds = {}\n",
+                boot_timeout + 1
+            ),
+        ).unwrap();
+
+        assert!(
+            reload_sandbox_selection_from_watcher(&path, &config, &owner)
+                .await
+                .unwrap()
+        );
+        assert_eq!(owner.status().state, ProviderState::Disabled);
+        let shared = config.read().await;
+        assert!(!shared.sandbox.enabled);
+        assert_eq!(
+            shared.sandbox.provider_revision.as_deref(),
+            Some("candidate")
+        );
+        assert_eq!(shared.sandbox.default_timeout_seconds, boot_timeout);
+        drop(shared);
+
+        assert!(
+            !reload_sandbox_selection_from_watcher(&path, &config, &owner)
+                .await
+                .unwrap()
+        );
+        owner.close().await.unwrap();
+    }
+
     /// The crossing test for a wire contract whose two halves live in two
     /// crates. `aleph-panel` cannot depend on `alephcore`, so the only place
     /// this can be checked is here, against the Panel's SOURCE — a runtime
@@ -1382,8 +1535,8 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_get_full_config() {
-        use crate::gateway::security::SharedTokenManager;
         use crate::gateway::security::store::SecurityStore;
+        use crate::gateway::security::SharedTokenManager;
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(SecurityStore::in_memory().unwrap());
@@ -1631,7 +1784,7 @@ model = "claude-opus-4-5"
     /// `interfaces/webchat/src/api/tool_permissions.rs`.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
-        use aleph_protocol::tool_permissions::{MEMBER_VISIBLE_KEYS, all_keys};
+        use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};
 
         let member: Vec<String> = tool_permissions_as(Some("member"))
             .await

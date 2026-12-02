@@ -1,0 +1,687 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+#[cfg(windows)]
+use aleph_sandbox_provider_ipc::capabilities::NetworkPolicy;
+use aleph_sandbox_provider_ipc::capabilities::SandboxCapabilities;
+use aleph_sandbox_provider_ipc::{
+    read_frame, write_frame, ApprovedRoot, ExecutionFailure, ExecutionId, ExecutionMode,
+    ExecutionPlan, OutputStream, SandboxEvent, SandboxRequest, StdinMode,
+};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::time::timeout;
+
+const GENERATION: u64 = 7;
+const LIMIT: Duration = Duration::from_secs(10);
+
+struct Provider {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    #[cfg(target_os = "linux")]
+    _descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
+}
+
+impl Provider {
+    async fn start() -> Self {
+        Self::start_with_stderr(Stdio::inherit()).await
+    }
+
+    async fn start_with_stderr(stderr: Stdio) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aleph-sandbox-provider"));
+        command
+            .args(["serve", &GENERATION.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(stderr)
+            .kill_on_drop(true);
+        #[cfg(target_os = "linux")]
+        let (descriptors, inherited) = {
+            use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
+            use std::os::fd::{AsRawFd, BorrowedFd};
+            let (parent, inherited) = DescriptorSocket::pair().unwrap();
+            let fd = inherited.as_fd().as_raw_fd();
+            command.arg(fd.to_string());
+            // SAFETY: the endpoint stays owned through spawn; fcntl is async-signal-safe.
+            unsafe {
+                command.pre_exec(move || set_close_on_exec(BorrowedFd::borrow_raw(fd), false));
+            }
+            (parent, inherited)
+        };
+        let mut child = command.spawn().unwrap();
+        #[cfg(target_os = "linux")]
+        drop(inherited);
+        let output = child.stdout.take().unwrap();
+        let input = child.stdin.take().unwrap();
+        let mut provider = Self {
+            child,
+            input,
+            output,
+            #[cfg(target_os = "linux")]
+            _descriptors: descriptors,
+        };
+        assert!(matches!(provider.event().await,
+            SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes }
+            if provider == aleph_sandbox_provider_ipc::PROVIDER_ID
+                && protocol == aleph_sandbox_provider_ipc::PROTOCOL_VERSION
+                && modes == aleph_sandbox_provider_ipc::execution_modes()));
+        provider
+            .send(SandboxRequest::Configure {
+                generation: GENERATION,
+                config: Default::default(),
+            })
+            .await;
+        assert!(matches!(
+            provider.event().await,
+            SandboxEvent::Configured {
+                generation: GENERATION
+            }
+        ));
+        provider
+    }
+
+    async fn send(&mut self, request: SandboxRequest) {
+        timeout(LIMIT, write_frame(&mut self.input, &request))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    async fn event(&mut self) -> SandboxEvent {
+        timeout(LIMIT, read_frame(&mut self.output))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn stop(mut self) {
+        self.send(SandboxRequest::Stop {
+            generation: GENERATION,
+        })
+        .await;
+        assert!(matches!(
+            self.event().await,
+            SandboxEvent::Stopped {
+                generation: GENERATION
+            }
+        ));
+        drop(self.input);
+        assert!(timeout(LIMIT, self.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success());
+    }
+}
+
+fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
+    ExecutionPlan {
+        mode,
+        capabilities: SandboxCapabilities::strict(),
+        root: ApprovedRoot {
+            policy_root: root.to_owned(),
+            cwd: root.to_owned(),
+            #[cfg(target_os = "linux")]
+            fixed_identity: None,
+        },
+        program: String::new(),
+        args: Vec::new(),
+        env: HashMap::new(),
+        stdin: StdinMode::None,
+        stdin_bytes: 0,
+        timeout: LIMIT,
+        expires_at: std::time::SystemTime::now() + LIMIT,
+        max_output_bytes: 4096,
+        live_output: true,
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[tokio::test]
+async fn refused_execution_has_no_pid_and_stale_controls_do_not_stop_the_provider() {
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let stale = ExecutionId {
+        generation: GENERATION - 1,
+        sequence: 1,
+    };
+    provider
+        .send(SandboxRequest::Stop {
+            generation: stale.generation,
+        })
+        .await;
+    provider
+        .send(SandboxRequest::Execute {
+            id: stale,
+            plan: Box::new(plan(ExecutionMode::Managed, root.path())),
+        })
+        .await;
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(plan(ExecutionMode::Managed, root.path())),
+        })
+        .await;
+    match provider.event().await {
+        SandboxEvent::Finished {
+            id: received,
+            completion,
+        } => {
+            assert_eq!(received, id);
+            assert!(!completion.spawned && !completion.reaped);
+            assert!(matches!(
+                completion.error,
+                Some(ExecutionFailure::UnsupportedPolicy { .. })
+            ));
+        }
+        event => panic!("refused execution reported a process event: {event:?}"),
+    }
+    provider.stop().await;
+}
+
+#[tokio::test]
+async fn parent_disconnect_exits_provider() {
+    let Provider {
+        mut child,
+        input,
+        mut output,
+        ..
+    } = Provider::start().await;
+    drop(input);
+    assert!(timeout(LIMIT, read_frame::<_, SandboxEvent>(&mut output))
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none());
+    assert!(timeout(LIMIT, child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_native_output_remains_separate_until_both_eofs() {
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut plan = plan(ExecutionMode::ControlledShell, root.path());
+    plan.program = std::env::var("COMSPEC").expect("Windows command interpreter");
+    plan.capabilities.spawn_subprocess = true;
+    plan.capabilities.network = NetworkPolicy::AllowAll;
+    plan.live_output = false;
+    plan.args = ["/D", "/C", "echo stdout& echo stderr 1>&2"]
+        .map(str::to_owned)
+        .into();
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(plan),
+        })
+        .await;
+    assert!(
+        matches!(provider.event().await, SandboxEvent::Ready { id: received, service_pid: None } if received == id)
+    );
+    provider
+        .send(SandboxRequest::Cancel {
+            id: ExecutionId {
+                generation: GENERATION - 1,
+                sequence: 1,
+            },
+        })
+        .await;
+    let mut bytes = [Vec::new(), Vec::new()];
+    let mut eof = [false; 2];
+    loop {
+        match provider.event().await {
+            SandboxEvent::Output {
+                id: received,
+                stream,
+                chunk,
+            } => {
+                assert_eq!(received, id);
+                let i = usize::from(stream == OutputStream::Stderr);
+                assert!(!eof[i]);
+                bytes[i].extend(chunk.into_bytes());
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
+            }
+            SandboxEvent::OutputEof {
+                id: received,
+                stream,
+            } => {
+                assert_eq!(received, id);
+                let i = usize::from(stream == OutputStream::Stderr);
+                assert!(!eof[i]);
+                eof[i] = true;
+            }
+            SandboxEvent::Finished {
+                id: received,
+                completion,
+            } => {
+                assert_eq!(received, id);
+                assert_eq!(eof, [true; 2]);
+                assert!(completion.reaped && !completion.stopped, "{completion:?}");
+                assert_eq!(completion.exit_code, Some(0), "{completion:?}, {bytes:?}");
+                break;
+            }
+            event => panic!("unexpected native execution event: {event:?}"),
+        }
+    }
+    assert_eq!(bytes[0], [b"stdout".as_slice(), &[13, 10]].concat());
+    let stderr = [b"stderr ".as_slice(), &[13, 10]].concat();
+    assert!(
+        bytes[1].ends_with(&stderr),
+        "{:?}",
+        String::from_utf8_lossy(&bytes[1])
+    );
+    provider.stop().await;
+}
+
+#[cfg(windows)]
+async fn windows_live_child_with_output_credit_withheld(
+    mut provider: Provider,
+) -> (
+    Provider,
+    ExecutionId,
+    tempfile::TempDir,
+    Vec<std::os::windows::io::OwnedHandle>,
+) {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let plan = windows_blocked_output_plan(root.path());
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(plan),
+        })
+        .await;
+    assert!(
+        matches!(provider.event().await, SandboxEvent::Ready { id: received, .. } if received == id)
+    );
+    let SandboxEvent::LivePid { id: received, pid } = provider.event().await else {
+        panic!("live PID missing")
+    };
+    assert_eq!(received, id);
+    // SAFETY: the wrapper PID comes from the current provider.
+    let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(!process.is_null());
+    // SAFETY: OpenProcess returned a new handle, now owned by this guard.
+    let process = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(process) };
+    loop {
+        match provider.event().await {
+            SandboxEvent::LiveOutput {
+                id: received,
+                stream: OutputStream::Stdout,
+                ..
+            } if received == id => break,
+            SandboxEvent::LiveOutput {
+                id: received,
+                stream,
+                ..
+            } if received == id => {
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
+            }
+            event => {
+                panic!("native child did not stay live long enough to test cancellation: {event:?}")
+            }
+        }
+    }
+    let target = windows_child_in_wrapper(pid);
+    (provider, id, root, vec![process, target])
+}
+
+#[cfg(windows)]
+fn windows_child_in_wrapper(wrapper: u32) -> std::os::windows::io::OwnedHandle {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, STILL_ACTIVE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    // SAFETY: the snapshot and verified child process are independently owned handles.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        assert_ne!(snapshot, INVALID_HANDLE_VALUE);
+        let snapshot = OwnedHandle::from_raw_handle(snapshot);
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut next = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while next != 0 {
+            if entry.th32ParentProcessID == wrapper {
+                let process = OpenProcess(
+                    PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                    0,
+                    entry.th32ProcessID,
+                );
+                assert!(!process.is_null());
+                let process = OwnedHandle::from_raw_handle(process);
+                let mut status = 0;
+                assert_ne!(GetExitCodeProcess(process.as_raw_handle(), &mut status), 0);
+                assert_eq!(status, STILL_ACTIVE as u32);
+                return process;
+            }
+            next = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+    }
+    panic!("native sandbox wrapper had no inner process after its stdout witness");
+}
+
+#[cfg(windows)]
+fn assert_windows_process_exited(process: &std::os::windows::io::OwnedHandle) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    // SAFETY: this valid handle remains owned until the wait call returns.
+    let exited = unsafe { WaitForSingleObject(process.as_raw_handle(), 4000) };
+    assert_eq!(
+        exited, WAIT_OBJECT_0,
+        "native child did not exit with output credits withheld"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() {
+    let (mut provider, id, _root, process) =
+        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+    provider.send(SandboxRequest::Cancel { id }).await;
+    for process in &process {
+        assert_windows_process_exited(process);
+    }
+    for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+        provider
+            .send(SandboxRequest::OutputCredit { id, stream })
+            .await;
+    }
+    loop {
+        match provider.event().await {
+            SandboxEvent::LiveOutput { stream, .. } => {
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await
+            }
+            SandboxEvent::Finished {
+                id: received,
+                completion,
+            } => {
+                assert_eq!(received, id);
+                assert!(completion.stopped && completion.reaped, "{completion:?}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    provider.stop().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_parent_disconnect_reaps_a_live_child() {
+    let (provider, _, _root, process) =
+        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
+    let Provider {
+        mut child, input, ..
+    } = provider;
+    drop(input);
+    for process in &process {
+        assert_windows_process_exited(process);
+    }
+    assert!(timeout(LIMIT, child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[tokio::test]
+async fn broken_output_exits_while_the_parent_keeps_stdin_open() {
+    let root = tempfile::tempdir().unwrap();
+    let Provider {
+        mut child,
+        mut input,
+        output,
+        ..
+    } = Provider::start().await;
+    drop(output);
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    write_frame(
+        &mut input,
+        &SandboxRequest::Execute {
+            id,
+            plan: Box::new(plan(ExecutionMode::Managed, root.path())),
+        },
+    )
+    .await
+    .unwrap();
+    let status = timeout(LIMIT, child.wait())
+        .await
+        .expect("provider exits with stdin still open")
+        .unwrap();
+    assert!(!status.success());
+    drop(input);
+}
+
+#[cfg(windows)]
+fn windows_blocked_output_plan(root: &Path) -> ExecutionPlan {
+    let mut command = plan(ExecutionMode::ControlledShell, root);
+    command.program = std::env::var("COMSPEC").expect("Windows command interpreter");
+    command.capabilities.spawn_subprocess = true;
+    command.capabilities.network = NetworkPolicy::AllowAll;
+    command.args = [
+        "/D",
+        "/C",
+        "for /L %i in (1,1,1000000) do @echo blocked-output",
+    ]
+    .map(str::to_owned)
+    .into();
+    command.timeout = Duration::from_secs(30);
+    command.expires_at = std::time::SystemTime::now() + command.timeout;
+    command
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn exact_job_budget_allows_cancel_immediate_reuse_and_stop() {
+    use aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let budget = MAX_IN_FLIGHT_JOBS as u64;
+    for sequence in 1..=budget {
+        let id = ExecutionId {
+            generation: GENERATION,
+            sequence,
+        };
+        provider
+            .send(SandboxRequest::Execute {
+                id,
+                plan: Box::new(windows_blocked_output_plan(root.path())),
+            })
+            .await;
+    }
+    // Allow real readiness/PID reports to accumulate while the output is unread.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    let mut active = std::collections::HashSet::new();
+    let mut output = std::collections::HashSet::new();
+    while active.len() < MAX_IN_FLIGHT_JOBS || output.len() < MAX_IN_FLIGHT_JOBS {
+        match provider.event().await {
+            SandboxEvent::LivePid { id, .. } => {
+                active.insert(id);
+            }
+            SandboxEvent::LiveOutput {
+                id,
+                stream: OutputStream::Stdout,
+                ..
+            } => {
+                output.insert(id);
+            }
+            SandboxEvent::Finished { id, completion } => {
+                panic!("job {id:?} did not stay live: {completion:?}")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(active, output);
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: budget,
+    };
+    provider.send(SandboxRequest::Cancel { id }).await;
+    loop {
+        match provider.event().await {
+            SandboxEvent::LiveOutput {
+                id: reported,
+                stream,
+                ..
+            }
+            | SandboxEvent::Output {
+                id: reported,
+                stream,
+                ..
+            } if reported == id => {
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
+            }
+            SandboxEvent::Finished {
+                id: reported,
+                completion,
+            } if reported == id => {
+                assert!(
+                    completion.spawned && completion.reaped && completion.stopped,
+                    "{completion:?}"
+                );
+                break;
+            }
+            _ => {}
+        }
+    }
+    let replacement = ExecutionId {
+        generation: GENERATION,
+        sequence: budget + 1,
+    };
+    let mut command = windows_blocked_output_plan(root.path());
+    command.args = ["/D", "/C", "echo replacement-job"]
+        .map(str::to_owned)
+        .into();
+    command.live_output = false;
+    provider
+        .send(SandboxRequest::Execute {
+            id: replacement,
+            plan: Box::new(command),
+        })
+        .await;
+    let mut bytes = Vec::new();
+    let mut eof = [false; 2];
+    loop {
+        match provider.event().await {
+            SandboxEvent::Output { id, stream, chunk } if id == replacement => {
+                if stream == OutputStream::Stdout {
+                    bytes.extend(chunk.into_bytes());
+                }
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
+            }
+            SandboxEvent::OutputEof { id, stream } if id == replacement => {
+                eof[usize::from(stream == OutputStream::Stderr)] = true;
+            }
+            SandboxEvent::Finished { id, completion } if id == replacement => {
+                assert!(completion.spawned && completion.reaped, "{completion:?}");
+                assert_eq!(completion.exit_code, Some(0));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(eof, [true; 2]);
+    assert!(String::from_utf8_lossy(&bytes).contains("replacement-job"));
+    provider
+        .send(SandboxRequest::Stop {
+            generation: GENERATION,
+        })
+        .await;
+    while !matches!(
+        provider.event().await,
+        SandboxEvent::Stopped {
+            generation: GENERATION
+        }
+    ) {}
+    assert!(timeout(LIMIT, provider.child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
+    use aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS;
+    use tokio::io::AsyncReadExt;
+
+    let provider = Provider::start_with_stderr(Stdio::piped()).await;
+    let (mut provider, _, root, processes) =
+        windows_live_child_with_output_credit_withheld(provider).await;
+    let mut stderr = provider.child.stderr.take().unwrap();
+    let mut diagnostic = String::new();
+    for sequence in 2..=MAX_IN_FLIGHT_JOBS as u64 + 1 {
+        let id = ExecutionId {
+            generation: GENERATION,
+            sequence,
+        };
+        provider
+            .send(SandboxRequest::Execute {
+                id,
+                plan: Box::new(windows_blocked_output_plan(root.path())),
+            })
+            .await;
+    }
+    let (status, read) = timeout(LIMIT, async {
+        tokio::join!(
+            provider.child.wait(),
+            stderr.read_to_string(&mut diagnostic)
+        )
+    })
+    .await
+    .unwrap();
+    read.unwrap();
+    assert!(!status.unwrap().success());
+    assert!(
+        diagnostic.contains("sandbox peer exceeded the per-generation job budget"),
+        "{diagnostic}"
+    );
+    for process in &processes {
+        assert_windows_process_exited(process);
+    }
+}

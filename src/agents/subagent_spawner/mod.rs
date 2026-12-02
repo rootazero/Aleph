@@ -364,7 +364,25 @@ fn worktree_source(
 ///     elapsed before `AgentHarness::run` returned.
 ///   * `"sub-agent panicked: …"` — the harness task panicked.
 ///   * `"sub-agent failed: …"` — any other harness / session / tool error.
+pub(crate) type CompletionEffects = futures::future::BoxFuture<'static, ()>;
+
+pub(crate) struct RemoteChild {
+    pub(crate) lease: crate::gateway::subagents::Lease,
+    pub(crate) scope: aleph_protocol::subagents_provider::ChildScope,
+    pub(crate) completion: Option<tokio::sync::oneshot::Sender<CompletionEffects>>,
+}
+
 pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunResult, String> {
+    spawn_with_provider(base, req, None).await
+}
+
+pub(crate) async fn spawn_with_provider(
+    base: &SpawnerBase,
+    req: SpawnRequest<'_>,
+    mut remote: Option<RemoteChild>,
+) -> Result<LoopRunResult, String> {
+    let completion_target = remote.as_mut().and_then(|child| child.completion.take());
+    let commit_lease = remote.as_ref().map(|child| child.lease.clone());
     // 1. Derive a child chain; fail early if the recursion cap is hit so
     //    callers see the same "depth exceeded" signal the legacy path used.
     let child_chain = base
@@ -406,6 +424,32 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
     // P3 Stage H — provision worktree if requested. The handle is held in the
     // outer scope so Drop fires as a safety net on cancel/panic/timeout/error.
     // Explicit cleanup happens on the success path (after harness completes Ok).
+    // Resolve the child tool snapshot before provisioning a worktree.
+    let mcp_scope: Option<crate::extension::registrar::mcp_registrar::McpScope> = if !req
+        .agent_def
+        .mcp_servers
+        .is_empty()
+    {
+        use crate::extension::registrar::mcp_registrar::McpScope;
+
+        McpScope::check_inline_authority(req.agent_def)
+            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?;
+        let registry = base.plugin_registry.as_ref().ok_or_else(|| {
+                "sub-agent failed: mcp scope: SpawnerBase.plugin_registry is None but agent_def.mcp_servers is non-empty".to_string()
+            })?;
+        Some(
+            crate::extension::registrar::mcp_registrar::McpScope::provision(
+                req.agent_def,
+                registry.clone(),
+                base.trace_sink.clone(),
+            )
+            .await
+            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?,
+        )
+    } else {
+        None
+    };
+
     let worktree_handle = match req.isolation {
         Some(crate::agents::IsolationMode::Worktree) => {
             let parent = crate::sandbox::context::current_exec_workspace_binding();
@@ -422,56 +466,6 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
             Some(Arc::new(handle))
         }
         None => None,
-    };
-
-    // B4-03: refuse to provision `Inline` MCP specs at spawn time. They are
-    // spawned and snapshotted into the tool catalog (`mcp_registrar::provision`),
-    // but `McpScopedToolService::execute` forwards only to the parent — the
-    // inline process was never registered in `PluginRegistry`, so the parent's
-    // scoped service cannot dispatch to it. Result: the child LLM sees the
-    // tool in its catalog, makes the call, the call bounces to
-    // tool-not-found, the child burns its iteration budget retrying. Fail
-    // loudly so the gap is visible at spawn instead of at the model's first
-    // tool call. `Reference` specs remain unaffected — they reuse already-
-    // registered servers and dispatch works end-to-end.
-    if let Some(inline) = req
-        .agent_def
-        .mcp_servers
-        .iter()
-        .find_map(|spec| match spec {
-            crate::agents::McpServerSpec::Inline { name, .. } => Some(name),
-            _ => None,
-        })
-    {
-        return Err(format!(
-            "sub-agent failed: mcp scope: inline MCP server '{inline}' is not dispatchable — \
-             McpScopedToolService forwards only to the parent tool registry, and inline \
-             servers are not registered there. Use Reference or fix the routing."
-        ));
-    }
-
-    // P3 Stage I — provision per-agent MCP scope. Held in outer scope so Drop
-    // fires as a safety net on cancel/panic/timeout/error. Explicit
-    // shutdown() happens on the success path (after harness completes Ok).
-    let mcp_scope: Option<crate::extension::registrar::mcp_registrar::McpScope> = if !req
-        .agent_def
-        .mcp_servers
-        .is_empty()
-    {
-        let registry = base.plugin_registry.as_ref().ok_or_else(|| {
-                "sub-agent failed: mcp scope: SpawnerBase.plugin_registry is None but agent_def.mcp_servers is non-empty".to_string()
-            })?;
-        Some(
-            crate::extension::registrar::mcp_registrar::McpScope::provision(
-                req.agent_def,
-                registry.clone(),
-                base.trace_sink.clone(),
-            )
-            .await
-            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?,
-        )
-    } else {
-        None
     };
 
     // P3 Stage H deepening — when a worktree is provisioned, publish a per-run
@@ -966,9 +960,27 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
         let run_cancel = child_cancel.clone();
         let sid = child_id.clone();
         let harness_for_run = harness.clone();
+        let request = &req;
         let run_fut = async move {
             let mut cb = NoopHarnessCallback;
-            harness_for_run.run(&sid, &mut cb, &run_cancel).await
+            if let Some(remote) = remote {
+                run_in_companion(
+                    &harness_for_run,
+                    sid,
+                    &mut cb,
+                    &run_cancel,
+                    remote,
+                    base.provider.as_ref(),
+                    request,
+                )
+                .await
+                .map_err(|fault| terminal_error(fault, request.timeout_secs))
+            } else {
+                harness_for_run
+                    .run(&sid, &mut cb, &run_cancel)
+                    .await
+                    .map_err(|error| format!("sub-agent failed: {error}"))
+            }
         };
         // Scoped so the child future is dropped before the cleanup below.
         let outcome = {
@@ -993,7 +1005,7 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
                 let msg = crate::utils::panic_payload::panic_message(&*panic_payload);
                 Err(format!("sub-agent panicked: {msg}"))
             }
-            Ok(Ok(Err(e))) => Err(format!("sub-agent failed: {e}")),
+            Ok(Ok(Err(error))) => Err(error),
             Ok(Ok(Ok(()))) => {
                 // 8. Query the harness directly for the `hit_limit` and
                 //    `total_tokens` signals. The previous implementation
@@ -1035,10 +1047,20 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
                             .to_string(),
                     },
                 };
-                if let Some(ref parent_str) = base.parent_session_id {
-                    if let Some(parent_id) = parent_session_id_of(parent_str) {
-                        if let Err(e) = base
-                            .session
+                let parent = base.parent_session_id.clone();
+                let parent_agent = base
+                    .parent_agent_id
+                    .clone()
+                    .unwrap_or_else(|| "default".to_string());
+                let writer = base.raw_memory_writer.clone();
+                let captures = base.capture_registry.clone();
+                let memory_runtime = base.memory_runtime.clone();
+                let session = base.session.clone();
+                let task = req.task.to_owned();
+                let agent = req.agent_def.id.clone();
+                let effects: CompletionEffects = Box::pin(async move {
+                    if let Some(parent_id) = parent.as_deref().and_then(parent_session_id_of) {
+                        if let Err(error) = session
                             .emit_event(
                                 &parent_id,
                                 SessionEvent::SubagentReturned {
@@ -1050,69 +1072,144 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
                             )
                             .await
                         {
-                            tracing::error!(
-                                error = %e,
-                                parent_id = %parent_id,
-                                child_id = %child_id,
-                                "subagent_spawner: SubagentReturned emit_event failed; durable recovery may not find this sub-agent"
-                            );
+                            tracing::error!(%error, %parent_id, %child_id, "Subagent completion could not be written to the parent session");
                         }
                     }
-                }
-
-                // 9. Spec 1 G2 — fire-and-forget Delegation emit so CompressionService
-                //    can distil parent-side lessons. Skipped silently when no writer is
-                //    threaded through (legacy callers, tests, off-by-config).
-                if let Some(writer) = base.raw_memory_writer.clone() {
-                    let parent_id = base
-                        .parent_agent_id
-                        .clone()
-                        .unwrap_or_else(|| "default".to_string());
-                    crate::a2a::sub_agent::emit_delegation_primitives(
-                        writer,
-                        req.task.to_string(),
-                        summary,
-                        parent_id,
-                        base.parent_session_id.clone(),
-                        req.agent_def.id.clone(),
-                        base.capture_registry.clone(),
-                        base.memory_runtime.clone(),
-                    )
-                    .await;
-                }
-
-                Ok(result)
+                    if let Some(writer) = writer {
+                        crate::a2a::sub_agent::emit_delegation_primitives(
+                            writer,
+                            task,
+                            summary,
+                            parent_agent,
+                            parent,
+                            agent,
+                            captures,
+                            memory_runtime,
+                        )
+                        .await;
+                    }
+                });
+                Ok((result, effects))
             }
         }
     };
     let body = crate::sandbox::context::with_exec_workspace_binding(exec_workspace, run_body);
-    let result: Result<LoopRunResult, String> = match fs_scope {
+    let result = match fs_scope {
         Some(scope) => crate::tools::fs_scope::with_fs_scope(Some(scope), body).await,
         None => body.await,
     };
 
-    // P3 Stage I & H — explicit cleanup on the success path. Errors and cancels
-    // leak to the Drop safety net (which logs `leaked: true`).
-    if result.is_ok() {
-        if let Some(scope) = mcp_scope {
-            if let Err(e) = scope.shutdown().await {
-                tracing::error!(
-                    error = %e,
-                    "subagent mcp scope shutdown failed; Drop safety net will retry"
-                );
+    // Resource release must also run when a generation exits before its child.
+    let mut cleanup_error = None;
+    if let Some(scope) = mcp_scope {
+        scope.finish();
+    }
+    if let Some(handle) = worktree_handle {
+        match Arc::try_unwrap(handle) {
+            Ok(handle) => {
+                if let Err(error) = handle.cleanup().await {
+                    tracing::error!(%error, "Subagent worktree cleanup failed");
+                    cleanup_error.get_or_insert_with(|| error.to_string());
+                }
             }
-        }
-        if let Some(h) = worktree_handle.and_then(|handle| Arc::try_unwrap(handle).ok()) {
-            if let Err(e) = h.cleanup().await {
-                tracing::error!(
-                    error = %e,
-                    "subagent worktree cleanup failed; Drop safety net will retry"
-                );
+            Err(_) => {
+                cleanup_error
+                    .get_or_insert_with(|| "subagent worktree still has active references".into());
             }
         }
     }
 
-    result
+    let (result, effects) = result?;
+    if let Some(error) = cleanup_error {
+        return Err(format!(
+            "EffectOutcomeUnknown: subagent cleanup failed: {error}"
+        ));
+    }
+    if let Some(target) = completion_target {
+        let _ = target.send(effects);
+    } else {
+        if let Some(lease) = commit_lease {
+            lease.commit_if_current(|| ()).ok_or_else(|| {
+                "EffectOutcomeUnknown: Subagents generation ended before completion commit"
+                    .to_owned()
+            })?;
+        }
+        effects.await;
+    }
+    Ok(result)
+}
+
+async fn run_in_companion(
+    harness: &AgentHarness,
+    session: SessionId,
+    callback: &mut dyn crate::harness::HarnessCallback,
+    cancel: &CancellationToken,
+    remote: RemoteChild,
+    provider: &dyn AiProvider,
+    request: &SpawnRequest<'_>,
+) -> Result<(), aleph_protocol::subagents_provider::ProviderFault> {
+    use aleph_protocol::subagents_provider::{
+        ChildHandle, ChildIdentity, ChildOutcome, ModelTarget, ProviderFault, StartChild,
+    };
+    let child = ChildIdentity {
+        handle: ChildHandle(uuid::Uuid::new_v4()),
+        request_id: request
+            .request_id
+            .map_or_else(|| session.to_key_string(), str::to_owned),
+    };
+    let settings = harness.remote_settings(
+        request.timeout_secs.saturating_mul(1000),
+        ModelTarget {
+            provider: provider.name().to_owned(),
+            model: request.model.unwrap_or_default().to_owned(),
+            supports_streaming: provider.supports_streaming(),
+        },
+    );
+    let mut running = remote
+        .lease
+        .start(
+            StartChild {
+                child,
+                scope: remote.scope,
+                input: request.task.to_owned(),
+                settings,
+            },
+            cancel,
+        )
+        .await?;
+    let effect_result = harness
+        .serve_child_harness(session, callback, &mut running.effects, cancel)
+        .await;
+    let terminal = (&mut running.terminal).await.map_err(|_| {
+        ProviderFault::EffectOutcomeUnknown(
+            "Subagents dispatcher closed before terminal result".into(),
+        )
+    })??;
+    match terminal.outcome {
+        ChildOutcome::Completed { .. } => effect_result,
+        ChildOutcome::Cancelled => Err(ProviderFault::Cancelled),
+        ChildOutcome::Failed(fault) => Err(fault),
+    }
+}
+
+fn terminal_error(
+    fault: aleph_protocol::subagents_provider::ProviderFault,
+    timeout_secs: u64,
+) -> String {
+    use aleph_protocol::subagents_provider::ProviderFault;
+    match fault {
+        ProviderFault::Cancelled => "sub-agent failed: cancelled".to_owned(),
+        ProviderFault::DeadlineExceeded => format!("Sub-agent timed out after {timeout_secs}s"),
+        ProviderFault::AppendOutcomeUnknown(detail)
+        | ProviderFault::EffectOutcomeUnknown(detail) => {
+            format!("EffectOutcomeUnknown: {detail}")
+        }
+        ProviderFault::Denied(detail)
+        | ProviderFault::Unavailable(detail)
+        | ProviderFault::InvalidRequest(detail) => {
+            format!("sub-agent failed: {detail}")
+        }
+    }
 }
 
 /// B5 — assemble the child's seed task.

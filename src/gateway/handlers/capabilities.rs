@@ -43,6 +43,16 @@ async fn describe_mounted(
     let facade = host.facade();
     let (cursor, entries) = facade.describe_special(&scope);
     let mut descriptions = special_descriptions(entries);
+    if let Some((descriptor, status)) = facade.describe_voice_provider(&scope) {
+        let mut descriptor = wire_descriptor(&descriptor);
+        descriptor["provider_status"] = json!(status);
+        descriptions.push(CapabilityDescription {
+            descriptor,
+            schema: json!(schemars::schema_for!(
+                crate::gateway::voice::provider::VoiceProviderStatus
+            )),
+        });
+    }
     let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
         None
     } else {
@@ -59,7 +69,17 @@ async fn describe_mounted(
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
-                schema: json!(schemars::schema_for!(crate::gateway::browser_provider::BrowserProviderSnapshot)),
+                schema: json!(schemars::schema_for!(
+                    crate::gateway::browser_provider::BrowserProviderSnapshot
+                )),
+            });
+        }
+        if let Some((descriptor, status)) = facade.describe_sandbox(&scope) {
+            let mut descriptor = wire_descriptor(&descriptor);
+            descriptor["provider_status"] = json!(status);
+            descriptions.push(CapabilityDescription {
+                descriptor,
+                schema: crate::sandbox::provider::status_schema(),
             });
         }
         host.describe_channels(&scope).await.map(|(cursor, rows)| {
@@ -136,6 +156,7 @@ fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
         "facets": {
             "callable": descriptor.facets.contains(CapabilityFacet::Callable),
             "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
+            "provider_lifecycle": descriptor.facets.contains(CapabilityFacet::ProviderLifecycle),
         },
     })
 }
@@ -196,6 +217,87 @@ mod discovery_tests {
         let filtered = describe_mounted(Some(json!(3)), wrong_scope, &host).await;
         assert_eq!(filtered.result.unwrap()["capabilities"], json!([]));
         memory.stop().await.unwrap();
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn sandbox_capability_reads_are_passive() {
+        use crate::builtin_tools::capability_projection_diagnostics::DiagnosticStatusReport;
+        use crate::capability::{
+            events::InMemoryEventStream,
+            facade::{Reference, TransportTarget, Zahir},
+            policy::PolicyEngine,
+            provider::ProviderState,
+            provider_registry::ActivationError,
+        };
+        use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
+        use crate::sandbox::provider::{capability_id, SandboxProvider};
+
+        let root = tempfile::tempdir().unwrap();
+        let ownership = Arc::new(OwnershipTree::new());
+        let memory = MemoryRuntime::new(
+            MemoryRuntimeConfig {
+                metadata_path: root.path().join("metadata.db"),
+                note_memory_dir: root.path().join("notes"),
+                retrieval_tuning: Default::default(),
+            },
+            ownership.clone(),
+        );
+        let sandbox = SandboxProvider::new(Default::default());
+        let status_before = sandbox.status();
+        assert_eq!(status_before.state, ProviderState::Cold);
+        let host = ProjectionHost::mount_with_runtime_and_events(
+            Default::default(),
+            ownership.clone(),
+            memory,
+            Default::default(),
+            Arc::new(PolicyEngine::with_shared_tree(ownership, Default::default()).unwrap()),
+            Arc::new(InMemoryEventStream::new(16).unwrap()),
+            true,
+            Some(sandbox.clone()),
+        );
+        assert!(host.wait_until_ready().await);
+        let scope = Scope {
+            namespace: Some("aleph/resources".into()),
+            ..Scope::default()
+        };
+        let id = capability_id();
+        let facade = host.facade();
+        assert_eq!(
+            facade
+                .project(TransportTarget::StateDatabase, scope.clone())
+                .capabilities
+                .iter()
+                .filter(|capability| **capability == id)
+                .count(),
+            1
+        );
+        assert!(matches!(
+            facade.activate(Reference {
+                id,
+                visibility: scope.visibility.clone(),
+            }),
+            Err(ActivationError::Rejected)
+        ));
+        let response = describe_mounted(Some(json!(1)), scope, &host).await;
+        let data = response.result.unwrap();
+        let rows: Vec<_> = data["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["descriptor"]["id"] == "aleph/resources/sandbox")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let status = serde_json::to_value(&status_before).unwrap();
+        assert_eq!(rows[0]["descriptor"]["provider_status"], status);
+        let diagnostic: DiagnosticStatusReport = host.diagnostic_status().into();
+        assert_eq!(
+            serde_json::to_value(diagnostic).unwrap()["sandbox_provider"],
+            status
+        );
+        assert_eq!(serde_json::to_value(sandbox.status()).unwrap(), status);
+        assert!(sandbox.status().active_revision.is_none());
+        sandbox.close().await.unwrap();
         host.close_and_await().await;
     }
 
@@ -457,7 +559,11 @@ mod tests {
                         "fingerprint": hex::encode(Sha256::digest(canonical_schema_bytes(reflected_schema))),
                     },
                     "lifetime": "Runtime",
-                    "facets": {"callable": true, "external_effect": false},
+                    "facets": {
+                        "callable": true,
+                        "external_effect": false,
+                        "provider_lifecycle": false,
+                    },
                 })
             );
             assert_eq!(body["cursor"], expected_cursor);

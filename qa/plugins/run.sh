@@ -135,6 +135,10 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   if ! qa_build -p aleph-cli --bin aleph; then
     echo "cli build failed" >&2; exit 1
   fi
+  if [[ "$SCENARIO" == scope || "$SCENARIO" == visibility ]]; then
+    qa_build -p aleph-mcp-provider --bin aleph-mcp-provider || exit 1
+    (cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh debug mcp) || exit 1
+  fi
 fi
 # Ask cargo where its target dir really is: `.cargo/config.toml` pins a shared
 # absolute one, so a hardcoded `$REPO/target` is wrong from any git worktree.

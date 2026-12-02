@@ -318,7 +318,7 @@ fn locate(kind: ShellKind) -> Option<ResolvedShell> {
 /// `bash` resolved to `/opt/homebrew/bin/bash` — a symlink seatbelt refuses to
 /// read at `execvp` — so every `bash` tool call exited 71 before printing a
 /// byte, and `python3` did the same for any Homebrew / venv interpreter. The
-/// roots come from the driver's own list ([`crate::sandbox::platforms::exec_read_roots`]),
+/// roots come from the driver's own list ([`aleph_sandbox_provider_ipc::platform::exec_read_roots`]),
 /// not a copy of it. The system directories are tried even when `path_var`
 /// lacks them: the sandbox is the one constraint, the server's `PATH` is not.
 ///
@@ -333,7 +333,11 @@ fn locate_runnable(name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<Pat
     let on_path: Vec<PathBuf> = which::which_in_all(name, path_var, cwd)
         .map(Iterator::collect)
         .unwrap_or_default();
-    pick_runnable(&on_path, name, crate::sandbox::platforms::exec_read_roots())
+    pick_runnable(
+        &on_path,
+        name,
+        aleph_sandbox_provider_ipc::platform::exec_read_roots(),
+    )
 }
 
 /// [`locate_runnable`]'s decision, over explicit candidates and roots.
@@ -668,7 +672,7 @@ mod runnable_tests {
     use std::path::{Path, PathBuf};
 
     use super::{pick_runnable, python3, resolve};
-    use crate::sandbox::platforms::exec_read_roots;
+    use aleph_sandbox_provider_ipc::platform::exec_read_roots;
 
     /// `<dir>/<name>` as an executable file.
     fn file(dir: &Path, name: &str) -> PathBuf {

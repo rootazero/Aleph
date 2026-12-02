@@ -1,29 +1,25 @@
 //! `McpServerProbe` — gates an MCP-backed tool by the underlying server's
 //! transport liveness.
 //!
-//! Calls `McpClient::check_server_health` (the same probe the
-//! `McpManagerActor` already runs every 5 s) and reports `Unhealthy` when
-//! the server's transport is no longer alive. Default TTL (30 s) is fine
-//! because the manager refreshes its own state more frequently — the
-//! prompt-side gate only needs to be coarsely accurate.
+//! Reads the exact provider binding's committed readiness.
 
-use crate::sync_primitives::Arc;
 use std::borrow::Cow;
 
 use async_trait::async_trait;
 
-use crate::mcp::McpClient;
 use crate::tool_metadata::{HealthReason, ProbeResult, ToolHealthProbe};
 
+use crate::mcp::manager::McpBinding;
+
 pub struct McpServerProbe {
-    client: Arc<McpClient>,
+    binding: McpBinding,
     server_id: String,
 }
 
 impl McpServerProbe {
-    pub fn new(client: Arc<McpClient>, server_id: impl Into<String>) -> Self {
+    pub(crate) fn from_binding(binding: McpBinding, server_id: impl Into<String>) -> Self {
         Self {
-            client,
+            binding,
             server_id: server_id.into(),
         }
     }
@@ -32,13 +28,7 @@ impl McpServerProbe {
 #[async_trait]
 impl ToolHealthProbe for McpServerProbe {
     async fn probe(&self) -> ProbeResult {
-        let alive = self
-            .client
-            .check_server_health()
-            .await
-            .get(&self.server_id)
-            .copied()
-            .unwrap_or(false);
+        let alive = self.binding.is_ready();
         if alive {
             ProbeResult::Healthy
         } else {
@@ -58,11 +48,9 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn probe_reports_unhealthy_for_unknown_server() {
-        // A fresh `McpClient` has no external servers, so any server_id
-        // looks dead — exercising the `.get(...).unwrap_or(false)` path.
-        let client = Arc::new(McpClient::new());
-        let probe = McpServerProbe::new(client, "ghost");
+    async fn probe_reports_unhealthy_before_catalog_commit() {
+        let binding = crate::mcp::manager::test_support::unready_binding("ghost");
+        let probe = McpServerProbe::from_binding(binding, "ghost");
         match probe.probe().await {
             ProbeResult::Unhealthy { reason, .. } => match reason {
                 HealthReason::DependencyDown(msg) => {

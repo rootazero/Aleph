@@ -785,7 +785,7 @@ impl super::SubagentTool {
             if matches!(out.get(id), Some(Recovered::Completed { .. })) {
                 continue;
             }
-            if let Some(run) = crate::agents::background_persistence::lookup(id, scope) {
+            if let Some(run) = self.background.background_tracker.store().lookup(id, scope) {
                 out.insert(id.clone(), Recovered::sidecar(run));
             }
         }
@@ -874,7 +874,12 @@ impl super::SubagentTool {
         // as `resolve_forgotten` — the log wins where both know an id.
         let mut seen: Vec<String> = known.to_vec();
         seen.extend(out.iter().map(|(id, _)| id.clone()));
-        for run in crate::agents::background_persistence::list_for_scope(scope, &seen) {
+        for run in self
+            .background
+            .background_tracker
+            .store()
+            .list_for_scope(scope, &seen)
+        {
             out.push((run.record.request_id.clone(), Recovered::sidecar(run)));
         }
         out
@@ -1528,6 +1533,7 @@ mod tests {
                 agent: "agent-a".to_string(),
                 started_ms: 1,
                 phase,
+                generation: None,
                 ended_ms: None,
                 outcome: outcome.map(str::to_string),
                 partial_result_file: None,

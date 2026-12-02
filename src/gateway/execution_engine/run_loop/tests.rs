@@ -2946,7 +2946,7 @@ async fn mcp_handler_admitted_asks_the_manager_for_the_owners_visibility() {
 #[tokio::test]
 async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run() {
     use crate::extension::visibility::{canonical_root, VisibilityCtx};
-    use crate::mcp::tool_bridge::test_support::{capable_server, fake_manager};
+    use crate::mcp::manager::test_support::ManagerFixture;
     use crate::mcp::tool_bridge::{spawn_tool_bridge, RESOURCE_LIST_TOOL, RESOURCE_TOOL};
     // with_defaults() turns the Claude root on and resolves it off `$HOME`,
     // so `$HOME` must move with `$ALEPH_HOME` (P5.11).
@@ -2960,7 +2960,7 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
 
     let owned = project_mcp_server(proj.path());
     let owned_tool = crate::tools::handlers::mcp::qualified_tool_name(&owned, "t");
-    let fake = fake_manager(vec![capable_server(&owned), capable_server("github")]);
+    let fake = ManagerFixture::capable(&[&owned, "github"]);
     let bridged = Arc::new(crate::tools::ToolHandlerRegistry::new());
     let bridge = spawn_tool_bridge(fake.handle.clone(), Arc::clone(&bridged), None);
     // RESOURCE_TOOL is the last of the resource cluster the reconcile installs.
@@ -3039,7 +3039,6 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
             assert!(allowed.contains(name), "{name} widens the allow-set");
         }
 
-        fake.forget_asked();
         use crate::tools::service::ToolService;
         let service = crate::tools::scoped::ScopedToolService::new(Arc::new(registry), allowed);
         let listed = crate::approval::with_call_identity(
@@ -3050,16 +3049,12 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
             service.execute(RESOURCE_LIST_TOOL, serde_json::json!({})),
         )
         .await;
-        assert!(listed.is_ok(), "the joined lister runs: {listed:?}");
-        let asked = fake.asked();
-        assert!(
-            asked.iter().any(|id| id == "github"),
-            "the lister reaches the user server: {asked:?}"
-        );
+        let listed = listed.expect("the joined lister runs").value.to_string();
+        assert!(listed.contains("github resource"), "{listed}");
         assert_eq!(
-            asked.iter().any(|id| id == &owned),
+            listed.contains(&format!("{owned} resource")),
             in_project,
-            "the lister reaches the plugin's server only from its project: {asked:?}"
+            "the lister exposes the plugin resource only from its project: {listed}"
         );
     }
 

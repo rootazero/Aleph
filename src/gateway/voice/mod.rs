@@ -32,6 +32,7 @@ pub mod hallucination;
 pub mod inbound;
 pub mod local_provider;
 pub mod outbound;
+pub mod provider;
 pub mod sanitize;
 pub mod state;
 pub mod streaming;

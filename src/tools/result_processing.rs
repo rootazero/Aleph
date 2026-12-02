@@ -835,7 +835,7 @@ const FILE_READ_HINT: &str =
 ///   `desktop` screenshot, or a `file_read` of an image file) or nested under a
 ///   `data` wrapper (`DesktopOutput { data }`);
 /// - `{ content: [ { type: "image", data, mimeType }, … ] }` — the MCP tool
-///   result shape (`mcp/external/connection.rs::call_tool`). Every
+///   result shape from the MCP provider. Every
 ///   browser-automation and screenshot MCP server returns images this way, and
 ///   until the adapter stopped pre-serializing its result there was nothing here
 ///   to recognize: the base64 arrived already stringified inside a JSON

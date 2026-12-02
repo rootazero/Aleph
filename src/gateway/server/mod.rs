@@ -6,8 +6,8 @@
 mod artifact_route;
 mod attachment_route;
 mod browser_live_runtime;
-mod browser_viewer_route;
 mod browser_provider_viewer;
+mod browser_viewer_route;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;
@@ -429,6 +429,8 @@ pub struct GatewayServer {
     addr: SocketAddr,
     config: GatewayConfig,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
+    subagents: Option<Arc<super::subagents::SubagentsCapability>>,
+    sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     handlers: Arc<HandlerRegistry>,
     event_bus: Arc<GatewayEventBus>,
     pub connections: Arc<RwLock<HashMap<String, ConnectionState>>>,
@@ -580,6 +582,8 @@ impl GatewayServer {
             config: GatewayConfig::default(),
             panel_projects: None,
             terminal_source: None,
+            subagents: None,
+            sandbox_owner: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -648,6 +652,8 @@ impl GatewayServer {
             config,
             panel_projects: None,
             terminal_source: None,
+            subagents: None,
+            sandbox_owner: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -744,6 +750,13 @@ impl GatewayServer {
         self.terminal_source = Some(source);
     }
 
+    pub fn install_sandbox_provider(
+        &mut self,
+        owner: Arc<crate::sandbox::provider::SandboxProvider>,
+    ) {
+        self.sandbox_owner = Some(owner);
+    }
+
     pub fn observe_terminal_for_groups(&self, group: &Arc<crate::capability::group::GroupRuntime>) {
         if let Some(source) = &self.terminal_source {
             match source.boot_terminal(self.event_bus.clone()) {
@@ -752,7 +765,6 @@ impl GatewayServer {
             }
         }
     }
-
     /// Register the explicit application reload through the server's terminal source.
     pub fn register_config_reload_handler(
         &mut self,
@@ -768,7 +780,15 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
     ) {
-        self.register_config_reload_handler_with_sources(watcher, config, channels, None);
+        self.register_config_reload_handler_with_sources(watcher, config, channels, None, None);
+    }
+
+    pub fn set_subagents(&mut self, capability: Arc<super::subagents::SubagentsCapability>) {
+        self.subagents = Some(capability);
+    }
+
+    pub fn subagents(&self) -> Option<Arc<super::subagents::SubagentsCapability>> {
+        self.subagents.clone()
     }
 
     pub fn register_config_reload_handler_with_sources(
@@ -777,8 +797,16 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
         browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
+        mcp_provider: Option<super::mcp_provider::McpProviderRuntime>,
     ) {
-        self.register_config_reload_handler_with_patcher(watcher, config, channels, browser, None);
+        self.register_config_reload_handler_with_patcher(
+            watcher,
+            config,
+            channels,
+            browser,
+            mcp_provider,
+            None,
+        );
     }
 
     pub fn register_config_reload_handler_with_patcher(
@@ -787,11 +815,14 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
         browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
+        mcp_provider: Option<super::mcp_provider::McpProviderRuntime>,
         patcher: Option<Arc<crate::ConfigPatcher>>,
     ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
         let memory_runtime = self.memory_runtime.clone();
+        let subagents = self.subagents.clone();
+        let sandbox_owner = self.sandbox_owner.clone();
         self.handlers_mut()
             .register("config.reload", move |request| {
                 super::handlers::config::reload_with_sources(
@@ -801,8 +832,11 @@ impl GatewayServer {
                     bus.clone(),
                     source.clone(),
                     browser.clone(),
+                    mcp_provider.clone(),
                     channels.clone(),
                     memory_runtime.clone(),
+                    subagents.clone(),
+                    sandbox_owner.clone(),
                     patcher.clone(),
                 )
             });
@@ -2024,7 +2058,11 @@ mod tests {
             .handlers()
             .handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1))))
             .await;
-        assert!(result.error.is_none(), "registered list: {:?}", result.error);
+        assert!(
+            result.error.is_none(),
+            "registered list: {:?}",
+            result.error
+        );
         assert_eq!(result.result.unwrap()["sessions"], json!([]));
         let result = server
             .handlers()

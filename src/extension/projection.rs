@@ -319,11 +319,7 @@ mod tests {
     /// `production_code_text`'s item-blanking step alone (before it ever
     /// reaches literal payloads) already removes the whole block.
     ///
-    /// (needle, the only file allowed to contain a non-definition line with
-    /// it). A module-level const on purpose: P6 appends
-    /// `("notify_tools_list_changed(", "lifecycle.rs")` when
-    /// `after_transition` gains the MCP-face broadcast — one line here, no
-    /// test-body edit.
+    /// (needle, the only file allowed to call it).
     pub(super) const G3_PINNED: &[(&str, &str)] = &[
         ("publish_plugin_skill_dirs(", "projection.rs"),
         ("publish_plugin_subagents(", "projection.rs"),
@@ -331,7 +327,6 @@ mod tests {
         ("republish_plugin_projections(", "lifecycle.rs"),
         ("sync_hooks_from_registry(", "lifecycle.rs"),
         ("after_transition(", "lifecycle.rs"),
-        ("notify_tools_list_changed(", "lifecycle.rs"),
     ];
 
     #[test]

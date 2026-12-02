@@ -135,6 +135,7 @@ pub enum LiveProcessState {
     Starting,
     Running,
     Stopping,
+    CleanupUnconfirmed,
 }
 
 impl LiveProcessState {
@@ -143,6 +144,7 @@ impl LiveProcessState {
             Self::Starting => "starting",
             Self::Running => "running",
             Self::Stopping => "stopping",
+            Self::CleanupUnconfirmed => "cleanup_unconfirmed",
         }
     }
 }
@@ -152,7 +154,7 @@ impl LiveProcessState {
 /// `true` only AFTER `Child::wait` returned (real OS exit observed).
 struct ManagedLink {
     cancel: Option<oneshot::Sender<()>>,
-    reaped: watch::Receiver<bool>,
+    reaped: watch::Receiver<ManagedReapState>,
 }
 
 /// Supervisor side of the link, handed to the task that owns the managed
@@ -160,21 +162,32 @@ struct ManagedLink {
 pub struct ManagedSupervisorEnd {
     /// Resolves when someone asked the supervisor to terminate the child.
     pub cancel: oneshot::Receiver<()>,
-    reaped: watch::Sender<bool>,
+    reaped: watch::Sender<ManagedReapState>,
 }
 
 impl ManagedSupervisorEnd {
     /// Mark the child as reaped. Call ONLY after `Child::wait` returned.
     pub fn ack_reaped(&self) {
-        let _ = self.reaped.send(true);
+        let _ = self.reaped.send(ManagedReapState::Reaped);
     }
+
+    pub(crate) fn cleanup_unconfirmed(&self) {
+        let _ = self.reaped.send(ManagedReapState::Unconfirmed);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedReapState {
+    Running,
+    Reaped,
+    Unconfirmed,
 }
 
 /// Build the two ends of a managed cancel + reap link.
 #[must_use]
 pub fn managed_link() -> (ManagedLinkEnd, ManagedSupervisorEnd) {
     let (cancel_tx, cancel_rx) = oneshot::channel();
-    let (reaped_tx, reaped_rx) = watch::channel(false);
+    let (reaped_tx, reaped_rx) = watch::channel(ManagedReapState::Running);
     (
         ManagedLinkEnd(ManagedLink {
             cancel: Some(cancel_tx),
@@ -199,6 +212,8 @@ pub enum ManagedCancelOutcome {
     /// Cancel was delivered but no reap ack arrived in time: the child may
     /// still be alive. NOT a success.
     TimedOut,
+    /// The supervisor lost the ability to confirm process cleanup.
+    CleanupUnconfirmed,
     /// Unknown id / other session / not a managed entry.
     NotFound,
 }
@@ -206,6 +221,11 @@ pub enum ManagedCancelOutcome {
 impl ProcEntry {
     fn live_state(&self) -> LiveProcessState {
         match &self.owner {
+            ProcessOwner::Managed(link)
+                if *link.reaped.borrow() == ManagedReapState::Unconfirmed =>
+            {
+                LiveProcessState::CleanupUnconfirmed
+            }
             ProcessOwner::Shell(control) if control.cancellation_requested() => {
                 LiveProcessState::Stopping
             }
@@ -480,8 +500,14 @@ impl ProcessRegistry {
             // receiver is fine - the reap flag below is the only proof read.
             let _ = cancel.send(());
         }
-        let outcome = match tokio::time::timeout(budget, reaped.wait_for(|reaped| *reaped)).await {
-            Ok(Ok(_)) => ManagedCancelOutcome::Reaped,
+        let outcome = match tokio::time::timeout(
+            budget,
+            reaped.wait_for(|state| *state != ManagedReapState::Running),
+        )
+        .await
+        {
+            Ok(Ok(state)) if *state == ManagedReapState::Reaped => ManagedCancelOutcome::Reaped,
+            Ok(Ok(_)) => ManagedCancelOutcome::CleanupUnconfirmed,
             // Sender dropped without ack: the supervisor died unobserved.
             Ok(Err(_)) | Err(_) => ManagedCancelOutcome::TimedOut,
         };

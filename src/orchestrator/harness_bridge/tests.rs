@@ -1724,14 +1724,14 @@ fn no_site_records_a_completed_terminate_reason() {
         }
     }
     // The floor is derived from the production call sites the scanner above
-    // now sees. Nine `set_terminate_reason(` occurrences exist in production
-    // code: the definition and four call sites in `src/harness/agent.rs`
-    // (`force_done`, the two cancel arms of `run`, repeated truncation), and
-    // four in `src/harness/agent/think.rs` (halt, the two degraded endings,
-    // rescue exhaustion). The floor of 8 sits one below that count, so one site can be
+    // now sees. Eight `set_terminate_reason(` occurrences exist in production
+    // code: the definition and `force_done` in `src/harness/agent.rs`, two in
+    // `src/harness/agent/control.rs` (cancel, repeated truncation), and four
+    // in `src/harness/agent/think.rs` (halt, the two degraded endings, rescue
+    // exhaustion). The floor of 7 sits one below that count, so one site can be
     // removed without the guard going blind while a bulk deletion still trips it.
     assert!(
-        sites >= 8,
+        sites >= 7,
         "expected the harness loop's cap sites to still record reasons; found \
          only {sites} `set_terminate_reason` calls, so this guard is watching \
          an empty set"
