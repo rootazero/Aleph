@@ -73,3 +73,20 @@ An independent read-only review of `9eafe4f89..906edfd75` found four Important a
 Not changed: a slow session write may outlast the 5 s drain, because cutting the write off would create the lost acknowledgement above. Deferred: closing a never-requested call shows as `ReceiptWithoutDispatch` in the session-log diagnostic; veto, halt and deferral closings already had this shape.
 
 未改：慢的会话写入可能超出 5 秒排空期限，因为截断写入正会造成上面的回执丢失。延后：关闭从未请求的调用会在会话日志诊断中显示为 `ReceiptWithoutDispatch`，否决、停止和推迟的收尾在基线上已是这种形态。
+
+## Stage 2 acceptance / 阶段 2 验收 (2026-12-02)
+
+Tree `afb96b6d1` = stage 2 (`5bf47b727`, `20d011305`, `fc108d6a3`, `b3c84072a`) merged with `origin/main` `66c6d5f36`.
+
+| Group | Passed | Failed (all pre-existing) |
+|---|---|---|
+| `harness::` | 228 | `per_tool_budget_overrun_recovers_as_tool_error_not_run_abort` |
+| `session::` | 374 | `the_event_store_reader_census_matches_the_tree` |
+| `orchestrator::` | 319 | `the_terminal_settle_runs_on_both_arms_of_a_finished_run`; upstream `the_harness_spawn_carries_gateway_run_context` (its needle lacks the trailing comma rustfmt writes; red on `origin/main` too) |
+| `agents::` | 479 | `fork_kinds_track_the_prompt_builder` |
+| `tools::scoped` | 299 | `every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity` |
+| `gateway::session_snapshot` | 16 | — |
+
+Harness surface 5367 lines (`CEILING` 5423 → 5367).
+
+Real machine (`qa/run_halt`, server built from `afb96b6d1`): truncated 8/8, stop 9/9, steer 7/7, crash 6/6, cap 5/5. The first run failed at boot: upstream moved `[skills] enabled` to `[skills.provider] enabled` with `deny_unknown_fields`, and the shared patcher `qa/busy_input/patch_config.py` still wrote the old key. Fixed there. The `[skills] enabled = false` literals in `qa/nsh_*`, `qa/memory_lifecycle/*` and `qa/capability_i3/probe.py` have the same problem and are left to their owners.
