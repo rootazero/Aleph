@@ -85,7 +85,7 @@ fn register(
     let descriptor = crate::capability::tool_adapters::descriptor(
         CapabilityKind::Task,
         &schema,
-        CAPABILITY_NAME,
+        capability_id(CAPABILITY_NAME),
     );
     let provider = ProviderHandle::new(ProviderLifecycle::ready(
         ProviderId::new(CAPABILITY_NAME).expect("static provider ID"),
@@ -111,7 +111,7 @@ fn register(
         let mut source = crate::capability::tool_adapters::descriptor(
             CapabilityKind::EventSource,
             &schema,
-            TASK_SOURCE_NAME,
+            capability_id(TASK_SOURCE_NAME),
         );
         source.facets = source
             .facets
