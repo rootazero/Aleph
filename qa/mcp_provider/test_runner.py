@@ -8,11 +8,11 @@ import select
 import subprocess
 import tempfile
 import threading
-import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import tomllib
 from drive import (
     ECHO,
     SERVER_ID,
@@ -74,6 +74,13 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(config['mcp_provider'], {'enabled': True})
         self.assertEqual(config['unified_tools']['mcp'][SERVER_ID], fixture_config(self.root))
         self.assertEqual(config['providers']['qa-local']['base_url'], 'http://127.0.0.1:12346')
+
+    def test_configured_baseline_has_same_fixture_without_provider_policy(self):
+        configure(self.root, 12345, None, model_port=12346, outbound_fixture=True)
+        config = tomllib.loads((self.root / 'home/.aleph/config.toml').read_text())
+        self.assertNotIn('mcp_provider', config)
+        self.assertEqual(config['unified_tools']['mcp'][SERVER_ID], fixture_config(self.root))
+        self.assertIn(ECHO, config['mcp_server']['expose'])
 
     def test_real_stdio_mock_with_resource_prompt_and_held_call(self):
         fixture = fixture_config(self.root)

@@ -15,9 +15,10 @@ import statistics
 import sys
 import tempfile
 import time
-import tomllib
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
+
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / name) for name in ('terminal', 'plugins')]
@@ -98,7 +99,9 @@ def fixture_config(root):
             'timeout_seconds': 12}
 
 
-def configure(root, port, provider, *, model_port=1):
+def configure(root, port, provider, *, model_port=1, outbound_fixture=None):
+    if outbound_fixture is None:
+        outbound_fixture = bool(provider)
     home = root / 'home'
     store = home / '.aleph'
     store.mkdir(parents=True)
@@ -136,6 +139,7 @@ enabled = false
         config += f'\n[{section}]\nenabled = false\n'
     if provider:
         config += '\n[mcp_provider]\nenabled = true\n'
+    if outbound_fixture:
         config += f'\n[unified_tools.mcp.{SERVER_ID}]\n'
         for key, value in fixture_config(root).items():
             config += f'{key} = {json.dumps(value)}\n'
@@ -613,16 +617,32 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
 
 async def run_base(root, server, model_port, requests):
     port = free_port()
-    configure(root, port, None, model_port=model_port)
+    empty_root = root / 'unconfigured'
+    configure(empty_root, port, None, model_port=model_port)
+    async with gateway(empty_root, server, port, 'gateway.log') as pid:
+        tree = Tree(empty_root, pid)
+        async with connected(HOST, port, {'client_type': 'cli'}) as owner:
+            client = await Mcp(port).open()
+            await client.result('ping')
+            await owner.result('mcp_config.list')
+            await owner.result('mcp.list')
+            cold = await sample(tree)
+            await client.close()
+
+    port = free_port()
+    configure(root, port, None, model_port=model_port, outbound_fixture=True)
     async with gateway(root, server, port, 'gateway.log') as pid:
         tree = Tree(root, pid)
         async with connected(HOST, port, {'client_type': 'cli'}) as owner:
             client = await Mcp(port).open()
-            await owner.result('mcp_config.list')
-            cold = await sample(tree)
-            await owner.result('mcp_config.create', {'name': SERVER_ID, 'config': fixture_config(root)})
-            identities = await eventually(lambda: tree.owned(None), 'base did not launch the same stdio fixture')
+            await client.result('ping')
+            inventory = await owner.result('mcp_config.list')
+            check(any(entry['id'] == SERVER_ID for entry in inventory['servers']), inventory)
+            await owner.result('mcp_config.get', {'id': SERVER_ID})
+            await owner.result('mcp.list')
+            identities = await eventually(lambda: tree.owned(None), 'base boot did not launch the same stdio fixture')
             await wait_publication(client)
+            configured_boot = await sample(tree, identities)
             await model_demand(port, requests)
             await verify_consumers(client, root)
             active = await sample(tree, identities)
@@ -631,7 +651,7 @@ async def run_base(root, server, model_port, requests):
             await deny_dispatch(client, root, 'base-stopped')
             stopped = await sample(tree)
             await client.close()
-            return {'cold': cold, 'active': active, 'stopped': stopped}
+            return {'cold': cold, 'configured_boot': configured_boot, 'active': active, 'stopped': stopped}
 
 
 async def clean_orphans(trees):
@@ -677,8 +697,11 @@ async def run(args, root):
             delta = {phase: {key: value - base_pss[phase]['median'][key]
                              for key, value in measurement['median'].items()}
                      for phase, measurement in feature_pss.items()}
+            configured_boot_delta = {key: value - base_pss['configured_boot']['median'][key]
+                                     for key, value in feature_pss['cold']['median'].items()}
             report('pss_comparison', base_gateway_sha256=digest(baseline), base=base_pss,
-                   feature=feature_pss, delta_kib=delta, samples_per_phase=PSS_SAMPLES)
+                   feature=feature_pss, delta_kib=delta, configured_boot_delta_kib=configured_boot_delta,
+                   samples_per_phase=PSS_SAMPLES)
     finally:
         await clean_orphans(trees)
 
