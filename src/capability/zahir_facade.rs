@@ -30,8 +30,9 @@ use crate::capability::policy_runtime::{
 };
 use crate::capability::provider::{ProviderHandle, ProviderState};
 use crate::capability::provider_backend::ProviderBackendAdapter;
-use crate::capability::provider_registry::ActivationError;
-use crate::capability::provider_registry::ProviderRegistry;
+use crate::capability::provider_registry::{
+    ActivationError, ProviderRegistry, SkillCatalogError, SkillPublication, SKILL_NAMESPACE,
+};
 use crate::capability::special::{
     AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry, CapturedSpecialEntry,
 };
@@ -48,6 +49,9 @@ use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 #[path = "zahir_facade_memory_tests.rs"]
 mod memory_tests;
+#[cfg(test)]
+#[path = "zahir_facade_skill_tests.rs"]
+mod skill_tests;
 
 use std::collections::HashMap;
 use tokio::sync::broadcast::{self, error::TryRecvError};
@@ -1264,6 +1268,9 @@ impl ZahirFacade {
         capture: &CapturedSpecialEntry,
     ) -> Option<CapabilityDescriptor> {
         let mut descriptor = capture.projected_descriptor()?;
+        if descriptor.id.namespace == SKILL_NAMESPACE {
+            return None;
+        }
         descriptor.visibility = scope.visibility.clone();
         if !ToolBackendAdapter::descriptor_in_scope(&descriptor, scope) {
             return None;
@@ -1643,6 +1650,57 @@ impl ZahirFacade {
         }
     }
 
+    /// Register the lifecycle handle once in the mounted provider registry.
+    /// Diagnostic and discovery calls remain passive while the handle is cold.
+    pub fn register_skills_provider(
+        &self,
+        provider: ProviderHandle,
+    ) -> Result<(), SkillCatalogError> {
+        if self.adapter.registry.is_closed() {
+            return Err(SkillCatalogError::Unavailable);
+        }
+        self.provider_adapter
+            .registry
+            .register_skills_provider(&self.tree, provider)
+    }
+
+    /// Publish a complete authorized catalog for one exact visibility scope.
+    /// Every member receives the same provider registry revision.
+    pub fn publish_skill_catalog(
+        &self,
+        visibility: &VisibilityScope,
+        provider_generation: u64,
+        descriptors: Vec<CapabilityDescriptor>,
+    ) -> Result<u64, SkillCatalogError> {
+        if self.adapter.registry.is_closed() {
+            return Err(SkillCatalogError::Unavailable);
+        }
+        self.provider_adapter.registry.publish_skill_catalog(
+            &self.tree,
+            visibility,
+            provider_generation,
+            descriptors,
+        )
+    }
+
+    /// Withdraw one scope or retire all scopes for this generation. A stale
+    /// retirement request cannot affect rows published by a newer generation.
+    pub fn withdraw_skill_catalogs(
+        &self,
+        provider_generation: u64,
+        visibility: Option<&VisibilityScope>,
+    ) -> Result<u64, SkillCatalogError> {
+        self.provider_adapter.registry.withdraw_skill_catalogs(
+            &self.tree,
+            provider_generation,
+            visibility,
+        )
+    }
+
+    pub(crate) fn subscribe_skill_changes(&self) -> broadcast::Receiver<SkillPublication> {
+        self.provider_adapter.registry.subscribe_skill_changes()
+    }
+
     fn reconcile_provider_entry(
         &self,
         entry: &crate::capability::provider_registry::ProviderEntry,
@@ -1659,6 +1717,27 @@ impl ZahirFacade {
     }
 
     fn resolve_provider(&self, reference: &Reference) -> Result<BackendLease, ResolveError> {
+        if reference.id.namespace == SKILL_NAMESPACE {
+            if self.adapter.registry.is_closed() {
+                return Err(ResolveError::Unknown);
+            }
+            let entry = self
+                .provider_adapter
+                .skill_entry(&reference.id, &reference.visibility)?;
+            let (owner_generation, provider_generation) = self
+                .provider_adapter
+                .admit_skill_entry(&entry, &self.tree, None)?;
+            return Ok(BackendLease {
+                descriptor: entry.descriptor,
+                owner_generation,
+                owner: entry.owner,
+                source: BackendSourceEvidence::Provider {
+                    provider_id: entry.provider_id,
+                    provider_generation,
+                },
+                required_resources: Vec::new(),
+            });
+        }
         let entry = self
             .provider_adapter
             .entry(&reference.id)
@@ -1714,6 +1793,37 @@ impl ZahirFacade {
     }
 
     fn validate_provider_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {
+        if lease.descriptor.id.namespace == SKILL_NAMESPACE {
+            if self.adapter.registry.is_closed() {
+                return Err(ResolveError::Unknown);
+            }
+            let BackendSourceEvidence::Provider {
+                provider_id,
+                provider_generation,
+            } = &lease.source
+            else {
+                return Err(ResolveError::Unknown);
+            };
+            let entry = self
+                .provider_adapter
+                .skill_entry(&lease.descriptor.id, &lease.descriptor.visibility)?;
+            if provider_id != &entry.provider_id {
+                return Err(ResolveError::StaleProvider);
+            }
+            let (owner_generation, _) = self.provider_adapter.admit_skill_entry(
+                &entry,
+                &self.tree,
+                Some(*provider_generation),
+            )?;
+            if owner_generation != lease.owner_generation || entry.owner != lease.owner {
+                return Err(ResolveError::StaleOwner);
+            }
+            return if entry.descriptor == lease.descriptor {
+                Ok(())
+            } else {
+                Err(ResolveError::Unknown)
+            };
+        }
         let entry = self.provider_entry_for_lease(lease)?;
         let BackendSourceEvidence::Provider {
             provider_generation,
@@ -1769,6 +1879,7 @@ impl ZahirFacade {
 
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
         let mut capabilities = self.provider_adapter.enumerate(scope);
+        capabilities.extend(self.provider_adapter.describe_skills(scope, &self.tree));
         if self
             .provider_adapter
             .entry(&crate::memory::runtime::resource_id())
@@ -2015,6 +2126,9 @@ impl ZahirFacade {
         reference: &Reference,
         capture: crate::capability::special::CapturedSpecialEntry,
     ) -> Result<BackendLease, ResolveError> {
+        if reference.id.namespace == SKILL_NAMESPACE {
+            return Err(ResolveError::Unknown);
+        }
         if !capture.validate_provider() {
             return Err(ResolveError::StaleProvider);
         }
@@ -2086,6 +2200,9 @@ impl Zahir for ZahirFacade {
     }
 
     fn descriptor_revision(&self, reference: &Reference) -> Option<CapabilityRevision> {
+        if reference.id.namespace == SKILL_NAMESPACE {
+            return None;
+        }
         // A special record owns the identity whenever its ID is present. An
         // ordinary Tool with the same name must never provide a cache revision
         // for that identity, even when the special source is not visible.
@@ -2121,6 +2238,13 @@ impl Zahir for ZahirFacade {
     ) -> Option<(CapabilityDescriptor, bool)> {
         if self.adapter.registry.is_closed() {
             return None;
+        }
+        // Scoped Skills require a live source binding even for passive lookup.
+        if reference.id.namespace == SKILL_NAMESPACE {
+            return self
+                .provider_adapter
+                .lookup_skill_descriptor(&reference.id, &reference.visibility, &self.tree)
+                .map(|descriptor| (descriptor, false));
         }
         // A special record owns the identity whenever its ID is present. An
         // ordinary Tool or provider metadata entry with the same ID cannot
@@ -2221,6 +2345,9 @@ impl Zahir for ZahirFacade {
     }
 
     fn resolve(&self, reference: Reference) -> Result<BackendLease, ResolveError> {
+        if reference.id.namespace == SKILL_NAMESPACE {
+            return self.resolve_provider(&reference);
+        }
         if self.specials.capture(&reference.id).is_some() {
             return self.resolve_special(&reference);
         }
@@ -2249,15 +2376,17 @@ impl Zahir for ZahirFacade {
     }
 
     fn validate_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {
-        if matches!(&lease.source, BackendSourceEvidence::Special { .. }) {
-            self.validate_special_lease(lease)?;
+        if lease.descriptor.id.namespace == SKILL_NAMESPACE
+            || matches!(&lease.source, BackendSourceEvidence::Provider { .. })
+        {
+            self.validate_provider_lease(lease)?;
             for resource in &lease.required_resources {
                 self.validate_lease(resource)?;
             }
             return Ok(());
         }
-        if matches!(&lease.source, BackendSourceEvidence::Provider { .. }) {
-            self.validate_provider_lease(lease)?;
+        if matches!(&lease.source, BackendSourceEvidence::Special { .. }) {
+            self.validate_special_lease(lease)?;
             for resource in &lease.required_resources {
                 self.validate_lease(resource)?;
             }
@@ -2283,6 +2412,7 @@ impl Zahir for ZahirFacade {
         // is read, so the synchronous drain never misses an event that lands in
         // the window between snapshot load and drain.
         let receiver = self.adapter.registry.subscribe_publications();
+        let mut skill_changes = self.subscribe_skill_changes();
         let snapshot = self.describe(scope.clone());
         // The caller `cursor` is IGNORED: this synchronous snapshot-anchored
         // API has no replay, so there is nothing to resume from. `from_snapshot`
@@ -2291,7 +2421,21 @@ impl Zahir for ZahirFacade {
         // the snapshot are dropped, and a caller cursor ahead of the snapshot
         // fails closed to the snapshot cursor — events after the snapshot are
         // never silently dropped.
-        self.drain_registry(&scope, snapshot, receiver)
+        let mut stream = self.drain_registry(&scope, snapshot, receiver);
+        if SkillPublication::scope_includes_skills(&scope) {
+            loop {
+                match skill_changes.try_recv() {
+                    Ok(change) if !change.affects(&scope) => continue,
+                    Ok(_) | Err(TryRecvError::Lagged(_)) => {
+                        // Rebase the view without treating a Skill revision as a Tool cursor.
+                        stream.invalidate_and_resync(self.describe(scope), Vec::new());
+                        break;
+                    }
+                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                }
+            }
+        }
+        stream
     }
 
     fn project(&self, target: TransportTarget, scope: Scope) -> Projection {
@@ -2305,6 +2449,9 @@ impl Zahir for ZahirFacade {
     }
 
     fn activate(&self, reference: Reference) -> Result<BackendLease, ActivationError> {
+        if reference.id.namespace == SKILL_NAMESPACE {
+            return Err(ActivationError::Rejected);
+        }
         let entry = self
             .provider_adapter
             .entry(&reference.id)
