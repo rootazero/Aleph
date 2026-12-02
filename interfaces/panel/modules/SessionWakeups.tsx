@@ -92,7 +92,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
   }
 
   async function readSessions(): Promise<WakeupSession[]> {
-    const result = await sdk.invoke("sessions.list", {}) as { sessions?: WakeupSession[] } | null;
+    const result = await sdk.invoke("sessions.list", { owned_only: true }) as { sessions?: WakeupSession[] } | null;
     return Array.isArray(result?.sessions) ? result.sessions : [];
   }
 

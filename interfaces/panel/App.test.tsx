@@ -425,7 +425,12 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
 test("session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];
+  const sessionQueries: unknown[] = [];
   const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": (params) => {
+      if ((params as { owned_only?: boolean } | null)?.owned_only) sessionQueries.push(params);
+      return { sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 };
+    },
     "loop.list": () => ({ loops: [], rows: rows.map((row) => ({ ...row })) }),
     "loop.wakeup.manage": (params) => {
       const request = params as Record<string, unknown>;
@@ -458,6 +463,7 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.waitFor("No session wakeups.");
   await app.press("New session wakeup");
   await app.press("label:Wakeup session Release notes");
+  expect(sessionQueries).toContainEqual({ owned_only: true });
   await app.type("label:Session wakeup prompt", "Check the release");
   await app.press("Create session wakeup");
   await app.waitFor("Session wakeup created.");
