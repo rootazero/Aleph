@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import signal
@@ -190,6 +191,28 @@ def verify_model_tools(requests, markers):
         check(offered and ECHO in offered[0], ('first model tool snapshot', marker, offered))
 
 
+def gateway_sandbox(root, home):
+    account = pwd.getpwuid(os.getuid())
+    passwd = root / 'passwd'
+    lines = []
+    for line in Path('/etc/passwd').read_text().splitlines():
+        fields = line.split(':')
+        if len(fields) == 7 and fields[2] == str(account.pw_uid):
+            fields[5] = str(home)
+            line = ':'.join(fields)
+        lines.append(line)
+    passwd.write_text('\n'.join(lines) + '\n')
+    command = ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--proc', '/proc',
+               '--dev-bind', '/dev', '/dev', '--bind', str(root), str(root),
+               '--ro-bind', str(passwd), '/etc/passwd']
+    real_home = Path(account.pw_dir)
+    for name in ('.agents', '.aleph', '.claude'):
+        path = real_home / name
+        if path.is_dir():
+            command.extend(['--tmpfs', str(path)])
+    return [*command, '--']
+
+
 @asynccontextmanager
 async def gateway(root, server, port, log_name):
     home = root / 'home'
@@ -202,18 +225,39 @@ async def gateway(root, server, port, log_name):
     for key in ('XDG_RUNTIME_DIR', 'TMPDIR'):
         Path(env[key]).mkdir(mode=0o700, exist_ok=True)
     with (root / log_name).open('wb') as log:
-        process = await asyncio.create_subprocess_exec(str(server), '--port', str(port), 'start',
+        command = gateway_sandbox(root, home)
+        process = await asyncio.create_subprocess_exec(*command, str(server), '--port', str(port), 'start',
                                                        cwd=root, env=env, stdout=log, stderr=log)
+
+        def gateway_child():
+            table = process_table()
+            if process.pid not in table:
+                return None
+            return next(((pid, table[pid]) for pid in descendants(table, process.pid) | {process.pid}
+                         if table[pid][2] == str(server)), None)
+
         try:
             def listening():
                 check(process.returncode is None, f'Gateway exited {process.returncode}; see {log.name}')
-                return listener(process.pid, HOST, port)
+                child = gateway_child()
+                return child if child is not None and listener(child[0], HOST, port) else None
 
-            await eventually(listening, f'Gateway did not own its loopback listener; see {log.name}', 45)
-            yield process.pid
+            pid, _ = await eventually(listening, f'Gateway did not own its loopback listener; see {log.name}', 90)
+            yield pid
         finally:
             if process.returncode is None:
-                process.terminate()
+                child = gateway_child()
+                if child is not None:
+                    pid, identity = child
+                    with suppress(ProcessLookupError):
+                        fd = os.pidfd_open(pid)
+                        try:
+                            if process_table().get(pid) == identity:
+                                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                        finally:
+                            os.close(fd)
+                else:
+                    process.terminate()
                 try:
                     await asyncio.wait_for(process.wait(), 10)
                 except TimeoutError:
@@ -720,6 +764,8 @@ def main():
     args = parser.parse_args()
     if platform.system() != 'Linux' or not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
         parser.error('requires Linux procfs and pidfd for verified process identity')
+    if shutil.which('bwrap') is None:
+        parser.error('requires bubblewrap to isolate installed account state')
     args.work_dir.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix='aleph-mcp-provider-qa-', dir=args.work_dir.resolve()))
     try:
