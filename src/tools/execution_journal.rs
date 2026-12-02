@@ -22,6 +22,7 @@ pub(crate) struct ExecutionJournal {
     session: SessionId,
     key: ToolExecutionKey,
     fault: Arc<Mutex<Option<SessionError>>>,
+    entry_authorization: Option<Arc<dyn Fn() -> Result<(), ToolError> + Send + Sync>>,
 }
 
 tokio::task_local! {
@@ -40,7 +41,22 @@ impl ExecutionJournal {
             session,
             key,
             fault: Arc::default(),
+            entry_authorization: None,
         }
+    }
+
+    pub(crate) fn with_entry_authorization(
+        mut self,
+        authorize: impl Fn() -> Result<(), ToolError> + Send + Sync + 'static,
+    ) -> Self {
+        self.entry_authorization = Some(Arc::new(authorize));
+        self
+    }
+
+    pub(crate) fn validate_entry_authorization(&self) -> Result<(), ToolError> {
+        self.entry_authorization
+            .as_ref()
+            .map_or(Ok(()), |authorize| authorize())
     }
 
     pub(crate) async fn open(&self, request: SessionEvent) -> Result<(), SessionError> {
@@ -327,7 +343,11 @@ impl ExecutionJournal {
                 )));
             }
         }
-        let (result, settlement) = match validate() {
+        let (result, settlement) = match validate().and_then(|()| {
+            journal
+                .validate_entry_authorization()
+                .map_err(&storage_failure)
+        }) {
             Err(error) => (
                 Err(error),
                 ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
@@ -394,6 +414,15 @@ mod tests {
 
     #[tokio::test]
     async fn missing_admission_and_revoked_authorization_both_prevent_handler_entry() {
+        assert_refused_before_entry(false).await;
+    }
+
+    #[tokio::test]
+    async fn live_entry_authorization_retraction_prevents_handler_entry() {
+        assert_refused_before_entry(true).await;
+    }
+
+    async fn assert_refused_before_entry(retract_entry_authorization: bool) {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         migrate_add_session_events(&conn).unwrap();
         let service = Arc::new(InProcessActorSessionService::new(Arc::new(
@@ -404,8 +433,21 @@ mod tests {
             turn_id: Uuid::new_v4(),
             call_id: "invocation".into(),
         };
-        let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone());
-        let invoke = |validate: fn() -> Result<(), ToolError>| {
+        let expose = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone())
+            .with_entry_authorization({
+                let expose = expose.clone();
+                move || {
+                    if expose.load(std::sync::atomic::Ordering::SeqCst) {
+                        Ok(())
+                    } else {
+                        Err(ToolError::NotFound {
+                            name: "fixture".into(),
+                        })
+                    }
+                }
+            });
+        let invoke = |validate: Box<dyn FnOnce() -> Result<(), ToolError>>| {
             ExecutionJournal::invoke::<()>(
                 Some(journal.clone()),
                 CapabilityId {
@@ -419,7 +461,8 @@ mod tests {
             )
         };
 
-        let missing = ExecutionJournal::scope(Some(journal.clone()), invoke(|| Ok(()))).await;
+        let missing =
+            ExecutionJournal::scope(Some(journal.clone()), invoke(Box::new(|| Ok(())))).await;
         assert!(missing.is_err());
         assert!(service
             .get_events(&session, None, None)
@@ -440,16 +483,26 @@ mod tests {
             .unwrap();
         let refused = ExecutionJournal::scope(
             Some(journal.clone()),
-            invoke(|| {
-                Err(ToolError::PermissionDenied {
-                    name: "fixture".into(),
-                    reason: "lease revoked".into(),
-                })
-            }),
+            invoke(Box::new(|| {
+                if retract_entry_authorization {
+                    // This gate runs after durable admission and just before entry.
+                    expose.store(false, std::sync::atomic::Ordering::SeqCst);
+                    Ok(())
+                } else {
+                    Err(ToolError::PermissionDenied {
+                        name: "fixture".into(),
+                        reason: "lease revoked".into(),
+                    })
+                }
+            })),
         )
         .await
         .unwrap();
-        assert!(matches!(refused, Err(ToolError::PermissionDenied { .. })));
+        if retract_entry_authorization {
+            assert!(matches!(refused, Err(ToolError::NotFound { .. })));
+        } else {
+            assert!(matches!(refused, Err(ToolError::PermissionDenied { .. })));
+        }
         let events = service.get_events(&session, None, None).await.unwrap();
         let SessionEvent::ToolExecutionAdmitted { attempt, .. } = &events[2].event else {
             panic!("admission must precede the refusal without entering the handler");
@@ -462,5 +515,6 @@ mod tests {
             ..
         } if *attempt_id == attempt.attempt_id)
         );
+        assert_eq!(events.len(), 4);
     }
 }

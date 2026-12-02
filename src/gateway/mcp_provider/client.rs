@@ -220,10 +220,17 @@ impl ProviderSession {
                 return Err(rejected(Diagnosis::Capacity));
             };
             let (reply, response) = oneshot::channel();
+            // This is the last admission check before the provider can execute.
+            if matches!(&request, Request::CallTool { .. })
+                && crate::tools::execution_journal::ExecutionJournal::in_handler()
+                    .is_some_and(|journal| journal.validate_entry_authorization().is_err())
+            {
+                return Err(rejected(Diagnosis::ConnectionUnavailable));
+            }
             match self.0.outgoing.try_send(CoreFrame::Request { id, request }) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    return Err(rejected(Diagnosis::Capacity))
+                    return Err(rejected(Diagnosis::Capacity));
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
                     self.0.close(&mut state, Diagnosis::TransportLost);
@@ -570,6 +577,65 @@ mod tests {
             scope_token: "scope".into(),
             server_id: "fixture".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn retracted_handler_authorization_prevents_tool_frame_enqueue() {
+        use crate::capability::backend::TOOL_NAMESPACE;
+        use crate::capability::descriptor::CapabilityId;
+        use crate::session::tool_execution::ToolExecutionInputEvidence;
+        use crate::tools::execution_journal::ExecutionJournal;
+        use crate::tools::service::ToolError;
+
+        crate::session::in_process::install_test_session_service();
+        let (session, mut outgoing) = session();
+        let (expose, allowed) = watch::channel(true);
+        let journal = ExecutionJournal::start_operation("fixture", None)
+            .await
+            .unwrap()
+            .with_entry_authorization(move || {
+                if *allowed.borrow() {
+                    Ok(())
+                } else {
+                    Err(ToolError::NotFound {
+                        name: "fixture".into(),
+                    })
+                }
+            });
+        let result = ExecutionJournal::invoke(
+            Some(journal.clone()),
+            CapabilityId {
+                namespace: TOOL_NAMESPACE.into(),
+                name: "fixture".into(),
+            },
+            ToolExecutionInputEvidence::Withheld,
+            None,
+            || Ok(()),
+            async {
+                // The durable journal has already admitted this handler.
+                expose.send_replace(false);
+                session
+                    .request(
+                        Request::CallTool {
+                            key: key(),
+                            name: "fixture:tool".into(),
+                            arguments: serde_json::json!({}),
+                        },
+                        Instant::now() + std::time::Duration::from_secs(1),
+                    )
+                    .await
+                    .map_err(|error| {
+                        crate::tools::handlers::mcp::map_provider_error("fixture".into(), error)
+                    })
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(ToolError::NotFound { .. })));
+        assert!(matches!(
+            outgoing.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        journal.finish_operation(false).await.unwrap();
     }
 
     struct ControlWake {
