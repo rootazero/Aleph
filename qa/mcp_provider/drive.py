@@ -641,11 +641,11 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
             report('crash_recovery', owned_pids=sorted(recovered), revision=provider.parent.name)
             if replacement:
                 await patch(owner, {'provider_revision': replacement.parent.name})
-                changed = await eventually(lambda: tree.owned(replacement), 'replacement did not own a fresh child')
-                check(exited(recovered, process_table()), ('incumbent generation survived', recovered))
+                check(exited(recovered, process_table()), ('incumbent generation survived replacement', recovered))
                 check((await status(owner, 'ready'))['actual_revision'] == replacement.parent.name,
                       'replacement status failed to settle')
                 await wait_publication(client)
+                changed = await eventually(lambda: tree.owned(replacement), 'replacement did not own a fresh child')
                 await verify_echo(client, 'after-replacement')
                 report('replacement', owned_pids=sorted(changed), retired_pids=sorted(recovered),
                        revision=replacement.parent.name)

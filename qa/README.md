@@ -22,6 +22,12 @@ Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `
 
 [Fixture](skills/provider_lifecycle.py) · [Skills Capability](../docs/reference/SKILLS_CAPABILITY.md)
 
+### MCP Provider lifecycle and memory / MCP Provider 生命周期与内存
+
+The Linux runner uses an isolated Gateway home, a real stdio MCP fixture, and a loopback model endpoint. It verifies lazy startup, first-turn discovery, inbound `/mcp` notifications, stop and crash recovery, and persistent disablement. Supply two equivalent release Gateway builds to compare configured startup, active, and stopped process-tree PSS. / Linux runner 使用隔离的 Gateway 主目录、真实 stdio MCP 夹具和回环模型端点，验证按需启动、首轮发现、入站 `/mcp` 通知、停止与崩溃恢复，以及持久禁用。传入使用相同构建参数的两份 Gateway release 产物，可比较相同配置下的启动、活跃和停止阶段的进程树 PSS。
+
+[Fixture and prerequisites](mcp_provider/README.md) · [MCP Capability](../docs/reference/MCP_CAPABILITY.md)
+
 ### Other fixtures / 其他夹具
 
 ```bash

@@ -1,0 +1,39 @@
+# MCP Capability / MCP 能力
+
+## 运行边界 / Runtime boundary
+
+Gateway 持有服务定义、项目与插件可见性、授权、Vault 凭据、Sampling 模型调用和 Capability Registry。出站连接由独立 `aleph-mcp-provider` 进程执行。Gateway 与 Provider 通过有上限的版本化私有 IPC 交换请求与目录。受信任的安装选择器、清单、摘要和进程握手共同约束加载。
+
+Gateway owns server definitions, project and plugin visibility, authorization, Vault credentials, Sampling model calls, and the Capability Registry. The separate `aleph-mcp-provider` process runs outbound connections. Gateway and Provider exchange requests and catalogs over bounded, versioned private IPC. The runtime verifies the installation selector, manifest, digest, and process handshake before activation.
+
+- [Core runtime](../../src/gateway/mcp_provider/mod.rs) · [Outbound engine](../../crates/aleph-mcp-provider/src/lib.rs) · [IPC contract](../../crates/aleph-mcp-provider-ipc/src/lib.rs)
+
+## 启动和配置 / Activation and configuration
+
+Gateway 启动时读取定义并登记被动资源 `mcp.runtime`。清单查询保持冷态。允许访问的首轮会在构造工具视图前按需尝试发现自动启动的服务。管理面可显式启动或停止 Provider。停止确认涵盖旧进程树的回收。`[mcp_provider].enabled = false` 可持久禁用，`provider_revision` 可选择已安装版本。省略此配置段时沿用旧 `[mcp].enabled`。每个服务的 `auto_start = false` 保留显式连接方式。
+
+Gateway reads definitions and registers the passive `mcp.runtime` Resource at startup. Inventory queries leave it cold. Eligible turns attempt discovery of visible auto-start servers before building the tool view. Operators can start or stop the Provider explicitly. A stop receipt accounts for reaping the retired process tree. `[mcp_provider].enabled = false` persists disablement, and `provider_revision` selects an installed revision. Omitting the section preserves the legacy `[mcp].enabled` setting. A server with `auto_start = false` remains available for explicit start.
+
+管理 RPC 为 `mcp_config.provider_status`、`mcp_config.provider_start` 和 `mcp_config.provider_stop`。共享 Panel 的 Extensions 页显示运行状态、启用开关、目标与实际版本以及错误。补丁、回退和重载验证候选安装后发出运行时变更。版本切换先收回旧代，再复核新进程握手。大小为 16 MiB 的 IPC 帧上限包含整份目录。
+
+Admin RPCs are `mcp_config.provider_status`, `mcp_config.provider_start`, and `mcp_config.provider_stop`. The shared Panel Extensions view shows state, enablement, desired and actual revisions, and errors. Patch, rollback, and reload verify the candidate installation before submitting runtime changes. A revision switch retires the old generation before checking the candidate process handshake. The 16 MiB IPC frame limit applies to complete catalog snapshots.
+
+- [Manager](../../src/mcp/manager/provider_manager.rs) · [Configuration patcher](../../src/config/patcher.rs) · [Extensions](../../interfaces/panel/modules/Extensions.tsx) · [Release layout](RELEASE.md)
+
+Linux 为每个 stdio 进程树运行独立 guardian。Provider 进程组被强制终止时，guardian 继续回收后代。guardian 在启动子进程前落盘登记，确认全部后代退出后清除记录，并通过专用管道回执。Gateway 重启后仍能看到同一次开机中尚未确认回收的记录。有未完成记录时，Provider 保持故障状态。Windows 用 Job Object 约束进程树。macOS 接纳过 stdio 的 Provider 需要明确的清理回执才能确认停止。
+
+On Linux, each stdio process tree has a separate guardian that can reap its descendants after a forced kill of the Provider process group. The guardian records admission on disk before spawning and clears the record after confirming descendant exit. It also sends the live receipt over a dedicated pipe. An outstanding record survives a Gateway restart within the same boot and prevents a new generation from starting. Windows contains the process tree in a Job Object. On macOS, a Provider that admitted stdio must acknowledge cleanup for Gateway to confirm a stop.
+
+- [Linux guardian](../../crates/aleph-mcp-provider/src/transport/process/linux.rs) · [Gateway cleanup receipts](../../src/gateway/provider_process/guardian_linux.rs) · [Production QA](../../qa/mcp_provider/README.md)
+
+## 目录、调用和退役 / Catalog, dispatch, and retirement
+
+出站连接提交完整的目录版本，覆盖 Tools、Resources、Resource templates、Prompts 与 instructions。工具进入既有 Tool Registry，后三类可读取对象作为 Resource 进入 Capability 视图。项目、插件、Provider 代际和连接代际限制绑定的生命周期。目录更新、连接关闭和代际退役会撤销对应的旧绑定。Core 托管 OAuth 刷新和 Sampling 的授权与模型调用。断线后无法确认已派发调用的结果时，Core 将其标记为 outcome unknown，以防自动重放副作用。
+
+Each outbound connection publishes complete catalog revisions for Tools, Resources, Resource templates, Prompts, and instructions. Tools use the existing Tool Registry. Resources, templates, and prompts appear as Resources in the Capability view. Project, plugin, Provider, and connection identity bound the lifetime of each binding. Catalog updates, disconnects, and generation retirement revoke the corresponding old bindings. Core owns OAuth refresh and the authorization and model call for Sampling. Loss of a dispatched operation's confirmed result surfaces as outcome unknown to prevent automatic replay of external effects.
+
+入站 `[mcp_server]` 和 `/mcp` 由 Gateway 持有，按既有身份、授权、可见性和明确的 expose 范围投影工具。出站 MCP 连接支持 stdio、Streamable HTTP 和 legacy SSE。插件内存扩展通过精确的服务所有权调用。子代理可以引用已登记且可见的 MCP 服务。内联命令需要与子运行及命令定义绑定的执行授权。当前子代理入口没有这种授权，遇到内联声明会提示改用已登记的引用。
+
+Gateway hosts inbound `[mcp_server]` and `/mcp`, projecting tools through existing identity, authorization, visibility, and expose policy. Outbound MCP connections support stdio, Streamable HTTP, and legacy SSE. Plugin memory extensions call through their exact owned server binding. Subagents can reference visible, registered MCP servers. Inline commands require an execution grant bound to the child run and the command definition. The current spawn entry has no such grant and directs inline definitions to the registered-reference path.
+
+- [Binding catalog](../../src/mcp/manager/provider_catalog.rs) · [Zahir façade](../../src/capability/zahir_facade.rs) · [Inbound MCP face](../../src/gateway/mcp_face/mod.rs) · [Design and gap analysis](../superpowers/specs/2026-12-02-mcp-capability-provider-design.md)
