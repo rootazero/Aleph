@@ -1018,6 +1018,48 @@ impl ProjectionHost {
             )
             .map_err(|error| error.to_string())?;
         let ids = bundle.ids.clone();
+        if let Err(error) = self.bind_runtime_specials(&ids) {
+            #[cfg(test)]
+            run_registration_rollback_hook();
+            bundle.dispose();
+            return Err(error);
+        }
+        Ok(ids)
+    }
+
+    /// Mount a host-owned group of special providers with runtime ownership.
+    pub(crate) fn mount_runtime_specials(
+        &self,
+        registrations: Vec<crate::capability::special::SpecialRegistration>,
+    ) -> Result<(), String> {
+        let mut handles = Vec::with_capacity(registrations.len());
+        let result = (|| {
+            for registration in registrations {
+                handles.push(
+                    self.inner
+                        .specials
+                        .register_with_handle(registration)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
+            let ids = handles
+                .iter()
+                .map(|handle| handle.id().clone())
+                .collect::<Vec<_>>();
+            self.bind_runtime_specials(&ids)
+        })();
+        if result.is_err() {
+            for handle in handles {
+                let _ = handle.dispose();
+            }
+        }
+        result
+    }
+
+    fn bind_runtime_specials(
+        &self,
+        ids: &[crate::capability::descriptor::CapabilityId],
+    ) -> Result<(), String> {
         let registrations = ids.iter().cloned().map(|id| {
             (
                 id,
@@ -1026,12 +1068,10 @@ impl ProjectionHost {
                 crate::capability::ownership::VisibilityScope::default(),
             )
         });
-        if let Err(error) = self.inner.tree.register_if_absent_batch(registrations) {
-            #[cfg(test)]
-            run_registration_rollback_hook();
-            bundle.dispose();
-            return Err(format!("ownership registration failed: {error:?}"));
-        }
+        self.inner
+            .tree
+            .register_if_absent_batch(registrations)
+            .map_err(|error| format!("ownership registration failed: {error:?}"))?;
         // Registration happens after mount in the production startup seam. Queue
         // a fresh snapshot so the real applier, not publisher state, observes it.
         let _publish = self
@@ -1041,7 +1081,7 @@ impl ProjectionHost {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let snapshot = build_snapshot(&self.inner, &Scope::default());
         self.inner.default_consumer.enqueue_snapshot(snapshot);
-        Ok(ids)
+        Ok(())
     }
 
     /// `true` once the host has been requested to close or has reached its
