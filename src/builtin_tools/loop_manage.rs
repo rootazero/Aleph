@@ -666,14 +666,8 @@ impl LoopTool {
         session: &str,
         revision: Option<u64>,
     ) -> std::result::Result<LoopOutput, String> {
-        // A wall-clock deadline keeps running while paused (the pause receipt
-        // says so). Resuming a loop whose bound already elapsed used to answer
-        // "the next tick is scheduled from now" and then, seconds later on the
-        // same channel, "⏹ Loop stopped: reached its time limit" — the very
-        // next post-run claim takes the Exhausted path. Refuse honestly up
-        // front, reusing the same two pure functions the claim uses so there
-        // is no second opinion about what "exhausted" means. Tokens are 0 here,
-        // matching `rearm_after_busy`'s claim-side-only budget convention.
+        // A wall-clock deadline continues while paused. Check the same durable
+        // admission facts used by the wake store before claiming resume.
         if let Some(state) = self.registry.get(session).filter(LoopState::is_paused) {
             if state.token_budget_needs_confirmation {
                 return Ok(LoopOutput {
@@ -683,8 +677,25 @@ impl LoopTool {
                 });
             }
             let now = now_ms();
-            if crate::looping::pursuit::exhausted(&state, 0, now) {
-                let reason = crate::looping::pursuit::stop_reason_note(&state, 0, now);
+            let exhaustion_reason = if state
+                .token_budget
+                .is_some_and(|budget| state.settled_tokens > budget)
+            {
+                state.token_budget.map(|budget| {
+                    format!("Loop stopped: reached its token budget ({budget} tokens).")
+                })
+            } else if state
+                .deadline_ms
+                .is_some_and(|deadline| now != 0 && now > deadline)
+            {
+                Some("Loop stopped: reached its time limit.".to_string())
+            } else {
+                state
+                    .max_iterations
+                    .filter(|max| state.iterations_used >= *max)
+                    .map(|max| format!("Loop stopped: reached the iteration cap ({max} ticks)."))
+            };
+            if let Some(reason) = exhaustion_reason {
                 return Ok(LoopOutput {
                     success: false,
                     message: format!(
@@ -896,11 +907,9 @@ impl LoopTool {
             });
         };
         // A stopped loop cannot be re-paced in place — `update` is for live
-        // loops. Resurrecting it silently would lie ("Loop updated") while the
-        // continuation hook (which only fires for Active loops) never re-runs
-        // it. Tell the user to start a fresh loop instead. A PAUSED loop is
-        // updatable: adjusting caps or cadence while the watch is held is what
-        // pause is for, and `resume` picks the new values up.
+        // loops. Resurrecting it silently would lie while the loop remains
+        // terminal, so tell the user to start a fresh loop instead. A paused
+        // loop stays adjustable; `resume` picks up the updated values.
         if !state.is_adjustable() {
             return Ok(LoopOutput {
                 success: false,
@@ -955,10 +964,9 @@ impl LoopTool {
             state.batch_watch = binding.and_then(|binding| binding.batch_watch.clone());
         }
         if let Some(nw) = &args.next_wake {
-            // `next_wake` only paces a model-paced loop — `tick_delay_ms` ignores
-            // it for Fixed cadence. Storing it on a Fixed loop would silently do
-            // nothing while reporting "Loop updated" (the misleading no-op the
-            // 2026-06-17 honesty pass set out to kill). Reject and guide instead.
+            // `next_wake` only re-paces a model-paced loop. Fixed and calendar
+            // cadences derive their next wake from their schedule; reject this
+            // argument there rather than storing an ignored override.
             if !matches!(state.cadence, Cadence::ModelPaced { .. }) {
                 return Ok(LoopOutput {
                     success: false,
@@ -988,35 +996,27 @@ impl LoopTool {
         if let Some(p) = args.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
             state = state.with_prompt(p);
         }
-        // A pacing or target change supersedes the tick already in flight:
-        // its prompt and delay were captured at claim time, so without this
-        // the change would silently wait out the OLD wake (hours, for a slow
-        // loop) before taking effect. The in-flight tick's pending marker is
-        // cleared so its confirm_fire mismatches (it skips), and this very
-        // run's completion re-claims a fresh tick from the updated state.
-        // Cap-only updates keep the in-flight tick and its schedule — except
-        // `timeout_minutes`, which re-bases the watch WINDOW: the in-flight
-        // tick's wake was projected against the OLD deadline, and only a fresh
-        // claim re-runs `pursuit::fires_out_of_bounds` against the new one. So
-        // a shortened window would otherwise still let the already-claimed tick
-        // execute past it.
+        // Pacing or target changes invalidate unadmitted wake records. Already
+        // admitted wakeups retain their durable authority and accounting.
+        // Cap-only updates preserve the canonical next wake and all durable
+        // accounting; the store merge applies against the live CAS row.
         let reschedule = cadence_changed
             || args.next_wake.is_some()
             || args.timeout_minutes.is_some()
             || args.prompt.as_deref().is_some_and(|p| !p.trim().is_empty());
-        // Commit atomically: `state` was built from a `get` snapshot taken
-        // above, but a concurrent tick fire/re-arm may have moved the LIVE
-        // pending marker since. `commit_field_update` re-reads it under the
-        // registry lock and preserves it (or clears it when `reschedule`),
-        // so a cap-only update never resurrects a stale pending and stalls
-        // the loop — the tick pipeline stays the sole owner of that field.
-        let updated = match revision {
-            Some(revision) => self
-                .registry
-                .commit_field_update_at_revision(state, reschedule, revision)
-                .map_err(|error| error.to_string())?,
-            None => self.registry.commit_field_update(state, reschedule),
-        };
+        // Commit atomically: the input is based on a read snapshot, so the
+        // registry merges live durable admission, token, wake and lifecycle
+        // fields before writing. Explicit token_budget input also clears the
+        // confirmation flag, including when the value is unchanged.
+        let updated = self
+            .registry
+            .commit_field_update_with_budget_confirmation(
+                state,
+                reschedule,
+                revision,
+                args.token_budget.is_some(),
+            )
+            .map_err(|error| error.to_string())?;
         if !updated {
             // The loop was stopped between our read and this write (a
             // concurrent stop / cap-exhaustion won the race). Report honestly
@@ -1075,8 +1075,7 @@ impl LoopTool {
 #[async_trait]
 impl AlephTool for LoopTool {
     const NAME: &'static str = "loop";
-    const DESCRIPTION: &'static str =
-        "Configure a wakeup that continues an objective in the selected conversation. \
+    const DESCRIPTION: &'static str = "Configure a wakeup that continues an objective in the selected conversation. \
          Call action='start' with the objective in `prompt` and a typed `trigger` \
          for a fixed interval, calendar schedule, model-selected pace, task settlement, \
          a combination of clock and task, a managed process, ordered workflow or \
@@ -1489,7 +1488,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_pacing_supersedes_in_flight_tick_but_cap_update_keeps_it() {
+    async fn update_pacing_invalidates_unadmitted_wake_but_cap_update_keeps_schedule() {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         reg.put(
             crate::looping::LoopState::new(
@@ -1500,10 +1499,10 @@ mod tests {
                 },
                 0,
             )
-            .with_pending_tick(Some(99_999)),
+            .with_next_wake_ms(Some(99_999)),
         );
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
-        // Cap-only update: the scheduled tick keeps its slot.
+        // Cap-only update preserves the canonical scheduled wake.
         let out = tool
             .run(LoopArgs {
                 trigger: None,
@@ -1520,9 +1519,8 @@ mod tests {
             .unwrap();
         assert!(out.success);
         assert!(!out.message.contains("rescheduled"), "{}", out.message);
-        assert_eq!(reg.get("s").unwrap().pending_tick_wake_ms, Some(99_999));
-        // Re-pacing supersedes the in-flight tick (it would otherwise sleep
-        // out the old 1h wake before the new cadence applied).
+        assert_eq!(reg.get("s").unwrap().next_wake_ms, Some(99_999));
+        // Re-pacing clears the unadmitted wake so the new cadence is authoritative.
         let out = tool
             .run(LoopArgs {
                 trigger: None,
@@ -1539,14 +1537,13 @@ mod tests {
             .unwrap();
         assert!(out.success);
         assert!(out.message.contains("rescheduled"), "{}", out.message);
-        assert!(reg.get("s").unwrap().pending_tick_wake_ms.is_none());
+        assert!(reg.get("s").unwrap().next_wake_ms.is_none());
     }
 
     #[tokio::test]
     async fn update_next_wake_on_fixed_loop_is_rejected_honestly() {
-        // Setting next_wake on a Fixed-cadence loop is a silent no-op
-        // (tick_delay_ms ignores it). The tool must refuse rather than claim
-        // success and store dead state.
+        // Setting next_wake on a Fixed-cadence loop is rejected because the
+        // schedule owns that wake time; the tool must not store an ignored value.
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         reg.put(crate::looping::LoopState::new(
             "s",
@@ -1815,7 +1812,7 @@ mod tests {
     /// Provider = None → loop `start` still succeeds and stores NO Strategy.
     #[tokio::test]
     async fn loop_start_with_no_provider_succeeds_without_strategy() {
-        use crate::strategy::{loop_key, StrategyStore};
+        use crate::strategy::{StrategyStore, loop_key};
         let sdir = tempfile::tempdir().unwrap();
         crate::strategy::set_global_for_test(crate::sync_primitives::Arc::new(
             StrategyStore::open(&sdir.path().join("s.db")).unwrap(),
@@ -1849,7 +1846,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_deletes_loop_keyed_strategy_but_not_goal_keyed() {
-        use crate::strategy::{goal_key, loop_key, Strategy, StrategyStore};
+        use crate::strategy::{Strategy, StrategyStore, goal_key, loop_key};
 
         let sdir = tempfile::tempdir().unwrap();
         crate::strategy::set_global_for_test(std::sync::Arc::new(
@@ -1907,7 +1904,7 @@ mod tests {
     #[tokio::test]
     async fn session_prefers_turn_context_over_shared_handle() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let handle = Arc::new(RwLock::new("concurrent-run-session".to_string()));
@@ -2125,11 +2122,13 @@ mod tests {
         );
         let remote = reg.get("other-session").unwrap();
         assert!(!remote.is_active());
-        assert!(remote
-            .stop_reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("from another session"));
+        assert!(
+            remote
+                .stop_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("from another session")
+        );
     }
 
     #[tokio::test]
@@ -2230,7 +2229,7 @@ mod tests {
     #[tokio::test]
     async fn list_is_scoped_to_the_caller_session_below_operator() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let _elsewhere = started(&reg, "operator-session").await;
@@ -2271,7 +2270,7 @@ mod tests {
     #[tokio::test]
     async fn cross_session_control_requires_operator() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let _remote = started(&reg, "other-session").await;
