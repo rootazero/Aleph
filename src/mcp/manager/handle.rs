@@ -131,28 +131,24 @@ impl McpManagerHandle {
             .collect()
     }
 
-    pub fn provider_runtime(&self) -> Option<&McpProviderRuntime> {
-        Some(&self.provider.runtime)
+    pub(crate) fn provider_runtime(&self) -> &McpProviderRuntime {
+        &self.provider.runtime
     }
 
     pub(crate) fn scoped_server_ids(&self, access: &PluginAccess) -> Vec<String> {
-        self.provider.as_ref().map_or_else(Vec::new, |provider| {
-            provider
-                .definitions()
-                .iter()
-                .filter(|row| access.allows(row.scope()))
-                .map(|row| row.config.id.clone())
-                .collect()
-        })
+        self.provider
+            .definitions()
+            .iter()
+            .filter(|row| access.allows(row.scope()))
+            .map(|row| row.config.id.clone())
+            .collect()
     }
 
     pub(crate) fn server_in_scope(&self, id: &str, access: &PluginAccess) -> bool {
-        self.provider.as_ref().is_some_and(|provider| {
-            provider
-                .definitions()
-                .get(id)
-                .is_some_and(|row| access.allows(row.scope()))
-        })
+        self.provider
+            .definitions()
+            .get(id)
+            .is_some_and(|row| access.allows(row.scope()))
     }
 
     pub(crate) async fn prepare_scope(
