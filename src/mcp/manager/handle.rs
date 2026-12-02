@@ -258,9 +258,7 @@ impl McpManagerHandle {
             .map_err(AlephError::other)
     }
 
-    /// Start a stopped server
-    ///
-    /// Returns an error if the server is already running.
+    /// Starts a configured server or joins its current connection attempt.
     pub async fn start_server(&self, server_id: impl Into<String>) -> Result<()> {
         let server_id = server_id.into();
         self.provider
@@ -269,9 +267,7 @@ impl McpManagerHandle {
             .map_err(AlephError::other)
     }
 
-    /// Stop a running server
-    ///
-    /// Returns an error if the server is not running.
+    /// Stops a configured server and suppresses automatic discovery until explicitly started.
     pub async fn stop_server(&self, server_id: impl Into<String>) -> Result<()> {
         let server_id = server_id.into();
         self.provider
