@@ -73,7 +73,7 @@ pub(crate) struct StdioTransport {
     pending: Pending,
     reader: AsyncMutex<Option<JoinHandle<ChildStdout>>>,
     events: Events,
-    diagnostic_secrets: Vec<String>,
+    diagnostic_secrets: Option<Vec<String>>,
 }
 
 impl StdioTransport {
@@ -85,10 +85,9 @@ impl StdioTransport {
         runtime: Option<&str>,
         events: Events,
     ) -> Result<Self> {
-        tokio::select! {
-            biased;
-            _ = events.lost.cancelled() => return Err(EngineError::Local(Diagnosis::Cancelled)),
-            result = check_runtime(runtime, &events) => result?,
+        check_runtime(runtime, &events).await?;
+        if events.lost.is_cancelled() {
+            return Err(EngineError::Local(Diagnosis::Cancelled));
         }
         let (mut child, tree) = super::process::spawn(
             command,
@@ -123,13 +122,49 @@ impl StdioTransport {
             pending,
             reader: AsyncMutex::new(Some(reader)),
             events,
-            diagnostic_secrets: env
-                .iter()
-                .filter(|(name, _)| !is_unsafe_env_key(name))
-                .map(|(_, value)| value.clone())
-                .collect(),
+            diagnostic_secrets: diagnostic_secrets(args, env),
         })
     }
+}
+
+fn diagnostic_secrets(args: &[String], env: &HashMap<String, String>) -> Option<Vec<String>> {
+    let mut secrets: Vec<_> = env
+        .iter()
+        .filter(|(name, _)| !is_unsafe_env_key(name))
+        .map(|(_, value)| value.clone())
+        .collect();
+    for argument in args {
+        // Collect the whole argument and the value in unambiguous attached options.
+        // Opaque arguments can hide a credential inside syntax we cannot interpret.
+        let value = match argument.split_once(['=', ':']) {
+            Some((name, value))
+                if name
+                    .strip_prefix("--")
+                    .or_else(|| name.strip_prefix('/'))
+                    .or_else(|| name.strip_prefix('-').filter(|name| name.len() == 1))
+                    .is_some_and(|name| !name.is_empty() && plain_argument(name)) =>
+            {
+                value
+            }
+            None if !argument.starts_with('-') || argument.starts_with("--") => argument,
+            None if argument.len() == 2 => argument,
+            _ => return None,
+        };
+        if !plain_argument(value) {
+            return None;
+        }
+        secrets.push(argument.clone());
+        if value != argument {
+            secrets.push(value.to_owned());
+        }
+    }
+    Some(secrets)
+}
+
+fn plain_argument(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.\\/".contains(&byte))
 }
 
 fn configure_environment(command: &mut Command, env: &HashMap<String, String>) {
@@ -150,21 +185,27 @@ async fn check_runtime(runtime: Option<&str>, events: &Events) -> Result<()> {
         "deno" => &["deno"],
         _ => return Ok(()),
     };
+    let args = ["--version".to_owned()];
     for command in commands {
-        let mut probe = Command::new(command);
-        configure_environment(&mut probe, &HashMap::new());
-        #[cfg(windows)]
-        probe.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-        probe
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if let Ok(Ok(status)) = tokio::time::timeout(events.timeout, probe.status()).await
-            && status.success()
+        match super::process::probe(
+            command,
+            &args,
+            |probe| {
+                configure_environment(probe, &HashMap::new());
+                probe
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+            },
+            &events.lost,
+            events.timeout,
+        )
+        .await
         {
-            return Ok(());
+            Ok(true) => return Ok(()),
+            Ok(false)
+            | Err(EngineError::Local(Diagnosis::ConnectionUnavailable | Diagnosis::TimedOut)) => {}
+            Err(error) => return Err(error),
         }
     }
     Err(EngineError::Local(Diagnosis::ConnectionUnavailable))
@@ -227,7 +268,7 @@ impl McpTransport for StdioTransport {
         .map_err(|_| EngineError::Transport(Diagnosis::TimedOut))?
     }
 
-    fn diagnostic_secrets(&self) -> Vec<String> {
+    fn diagnostic_secrets(&self) -> Option<Vec<String>> {
         self.diagnostic_secrets.clone()
     }
 

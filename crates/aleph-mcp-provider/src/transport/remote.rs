@@ -384,28 +384,31 @@ impl McpTransport for RemoteTransport {
         Ok(())
     }
 
-    fn diagnostic_secrets(&self) -> Vec<String> {
+    fn diagnostic_secrets(&self) -> Option<Vec<String>> {
         let session = self.peer.session.lock().unwrap();
-        self.peer
-            .headers
-            .values()
-            .chain(session.iter())
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| {
-                let token = value.split_once(' ').and_then(|(scheme, token)| {
-                    (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+        Some(
+            self.peer
+                .headers
+                .values()
+                .chain(session.iter())
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| {
+                    let token = value.split_once(' ').and_then(|(scheme, token)| {
+                        (scheme.eq_ignore_ascii_case("bearer")
+                            || scheme.eq_ignore_ascii_case("basic"))
                         .then_some(token)
-                });
-                std::iter::once(value).chain(token)
-            })
-            .map(str::to_owned)
-            .chain(
-                self.peer
-                    .url
-                    .query_pairs()
-                    .map(|(_, value)| value.into_owned()),
-            )
-            .collect()
+                    });
+                    std::iter::once(value).chain(token)
+                })
+                .map(str::to_owned)
+                .chain(
+                    self.peer
+                        .url
+                        .query_pairs()
+                        .map(|(_, value)| value.into_owned()),
+                )
+                .collect(),
+        )
     }
 
     fn mirrors_param_headers(&self) -> bool {

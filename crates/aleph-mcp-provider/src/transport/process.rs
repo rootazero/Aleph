@@ -68,6 +68,47 @@ pub(super) async fn spawn(
     Ok((child, tree))
 }
 
+pub(super) async fn probe(
+    command: &str,
+    args: &[String],
+    configure: impl FnOnce(&mut Command),
+    stop: &CancellationToken,
+    timeout: Duration,
+) -> Result<bool> {
+    if stop.is_cancelled() {
+        return Err(EngineError::Local(Diagnosis::Cancelled));
+    }
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (mut child, tree) = spawn(command, args, configure, stop, timeout).await?;
+    #[cfg(target_os = "linux")]
+    let mut tree = tree;
+    #[cfg(target_os = "linux")]
+    let outcome = wait_probe(stop, deadline, tree.probe_status()).await;
+    #[cfg(not(target_os = "linux"))]
+    let outcome = wait_probe(stop, deadline, async {
+        child.wait().await.map(|status| status.success())
+    })
+    .await;
+    tree.close(&mut child).await?;
+    outcome
+}
+
+async fn wait_probe(
+    stop: &CancellationToken,
+    deadline: tokio::time::Instant,
+    status: impl Future<Output = std::io::Result<bool>>,
+) -> Result<bool> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(EngineError::Local(Diagnosis::Cancelled)),
+        result = tokio::time::timeout_at(deadline, status) => match result {
+            Ok(Ok(success)) => Ok(success),
+            Ok(Err(_)) => Err(EngineError::Local(Diagnosis::ConnectionUnavailable)),
+            Err(_) => Err(EngineError::Local(Diagnosis::TimedOut)),
+        },
+    }
+}
+
 const CLEANUP_WAIT: Duration = Duration::from_secs(3);
 
 #[cfg(all(unix, not(target_os = "linux")))]
