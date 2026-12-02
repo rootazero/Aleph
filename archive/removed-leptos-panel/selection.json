@@ -158,5 +158,15 @@
       "src/orchestrator/dispatch.rs",
       "tests/panel_http_publication.rs"
     ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "bundled-terminal-release-probe",
+    "disposition": "preimage",
+    "replacement": "qa/terminal/nsh_terminal.py",
+    "paths": [
+      "qa/terminal/nsh_terminal.cjs",
+      "qa/terminal/nsh_terminal.py"
+    ]
   }
 ]

@@ -7204,6 +7204,32 @@
       "sha256": "8f9a380033d5431ee05055a201cb83016d98df60c9e6c9c17b96dd7eadcd9006"
     },
     {
+      "path": "qa/terminal/nsh_terminal.cjs",
+      "source_commit": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+      "source_tree": "2a3e61e8cd3b3fc57b99b96744e8f0987690ba1f",
+      "git_mode": "100644",
+      "git_blob": "c6297f3e4039ea566dca8054131522c04dcf9b93",
+      "size": 11839,
+      "removal_slice": "bundled-terminal-release-probe",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/terminal/nsh_terminal.py",
+      "sha256": "979a561e3e784e0043492a2fc13a47ea6adab377a58c45745b29f764b62d9241"
+    },
+    {
+      "path": "qa/terminal/nsh_terminal.py",
+      "source_commit": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+      "source_tree": "2a3e61e8cd3b3fc57b99b96744e8f0987690ba1f",
+      "git_mode": "100644",
+      "git_blob": "81a9b0cc3c80a0bc9132460ce2ab9aba3eefe49c",
+      "size": 4626,
+      "removal_slice": "bundled-terminal-release-probe",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/terminal/nsh_terminal.py",
+      "sha256": "b9e5d343042059aacda5f635ab47446dd49396b28cb90f5da9c459a571961ed2"
+    },
+    {
       "path": "qa/terminal/panel_live.mjs",
       "source_commit": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
       "source_tree": "2a3e61e8cd3b3fc57b99b96744e8f0987690ba1f",

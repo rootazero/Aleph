@@ -14,9 +14,9 @@ This directory preserves the retired source, the Leptos dist files tracked by Gi
 
 ## 最终删除前原件 / Final pre-removal files
 
-`selection.json` 固定最后一个活动源码提交 `66b31a85dc7669df86a7c8d919d83ad3629c83ec`。`final/` 包含对应的 556 个删除文件和 46 个混合文件原件，共 602 个文件、87,485,828 字节。整个 `interfaces/webchat` 树及旧构建、资源服务、测试和 QA 都包含在内。九个 Git 追踪的 dist 文件继续独立打包。两次独立生成逐字节一致，两次解包与 Git 对象核验均通过。校验器拒绝越界、重复及不存在的路径，并核对了删除预演暂存区中的全部 602 个路径、模式和 blob。
+`selection.json` 固定最后一个活动源码提交 `66b31a85dc7669df86a7c8d919d83ad3629c83ec`。`final/` 包含对应的 556 个删除文件和 48 个混合文件原件，共 604 个文件、87,502,293 字节。整个 `interfaces/webchat` 树及旧构建、资源服务、测试和 QA 都包含在内。九个 Git 追踪的 dist 文件继续独立打包。两次独立生成逐字节一致，两次解包与 Git 对象核验均通过。校验器拒绝越界、重复及不存在的路径，并核对了删除预演暂存区中的全部 604 个路径、模式和 blob。
 
-`selection.json` pins the last active source revision, `66b31a85dc7669df86a7c8d919d83ad3629c83ec`. `final/` contains 556 deleted files and 46 mixed-file preimages, totaling 602 files and 87,485,828 bytes. The selection covers the complete `interfaces/webchat` tree and the former build, serving, test and QA paths. The nine tracked dist files have a separate tarball. Two independent runs produced byte-identical outputs and both extractions matched the Git objects. The verifier rejected escaping, duplicate and missing paths and checked all 602 staged paths, modes and blobs against the removal preview.
+`selection.json` pins the last active source revision, `66b31a85dc7669df86a7c8d919d83ad3629c83ec`. `final/` contains 556 deleted files and 48 mixed-file preimages, totaling 604 files and 87,502,293 bytes. The selection covers the complete `interfaces/webchat` tree and the former build, serving, test and QA paths. The nine tracked dist files have a separate tarball. Two independent runs produced byte-identical outputs and both extractions matched the Git objects. The verifier rejected escaping, duplicate and missing paths and checked all 604 staged paths, modes and blobs against the removal preview.
 
 ## 生成和校验 / Reproduce and verify
 
