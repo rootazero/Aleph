@@ -53,17 +53,9 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
     let (Some(qa), Some(nonce)) = (&launch.qa, &launch.settings.qa_nonce) else {
         return bootstrap;
     };
-    let driver = if qa.status {
-        concat!(
-            include_str!("../../../qa/phase11_nsh_panel_status.js"),
-            "\n",
-            include_str!("../../../qa/phase11_nsh_pairing.js")
-        )
-    } else {
-        include_str!("../../../qa/nsh_panel_driver.js")
-    };
+    let driver = include_str!("../../../qa/nsh_panel_driver.js");
     let options = serde_json::json!({"nonce": nonce, "qa_run_id": qa.run_id,
-        "message": qa.message, "status_labels": qa.status_labels});
+        "message": qa.message});
     format!(
         "{bootstrap}\n{driver}\ninstallAlephPanelQa({options}, event => window.nsh.postMessage(JSON.stringify(event)));"
     )
