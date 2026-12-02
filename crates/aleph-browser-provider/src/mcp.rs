@@ -10,15 +10,10 @@ use tokio::sync::RwLock;
 
 use crate::error::{AlephError, Result};
 
-#[path = "../../../src/mcp/jsonrpc.rs"]
-pub(crate) mod jsonrpc;
-#[path = "../../../src/mcp/modern/dialect.rs"]
+pub(crate) use aleph_mcp_provider_ipc::{jsonrpc, protocol};
+use aleph_mcp_provider_ipc::types::McpToolResult;
 pub mod modern;
-#[path = "../../../src/mcp/protocol.rs"]
-pub mod protocol;
 mod transport;
-#[path = "../../../src/mcp/types.rs"]
-mod types;
 
 use jsonrpc::{IdGenerator, JsonRpcNotification, JsonRpcRequest};
 use protocol::{
@@ -26,7 +21,6 @@ use protocol::{
     ToolResultContent, ToolsListResult, MCP_LEGACY_PROTOCOL_VERSION,
 };
 use transport::stdio::StdioTransport;
-use types::McpToolResult;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

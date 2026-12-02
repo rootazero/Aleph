@@ -55,6 +55,7 @@ pub async fn dispatch_with_caller_context(
         caller_is_loopback,
         caller_conn_id,
         None,
+        false,
     )
     .await
 }
@@ -66,11 +67,14 @@ async fn dispatch_snapshot(
     caller_is_loopback: bool,
     caller_conn_id: Option<String>,
     voice_context: Option<VoiceRequestContext>,
+    local_panel: bool,
 ) -> String {
-    let context = mc.panel_context(PanelCallerContext::authenticated(
-        viewer_principal(&snapshot),
-        snapshot.device_id.clone(),
-    ));
+    let caller = if local_panel {
+        PanelCallerContext::local_owner()
+    } else {
+        PanelCallerContext::authenticated(viewer_principal(&snapshot), snapshot.device_id.clone())
+    };
+    let context = mc.panel_context(caller);
     crate::gateway::caller_identity::with_verified_caller_identity(
         snapshot.role.clone(),
         snapshot.user.clone(),
@@ -270,15 +274,14 @@ struct BoundPeer {
 
 #[derive(Clone)]
 enum BoundAuthority {
-    Web(super::web_v1::WebBinding),
+    Web(super::web_v1::WebAuthority),
     #[cfg(any(unix, windows))]
     Desktop(Arc<crate::gateway::security::SecurityStore>),
     #[cfg(test)]
     Fixture,
 }
 
-#[cfg(any(unix, windows))]
-pub(super) fn active_desktop_owner(
+pub(super) fn active_local_owner(
     store: &crate::gateway::security::SecurityStore,
 ) -> Option<&'static str> {
     use crate::gateway::security::store::{UserStatus, OWNER_USER_ID};
@@ -345,7 +348,7 @@ impl DispatchPeer {
         connections: Arc<ConnectionTable>,
         conn_id: String,
         expected: CallerSnapshot,
-        binding: super::web_v1::WebBinding,
+        binding: super::web_v1::WebAuthority,
         cancellation: CancellationToken,
         live_events: bool,
     ) -> Self {
@@ -498,7 +501,7 @@ impl<'a> PeerView<'a> {
             let role = match &bound.authority {
                 BoundAuthority::Web(binding) => binding.current_role()?,
                 #[cfg(any(unix, windows))]
-                BoundAuthority::Desktop(store) => active_desktop_owner(store)?,
+                BoundAuthority::Desktop(store) => active_local_owner(store)?,
                 #[cfg(test)]
                 BoundAuthority::Fixture => return Some(live),
             };
@@ -712,6 +715,7 @@ pub async fn dispatch_for_connection(
                     client_is_local,
                     Some(conn_id.to_owned()),
                     None,
+                    false,
                 )
                 .await
             }
@@ -789,6 +793,13 @@ async fn dispatch_ordinary(
                     context
                 }
             });
+            let local_panel = matches!(
+                peer.bound.map(|bound| &bound.authority),
+                Some(
+                    BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(_))
+                        | BoundAuthority::Desktop(_)
+                )
+            );
             dispatch_snapshot(
                 text,
                 mc,
@@ -796,6 +807,7 @@ async fn dispatch_ordinary(
                 peer.legacy_loopback,
                 Some(peer.conn_id.to_owned()),
                 voice_context,
+                local_panel,
             )
             .await
         }

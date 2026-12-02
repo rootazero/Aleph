@@ -18,7 +18,7 @@
 //! Like `providers/connectivity`, this check reaches the registry through an
 //! explicit builder (`DiagnosticEngine::with_extension_usage_check`) rather
 //! than `default_registry()` — the offline `aleph-server doctor` command has no
-//! MCP actor and no extension manager to ask, so it does not run this check at
+//! MCP manager and no extension manager to ask, so it does not run this check at
 //! all. The two daemon faces (the `doctor` tool and `diagnostics.run`) both
 //! register it, so they cannot disagree about the same machine.
 //!
@@ -221,9 +221,7 @@ impl HealthCheck for IdleExtensionsCheck {
         Self::findings_for(&report, self.idle_days)
     }
 
-    /// Two registry reads and one small file read; the only unbounded part is
-    /// the MCP manager actor's mailbox, which is why this is well under the
-    /// default rather than at it.
+    /// The check reads registry and MCP definition snapshots and one local file.
     fn timeout(&self) -> Duration {
         Duration::from_secs(10)
     }

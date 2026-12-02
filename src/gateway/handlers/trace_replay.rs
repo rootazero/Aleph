@@ -84,6 +84,9 @@ struct TraceByRunsParams {
     /// Chat history already carries the durable tool rows and their presentation.
     #[serde(default)]
     history_narration_only: bool,
+    /// Return only settled provider thought blocks addressable by the translator.
+    #[serde(default)]
+    thoughts_only: bool,
 }
 
 fn is_history_narration(event: &aleph_protocol::AgentTraceEvent) -> bool {
@@ -189,7 +192,8 @@ pub async fn handle_by_runs(
     // empty) answers `[]` regardless, and the read is the whole session event
     // log. Indexed once per REQUEST and reused across runs — call ids are
     // unique within a session, so this must not become a read per run.
-    let presentations = if !params.history_narration_only
+    let presentations = if !params.thoughts_only
+        && !params.history_narration_only
         && params
             .run_ids
             .iter()
@@ -208,13 +212,20 @@ pub async fn handle_by_runs(
                 Ok(traces) => traces
                     .into_iter()
                     .filter(|t| !params.history_narration_only || is_history_narration(&t.event))
-                    .map(|t| {
+                    .filter_map(|t| {
+                        let thought_reference = thought_source::reference_for_trace(&t, key_str);
+                        if params.thoughts_only {
+                            let reference = thought_reference?;
+                            let aleph_protocol::AgentTraceEvent::ReasoningEmitted { text, .. } = t.event else {
+                                return None;
+                            };
+                            return Some(json!({ "thought_block_ref": reference, "text": text }));
+                        }
                         // `event` goes out UNMASKED on purpose: a trace row was
                         // masked at write. Only the value coming out of
                         // `presentations` was masked at serve — the seam is
                         // spelled out at that call site, in
                         // [`presentations_for_session`].
-                        let thought_reference = thought_source::reference_for_trace(&t, key_str);
                         let mut event = t.event;
                         // Only ever FILLS a hole. If a future writer starts
                         // putting a presentation on the trace row itself, that
@@ -233,7 +244,7 @@ pub async fn handle_by_runs(
                         {
                             row.insert("thought_block_ref".into(), json!(reference));
                         }
-                        projected
+                        Some(projected)
                     })
                     .collect(),
                 Err(e) => {

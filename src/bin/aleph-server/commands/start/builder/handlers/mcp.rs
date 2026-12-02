@@ -9,7 +9,7 @@ use alephcore::mcp::McpManagerHandle;
 /// it does not go through the `register_handler!` macro — that macro assumes
 /// `Arc`-wrapped context and would force a needless double-Arc here.
 ///
-/// Called from `start_server()` only when the MCP manager actor spawned
+/// Called from `start_server()` only when the MCP manager is attached
 /// successfully; if it did not, the method stays unregistered and the
 /// gateway returns a standard method-not-found error.
 pub(in crate::commands::start) fn register_mcp_handlers(
@@ -39,7 +39,7 @@ pub(in crate::commands::start) fn register_mcp_handlers(
 /// Register the Settings-page MCP CRUD handlers (`mcp_config.*`) against the
 /// live [`McpManagerHandle`] + vault. Like [`register_mcp_handlers`], these use
 /// manual closures (the handle is not `Arc`-wrapped). Registered only when the
-/// MCP actor spawned; if it did not, the Settings MCP page returns
+/// MCP manager is attached; if it is unavailable, the Settings MCP page returns
 /// method-not-found — consistent with MCP being unavailable that run.
 pub(in crate::commands::start) fn register_mcp_config_handlers(
     server: &mut GatewayServer,
@@ -48,6 +48,24 @@ pub(in crate::commands::start) fn register_mcp_config_handlers(
     event_bus: alephcore::sync_primitives::Arc<alephcore::gateway::event_bus::GatewayEventBus>,
 ) {
     use alephcore::gateway::handlers::mcp_config;
+
+    macro_rules! provider_control {
+        ($method:literal, $handler:path) => {{
+            let handle = handle.clone();
+            server
+                .handlers_mut()
+                .register($method, move |request| $handler(request, handle.clone()));
+        }};
+    }
+    provider_control!(
+        "mcp_config.provider_status",
+        mcp_config::handle_provider_status
+    );
+    provider_control!(
+        "mcp_config.provider_start",
+        mcp_config::handle_provider_start
+    );
+    provider_control!("mcp_config.provider_stop", mcp_config::handle_provider_stop);
 
     {
         let handle = handle.clone();

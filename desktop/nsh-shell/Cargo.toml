@@ -72,4 +72,5 @@ nsh-platform-windows = { version = "=0.7.2", default-features = false, features 
 [dev-dependencies]
 base64 = { workspace = true }
 futures-util = "0.3"
+tempfile = "3.8"
 tokio-tungstenite = "0.28"

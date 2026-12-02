@@ -22,6 +22,12 @@ Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `
 
 [Fixture](skills/provider_lifecycle.py) · [Skills Capability](../docs/reference/SKILLS_CAPABILITY.md)
 
+### MCP Provider lifecycle and memory / MCP Provider 生命周期与内存
+
+The Linux runner uses an isolated Gateway home, a real stdio MCP fixture, and a loopback model endpoint. It verifies lazy startup, first-turn discovery, inbound `/mcp` notifications, stop and crash recovery, and persistent disablement. Supply two equivalent release Gateway builds to compare configured startup, active, and stopped process-tree PSS. / Linux runner 使用隔离的 Gateway 主目录、真实 stdio MCP 夹具和回环模型端点，验证按需启动、首轮发现、入站 `/mcp` 通知、停止与崩溃恢复，以及持久禁用。传入使用相同构建参数的两份 Gateway release 产物，可比较相同配置下的启动、活跃和停止阶段的进程树 PSS。
+
+[Fixture and prerequisites](mcp_provider/README.md) · [MCP Capability](../docs/reference/MCP_CAPABILITY.md)
+
 ### Other fixtures / 其他夹具
 
 ## Sandbox Provider QA / Sandbox Provider 验证
@@ -243,7 +249,7 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
                                           # override — without it, `deploy` green is also
                                           # consistent with "the override always wins"
 ./qa/generation_timeout/run.sh panel      # boot + hold: the Auto checkbox in a real browser.
-                                          # `just wasm` proves the form COMPILES to wasm32; only
+                                          # `just panel-tsx-web` proves the NSH package builds; only
                                           # this shows the checked box omits the field from the
                                           # payload and the key leaves config.toml
 #   DRIVEN 2026-09-06 (chrome-devtools MCP, all four steps): cold boot renders `超时: 自动` with
@@ -625,9 +631,6 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
 
 ./qa/leftovers/run.sh            # converged tool DESCRIPTIONs + relocated-ALEPH_HOME hooks + [agents.defaults] roots
 
-./qa/picker_nav/run.sh           # keyboard walk + conditional bottom fade + phone add-a-provider,
-                                 # at three widths (1440 / 700 folded / 390 phone)
-
 ./qa/multiuser_audit/run.sh      # §5.22 round-6: the security trail is readable end to end,
                                  # a deactivation receipt reports what it measured, and revoking
                                  # a device credential names whose it was. Binds 0.0.0.0 for the
@@ -710,14 +713,12 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
                                  # the one-line `delegate` / `plan` commands — the tree is a LIVE
                                  # projection, attach the browser BEFORE triggering.
 
-# Embedded terminal browser QA (Linux): run after `just wasm` and building aleph-server
-# from the same checkout. Pass a Playwright Chromium executable and absolute paths.
-uv run --no-project --with 'websockets>=15' qa/terminal/panel_live.py \
-  --server "$ALEPH_SERVER" --dist interfaces/webchat/dist \
-  --playwright "$PLAYWRIGHT_ENTRY" --chromium "$CHROMIUM_EXECUTABLE"
-                                 # Owned loopback Gateway + temporary HOME, served WASM hash,
-                                 # explicit shell effects, resize/reconnect, IME and scrollback.
-                                 # 不连个人 Gateway；核对实际服务的 WASM 和终端交互。
+# Embedded NSH Terminal QA. Use Core and Terminal provider from the same package.
+NODE_PATH="$PWD/node_modules" python3 qa/terminal/nsh_terminal.py \
+  "$ALEPH_SERVER" target/nsh-web-panel "$ALEPH_TERMINAL_PROVIDER" "$TERMINAL_REPORT" \
+  --bundled --bookmark
+                                 # Owned loopback Gateway, published NSH bytes and real PTY effects.
+                                 # 私有回环 Gateway，校验交付的 NSH 与真实 PTY 效果。
 export ALEPH_SERVER              # This must be an absolute path to the test binary.
 unshare --user --map-root-user --net sh -ec '
   ip link set lo up
@@ -821,18 +822,6 @@ unshare --user --map-root-user --net sh -ec '
                                  # nothing under ~/.claude is written (find -newer AND a content
                                  # digest). The command/exit2/subagent/cc-cache stages export
                                  # ALEPH_ACTIVATION_GATE=fatal.
-
-./qa/memory_curated/run.sh       # the curated hot tier's three verbs, the note window's
-                                 # load-more, and the partition contract every enumerating
-                                 # memory reader resolves through (note list, stat cards, fix
-                                 # queue, retrieval x-ray). Seeds through `remember` /
-                                 # `note_manage` / `flag_user_correction` over `tools.invoke`,
-                                 # then answers each checkpoint out-of-band with `probe.py`
-                                 # (the FILE on disk and the TOOL face — never the RPC being
-                                 # driven).
-
-./qa/webview_compat/run.sh macos # Brotli negotiation and Range checks.
-./qa/webview_compat/run.sh linux # Linux browser and WebKitGTK compatibility checks.
 
 ./qa/winshell/run.sh all         # ~28 s. WINDOWS ONLY (loud SKIP elsewhere, never a pass). The
                                  # seven facts the pwsh-as-Windows-shell design rests on, asked of
@@ -960,12 +949,10 @@ rows are bundled *skills*, which are not plugin manifests and report `error`
 before and after alike. The claim that actually discriminates is that
 enforcement moves exactly the plugin rows and nothing else.
 
-`picker_nav` needs **no mock provider** at all: every item is Panel-side
-interaction, so nothing in the run needs a model. What it does need is three
-widths, because the desktop master-detail folds at `max-width: 720px` while the
-switch to the phone UI is at 640px — 641–720px renders the desktop screens in
-their stacked form, and a round that only tested 1440x900 tested neither that
-band nor the phone screens at all.
+`nsh_s2_shell` exercises the responsive NSH Panel at 390 and 1100 px over direct
+and proxied TLS. The bookmark inventory verifies the real Core methods on
+navigation and reload. / `nsh_s2_shell` 在双 TLS 与双宽度下检查响应式 NSH Panel，
+入口台账断言首次导航、刷新和真实 Core 请求。
 
 `browser_managed` needs **no mock provider** in every scenario but
 `exec-offload`: it drives `tools.invoke`, which runs a tool without an agent
@@ -1418,7 +1405,7 @@ Membership questions go to the whole request, not to one message.
 ## `channels` — the only end-to-end evidence that a channel *works*
 
 `feishu` got a factory on 2026-08-18 and became configurable end to end. The
-evidence for that was one line in `picker_nav`'s manual checklist, and that
+the original evidence was a manual keyboard navigation checklist, and that
 line's first version asserted the wrong thing: it looked for a
 `Failed to create channel` message which that code path never prints, on a
 stream (stdout) it never reaches. Nobody could have noticed — a paragraph a
@@ -1943,8 +1930,10 @@ widened a narrowly-scoped change into that question. Tracked in
   `run.sh` 先 grep 启动横幅再驱动）、`expose` 真从 `config.toml` 读进来、真注册表的 schema 到达了
   `tools/list`、以及**出席探针读的是真连接表**。`deny` 阶段**刻意不开任何 WebSocket**——loopback 的 WS
   客户端本身就是一个 operator 面，开着它去断言「无人可批」等于断言一个没被武装的闸。`list_changed`
-  证的是 `lifecycle.rs::after_transition` 里那一行 `try_mcp_face()` 真的把通知送到了一条打开的 SSE 流上——
-  单测装的是 stub 面，只有真机能证明 boot 装的那个面就是 lifecycle 通知的那个。
+  验证插件切换经已安装的 `ProjectionHost` 改变同一条授权连接可见的工具目录，并触发入站 SSE。
+  `mcp_provider` 的首轮发现阶段另行验证出站目录经同一规范投影触发通知。
+  / `list_changed` verifies that the mounted projection publishes an authorized plugin catalog change to the live inbound SSE stream.
+  The provider journey exercises the same projection after outbound discovery.
 - **`browser_dual`** — 改 `src/browser/engine/`、`src/browser/cdp_backend/`、`src/browser/page_state/`
   或 `crates/aleph-cdp/` 前跑。阶段清单在本文件顶部的命令块与
   `qa/browser_dual/run.sh` 的头注释里（**不在这里再抄一份**）；每个阶段在证明什么、以及几条它**没有**
@@ -1967,9 +1956,7 @@ widened a narrowly-scoped change into that question. Tracked in
   执行清单三载体（`tool_call_completed` snapshot · `RunSummary.plan` · `chat.history.plan`）或 TUI/Panel
   的 tasks/agents 面板前跑 `claims`；改 Panel `/dashboard/subagents` 的渲染再跑 `panel` 并挂上浏览器。
   三个 socket 三种订阅形状，D5 是负向臂——少了它 D4 对「订阅才是载体」什么也证明不了。
-- **`picker_nav`** — 改 `interfaces/webchat/` 的键盘导航/渐隐前跑：键盘 walk · 条件渐隐 · 手机端加 provider，
-  三档宽度各带效果断言。
-- **`canvas`** — 改 `src/canvas/` 或 Panel canvas 视图前跑：九项清单每条带效果断言。
+- **NSH Panel** — 改 `interfaces/panel` 时使用 `qa/nsh_s2_shell`。Canvas 编辑、资源、冲突与同步采用 `canvas_loopback.py`，旧书签和设置效果采用 `tls_query_handoff.py`。
 - **`terminal`** — 改 `src/gateway/pty/`、`shared/protocol/src/pty.rs` 或终端 Panel/TUI 视图前，先读 `docs/reference/TERMINAL_RUNTIME.md`；验证仍存在的 PTY spawn、list、attach、input、resize、screen 和 exit 行为。herdr/agent detection、runtime agent、observation tool、agent panel 和其 QA fixtures 已删除，不再有 `identify` / `wait` / `quiet` / `cwd` / `panel` 阶段。
 - **`plugins`** — 改 `src/extension/`、`src/discovery/`、`src/gateway/execution_engine/slash_command_body/`
   或插件相关 handler 前跑。阶段清单在本文件顶部的命令块与 `qa/plugins/run.sh` 的头注释里（**不在这里再抄一份**）。

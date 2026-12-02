@@ -53,17 +53,9 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
     let (Some(qa), Some(nonce)) = (&launch.qa, &launch.settings.qa_nonce) else {
         return bootstrap;
     };
-    let driver = if qa.status {
-        concat!(
-            include_str!("../../../qa/phase11_nsh_panel_status.js"),
-            "\n",
-            include_str!("../../../qa/phase11_nsh_pairing.js")
-        )
-    } else {
-        include_str!("../../../qa/nsh_panel_driver.js")
-    };
+    let driver = include_str!("../../../qa/nsh_panel_driver.js");
     let options = serde_json::json!({"nonce": nonce, "qa_run_id": qa.run_id,
-        "message": qa.message, "status_labels": qa.status_labels});
+        "message": qa.message});
     format!(
         "{bootstrap}\n{driver}\ninstallAlephPanelQa({options}, event => window.nsh.postMessage(JSON.stringify(event)));"
     )
@@ -614,11 +606,12 @@ fn local_status(phase: ServerPhase, service: &LocalService, operation: Signal<bo
 
 /// Mounts the Panel for the current connection target.
 fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
+    let url = launch.settings.url.clone();
     #[cfg(all(
         feature = "tsx-panel",
         any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
-    if crate::panel_surface::registered() && launch.qa.is_none() {
+    let url = if crate::panel_surface::registered() && launch.qa.is_none() {
         let gateway = matches!(
             launch.settings.target,
             aleph_client::ConnectionTarget::Remote(_)
@@ -628,7 +621,10 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
         if !cfg!(windows) || gateway.is_some() {
             return crate::panel_surface::render(gateway);
         }
-    }
+        format!("{}/v1/panel/", url.trim_end_matches('/'))
+    } else {
+        url
+    };
     let bridge_prefix = format!("aleph-shell-v1:{}:", uuid::Uuid::new_v4().simple());
     let script = injected_script(launch, &bridge_prefix);
     let nonce = launch.settings.qa_nonce.clone();
@@ -652,7 +648,7 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
     cleanup(move || retiring.retire());
     let navigation = bridge.clone();
     let terminated = bridge.clone();
-    web_view(launch.settings.url.clone())
+    let panel = web_view(url)
         .flex_1()
         .element_ref(&view)
         .injected_java_script_before_content(script)
@@ -688,6 +684,61 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
             if close {
                 quit();
             }
+        });
+    #[cfg(all(windows, feature = "tsx-panel"))]
+    let panel = if crate::panel_surface::registered() && launch.qa.is_none() {
+        let choosing = Rc::new(Cell::new(false));
+        panel.on_download_pending(move |download: &nsh_core::webview::WebDownloadPending| {
+            let download = download.clone();
+            let choosing = choosing.clone();
+            spawn(async move {
+                save_local_web_download(download, choosing).await;
+            });
         })
-        .into_element()
+    } else {
+        panel
+    };
+    panel.into_element()
+}
+
+#[cfg(all(windows, feature = "tsx-panel"))]
+async fn save_local_web_download(
+    download: nsh_core::webview::WebDownloadPending,
+    choosing: Rc<Cell<bool>>,
+) {
+    use nsh_core::{file_dialog::SaveDialog, prelude::pick_save_path, webview::WebDownloadSource};
+
+    let prefix = format!("blob:{}", ConnectionTarget::Local.panel_url());
+    let is_local_blob = download
+        .url
+        .strip_prefix(&prefix)
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+    if download.source != WebDownloadSource::Transfer || !is_local_blob || choosing.replace(true) {
+        let _ = download.cancel().await;
+        return;
+    }
+
+    let name = download.filename.as_str();
+    let name = if name.is_empty()
+        || matches!(name, "." | "..")
+        || name
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+    {
+        "artifact"
+    } else {
+        name
+    };
+    let result = match pick_save_path(SaveDialog::new().file_name(name)).await {
+        Ok(Some(path)) => download.accept(path).await,
+        Ok(None) => download.cancel().await,
+        Err(error) => {
+            let _ = download.cancel().await;
+            Err(error)
+        }
+    };
+    choosing.set(false);
+    if let Err(error) = result {
+        eprintln!("Local Panel download failed: {error}");
+    }
 }

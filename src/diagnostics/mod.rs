@@ -258,7 +258,7 @@ impl DiagnosticEngine {
     /// Append the `ext/idle-extensions` check.
     ///
     /// Separate from [`Self::with_runtime_checks`] because it needs a
-    /// *different* live handle (the MCP manager actor) and has a different
+    /// *different* live handle (the MCP manager) and has a different
     /// availability story: passing `None` still registers the check, which then
     /// reports the MCP category as UNKNOWN rather than pretending it is clean.
     /// It stays out of `default_registry()` for the same reason

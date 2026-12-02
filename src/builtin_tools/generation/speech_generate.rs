@@ -156,7 +156,12 @@ impl SpeechGenerateTool {
         &self,
         args: SpeechGenerateArgs,
     ) -> std::result::Result<SpeechGenerateOutput, AlephError> {
-        // Validate arguments first
+        crate::gateway::voice::provider::run_voice_work(self.generate(args))
+            .await
+            .map_err(|error| AlephError::tool(error.to_string()))?
+    }
+
+    async fn generate(&self, args: SpeechGenerateArgs) -> Result<SpeechGenerateOutput> {
         Self::validate_args(&args)?;
 
         let start = Instant::now();
@@ -175,9 +180,9 @@ impl SpeechGenerateTool {
             let reg = self.registry.read().unwrap_or_else(|e| e.into_inner());
 
             let (name, provider) = if let Some(name) = &args.provider {
-                let provider = reg.get(name).ok_or_else(|| {
-                    AlephError::tool(format!("Provider '{name}' not found"))
-                })?;
+                let provider = reg
+                    .get(name)
+                    .ok_or_else(|| AlephError::tool(format!("Provider '{name}' not found")))?;
 
                 // Check if provider supports speech generation
                 if !provider.supports(GenerationType::Speech) {
@@ -224,7 +229,7 @@ impl SpeechGenerateTool {
                 match unpublished_voice_hint(&provider_name, args.voice.as_deref(), &voice_catalog)
                 {
                     Some(hint) => AlephError::tool(format!("{e}.{hint}")),
-                    None => AlephError::from(e),
+                    None => crate::generation::error::into_aleph_error(e),
                 }
             })?;
 

@@ -113,7 +113,7 @@ async def preconditions(conn):
         if all(latest.get(scope, {}).get("status") == "loaded" for scope in ("project", "global")):
             break
         await asyncio.sleep(0.5)
-    L.check("both exact instances loaded and completed MCP startup",
+    L.check("both exact instances loaded their MCP definitions",
             all(latest.get(scope, {}).get("status") == "loaded" for scope in ("project", "global")),
             json.dumps(latest)[:600])
     selector = latest.get("project", {}).get("selector")

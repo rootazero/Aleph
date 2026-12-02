@@ -52,6 +52,21 @@ function recordRpcFrames(page, prefix, requests) {
   return frames;
 }
 
+function recordTopicFrames(page, topic) {
+  const frames = [];
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    socket.on('framereceived', ({ payload }) => {
+      assert.ok(Buffer.isBuffer(payload) && payload.length >= 4, 'expected a v1 binary frame');
+      assert.equal(payload.readUInt32BE(0), payload.length - 4);
+      const frame = JSON.parse(payload.subarray(4).toString('utf8'));
+      if (frame.method === topic) frames.push(frame.params);
+      if (frame.method === 'event' && frame.params?.topic === topic) frames.push(frame.params.data);
+    });
+  });
+  return frames;
+}
+
 async function graphPixel(canvas, [r, g, b]) {
   return canvas.evaluate((element, [red, green, blue]) => {
     const { width, height } = element;
@@ -1569,6 +1584,96 @@ async function verifyChatReasoning(page, chat, presets, sessions, step, shot, re
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifySettledThoughts(page, trace, translation, raw, reply, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Read the settled fixture thought');
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  assert.equal(await page.getByText('Settled reasoning fixture.', { exact: true }).count(), 0);
+  assert.equal(trace.length, 0);
+  await page.getByRole('button', { name: 'Thought blocks', exact: true }).click();
+  await page.getByText('Settled reasoning fixture.', { exact: true }).waitFor();
+  assert.equal(trace.length, 1);
+  const { request, response } = trace[0];
+  assert.equal(request.params.thoughts_only, true);
+  const [run] = request.params.run_ids;
+  const [block] = response.result.runs[run];
+  assert.deepEqual(Object.keys(block).sort(), ['text', 'thought_block_ref']);
+  assert.equal(block.thought_block_ref.run_id, run);
+  await page.getByRole('button', { name: '中文', exact: true }).click();
+  await page.getByRole('button', { name: 'Translate with qa-s3/qa-s3-model', exact: true }).click();
+  await page.getByText('已验证的夹具译文', { exact: true }).waitFor();
+  const started = translation.find(({ request }) => request.method === 'thought.translation.start');
+  assert.deepEqual(started.request.params.block, block.thought_block_ref);
+  assert.equal(started.request.params.target, 'zh');
+  assert.deepEqual(raw, []);
+  await page.getByRole('button', { name: 'Back to conversation', exact: true }).click();
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  assert.equal(await page.getByText('Settled reasoning fixture.', { exact: true }).filter({ visible: true }).count(), 0);
+  step('settled_thoughts', { singleRun: true, translation: true, noLiveReasoning: true });
+}
+
+async function verifyConversationExports(page, reply, exports, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  const prompt = 'Export this complete fixture transcript';
+  await composer.fill(prompt);
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
+  for (const [label, extension, content] of [
+    ['HTML', 'html', /<!DOCTYPE html>/i],
+    ['Markdown', 'md', /^# .+\n\n## 🧑 User\n\n/m],
+  ]) {
+    const filename = 'aleph-session-\\d{8}-\\d{6}\\.' + extension;
+    await page.getByRole('button', { name: 'Export ' + label, exact: true }).click();
+    await page.getByText(new RegExp('^Exported ' + filename + '$')).waitFor();
+    const exportButton = page.getByRole('button', { name: new RegExp('^Download ' + filename + '$') });
+    const [download] = await Promise.all([page.waitForEvent('download'), exportButton.click()]);
+    assert.match(download.suggestedFilename(), new RegExp('^' + filename + '$'));
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    const document = Buffer.concat(chunks).toString('utf8');
+    assert.match(document, content);
+    assert.ok(document.includes(prompt));
+    assert.ok(document.includes(reply));
+    if (extension === 'md') assert.match(document, /^## 🤖 Aleph$/m);
+    await download.delete();
+    step('chat_conversation_export', { filename: download.suggestedFilename(), bytes: Buffer.byteLength(document) });
+  }
+  assert.deepEqual(exports.map(({ request }) => request.params.format), ['html', 'markdown']);
+  assert.equal(new Set(exports.map(({ request }) => request.params.session_key)).size, 1);
+  assert.ok(exports.every(({ request, response }) => request.params.idempotency_key && response.result?.filename));
+}
+
+async function verifyChatHalt(page, prompt, completed, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill(prompt);
+  await composer.press('Enter');
+  const halt = page.getByText('Run ended: hit max iterations', { exact: true });
+  await halt.waitFor();
+  const summary = completed.at(-1)?.summary;
+  assert.equal(summary?.terminate_detail || summary?.terminate_reason, 'hit_max_iterations');
+  await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();
+  await halt.waitFor({ state: 'detached' });
+  step('chat_run_halt', { reason: summary.terminate_reason, detail: summary.terminate_detail });
+}
+
+async function verifyChatCache(page, reply, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Show cache usage from this provider call');
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  const cache = page.getByText('Cache 75%', { exact: true });
+  await cache.waitFor();
+  await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();
+  await cache.waitFor({ state: 'detached' });
+  step('chat_cache', { percentage: 75, reset: true });
+}
+
 async function verifyChatModel(page, chat, context, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
@@ -1582,18 +1687,36 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   assert.ok(choice, 'Core did not publish the fixture model');
   await page.getByRole('button', { name: `Choose ${choice.provider_label} ${choice.model_label}`, exact: true }).click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
-  await composer.fill('Test the selected Chat model');
+  const prompt = 'Test the selected Chat model';
+  await composer.fill(prompt);
   await composer.press('Enter');
-  await page.getByText(reply, { exact: true }).first().waitFor();
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
   const sends = chat.slice(start).filter(({ request }) => request.method === 'chat.send');
   assert.equal(sends.length, 1);
   assert.deepEqual(sends[0].request.params.model_override, {
     kind: 'qualified', provider: choice.provider, model: choice.model,
   });
   assert.ok(sends[0].response.result.run_id);
+  // The fixture provider bills 100 prompt and 12 output tokens for this turn.
+  const occupancy = page.getByText(/^112 \/ [\d,]+ tokens$/, { exact: true });
+  await occupancy.waitFor();
   await page.screenshot({ path: shot('chat-model-narrow') });
   step('chat_model', { narrowWidth: 390, model: choice.model, provider: choice.provider });
 
+  const historyStart = chat.length;
+  const sessionKey = sends[0].response.result.session_key;
+  const sessions = recordRpcFrames(page, 'sessions.');
+  await page.reload();
+  await page.getByLabel('Open Sessions', { exact: true }).click();
+  await page.getByRole('button', { name: /^Open chat / }).filter({ visible: true }).first().waitFor();
+  const saved = sessions.flatMap(({ response }) => response.result?.sessions ?? []).find((row) => row.key === sessionKey);
+  assert.ok(saved, 'Sessions did not list the original conversation');
+  await page.getByRole('button', { name: `Open chat ${saved.topic || saved.label || saved.key}`, exact: true }).click();
+  await occupancy.waitFor();
+  assert.ok(chat.slice(historyStart).some(({ request, response }) => request.method === 'chat.history' &&
+    request.params?.session_key === sessionKey && response.result?.messages?.some((row) =>
+      row.role === 'assistant' && row.context_tokens === 112 && row.context_window > 0)),
+  'Expected the original session and persisted measurement after reopening');
   assert.equal(context.length, 0, 'Context must be read on demand');
   await page.getByRole('button', { name: 'Context', exact: true }).click();
   await page.getByText(/^Last measured request · turn \d+$/).waitFor();
@@ -1609,7 +1732,6 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
     const schemaBytes = measured.tools.reduce((bytes, tool) => bytes + tool.schema_bytes + tool.description_bytes, 0);
     return { turn: measured.turn, promptBytes, schemaBytes };
   }
-  const sessionKey = sends[0].response.result.session_key;
   const counts = verifyCounts(0, sessionKey);
   await page.getByText(`System Prompt · ${counts.promptBytes} bytes sent`, { exact: true }).waitFor();
   await page.getByText(`Tool schemas · ${counts.schemaBytes} bytes`, { exact: true }).waitFor();
@@ -1620,6 +1742,7 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   await newConversation.click();
   await page.getByText('New conversation', { exact: true }).waitFor();
   assert.equal(await page.getByText(/^Last measured request/).count(), 0);
+  assert.equal(await occupancy.count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Refresh Context', exact: true }).count(), 0);
   assert.equal(context.length, 2);
   step('chat_context', { narrowWidth: 390, sessionKey, ...counts, reads: context.length, removedOnNewConversation: true });
@@ -2210,6 +2333,11 @@ async function run(fixturePath) {
       teams: recordRpcFrames(page, 'teams.'),
     } : null;
     const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
+    const traceFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'trace.by_runs') : null;
+    const translationFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'thought.translation.') : [];
+    const rawThoughtFrames = fixture.settled_thoughts_reply ? recordTopicFrames(page, 'stream.reasoning') : [];
+    const haltFrames = fixture.chat_halt_prompt ? recordTopicFrames(page, 'stream.run_complete') : [];
+    const exportFrames = fixture.conversation_exports_reply ? recordRpcFrames(page, 'session.export_html') : [];
     const contextFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'context.breakdown') : null;
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
@@ -2236,12 +2364,23 @@ async function run(fixturePath) {
 
     const bookmark = fixture.preview_bookmarks ? '/dashboard/logs' : LOG_BOOKMARK;
     const entry = fixture.gateway_logs ? bookmark : PANEL_PATH;
-    // Observe the runtime's own WASM request during navigation.
+    // Capture the runtime's own Wasm response, which can exceed Chromium's default body buffer.
+    const network = await context.newCDPSession(page);
+    const wasmResource = 32 * 1024 * 1024;
+    await network.send('Network.enable', {
+      maxResourceBufferSize: wasmResource,
+      maxTotalBufferSize: 2 * wasmResource,
+    });
+    const isPanelWasm = (address) => {
+      const url = new URL(address);
+      return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
+    };
+    const wasmRequests = new Map();
+    network.on('Network.responseReceived', ({ requestId, response }) => {
+      if (isPanelWasm(response.url)) wasmRequests.set(response.url, requestId);
+    });
     const [wasmResponse, response] = await Promise.all([
-      page.waitForResponse((candidate) => {
-        const url = new URL(candidate.url());
-        return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
-      }, { timeout: 30000 }),
+      page.waitForResponse((candidate) => isPanelWasm(candidate.url()), { timeout: 30000 }),
       page.goto(`${fixture.origin}${entry}`),
     ]);
     if (fixture.preview_bookmarks && fixture.gateway_logs) {
@@ -2255,7 +2394,13 @@ async function run(fixturePath) {
     assert.equal(wasmResponse.status(), 200);
     const wasmMime = wasmResponse.headers()['content-type'];
     assert.equal(wasmMime, 'application/wasm');
-    const wasm = await wasmResponse.body();
+    await wasmResponse.finished();
+    const requestId = wasmRequests.get(wasmResponse.url());
+    assert.ok(requestId, 'Chromium did not report the runtime Wasm request');
+    const { body, base64Encoded } = await network.send('Network.getResponseBody', { requestId });
+    await network.detach();
+    assert.equal(base64Encoded, true);
+    const wasm = Buffer.from(body, 'base64');
     assert.deepEqual(wasm.subarray(0, 8), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
     step('nsh_wasm', {
       path: new URL(wasmResponse.url()).pathname, width, mime: wasmMime,
@@ -2392,7 +2537,11 @@ async function run(fixturePath) {
       : undefined;
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
+    if (traceFrames) await verifySettledThoughts(page, traceFrames, translationFrames, rawThoughtFrames, fixture.settled_thoughts_reply, step);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, contextFrames, step, shot, fixture.chat_model_reply);
+    if (fixture.chat_cache_reply) await verifyChatCache(page, fixture.chat_cache_reply, step);
+    if (fixture.chat_halt_prompt) await verifyChatHalt(page, fixture.chat_halt_prompt, haltFrames, step);
+    if (fixture.conversation_exports_reply) await verifyConversationExports(page, fixture.conversation_exports_reply, exportFrames, step);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);

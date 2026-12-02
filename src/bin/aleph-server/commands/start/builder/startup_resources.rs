@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
-use super::super::helpers::{ShutdownRequest, wait_for_graceful_shutdown};
+use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
 use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
@@ -21,6 +21,7 @@ pub(in crate::commands::start) struct StartupResources {
     memory: Option<Arc<MemoryRuntime>>,
     group_runtime: Option<Arc<alephcore::capability::group::GroupRuntime>>,
     skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
+    voice: Option<Arc<alephcore::gateway::voice::provider::VoiceProviderSupervisor>>,
     projection_host: Option<Arc<ProjectionHost>>,
     ownership_tree: Option<Arc<alephcore::capability::ownership::OwnershipTree>>,
     runtime_withdrawn: bool,
@@ -31,6 +32,8 @@ pub(in crate::commands::start) struct StartupResources {
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
+    mcp_manager: Option<alephcore::mcp::McpManagerHandle>,
+    mcp_workers: Vec<tokio::task::JoinHandle<()>>,
     subagents: Option<Arc<alephcore::gateway::subagents::SubagentsCapability>>,
     sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
@@ -55,6 +58,7 @@ impl StartupResources {
             memory: None,
             group_runtime: None,
             skills: None,
+            voice: None,
             projection_host: None,
             ownership_tree: None,
             runtime_withdrawn: false,
@@ -64,6 +68,8 @@ impl StartupResources {
             computer_use: None,
             terminal_source: None,
             browser_provider: None,
+            mcp_manager: None,
+            mcp_workers: Vec::new(),
             subagents: None,
             sandbox_provider: None,
             a2a_registry: None,
@@ -77,6 +83,13 @@ impl StartupResources {
             inbound_worker: None,
             cleanup_called: AtomicBool::new(false),
         }
+    }
+
+    pub(in crate::commands::start) fn install_voice_provider(
+        &mut self,
+        provider: Arc<alephcore::gateway::voice::provider::VoiceProviderSupervisor>,
+    ) {
+        self.voice = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_computer_use(
@@ -159,6 +172,39 @@ impl StartupResources {
         self.browser_provider = Some(provider);
     }
 
+    pub(in crate::commands::start) fn install_mcp_manager(
+        &mut self,
+        manager: alephcore::mcp::McpManagerHandle,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.mcp_manager = Some(manager);
+        self.track_mcp_worker(worker);
+    }
+
+    pub(in crate::commands::start) fn track_mcp_worker(
+        &mut self,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.mcp_workers.push(worker);
+    }
+
+    async fn shutdown_mcp(&mut self) -> Result<(), AlephError> {
+        if let Some(manager) = &self.mcp_manager {
+            manager.shutdown().await?;
+            self.mcp_manager = None;
+        }
+        let mut failure = None;
+        while let Some(worker) = self.mcp_workers.last_mut() {
+            if let Err(error) = worker.await {
+                failure.get_or_insert_with(|| {
+                    AlephError::other(format!("MCP worker join failed: {error}"))
+                });
+            }
+            self.mcp_workers.pop();
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
     pub(in crate::commands::start) fn install_subagents(
         &mut self,
         subagents: Arc<alephcore::gateway::subagents::SubagentsCapability>,
@@ -179,7 +225,9 @@ impl StartupResources {
             .shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)
             .await;
         if let Some(error) = receipt.error {
-            return Err(AlephError::other(format!("browser provider cleanup failed: {error}")));
+            return Err(AlephError::other(format!(
+                "browser provider cleanup failed: {error}"
+            )));
         }
         self.browser_provider = None;
         match companion_cleanup {
@@ -352,10 +400,19 @@ impl StartupResources {
             group.close_admission().await;
         }
         let mut observation_failure = None;
+        if let Some(voice) = &self.voice {
+            if let Err(error) = voice.shutdown().await {
+                observation_failure =
+                    Some(AlephError::other(format!("Voice cleanup failed: {error}")));
+            } else {
+                self.voice = None;
+            }
+        }
         if let Some(skills) = &self.skills {
             if let Err(error) = skills.stop().await {
-                observation_failure =
-                    Some(AlephError::other(format!("Skills cleanup failed: {error}")));
+                observation_failure.get_or_insert_with(|| {
+                    AlephError::other(format!("Skills cleanup failed: {error}"))
+                });
             } else {
                 self.skills = None;
             }
@@ -489,6 +546,8 @@ impl StartupResources {
         // A ready Gateway can now announce its stop while the hook's Runtime
         // binding is still live. Startup-failure cleanup has no announcement.
         gateway_stop.await;
+        let mcp_failure = self.shutdown_mcp().await.err();
+        observation_failure = observation_failure.or(mcp_failure);
         if !self.runtime_withdrawn {
             if let Some(host) = &self.projection_host {
                 if let Some(tree) = &self.ownership_tree {
@@ -930,12 +989,10 @@ mod tests {
             let result = owner
                 .finish(Err::<(), _>(AlephError::other("registration rejected")))
                 .await;
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("registration rejected")
-            );
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("registration rejected"));
             assert_eq!(runtime.status().state, MemoryState::Off);
             let status = host.diagnostic_status();
             assert_eq!(
@@ -965,12 +1022,10 @@ mod tests {
         let result = owner
             .finish(Err::<(), _>(AlephError::other("original startup failure")))
             .await;
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("original startup failure")
-        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("original startup failure"));
         assert_eq!(
             runtime.status().state,
             MemoryState::Off,

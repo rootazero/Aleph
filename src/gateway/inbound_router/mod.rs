@@ -30,8 +30,8 @@ use tracing::{error, info, warn};
 use super::agent_instance::AgentRegistry;
 use super::channel::{InboundMessage, OutboundMessage, CB_MESSAGE_ID_PREFIX};
 use super::channel_policy::ChannelPolicyProjection;
-use super::channel_registry::ChannelRegistry;
 use super::channel_registry::binding::ingress::{AcceptedBoundIngress, IngressReceipt};
+use super::channel_registry::ChannelRegistry;
 
 #[derive(Clone)]
 pub(crate) enum BoundRoute {
@@ -166,12 +166,11 @@ pub struct InboundMessageRouter {
     /// App config for reading `output_mode` at runtime
     pub(super) app_config: Option<Arc<tokio::sync::RwLock<crate::Config>>>,
     /// Late-bound STT source for voice transcription
-    pub(super) stt_source: Option<super::voice::inbound::SttSource>,
+    voice_vault: Option<Arc<crate::gateway::security::SharedTokenManager>>,
     /// Generation provider registry for TTS
-    pub(super) generation_registry: Option<Arc<crate::generation::GenerationProviderRegistry>>,
+    pub(super) generation_registry:
+        Option<Arc<crate::sync_primitives::RwLock<crate::generation::GenerationProviderRegistry>>>,
     /// Generation config for TTS
-    pub(super) generation_config:
-        Option<Arc<tokio::sync::RwLock<crate::config::types::generation::GenerationConfig>>>,
     /// Message coalescer for merging rapid-fire inbound messages
     coalescer: Option<super::coalescer::MessageCoalescer>,
     bound_coalescer: Option<super::coalescer::MessageCoalescer<IngressReceipt>>,
@@ -234,9 +233,8 @@ impl InboundMessageRouter {
             command_parser: None,
             session_store: None,
             app_config: None,
-            stt_source: None,
+            voice_vault: None,
             generation_registry: None,
-            generation_config: None,
             coalescer: None,
             bound_coalescer: None,
             approval_callback_sink: None,
@@ -353,19 +351,21 @@ impl InboundMessageRouter {
     }
 
     /// Set the late-bound STT source for voice transcription
-    pub fn with_stt_source(mut self, source: super::voice::inbound::SttSource) -> Self {
-        self.stt_source = Some(source);
+    pub fn with_voice_vault(
+        mut self,
+        vault: Arc<crate::gateway::security::SharedTokenManager>,
+    ) -> Self {
+        self.voice_vault = Some(vault);
         self
     }
 
-    /// Set voice output dependencies (generation provider registry + config)
     pub fn with_voice_output(
         mut self,
-        registry: Arc<crate::generation::GenerationProviderRegistry>,
-        config: Arc<tokio::sync::RwLock<crate::config::types::generation::GenerationConfig>>,
+        registry: Arc<
+            crate::sync_primitives::RwLock<crate::generation::GenerationProviderRegistry>,
+        >,
     ) -> Self {
         self.generation_registry = Some(registry);
-        self.generation_config = Some(config);
         self
     }
 
@@ -981,10 +981,10 @@ impl InboundMessageRouter {
                 }
             }
 
-        // Build context with resolved agent
-        let ctx = self
-            .build_context_with_agent(&msg, &agent_id, resolved_route.as_ref())
-            .await;
+            // Build context with resolved agent
+            let ctx = self
+                .build_context_with_agent(&msg, &agent_id, resolved_route.as_ref())
+                .await;
 
             // Check permissions
             match self.check_permission(ctx).await {
@@ -1017,27 +1017,26 @@ impl InboundMessageRouter {
                 }
             }
         };
-        // Voice STT: transcribe audio attachments before further processing.
-        // P7 degradation (local endpoint failure → one cloud retry) lives
-        // inside the source-aware transcription path.
-        let has_stt = self.stt_source.is_some();
-        let has_audio = super::voice::inbound::has_audio_attachment(&ctx.message);
-        tracing::debug!(
-            has_stt = has_stt,
-            has_audio = has_audio,
-            attachments = ctx.message.attachments.len(),
-            "Voice STT check"
-        );
-        if let Some(ref stt_source) = self.stt_source {
-            if has_audio {
-                let result =
-                    super::voice::inbound::process_inbound_voice(ctx.message.clone(), stt_source)
-                        .await;
+        if super::voice::inbound::has_audio_attachment(&ctx.message) {
+            let transcription = async {
+                let (config, vault) = (self.app_config.as_ref()?, self.voice_vault.as_ref()?);
+                let source = {
+                    let cfg = config.read().await;
+                    super::voice::inbound::resolve_stt_source(
+                        &cfg.generation,
+                        vault,
+                        cfg.voice_local.vocabulary_hint().as_deref(),
+                    )?
+                };
+                Some(
+                    super::voice::inbound::process_inbound_voice(ctx.message.clone(), &source)
+                        .await,
+                )
+            };
+            if let Ok(Some(result)) = super::voice::provider::run_voice_work(transcription).await {
                 ctx.message = result.message;
                 if result.transcribed {
                     ctx.voice_reply_hint = true;
-                    // The *input* was speech — record it distinctly so the
-                    // prompt layer can invite transcription-artifact repair.
                     ctx.transcribed_input = true;
                 }
             }
@@ -1179,13 +1178,18 @@ impl InboundMessageRouter {
                 if enabled {
                     // Try voice reply for confirmation
                     if let (Some(ref gen_reg), Some(ref gen_cfg)) =
-                        (&self.generation_registry, &self.generation_config)
+                        (&self.generation_registry, &self.app_config)
                     {
                         let voice_state = self.channel_registry.get_voice_state("default").await;
-                        let cfg = gen_cfg.read().await.clone();
-                        if let Some(attachment) =
-                            super::voice::outbound::generate_tts(reply, &voice_state, gen_reg, &cfg)
-                                .await
+                        let cfg = gen_cfg.read().await.generation.clone();
+                        let gen_reg = super::handlers::voice::snapshot_generation_registry(gen_reg);
+                        if let Some(attachment) = super::voice::outbound::generate_tts(
+                            reply,
+                            &voice_state,
+                            &gen_reg,
+                            &cfg,
+                        )
+                        .await
                         {
                             let voice_msg = super::channel::OutboundMessage {
                                 conversation_id: ctx.reply_route.conversation_id.clone(),

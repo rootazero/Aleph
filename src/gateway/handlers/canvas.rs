@@ -1,7 +1,7 @@
 //! `canvas.*` — the whiteboard canvas RPC family.
 //!
-//! Eight methods over one [`CanvasStore`]: `create` / `list` / `get` /
-//! `apply` / `delete` / `asset.put` / `asset.get` / `selection.set`.
+//! `create` / `list` / `get` / `apply` / `delete` / `asset.put` / `asset.get` /
+//! `asset.put_chunk` / `asset.read_chunk` / `selection.set`.
 //!
 //! ## Discipline (the three rules every handler here follows)
 //!
@@ -45,9 +45,9 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use aleph_protocol::canvas::{
-    AssetGetParams, AssetGetResult, AssetPutParams, AssetPutResult, CanvasApplyParams,
-    CanvasApplyResult, CanvasCreateParams, CanvasDoc, CanvasEnvelope, CanvasList, CanvasRef,
-    SelectionSetParams,
+    ASSET_PUT_CHUNK_BYTES, AssetGetParams, AssetGetResult, AssetPutChunkParams, AssetPutParams,
+    AssetPutResult, AssetReadChunkParams, AssetReadChunkResult, CanvasApplyParams, CanvasApplyResult,
+    CanvasCreateParams, CanvasDoc, CanvasEnvelope, CanvasList, CanvasRef, SelectionSetParams,
 };
 
 use super::{canvas_error, parse_params};
@@ -302,6 +302,34 @@ pub async fn handle_asset_put(request: JsonRpcRequest, store: Arc<CanvasStore>) 
     }
 }
 
+pub async fn handle_asset_put_chunk(
+    request: JsonRpcRequest,
+    store: Arc<CanvasStore>,
+) -> JsonRpcResponse {
+    const CONTEXT: &str = "Failed to upload canvas asset";
+    let params: AssetPutChunkParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    if let Err(response) = gate_canvas(&store, request.id.clone(), CONTEXT, &params.canvas_id).await {
+        return response;
+    }
+    let Some(connection) = crate::gateway::caller_identity::current_caller_conn_id() else {
+        return JsonRpcResponse::error(request.id, PERMISSION_DENIED, "canvas upload requires a live connection");
+    };
+    let invalid = |id| canvas_error::respond(id, CONTEXT, &CanvasError::Invalid("invalid canvas upload chunk".into()));
+    if params.data.len() > ASSET_PUT_CHUNK_BYTES.div_ceil(3) * 4 {
+        return invalid(request.id);
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&params.data) else {
+        return invalid(request.id);
+    };
+    match store.put_asset_chunk(&connection, &params, &bytes).await {
+        Ok(result) => success_of(request.id, CONTEXT, &result),
+        Err(error) => canvas_error::respond(request.id, CONTEXT, &error),
+    }
+}
+
 /// `canvas.asset.get { canvas_id, asset_id }` — read an asset back (base64).
 pub async fn handle_asset_get(request: JsonRpcRequest, store: Arc<CanvasStore>) -> JsonRpcResponse {
     const CONTEXT: &str = "Failed to read canvas asset";
@@ -322,6 +350,38 @@ pub async fn handle_asset_get(request: JsonRpcRequest, store: Arc<CanvasStore>) 
             },
         ),
         Err(e) => canvas_error::respond(request.id, CONTEXT, &e),
+    }
+}
+
+pub async fn handle_asset_read_chunk(
+    request: JsonRpcRequest,
+    store: Arc<CanvasStore>,
+) -> JsonRpcResponse {
+    const CONTEXT: &str = "Failed to read canvas asset";
+    let params: AssetReadChunkParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    if let Err(response) = gate_canvas(&store, request.id.clone(), CONTEXT, &params.canvas_id).await
+    {
+        return response;
+    }
+    match store
+        .read_asset_chunk(&params.canvas_id, &params.asset_id, params.offset)
+        .await
+    {
+        Ok((mime_type, size, bytes)) => success_of(
+            request.id,
+            CONTEXT,
+            &AssetReadChunkResult {
+                mime_type,
+                size,
+                offset: params.offset,
+                next_offset: params.offset + bytes.len() as u64,
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            },
+        ),
+        Err(error) => canvas_error::respond(request.id, CONTEXT, &error),
     }
 }
 

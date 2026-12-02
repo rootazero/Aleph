@@ -14,22 +14,22 @@
 use alephcore::memory::notes::watcher::NoteVaultWatcher;
 use alephcore::sync_primitives::{Arc, RwLock};
 
-use alephcore::ChannelInstanceConfig;
-use alephcore::gateway::GatewayServer;
 use alephcore::gateway::channel_policy::{
-    ChannelPolicyProjection, install_channel_policy_projection,
+    install_channel_policy_projection, ChannelPolicyProjection,
 };
 use alephcore::gateway::handlers::auth as auth_handlers;
+use alephcore::gateway::interfaces::telegram::offset::OffsetTracker;
+use alephcore::gateway::interfaces::telegram::parse_telegram_channel_config;
 #[cfg(target_os = "macos")]
 use alephcore::gateway::interfaces::IMessageChannel;
 use alephcore::gateway::interfaces::IMessageConfig;
 use alephcore::gateway::interfaces::TelegramChannel;
-use alephcore::gateway::interfaces::telegram::offset::OffsetTracker;
-use alephcore::gateway::interfaces::telegram::parse_telegram_channel_config;
 use alephcore::gateway::telecom::operator_control::OperatorControl;
+use alephcore::gateway::GatewayServer;
 use alephcore::gateway::{AgentRegistry, ChannelRegistry, InboundMessageRouter, RoutingConfig};
+use alephcore::ChannelInstanceConfig;
 
-use super::{StartupResources, register_channel_handlers};
+use super::{register_channel_handlers, StartupResources};
 
 // Test-only wrappers for note lifecycle behavior. Production task ownership lives in MemoryBundle.
 
@@ -481,8 +481,11 @@ pub(in crate::commands::start) async fn initialize_channels(
         );
     }
 
-    let feishu_ids: Vec<_> = instances.iter().filter(|inst| inst.channel_type == "feishu")
-        .map(|inst| alephcore::gateway::channel::ChannelId::new(&inst.id)).collect();
+    let feishu_ids: Vec<_> = instances
+        .iter()
+        .filter(|inst| inst.channel_type == "feishu")
+        .map(|inst| alephcore::gateway::channel::ChannelId::new(&inst.id))
+        .collect();
     let feishu_outbox = channel_registry.prepare_feishu_outbox(&feishu_ids);
     if let Err(error) = &feishu_outbox {
         tracing::error!(%error, "Could not install Feishu outbox policy");
@@ -494,7 +497,10 @@ pub(in crate::commands::start) async fn initialize_channels(
                 let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
                 let mut config = inst.config.clone();
                 inject_channel_secrets(&inst.id, &mut config, &vault);
-                if let Err(error) = channel_registry.register_feishu(&id, config, !disabled).await {
+                if let Err(error) = channel_registry
+                    .register_feishu(&id, config, !disabled)
+                    .await
+                {
                     tracing::warn!(channel = %id, %error, "Could not publish configured Feishu");
                 }
             }
@@ -1200,24 +1206,7 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
         }
     }
 
-    // Wire the STT source from the dedicated transcription provider.
-    // api_key is #[serde(skip)] and injected from vault at runtime, so
-    // resolution (config-inline or vault `gen:<name>`) is shared with the
-    // `voice.transcribe` panel RPC via `resolve_stt_source`. A local (BYO
-    // endpoint) source carries a pre-resolved cloud fallback for P7 retry.
-    if let Some(ref cfg_arc) = app_config {
-        let cfg = cfg_arc.read().await;
-        if let Some(stt) = alephcore::gateway::voice::inbound::resolve_stt_source(
-            &cfg.generation,
-            &vault,
-            cfg.voice_local.vocabulary_hint().as_deref(),
-        ) {
-            inbound_router = inbound_router.with_stt_source(stt);
-            if !daemon {
-                println!("  Inbound router: voice STT enabled (local-aware source)");
-            }
-        }
-    }
+    inbound_router = inbound_router.with_voice_vault(vault.clone());
 
     // Wire route bindings for multi-tier agent resolution
     if let Some(ref cfg_arc) = app_config {
@@ -1245,49 +1234,11 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
         }
     }
 
-    // Snapshot the live generation config for the voice TTS paths below —
-    // the router/emitter hold a dedicated RwLock<GenerationConfig>, and
-    // seeding it with a blank default would silently drop
-    // default_speech_provider (TTS would fall back to auto-detecting the
-    // first registered speech provider).
-    let voice_gen_config = match app_config {
-        Some(ref cfg_arc) => cfg_arc.read().await.generation.clone(),
-        None => alephcore::GenerationConfig::default(),
-    };
-
-    // Wire app config for output_mode-aware reply emitters
     if let Some(cfg) = app_config {
         inbound_router = inbound_router.with_app_config(cfg);
     }
-
-    // Wire generation registry for voice TTS output
-    if let Some(gen_reg) = generation_registry {
-        // Build a fresh registry snapshot from current config
-        let reg = {
-            let guard = gen_reg
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Rebuild a fresh registry with same providers
-            let mut new_reg = alephcore::generation::GenerationProviderRegistry::new();
-            for name in guard.names() {
-                let name_for_log = name.clone();
-                if let Some(provider) = guard.get(&name) {
-                    if let Err(e) = new_reg.register(name, provider) {
-                        tracing::warn!(
-                            "Failed to register generation provider '{}': {}",
-                            name_for_log,
-                            e
-                        );
-                    }
-                }
-            }
-            Arc::new(new_reg)
-        };
-        let gen_config = Arc::new(tokio::sync::RwLock::new(voice_gen_config));
-        inbound_router = inbound_router.with_voice_output(reg, gen_config);
-        if !daemon {
-            println!("  Inbound router: voice TTS output enabled");
-        }
+    if let Some(registry) = generation_registry {
+        inbound_router = inbound_router.with_voice_output(registry);
     }
 
     // Wire HITL managers for /approve · /deny · ask_user reply interception.
@@ -1360,12 +1311,12 @@ async fn runtime_channel_id(
 #[cfg(test)]
 mod tests {
     use super::{
-        NoteMaintenanceOwner, drain_note_maintenance, drain_note_vault_watcher,
-        spawn_note_index_rebuild, spawn_note_orientation_bootstrap,
+        drain_note_maintenance, drain_note_vault_watcher, spawn_note_index_rebuild,
+        spawn_note_orientation_bootstrap, NoteMaintenanceOwner,
     };
-    use alephcore::memory::notes::NoteIndexer;
     use alephcore::memory::notes::store::NoteStore;
     use alephcore::memory::notes::watcher::spawn_note_vault_watcher;
+    use alephcore::memory::notes::NoteIndexer;
     use alephcore::memory::store::SqliteMemoryBackend;
     use alephcore::sync_primitives::{Arc, Mutex};
     use std::future::Future;

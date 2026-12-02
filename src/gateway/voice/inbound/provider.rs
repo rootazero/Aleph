@@ -114,6 +114,7 @@ fn local_stt_config(
             .to_string(),
         model: pcfg.models.first().cloned().unwrap_or_default(),
         vocabulary: vocabulary.to_string(),
+        timeout_seconds: pcfg.request_timeout_secs().unwrap_or(60),
     }
 }
 
@@ -140,6 +141,7 @@ fn static_stt_config(
         base_url: stt_base,
         model: stt_model,
         vocabulary: vocabulary.to_string(),
+        timeout_seconds: pcfg.request_timeout_secs().unwrap_or(60),
     }
 }
 

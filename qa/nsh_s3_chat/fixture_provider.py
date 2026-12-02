@@ -53,7 +53,8 @@ def verify_archived_attachment(aleph, source):
             'sha256': hashlib.sha256(content).hexdigest()}
 
 
-def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None):
+def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
+            settled_thoughts=False, cache_read_tokens=0):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -108,6 +109,12 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             elif fixture_turn == 'desktophello' and '"qa_s3_edit"' in history:
                 text = RICH_REPLY
                 release = desktop_release
+            thinking = settled_thoughts and 'Read the settled fixture thought' in history
+            if settled_thoughts and 'Translate the user' in json.dumps(body.get('system', '')):
+                text = '已验证的夹具译文'
+                thinking = False
+            if tool_turn is not None:
+                step = tool_turn(messages, tools) or step
             with log.open('a', encoding='utf-8') as stream:
                 print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
                       f'wait={release.name if release else None}', file=stream)
@@ -134,21 +141,32 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             event('message_start', message={
                 'id': f'msg_s3_{request}', 'type': 'message', 'role': 'assistant',
                 'model': body.get('model', 'qa-s3-model'), 'content': [],
-                'stop_reason': None, 'stop_sequence': None, 'usage': {'input_tokens': 100, 'output_tokens': 1},
+                'stop_reason': None, 'stop_sequence': None, 'usage': {
+                    'input_tokens': 100, 'output_tokens': 1,
+                    **({'cache_read_input_tokens': cache_read_tokens} if cache_read_tokens else {}),
+                },
             })
-            event('content_block_start', index=0, content_block={'type': 'text', 'text': ''})
-            event('content_block_delta', index=0, delta={'type': 'text_delta', 'text': text})
-            event('content_block_stop', index=0)
+            index = 0
+            if thinking:
+                event('content_block_start', index=index, content_block={'type': 'thinking', 'thinking': ''})
+                event('content_block_delta', index=index, delta={'type': 'thinking_delta', 'thinking': 'Settled reasoning fixture.'})
+                event('content_block_delta', index=index, delta={'type': 'signature_delta', 'signature': 'QA-fixture-signature'})
+                event('content_block_stop', index=index)
+                index += 1
+            event('content_block_start', index=index, content_block={'type': 'text', 'text': ''})
+            event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': text})
+            event('content_block_stop', index=index)
             if step:
+                index += 1
                 call_id, name, arguments = step
                 time.sleep(0.3)
-                event('content_block_start', index=1, content_block={
+                event('content_block_start', index=index, content_block={
                     'type': 'tool_use', 'id': call_id, 'name': name, 'input': {},
                 })
-                event('content_block_delta', index=1, delta={
+                event('content_block_delta', index=index, delta={
                     'type': 'input_json_delta', 'partial_json': json.dumps(arguments),
                 })
-                event('content_block_stop', index=1)
+                event('content_block_stop', index=index)
             if release:
                 if release == desktop_release:
                     desktop_ready.touch()

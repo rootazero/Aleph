@@ -1,0 +1,29 @@
+[
+  {
+    "revision": "624984fc462fdccf50a7116d3526c216bba88077",
+    "removal_slice": "retained-protocol-fixtures",
+    "disposition": "preimage",
+    "replacement": "qa/terminal/gateway_fixture.py",
+    "paths": [
+      "qa/terminal/provider_lifecycle.py"
+    ]
+  },
+  {
+    "revision": "624984fc462fdccf50a7116d3526c216bba88077",
+    "removal_slice": "retained-protocol-fixtures",
+    "disposition": "preimage",
+    "replacement": "qa/terminal/gateway_fixture.py",
+    "paths": [
+      "qa/terminal/history_access.py"
+    ]
+  },
+  {
+    "revision": "624984fc462fdccf50a7116d3526c216bba88077",
+    "removal_slice": "retained-protocol-fixtures",
+    "disposition": "preimage",
+    "replacement": "qa/memory_lifecycle/provider_fixture.py",
+    "paths": [
+      "qa/memory_lifecycle/provider.py"
+    ]
+  }
+]

@@ -39,7 +39,7 @@ use alephcore::gateway::state_version::StateVersionTracker;
 use alephcore::gateway::GatewayServer;
 use alephcore::orchestrator::{FlowOutcome, FlowStreamEvent};
 use alephcore::sandbox::exec_approval::gate::ApprovalGate;
-use alephcore::sandbox::platforms::linux::bwrap::{BubblewrapDriver, LinuxSandboxOptions};
+use alephcore::sandbox::provider::SandboxProvider;
 use alephcore::thinker::SingleProviderRegistry;
 use alephcore::tools::descriptor::ToolCapabilityDescriptor;
 use alephcore::tools::handlers::{builtin::BuiltinHandler, ToolHandler};
@@ -132,8 +132,10 @@ fn terminate_fixture_job_group() {
 }
 
 #[test]
-#[ignore = "requires a delegated Linux supervisor subgroup"]
+#[ignore = "requires a delegated Linux supervisor subgroup and a staged Sandbox Provider"]
 fn paired_panel_queue_reaches_fixed_jq_after_once_approval() {
+    // Stage the development Sandbox Provider with scripts/stage_dev_provider.sh,
+    // then place the resulting aleph-providers/sandbox beside this test executable.
     // The daemon also sizes debug worker stacks for ordinary scoped dispatch.
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -220,20 +222,17 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     .unwrap();
     config.sandbox.enabled = true;
     config.sandbox.workspace_root = root.path().join("sandbox");
+    config.sandbox.linux.cpu_quota_percent = Some(50);
+    config.sandbox.linux.max_pids = Some(16);
     config
         .policies
         .tool_permissions
         .overrides
         .insert("bash".into(), PermissionAction::Allow);
-    let driver = BubblewrapDriver::with_options(LinuxSandboxOptions {
-        cpu_quota_percent: Some(50),
-        max_pids: Some(16),
-        ..Default::default()
-    })
-    .with_test_sandbox_init(env!("CARGO_BIN_EXE_aleph-server").into());
-    let sandbox = alephcore::sandbox::build_sandbox(
+    let sandbox_provider = SandboxProvider::new(config.sandbox.clone());
+    let sandbox = alephcore::sandbox::build_workspace_sandbox(
         &config.sandbox,
-        Arc::new(driver),
+        sandbox_provider.clone(),
         Arc::new(ApprovalGate::new(None)),
         Default::default(),
         &config.security,
@@ -819,4 +818,5 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
     host.close_and_await().await;
+    sandbox_provider.close().await.unwrap();
 }

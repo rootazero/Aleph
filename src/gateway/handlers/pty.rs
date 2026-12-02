@@ -304,17 +304,24 @@ pub async fn handle_spawn_with_source(
     source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
     let id = request.id.clone();
-    let params: SpawnParams = match &request.params {
-        Some(params) => match serde_json::from_value(params.clone()) {
-            Ok(value) => value,
-            Err(error) => {
-                return JsonRpcResponse::error(
-                    id,
-                    INVALID_PARAMS,
-                    format!("invalid params: {error}"),
-                );
+    let params: SpawnParams = match request.params {
+        Some(mut params) => {
+            // Gateway deduplication handles the transport key before dispatch.
+            // Keep the provider payload strict after removing that field.
+            if let Some(fields) = params.as_object_mut() {
+                fields.remove("idempotency_key");
             }
-        },
+            match serde_json::from_value(params) {
+                Ok(value) => value,
+                Err(error) => {
+                    return JsonRpcResponse::error(
+                        id,
+                        INVALID_PARAMS,
+                        format!("invalid params: {error}"),
+                    );
+                }
+            }
+        }
         None => SpawnParams::default(),
     };
     gateway_response(

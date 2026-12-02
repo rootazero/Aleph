@@ -1,0 +1,8 @@
+[
+  {
+    "revision": "9eafe4f897e8ad96bede50cf94fc38e6e4bafd42",
+    "paths": ["interfaces/webchat"],
+    "removal_slice": "retire-leptos-panel",
+    "replacement": "interfaces/panel"
+  }
+]

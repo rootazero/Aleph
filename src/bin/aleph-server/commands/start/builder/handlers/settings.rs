@@ -818,12 +818,16 @@ pub(in crate::commands::start) fn register_config_handlers(
     );
     let browser_config_state = config.clone();
     let browser_config_events = event_bus.clone();
-    server.handlers_mut().register("browser_config.update", move |request| {
-        let config = browser_config_state.clone();
-        let event_bus = browser_config_events.clone();
-        let provider = browser_provider.clone();
-        async move { browser_config::handle_update(request, config, event_bus, Some(provider)).await }
-    });
+    server
+        .handlers_mut()
+        .register("browser_config.update", move |request| {
+            let config = browser_config_state.clone();
+            let event_bus = browser_config_events.clone();
+            let provider = browser_provider.clone();
+            async move {
+                browser_config::handle_update(request, config, event_bus, Some(provider)).await
+            }
+        });
 
     // Behavior config
     register_handler!(
@@ -1105,18 +1109,8 @@ pub(in crate::commands::start) fn register_voice_capability_handlers(
         }
     };
 
-    register_handler!(
-        server,
-        "voice.record_start",
-        voice::handle_record_start,
-        platform
-    );
-    register_handler!(
-        server,
-        "voice.record_stop",
-        voice::handle_record_stop,
-        platform
-    );
+    let connections = server.connections.clone();
+    voice::register_legacy_recording(server.handlers_mut(), platform.clone(), connections);
 
     // Whole-turn STT. With no configured provider, owner Desktop IPC may use the
     // host's installed recognizer, reading a clip staged under the media root
