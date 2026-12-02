@@ -238,7 +238,7 @@ fn status(row: &Definition) -> (ServerHealth, Option<Arc<CatalogSnapshot>>) {
     if catalog.is_some() {
         health.status = HealthStatus::Healthy;
     } else if let Some(snapshot) = live.binding.catalog.snapshot() {
-        match snapshot.status {
+        match &snapshot.status {
             ConnectionStatus::NeedsLogin => {
                 health.status = HealthStatus::Unhealthy;
                 health.last_error = Some("MCP OAuth login is required".into());
