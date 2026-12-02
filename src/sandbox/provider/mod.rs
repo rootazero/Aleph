@@ -1137,7 +1137,11 @@ mod tests {
                     plan(
                         ExecutionMode::ControlledShell,
                         &command,
-                        &["/D".into(), "/C".into(), format!("echo {expected}")],
+                        &[
+                            "/D".into(),
+                            "/C".into(),
+                            format!("echo {expected} & echo sandbox-stderr 1>&2"),
+                        ],
                         &HashMap::new(),
                         root.path(),
                         &policy,
@@ -1152,7 +1156,15 @@ mod tests {
                 .unwrap();
             assert_eq!(output.exit_code, Some(0));
             assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
-            assert!(output.stderr.is_empty());
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let child_stderr: Vec<_> = stderr
+                .lines()
+                .filter(|line| {
+                    !(line.starts_with("aleph sandbox-init-windows: AppContainer setup failed (")
+                        && line.ends_with("); falling back to restricted-token path"))
+                })
+                .collect();
+            assert_eq!(child_stderr, ["sandbox-stderr"], "{stderr}");
             assert_eq!(provider.handle().state(), ProviderState::Ready);
             assert_eq!(provider.handle().generation(), generation);
         }
