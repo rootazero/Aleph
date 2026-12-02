@@ -6772,7 +6772,7 @@ priority = 60
              {before_sources:?}) even though the count matched"
         );
 
-        tokio::time::timeout(WAIT, handle)
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle)
             .await
             .expect("after_transition must finish")
             .unwrap();

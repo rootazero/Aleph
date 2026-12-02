@@ -613,7 +613,7 @@ mod tests {
     async fn stdio_admission_and_shutdown_ack_are_fenced_independently() {
         use aleph_mcp_provider_ipc::{ConnectionSpec, ConnectionTransport};
 
-        let (session, mut outgoing) = session();
+        let (session, mut outgoing) = ProviderSession::for_test();
         let request = Request::Connect {
             spec: ConnectionSpec {
                 key: key(),
@@ -684,7 +684,7 @@ mod tests {
         use crate::tools::service::ToolError;
 
         crate::session::in_process::install_test_session_service();
-        let (session, mut outgoing) = session();
+        let (session, mut outgoing) = ProviderSession::for_test();
         let (expose, allowed) = watch::channel(true);
         let journal = ExecutionJournal::start_operation("fixture", None)
             .await
