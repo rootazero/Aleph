@@ -31,6 +31,49 @@ use super::agent_instance::AgentRegistry;
 use super::channel::{CB_MESSAGE_ID_PREFIX, InboundMessage, OutboundMessage};
 use super::channel_policy::ChannelPolicyProjection;
 use super::channel_registry::ChannelRegistry;
+use super::channel_registry::binding::ingress::{AcceptedBoundIngress, IngressReceipt};
+
+#[derive(Clone)]
+pub(crate) enum BoundRoute {
+    Authorized(InboundContext),
+    Pairing(InboundContext),
+}
+
+#[derive(Clone)]
+pub(crate) struct BoundRouteAuthority {
+    pairing: PairingAuthority,
+    linked_user: Option<(Arc<crate::gateway::security::store::SecurityStore>, String)>,
+}
+
+pub(crate) struct BoundRoutePermit<'a> {
+    pairing: PairingPermit<'a>,
+    _linked_user: Option<std::sync::MutexGuard<'a, rusqlite::Connection>>,
+}
+
+impl BoundRoutePermit<'_> {
+    pub(crate) fn bind_receipt(&mut self, token: &Arc<CancellationToken>) {
+        self.pairing.bind_receipt(token);
+    }
+}
+
+impl BoundRouteAuthority {
+    pub(crate) fn permit(&self) -> Option<BoundRoutePermit<'_>> {
+        let pairing = self.pairing.permit()?;
+        let linked_user = match &self.linked_user {
+            Some((store, id)) => Some(store.active_user_permit(id)?),
+            None => None,
+        };
+        Some(BoundRoutePermit {
+            pairing,
+            _linked_user: linked_user,
+        })
+    }
+}
+
+tokio::task_local! {
+    static BOUND_REPLY: IngressReceipt;
+}
+
 use super::execution_adapter::ExecutionAdapter;
 use super::handlers::group_chat::SharedOrchestrator;
 
@@ -39,7 +82,7 @@ use super::inbound_context::InboundContext;
 use super::pair_loop_guard::{
     PairLoopFacts, PairLoopGuard, PairLoopGuardConfig, resolve_pair_loop_settings,
 };
-use super::pairing_store::PairingStore;
+use super::pairing_store::{PairingAuthority, PairingPermit, PairingStore};
 use super::routing_config::RoutingConfig;
 use crate::command::CommandParser;
 use crate::gateway::telecom::SmsInboundMeta;
@@ -131,6 +174,7 @@ pub struct InboundMessageRouter {
         Option<Arc<tokio::sync::RwLock<crate::config::types::generation::GenerationConfig>>>,
     /// Message coalescer for merging rapid-fire inbound messages
     coalescer: Option<super::coalescer::MessageCoalescer>,
+    bound_coalescer: Option<super::coalescer::MessageCoalescer<IngressReceipt>>,
     /// Approval-callback sink — when injected, intercepts `cb_` callbacks; otherwise
     /// treated as normal messages.
     /// Used for in-channel button-callback approval flow.
@@ -194,6 +238,7 @@ impl InboundMessageRouter {
             generation_registry: None,
             generation_config: None,
             coalescer: None,
+            bound_coalescer: None,
             approval_callback_sink: None,
             exec_approval_manager: None,
             clarification_manager: None,
@@ -329,6 +374,9 @@ impl InboundMessageRouter {
     /// When enabled, messages from the same conversation (or Telegram media group)
     /// are buffered and merged before being handed off to the agent loop.
     pub fn with_coalescer(mut self, config: super::coalescer::CoalescingConfig) -> Self {
+        self.bound_coalescer = Some(super::coalescer::MessageCoalescer::with_metadata(
+            config.clone(),
+        ));
         self.coalescer = Some(super::coalescer::MessageCoalescer::new(config));
         self
     }
@@ -411,7 +459,188 @@ impl InboundMessageRouter {
         shutdown: CancellationToken,
     ) -> Option<tokio::task::JoinHandle<()>> {
         let rx = self.channel_registry.take_inbound_receiver()?;
-        Some(tokio::spawn(self.run_loop(rx, shutdown)))
+        let bound = self.channel_registry.open_bound_inbox(&self).await;
+        Some(tokio::spawn(async move {
+            tokio::join!(
+                self.clone().run_loop(rx, shutdown.clone()),
+                self.run_bound_inbox(bound, shutdown),
+            );
+        }))
+    }
+
+    pub(crate) async fn capture_bound_route(
+        &self,
+        message: &InboundMessage,
+    ) -> Option<(BoundRoute, ChannelConfig, BoundRouteAuthority)> {
+        if executor::telecom_public_from_message_meta(&message.metadata).is_some() {
+            return None;
+        }
+        let (agent_id, resolved_route) = self
+            .resolve_agent_id_async(message)
+            .await
+            .unwrap_or_else(|| (self.default_agent_id.clone(), None));
+        if let Some(registry) = &self.agent_registry {
+            if let Some(allowed_links) = registry.get_allowed_links(&agent_id).await {
+                check_link_access(&allowed_links, message.channel_id.as_str(), &agent_id).ok()?;
+            }
+        }
+        let context = self
+            .build_context_with_agent(message, &agent_id, resolved_route.as_ref())
+            .await;
+        let policy = self
+            .channel_policy
+            .get(message.channel_id.as_str())
+            .unwrap_or_default();
+        let authority = self
+            .pairing_store
+            .capture_authority(message.channel_id.as_str(), &context.sender_normalized);
+        let route = match self
+            .evaluate_permission(context, policy.clone())
+            .await
+            .ok()?
+        {
+            permission::PermissionDecision::Authorized(context) => BoundRoute::Authorized(context),
+            permission::PermissionDecision::PairingRequired(context) => {
+                BoundRoute::Pairing(context)
+            }
+        };
+        let linked_user = match &route {
+            BoundRoute::Authorized(context) => match &context.sender_user_id {
+                Some(id) => Some((self.security_store.as_ref()?.clone(), id.clone())),
+                None => None,
+            },
+            BoundRoute::Pairing(_) => None,
+        };
+        Some((
+            route,
+            policy,
+            BoundRouteAuthority {
+                pairing: authority,
+                linked_user,
+            },
+        ))
+    }
+
+    async fn run_bound_inbox(
+        self: Arc<Self>,
+        mut inbox: tokio::sync::mpsc::Receiver<AcceptedBoundIngress>,
+        shutdown: CancellationToken,
+    ) {
+        let mut workers = JoinSet::new();
+        let mut ticker = tokio::time::interval(Duration::from_millis(50));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut pending = std::collections::VecDeque::new();
+        let mut drained = false;
+        loop {
+            while workers.len() < 32 {
+                let Some(accepted) = pending.pop_front() else {
+                    break;
+                };
+                let router = self.clone();
+                workers.spawn(async move { router.dispatch_bound(accepted).await });
+            }
+            if drained && pending.is_empty() {
+                break;
+            }
+            tokio::select! {
+                _ = shutdown.cancelled(), if !inbox.is_closed() => inbox.close(),
+                joined = workers.join_next(), if !workers.is_empty() => log_worker_exit(joined),
+                _ = ticker.tick(), if self.bound_coalescer.is_some() && pending.is_empty() && !drained => {
+                    if let Some(coalescer) = &self.bound_coalescer {
+                        pending.extend(coalescer.tick_with().into_iter().map(|(message, receipt)| AcceptedBoundIngress { message, receipt }));
+                    }
+                }
+                next = inbox.recv(), if !drained && pending.is_empty() && workers.len() < 32 => {
+                    if let Some(accepted) = next {
+                        pending.extend(self.coalesce_bound(accepted));
+                    } else {
+                        drained = true;
+                        if let Some(coalescer) = &self.bound_coalescer {
+                            pending.extend(coalescer.flush_all_with().into_iter().map(|(message, receipt)| AcceptedBoundIngress { message, receipt }));
+                        }
+                    }
+                }
+            }
+        }
+        while let Some(joined) = workers.join_next().await {
+            log_worker_exit(Some(joined));
+        }
+    }
+
+    pub(super) fn coalesce_bound(
+        &self,
+        accepted: AcceptedBoundIngress,
+    ) -> Vec<AcceptedBoundIngress> {
+        if !accepted.receipt.is_live() {
+            return Vec::new();
+        }
+        let Some(coalescer) = &self.bound_coalescer else {
+            return vec![accepted];
+        };
+        if !matches!(accepted.receipt.route.as_ref(), BoundRoute::Authorized(_))
+            || accepted
+                .message
+                .id
+                .as_str()
+                .starts_with(CB_MESSAGE_ID_PREFIX)
+            || accepted.message.text.trim_start().starts_with('/')
+        {
+            return vec![accepted];
+        }
+        coalescer
+            .push_with(accepted.message, accepted.receipt, compatible_bound_replies)
+            .into_iter()
+            .map(|(message, receipt)| AcceptedBoundIngress { message, receipt })
+            .collect()
+    }
+
+    pub(super) async fn dispatch_bound(&self, accepted: AcceptedBoundIngress) {
+        let AcceptedBoundIngress { message, receipt } = accepted;
+        if !receipt.is_live() {
+            info!(channel = %message.channel_id, "Discarded revoked Bound ingress");
+            return;
+        }
+        if !self.pair_loop_check(&message) {
+            return;
+        }
+        let result = BOUND_REPLY
+            .scope(receipt.clone(), async {
+                match receipt.route.as_ref() {
+                    BoundRoute::Pairing(context) => self.send_pairing_request(context).await,
+                    BoundRoute::Authorized(context) => {
+                        let mut context = context.clone();
+                        context.message = message;
+                        context.ingress_receipt = Some(receipt.clone());
+                        self.handle_routed_message(context.message.clone(), Some(context))
+                            .await
+                    }
+                }
+            })
+            .await;
+        if let Err(error) = result {
+            warn!(%error, "Bound ingress dispatch failed");
+        }
+    }
+
+    fn policy_for_context(&self, ctx: &InboundContext) -> Option<ChannelConfig> {
+        ctx.ingress_receipt
+            .as_ref()
+            .map(|receipt| (*receipt.policy).clone())
+            .or_else(|| self.channel_policy.get(ctx.message.channel_id.as_str()))
+    }
+
+    async fn send_inbound_reply(
+        &self,
+        channel_id: &super::channel::ChannelId,
+        message: OutboundMessage,
+    ) -> super::channel::ChannelResult<super::channel::SendResult> {
+        send_with_ingress_receipt(
+            &self.channel_registry,
+            channel_id,
+            message,
+            BOUND_REPLY.try_with(Clone::clone).ok(),
+        )
+        .await
     }
 
     /// Admit an inbound message to the coalescer, or bypass it.
@@ -681,6 +910,14 @@ impl InboundMessageRouter {
 
     /// Handle a single inbound message
     pub async fn handle_message(&self, msg: InboundMessage) -> Result<(), RoutingError> {
+        self.handle_routed_message(msg, None).await
+    }
+
+    async fn handle_routed_message(
+        &self,
+        msg: InboundMessage,
+        captured: Option<InboundContext>,
+    ) -> Result<(), RoutingError> {
         // Public telecom isolation (contract §3, Task #14): a typed weak public
         // inbound (`MessageMeta::Sms`) branches FIRST — before the approval
         // callback sink, agent/route resolution, link access, session-key and
@@ -711,7 +948,7 @@ impl InboundMessageRouter {
                 {
                     let reply =
                         OutboundMessage::text(msg.conversation_id.as_str(), result.response_text);
-                    let _ = self.channel_registry.send(&msg.channel_id, reply).await;
+                    let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
                     return Ok(());
                 }
                 // sink returns None → not an approval callback → fall through to
@@ -719,63 +956,67 @@ impl InboundMessageRouter {
             }
         }
 
-        // Resolve agent ID via multi-tier route bindings with fallback
-        let (agent_id, resolved_route) = self
-            .resolve_agent_id_async(&msg)
-            .await
-            .unwrap_or_else(|| (self.default_agent_id.clone(), None));
+        let mut ctx = if let Some(context) = captured {
+            crate::memory::dreaming::record_activity();
+            context
+        } else {
+            // Resolve agent ID via multi-tier route bindings with fallback
+            let (agent_id, resolved_route) = self
+                .resolve_agent_id_async(&msg)
+                .await
+                .unwrap_or_else(|| (self.default_agent_id.clone(), None));
 
-        // Check link access control
-        if let Some(ref registry) = self.agent_registry {
-            if let Some(allowed_links) = registry.get_allowed_links(&agent_id).await {
-                if let Err(e) = check_link_access(&allowed_links, channel_id, &agent_id) {
-                    warn!("[Router] {}", e);
-                    let reply = OutboundMessage::text(
-                        msg.conversation_id.as_str(),
-                        format!("\u{26d4} {e}"),
-                    );
-                    let _ = self.channel_registry.send(&msg.channel_id, reply).await;
-                    return Ok(());
+            // Check link access control
+            if let Some(ref registry) = self.agent_registry {
+                if let Some(allowed_links) = registry.get_allowed_links(&agent_id).await {
+                    if let Err(e) = check_link_access(&allowed_links, channel_id, &agent_id) {
+                        warn!("[Router] {}", e);
+                        let reply = OutboundMessage::text(
+                            msg.conversation_id.as_str(),
+                            format!("\u{26d4} {e}"),
+                        );
+                        let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
+                        return Ok(());
+                    }
                 }
             }
-        }
 
         // Build context with resolved agent
         let ctx = self
             .build_context_with_agent(&msg, &agent_id, resolved_route.as_ref())
             .await;
 
-        // Check permissions
-        let mut ctx = match self.check_permission(ctx).await {
-            Ok(ctx) => {
-                info!(
-                    "[Router] Permission granted for {}:{}",
-                    channel_id, ctx.sender_normalized
-                );
-                // A human reached us through a channel — the DreamDaemon idle
-                // sensor's second producer (the first is the gateway's
-                // `build_run_request`). Stamped only on the permission-granted
-                // arm: a stranger the policy refused is not "the user", and a
-                // busy group chat the agent merely lurks in must not starve
-                // nightly maintenance. Guarded by `run_loop::tests::
-                // every_run_producer_declares_whether_a_human_is_at_the_other_end`,
-                // which reads this file because `executor.rs` — the file that
-                // actually builds the RunRequest — declares its stamp lives
-                // here, at the gate.
-                crate::memory::dreaming::record_activity();
-                ctx
-            }
-            Err(e) => {
-                info!(
-                    "[Router] Permission denied for {}:{} — {}",
-                    channel_id,
-                    msg.sender_id.as_str(),
-                    e
-                );
-                return Ok(());
+            // Check permissions
+            match self.check_permission(ctx).await {
+                Ok(ctx) => {
+                    info!(
+                        "[Router] Permission granted for {}:{}",
+                        channel_id, ctx.sender_normalized
+                    );
+                    // A human reached us through a channel — the DreamDaemon idle
+                    // sensor's second producer (the first is the gateway's
+                    // `build_run_request`). Stamped only on the permission-granted
+                    // arm: a stranger the policy refused is not "the user", and a
+                    // busy group chat the agent merely lurks in must not starve
+                    // nightly maintenance. Guarded by `run_loop::tests::
+                    // every_run_producer_declares_whether_a_human_is_at_the_other_end`,
+                    // which reads this file because `executor.rs` — the file that
+                    // actually builds the RunRequest — declares its stamp lives
+                    // here, at the gate.
+                    crate::memory::dreaming::record_activity();
+                    ctx
+                }
+                Err(e) => {
+                    info!(
+                        "[Router] Permission denied for {}:{} — {}",
+                        channel_id,
+                        msg.sender_id.as_str(),
+                        e
+                    );
+                    return Ok(());
+                }
             }
         };
-
         // Voice STT: transcribe audio attachments before further processing.
         // P7 degradation (local endpoint failure → one cloud retry) lives
         // inside the source-aware transcription path.
@@ -877,8 +1118,7 @@ impl InboundMessageRouter {
                             metadata: Default::default(),
                         };
                         let _ = self
-                            .channel_registry
-                            .send(&ctx.reply_route.channel_id, reply_msg)
+                            .send_inbound_reply(&ctx.reply_route.channel_id, reply_msg)
                             .await;
                         return Ok(());
                     }
@@ -916,8 +1156,7 @@ impl InboundMessageRouter {
                             metadata: Default::default(),
                         };
                         let _ = self
-                            .channel_registry
-                            .send(&ctx.reply_route.channel_id, reply_msg)
+                            .send_inbound_reply(&ctx.reply_route.channel_id, reply_msg)
                             .await;
                         return Ok(());
                     }
@@ -957,8 +1196,7 @@ impl InboundMessageRouter {
                                 metadata: Default::default(),
                             };
                             let _ = self
-                                .channel_registry
-                                .send(&ctx.reply_route.channel_id, voice_msg)
+                                .send_inbound_reply(&ctx.reply_route.channel_id, voice_msg)
                                 .await;
                             return Ok(());
                         }
@@ -974,8 +1212,7 @@ impl InboundMessageRouter {
                     metadata: Default::default(),
                 };
                 let _ = self
-                    .channel_registry
-                    .send(&ctx.reply_route.channel_id, reply_msg)
+                    .send_inbound_reply(&ctx.reply_route.channel_id, reply_msg)
                     .await;
                 return Ok(());
             }
@@ -1052,7 +1289,7 @@ impl InboundMessageRouter {
                     // /groupchat and /new used to early-return ahead of this
                     // check, so a configured gate silently never applied to
                     // them.
-                    if let Some(cfg) = self.channel_policy.get(ctx.message.channel_id.as_str()) {
+                    if let Some(cfg) = self.policy_for_context(&ctx) {
                         let decision = cfg.slash_command_gate(
                             &ctx.sender_normalized,
                             &parsed.command_name,
@@ -1077,7 +1314,7 @@ impl InboundMessageRouter {
                                 inline_keyboard: None,
                                 metadata: Default::default(),
                             };
-                            let _ = self.channel_registry.send(&msg.channel_id, reply).await;
+                            let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
                             return Ok(());
                         }
                     }
@@ -1143,7 +1380,7 @@ impl InboundMessageRouter {
                                     metadata: Default::default(),
                                 };
                                 if let Err(e) =
-                                    self.channel_registry.send(&msg.channel_id, reply).await
+                                    self.send_inbound_reply(&msg.channel_id, reply).await
                                 {
                                     error!("[Router] Failed to send namespace keyboard: {}", e);
                                 }
@@ -1186,7 +1423,7 @@ impl InboundMessageRouter {
                             msg.conversation_id.as_str(),
                             format!("Group chat error: {e}"),
                         );
-                        let _ = self.channel_registry.send(&msg.channel_id, error_msg).await;
+                        let _ = self.send_inbound_reply(&msg.channel_id, error_msg).await;
                         return Ok(());
                     }
                 }
@@ -1312,8 +1549,7 @@ impl InboundMessageRouter {
                     }
                 };
                 let _ = self
-                    .channel_registry
-                    .send(
+                    .send_inbound_reply(
                         &ctx.reply_route.channel_id,
                         OutboundMessage::text(ctx.reply_route.conversation_id.as_str(), reply),
                     )
@@ -1460,8 +1696,7 @@ impl InboundMessageRouter {
             OutboundMessage::text(ctx.reply_route.conversation_id.as_str(), question.text);
         message.inline_keyboard = question.keyboard;
         if let Err(e) = self
-            .channel_registry
-            .send(&ctx.reply_route.channel_id, message)
+            .send_inbound_reply(&ctx.reply_route.channel_id, message)
             .await
         {
             warn!(error = %e, "[Router] failed to send clarification message");
@@ -1637,6 +1872,61 @@ impl InboundMessageRouter {
         }
         keyboard
     }
+}
+
+fn compatible_bound_replies(left: &IngressReceipt, right: &IngressReceipt) -> bool {
+    let (BoundRoute::Authorized(a), BoundRoute::Authorized(b)) =
+        (left.route.as_ref(), right.route.as_ref())
+    else {
+        return false;
+    };
+    left.is_live()
+        && right.is_live()
+        && left.authority == right.authority
+        && left.observation.same_registration(&right.observation)
+        && a.session_key == b.session_key
+        && a.workspace == b.workspace
+        && a.reply_route.channel_id == b.reply_route.channel_id
+        && a.reply_route.conversation_id == b.reply_route.conversation_id
+        && a.reply_route.reply_to == b.reply_route.reply_to
+        && a.sender_user_id == b.sender_user_id
+        && a.sender_normalized == b.sender_normalized
+        && a.is_mentioned == b.is_mentioned
+        && a.message.is_group == b.message.is_group
+}
+
+pub(crate) fn current_ingress_receipt() -> Option<IngressReceipt> {
+    BOUND_REPLY.try_with(Clone::clone).ok()
+}
+
+pub(crate) async fn with_ingress_receipt<T>(
+    receipt: Option<IngressReceipt>,
+    work: impl std::future::Future<Output = T>,
+) -> T {
+    match receipt {
+        Some(receipt) => BOUND_REPLY.scope(receipt, work).await,
+        None => work.await,
+    }
+}
+
+pub(crate) async fn send_with_ingress_receipt(
+    registry: &ChannelRegistry,
+    channel_id: &super::channel::ChannelId,
+    message: OutboundMessage,
+    receipt: Option<IngressReceipt>,
+) -> super::channel::ChannelResult<super::channel::SendResult> {
+    let Some(receipt) = receipt else {
+        return registry.send(channel_id, message).await;
+    };
+    registry
+        .send_receipt_reported(
+            channel_id,
+            message,
+            receipt,
+            super::channel_registry::BoundSendMode::Ordinary,
+        )
+        .await
+        .result
 }
 
 fn log_worker_exit(joined: Option<Result<(), tokio::task::JoinError>>) {

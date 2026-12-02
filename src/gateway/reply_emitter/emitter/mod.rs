@@ -107,6 +107,9 @@ pub struct ReplyEmitter {
     /// never emitted `ModelResolved` (older execution paths).
     pub(crate) model_label: Mutex<Option<String>>,
 
+    /// Receipt provenance for effects initiated by a Bound inbound run.
+    pub(super) bound_reply: Option<bound::BoundReplyDelivery>,
+
     /// Accumulated reasoning text from `StreamEvent::Reasoning`.
     pub(crate) reasoning_buffer: Mutex<String>,
 }
@@ -153,6 +156,7 @@ impl ReplyEmitter {
             fallback_info: Mutex::new(None),
             model_label: Mutex::new(None),
             reasoning_buffer: Mutex::new(String::new()),
+            bound_reply: None,
         }
     }
 
@@ -194,6 +198,7 @@ impl ReplyEmitter {
             fallback_info: Mutex::new(None),
             model_label: Mutex::new(None),
             reasoning_buffer: Mutex::new(String::new()),
+            bound_reply: None,
         }
     }
 
@@ -251,5 +256,6 @@ impl Drop for ReplyEmitter {
     }
 }
 
+mod bound;
 mod helpers;
 mod streaming;

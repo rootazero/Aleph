@@ -101,7 +101,8 @@ pub(crate) fn config_replaced(previous: &Config, next: &Config) {
 }
 
 /// Install a persisted candidate under the caller's config write lock.
-pub(crate) fn replace_config(live: &mut Config, next: Config) {
+pub(crate) fn replace_config(live: &mut Config, mut next: Config) {
+    next.inherit_feishu_intent(live);
     config_replaced(live, &next);
     *live = next;
 }
@@ -110,7 +111,7 @@ pub(crate) fn replace_config(live: &mut Config, next: Config) {
 mod tests {
     use super::*;
     use crate::config::ProviderConfig;
-    use crate::gateway::security::{store::SecurityStore, SharedTokenManager};
+    use crate::gateway::security::{SharedTokenManager, store::SecurityStore};
     use std::sync::Arc;
     use tokio::sync::RwLock;
 

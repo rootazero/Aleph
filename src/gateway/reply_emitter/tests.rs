@@ -112,7 +112,7 @@ mod tests {
         );
         let text = "```rust\nlet x = 1;\n```";
         for _ in 0..3 {
-            emitter.send_as_voice(text).await;
+            let _ = emitter.send_as_voice(text).await;
         }
         let state = emitter.channel_registry.get_voice_state("rec").await;
         assert!(state.enabled);
@@ -127,7 +127,7 @@ mod tests {
             .all(|message| message.text.contains(text) && message.attachments.is_empty()));
         drop(messages);
         // A speakable reply with no configured provider remains a real failure.
-        emitter.send_as_voice("hello").await;
+        let _ = emitter.send_as_voice("hello").await;
         assert!(
             !emitter
                 .channel_registry

@@ -69,15 +69,33 @@ pub(crate) struct InstalledTerminalProvider {
 impl InstalledTerminalProvider {
     pub(crate) fn revalidate(&self) -> Result<(), ProviderInstallError> {
         for entry in &self.entries {
-            let current = entry.reopen(&self.trust)?;
-            if current.identity != entry.identity {
-                return Err(path_error(
-                    &entry.path,
-                    untrusted("installation entry changed"),
-                ));
-            }
+            entry.reopen_same(&self.trust)?;
         }
         Ok(())
+    }
+
+    /// Refresh Feishu content immediately before launch to detect an in-place
+    /// update since resolution in addition to the shared identity checks.
+    pub(crate) fn revalidate_feishu(&self) -> Result<(), ProviderInstallError> {
+        self.revalidate()?;
+        let [.., manifest, executable] = self.entries.as_slice() else {
+            return Err(ProviderInstallError::Metadata);
+        };
+        let manifest = manifest.reopen_same(&self.trust)?;
+        let executable = executable.reopen_same(&self.trust)?;
+        let metadata = read_manifest(
+            &manifest,
+            &self.revision,
+            aleph_feishu_provider_ipc::PROTOCOL_VERSION,
+        )?;
+        if metadata.helper_sha256.is_some() {
+            return Err(ProviderInstallError::Metadata);
+        }
+        let digest = decode_digest(&metadata.sha256)?;
+        if digest != self.digest {
+            return Err(ProviderInstallError::Digest);
+        }
+        verify_executable(&executable, digest)
     }
 }
 
@@ -130,6 +148,23 @@ pub(crate) fn resolve_webhook_provider(
     )
 }
 
+pub(crate) fn resolve_feishu_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-feishu-provider.exe"
+    } else {
+        "aleph-feishu-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "feishu",
+        executable,
+        aleph_feishu_provider_ipc::PROTOCOL_VERSION,
+    )
+}
 pub(crate) fn resolve_graph_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -260,21 +295,18 @@ fn verify_revision(
     let directory = installation.join(revision);
     entries.push(VerifiedEntry::open(&directory, true, false, &trust)?);
     let manifest = VerifiedEntry::open(&directory.join("manifest.json"), false, false, &trust)?;
-    let metadata: Manifest = serde_json::from_slice(&manifest.read_metadata()?)?;
-    if metadata.revision != revision
-        || metadata.platform != platform_id()
-        || metadata.protocol != protocol
-    {
-        return Err(ProviderInstallError::Metadata);
-    }
+    let metadata = read_manifest(&manifest, revision, protocol)?;
     entries.push(manifest);
     let executable = directory.join(executable);
-    let (entry, digest) = verify_executable(&executable, &metadata.sha256, &trust)?;
+    let digest = decode_digest(&metadata.sha256)?;
+    let entry = VerifiedEntry::open(&executable, false, false, &trust)?;
+    verify_executable(&entry, digest)?;
     entries.push(entry);
     let helper = match (helper_name, metadata.helper_sha256) {
         (Some(name), Some(hash)) => {
             let helper = directory.join(name);
-            let (entry, _) = verify_executable(&helper, &hash, &trust)?;
+            let entry = VerifiedEntry::open(&helper, false, false, &trust)?;
+            verify_executable(&entry, decode_digest(&hash)?)?;
             entries.push(entry);
             Some(helper)
         }
@@ -293,21 +325,35 @@ fn verify_revision(
     Ok(installed)
 }
 
-fn verify_executable(
-    executable: &Path,
-    hash: &str,
-    trust: &platform::Trust,
-) -> Result<(VerifiedEntry, [u8; 32]), ProviderInstallError> {
+fn read_manifest(
+    entry: &VerifiedEntry,
+    revision: &str,
+    protocol: u16,
+) -> Result<Manifest, ProviderInstallError> {
+    let metadata: Manifest = serde_json::from_slice(&entry.read_metadata()?)?;
+    if metadata.revision != revision
+        || metadata.platform != platform_id()
+        || metadata.protocol != protocol
+    {
+        return Err(ProviderInstallError::Metadata);
+    }
+    Ok(metadata)
+}
+
+fn decode_digest(hash: &str) -> Result<[u8; 32], ProviderInstallError> {
     let mut digest = [0; 32];
     hex::decode_to_slice(hash, &mut digest).map_err(|_| ProviderInstallError::Metadata)?;
-    let entry = VerifiedEntry::open(executable, false, false, trust)?;
-    platform::validate_executable(&entry.file).map_err(|error| path_error(executable, error))?;
+    Ok(digest)
+}
+
+fn verify_executable(entry: &VerifiedEntry, digest: [u8; 32]) -> Result<(), ProviderInstallError> {
+    platform::validate_executable(&entry.file).map_err(|error| path_error(&entry.path, error))?;
     let mut hasher = Sha256::new();
     let mut bytes = BufReader::new(&entry.file);
     loop {
         let chunk = bytes
             .fill_buf()
-            .map_err(|error| path_error(&executable, error))?;
+            .map_err(|error| path_error(&entry.path, error))?;
         if chunk.is_empty() {
             break;
         }
@@ -318,7 +364,7 @@ fn verify_executable(
     if hasher.finalize().as_slice() != digest {
         return Err(ProviderInstallError::Digest);
     }
-    Ok((entry, digest))
+    Ok(())
 }
 
 pub(super) fn platform_id() -> String {
@@ -397,8 +443,15 @@ impl VerifiedEntry {
         read().map_err(|error| path_error(path, error))
     }
 
-    fn reopen(&self, trust: &platform::Trust) -> Result<Self, ProviderInstallError> {
-        Self::open(&self.path, self.directory, self.ancestor, trust)
+    fn reopen_same(&self, trust: &platform::Trust) -> Result<Self, ProviderInstallError> {
+        let current = Self::open(&self.path, self.directory, self.ancestor, trust)?;
+        if current.identity != self.identity {
+            return Err(path_error(
+                &self.path,
+                untrusted("installation entry changed"),
+            ));
+        }
+        Ok(current)
     }
 
     fn read_metadata(&self) -> Result<Vec<u8>, ProviderInstallError> {

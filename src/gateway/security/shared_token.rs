@@ -391,6 +391,14 @@ impl SharedTokenManager {
         self.decrypt_secret(&vault, name)
     }
 
+    pub(crate) fn with_secret_reader<T>(
+        &self,
+        read: impl FnOnce(&dyn Fn(&str) -> Result<Option<DecryptedSecret>, SharedTokenError>) -> T,
+    ) -> T {
+        let vault = self.vault.read().unwrap_or_else(|e| e.into_inner());
+        read(&|name| self.decrypt_secret(&vault, name))
+    }
+
     fn decrypt_secret(
         &self,
         vault: &SecretVault,

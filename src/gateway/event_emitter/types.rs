@@ -19,6 +19,9 @@ pub enum EventEmitError {
 
     #[error("Event bus error: {0}")]
     EventBus(String),
+
+    #[error("Reply delivery failed: {0}")]
+    Delivery(#[from] crate::gateway::channel::ChannelError),
 }
 
 /// Streaming event types for real-time agent feedback

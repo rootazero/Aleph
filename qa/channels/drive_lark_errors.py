@@ -23,6 +23,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+from feishu_fixture import signed_callback
 from pathlib import Path
 
 LARK, HOOK, TOKEN, LOGDIR = sys.argv[1:5]
@@ -118,12 +120,7 @@ def send_event(text):
             },
         },
     }
-    req = urllib.request.Request(
-        HOOK,
-        data=json.dumps(event).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    req = signed_callback(HOOK, event)
     try:
         urllib.request.urlopen(req, timeout=10).read()
     except urllib.error.HTTPError as e:  # the body is the evidence, not a crash
