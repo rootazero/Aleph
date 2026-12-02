@@ -58,7 +58,7 @@ swift-bridge:
 # Build the server and companions (release)
 build: wasm swift-bridge
     ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-voice-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-voice-provider
-
+    bash scripts/stage_dev_provider.sh release graph
     bash scripts/stage_dev_provider.sh release a2a
     bash scripts/stage_feishu_provider.sh release
     bash scripts/stage_development_provider.sh release browser
@@ -69,7 +69,7 @@ build: wasm swift-bridge
 # Build the server and companions (debug)
 build-debug: wasm
     cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-voice-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-voice-provider
-
+    bash scripts/stage_dev_provider.sh debug graph
     bash scripts/stage_dev_provider.sh debug a2a
     bash scripts/stage_feishu_provider.sh debug
     bash scripts/stage_development_provider.sh debug browser
