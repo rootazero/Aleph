@@ -148,7 +148,11 @@ fn key(n: u64) -> ConnectionKey {
 }
 
 fn stdio(n: u64, mode: &str, file: Option<&std::path::Path>) -> ConnectionSpec {
-    let mut args = vec![FIXTURE.into(), "stdio".into(), mode.into()];
+    let mut args = vec![
+        "tests/fixtures/server.py".into(),
+        "stdio".into(),
+        mode.into(),
+    ];
     args.extend(file.map(|file| file.display().to_string()));
     ConnectionSpec {
         key: key(n),
@@ -158,7 +162,7 @@ fn stdio(n: u64, mode: &str, file: Option<&std::path::Path>) -> ConnectionSpec {
             command: "python3".into(),
             args,
             env: HashMap::new(),
-            cwd: None,
+            cwd: Some(env!("CARGO_MANIFEST_DIR").into()),
             requires_runtime: None,
         },
     }
@@ -812,6 +816,7 @@ async fn tool_error_redacts_argv_values_or_suppresses_opaque_arguments() {
             vec!["-psynthetic-ambiguous=synthetic-operand"],
             "[redacted]",
         ),
+        (5, vec!["/psynthetic-compact-slash-value"], "[redacted]"),
     ] {
         let mut spec = stdio(generation, "argv", None);
         let ConnectionTransport::Stdio { args: argv, .. } = &mut spec.transport else {

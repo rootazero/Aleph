@@ -80,7 +80,7 @@ class Peer:
                 texts = ['runtime rejected operation']
                 for arg in sys.argv[3:]:
                     value = arg.split('=', 1)[-1] if '=' in arg else arg.split(':', 1)[-1]
-                    if arg.startswith('-p') and '=' not in arg:
+                    if arg.startswith(('-p', '/p')) and '=' not in arg:
                         value = arg[2:]
                     texts.append('argument echo: ' + value.rsplit(' ', 1)[-1])
                 return reply(ident, {'isError': True, 'content': [
