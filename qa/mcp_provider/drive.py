@@ -192,7 +192,7 @@ async def local_model(root):
                 await process.wait()
 
 
-async def agent_demand(port, marker, exec_tier=None):
+async def agent_demand(port, marker, exec_tier=None, *, project_root=None):
     async with websockets.connect(f'ws://{HOST}:{port}/ws', proxy=None) as ws:
         conn = Conn(ws)
         hello = await conn.call('connect', {'client_type': 'cli'})
@@ -200,18 +200,26 @@ async def agent_demand(port, marker, exec_tier=None):
         turn = {'message': marker, 'session_key': marker, 'stream': True}
         if exec_tier:
             turn['exec_tier'] = exec_tier
+        if project_root is not None:
+            turn['project_root'] = str(project_root)
         sent = await conn.call('chat.send', turn)
         check('result' in sent and 'run_id' in sent['result'], ('run admission', sent))
         method, params = await conn.terminal(sent['result']['run_id'], seconds=45)
         check(method == 'stream.run_complete', ('run completion', method, params))
 
 
+def first_model_tools(requests, marker):
+    for line in requests.read_text().splitlines():
+        body = json.loads(line)['body']
+        if marker in json.dumps(body.get('messages', [])) and body.get('tools'):
+            return {tool['name'] for tool in body['tools']}
+    raise AssertionError(('missing first model tool snapshot', marker))
+
+
 def verify_model_tools(requests, markers):
-    bodies = [json.loads(line)['body'] for line in requests.read_text().splitlines()]
     for marker in markers:
-        offered = [{tool['name'] for tool in body.get('tools') or []}
-                   for body in bodies if marker in json.dumps(body.get('messages', [])) and body.get('tools')]
-        check(offered and ECHO in offered[0], ('first model tool snapshot', marker, offered))
+        offered = first_model_tools(requests, marker)
+        check(ECHO in offered, ('first model tool snapshot', marker, offered))
 
 
 def gateway_sandbox(root, home):
@@ -849,6 +857,55 @@ priority = 50
     report('memory_extension_consumer', calls=len(binding), reaped_pids=sorted(identities))
 
 
+async def run_project_scope(root, server, provider):
+    from plant_visibility import plant
+
+    port = free_port()
+    root.mkdir()
+    project = root / 'project'
+    async with local_model(root) as (model_port, requests):
+        configure(root, port, provider, model_port=model_port, outbound_fixture=False)
+        definition = fixture_config(root)
+        for directory, scope in [(project / '.aleph/plugins', 'project'),
+                                 (root / 'home/.aleph/plugins/installed', 'global')]:
+            plugin = plant(directory, scope, HERE / 'fixture.py')
+            (plugin / '.mcp.json').write_text(json.dumps({'mcpServers': {'vis': {
+                'command': definition['command'], 'args': definition['args'],
+            }}}))
+
+        async with (gateway(root, server, port, 'gateway-register.log'),
+                    connected(HOST, port, {'client_type': 'cli'}) as owner):
+            registered = await owner.result('projects.add', {'path': str(project), 'name': 'qa-vis'})
+            check(Path(registered['project']['workspace_path']).resolve() == project.resolve(), registered)
+
+        async with gateway(root, server, port, 'gateway.log') as pid:
+            tree = Tree(root, pid, [provider] if provider else [])
+            async with connected(HOST, port, {'client_type': 'cli'}) as owner:
+                inventory = await owner.result('plugins.list')
+                selectors = {row['scope_kind']: row['selector'] for row in inventory['plugins']
+                             if row['name'] == 'qa-vis' and row['status'] == 'loaded'}
+                check(set(selectors) == {'project', 'global'}, ('exact project and global instances', selectors))
+                server_id = f'plugin:p_{selectors["project"].removeprefix("p:")}_qa-vis/vis'
+                server_hash = hashlib.sha256(b'mcp-server\0' + server_id.encode()).hexdigest()[:30]
+                tool_hash = hashlib.sha256(b'mcp-tool\0qa_echo').hexdigest()[:32]
+                global_tool, project_tool = 'plugin_qa-vis_vis__qa_echo', f'p_{server_hash}{tool_hash}'
+                known = {global_tool, project_tool}
+                for marker, scope, expected in [('inside', project, {project_tool}),
+                                                ('outside', None, {global_tool})]:
+                    marker = 'qa-mcp-scope-' + marker
+                    await agent_demand(port, marker, project_root=scope)
+                    observed = first_model_tools(requests, marker) & known
+                    check(observed == expected, (marker, observed, expected))
+                _, sidecars, fixtures = tree.snapshot()
+                check(len(fixtures) == 2, ('expected separate project and global stdio', fixtures))
+                await owner.result('plugins.disable', {'selector': selectors['project']})
+                marker = 'qa-mcp-scope-disabled'
+                await agent_demand(port, marker, project_root=project)
+                check(not (first_model_tools(requests, marker) & known), 'disabled project exposed a sibling MCP tool')
+        await eventually(lambda: tree.settled(sidecars | fixtures), 'project fixture processes survived shutdown')
+    report('project_scope', isolated_first_snapshots=2, disabled_project_has_no_tool=True)
+
+
 async def clean_orphans(trees):
     async with asyncio.timeout(5):
         while True:
@@ -903,6 +960,9 @@ async def run(args, root):
         memory = root / 'memory'
         trees.append((memory, {str(provider)}))
         await run_memory(memory, server, provider)
+        project = root / 'project'
+        trees.append((project, {str(provider)}))
+        await run_project_scope(project, server, provider)
     finally:
         await clean_orphans(trees)
 
