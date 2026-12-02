@@ -729,8 +729,7 @@ fn descriptor_with_visibility(
     owner: OwnerRef,
     visibility: VisibilityScope,
 ) -> CapabilityDescriptor {
-    let mut descriptor = descriptor(kind, schema, id("aleph/tools/terminal_capability"));
-    descriptor.id = id;
+    let mut descriptor = descriptor(kind, schema, id);
     descriptor.lifetime = lifetime;
     descriptor.owner = owner;
     descriptor.visibility = visibility;
