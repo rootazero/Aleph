@@ -1,6 +1,7 @@
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { RpcError, HOST_UNAVAILABLE, type PanelSdk } from "../shell/sdk";
+import { newIdempotencyKey } from "./chatIdempotency";
 
 type SchemaField = { title?: string; description?: string; default?: string };
 type Extension = {
@@ -22,6 +23,45 @@ type ProviderStatus = {
   actual_revision: string | null;
   error: string | null;
 };
+type ProviderAction = {
+  method: string;
+  params: Record<string, unknown>;
+  idempotencyKey: string;
+  phase: "pending" | "confirmed" | "failed" | "unknown";
+  status?: ProviderStatus;
+  message?: string;
+};
+type ProviderActionStore = { action: ProviderAction | null; listeners: Set<() => void> };
+type ConfigPatchResult = { success?: boolean; warnings?: string[]; live_applied?: string[] };
+
+function isProviderStatus(value: unknown): value is ProviderStatus {
+  if (!value || typeof value !== "object") return false;
+  const status = value as Partial<ProviderStatus>;
+  return typeof status.state === "string" && typeof status.enabled === "boolean" &&
+    (status.desired_revision === null || typeof status.desired_revision === "string") &&
+    (status.actual_revision === null || typeof status.actual_revision === "string") &&
+    (status.error === null || typeof status.error === "string");
+}
+
+const providerActionStores = new WeakMap<object, ProviderActionStore>();
+function providerActionStore(connection: object): ProviderActionStore {
+  let store = providerActionStores.get(connection);
+  if (!store) {
+    store = { action: null, listeners: new Set() };
+    providerActionStores.set(connection, store);
+  }
+  return store;
+}
+function publishProviderAction(store: ProviderActionStore, action: ProviderAction) {
+  store.action = action;
+  for (const listener of [...store.listeners]) listener();
+}
+function newProviderAction(store: ProviderActionStore, method: string, params: Record<string, unknown>): ProviderAction {
+  const previous = store.action;
+  const sameRequest = previous?.method === method && JSON.stringify(previous.params) === JSON.stringify(params);
+  const idempotencyKey = sameRequest && previous?.phase === "unknown" ? previous.idempotencyKey : newIdempotencyKey();
+  return { method, params, idempotencyKey, phase: "pending", message: `${method} in progress.` };
+}
 type InstallDisclosure = {
   tier: string;
   risk: string;
@@ -47,6 +87,13 @@ type InstallResult = Partial<Disclosure> & {
 export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const installed = signal<Extension[]>([]);
   const provider = signal<ProviderStatus | null>(null);
+  const installedError = signal<string | null>(null);
+  const providerError = signal<string | null>(null);
+  const actionStore = providerActionStore(props.sdk.connectionScope());
+  const action = signal(actionStore.action);
+  const updateAction = () => action.set(actionStore.action);
+  actionStore.listeners.add(updateAction);
+  cleanup(() => { actionStore.listeners.delete(updateAction); });
   const catalog = signal<Extension[]>([]);
   const showCatalog = signal(false);
   const query = signal("");
@@ -54,6 +101,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const error = signal<string | null>(null);
   const notice = signal<string | null>(null);
   const writesPaused = signal(false);
+  if (action()?.phase === "unknown") writesPaused.set(true);
   const review = signal<{ entry: Extension; detail: Disclosure; missing: string[] } | null>(null);
   const remove = signal<Extension | null>(null);
   const values = signal<Record<string, string>>({});
@@ -62,16 +110,27 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const active = () => mounted && props.sdk.active();
 
   async function refresh() {
-    const [result, providerStatus] = await Promise.all([
+    const [extensionsResult, providerResult] = await Promise.allSettled([
       props.sdk.invoke("extensions.installed") as Promise<{ extensions: Extension[] }>,
       props.sdk.invoke("mcp_config.provider_status") as Promise<ProviderStatus>,
     ]);
-    if (active()) {
-      installed.set(result.extensions);
-      provider.set(providerStatus);
+    if (!active()) return;
+    if (extensionsResult.status === "fulfilled" && Array.isArray(extensionsResult.value?.extensions)) {
+      installed.set(extensionsResult.value.extensions);
+      installedError.set(null);
+    } else {
+      installedError.set(extensionsResult.status === "rejected"
+        ? (extensionsResult.reason as Error).message : "Core returned an invalid installed extensions response.");
     }
-    if (showCatalog() && active()) await readCatalog();
-    if (active()) writesPaused.set(false);
+    if (providerResult.status === "fulfilled" && isProviderStatus(providerResult.value)) {
+      provider.set(providerResult.value);
+      providerError.set(null);
+      writesPaused.set(false);
+    } else {
+      providerError.set(providerResult.status === "rejected"
+        ? (providerResult.reason as Error).message : "Core returned an invalid MCP Provider status.");
+    }
+    if (showCatalog()) await readCatalog();
   }
 
   async function refreshAfterWrite() {
@@ -157,27 +216,76 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   }
 
   async function updateProviderEnabled(enabled: boolean) {
+    if (action()?.phase === "pending") return;
     await perform(async () => {
       notice.set(null);
-      const result = await props.sdk.invoke("config.patch", {
-        path: "mcp_provider", patch: { enabled },
-      }) as { status?: string; success?: boolean };
-      if (!active()) return;
-      if (result.status !== "ok" && result.success !== true) {
-        throw new Error("Core did not confirm the provider configuration change.");
+      const params = { path: "mcp_provider", patch: { enabled } };
+      const attempt = newProviderAction(actionStore, "config.patch", params);
+      publishProviderAction(actionStore, attempt);
+      try {
+        const result = await props.sdk.invokeOnConnection("config.patch", {
+          ...params, idempotency_key: attempt.idempotencyKey,
+        }) as ConfigPatchResult;
+        const warnings = Array.isArray(result?.warnings) ? result.warnings.filter((item) => typeof item === "string") : [];
+        const liveApplied = Array.isArray(result?.live_applied) ? result.live_applied.filter((item) => typeof item === "string") : [];
+        const message = result?.success === true
+          ? ["Provider configuration saved.", liveApplied.length ? `Applied live: ${liveApplied.join(", ")}.` : "Live application was not confirmed.", ...warnings.map((item) => `Warning: ${item}`)].join(" ")
+          : ["Core did not confirm the provider configuration change.", ...warnings.map((item) => `Warning: ${item}`)].join(" ");
+        const completed: ProviderAction = { ...attempt, phase: result?.success === true ? "confirmed" : "failed", message };
+        publishProviderAction(actionStore, completed);
+        if (active()) {
+          if (result?.success !== true) error.set(message);
+          await refresh();
+        }
+      } catch (failure) {
+        const unknown = failure instanceof RpcError && failure.code === HOST_UNAVAILABLE;
+        const message = unknown
+          ? "The configuration outcome is unknown. Refresh provider status before retrying."
+          : `Provider configuration failed: ${(failure as Error).message}`;
+        publishProviderAction(actionStore, { ...attempt, phase: unknown ? "unknown" : "failed", message });
+        if (active()) {
+          error.set(message);
+          if (unknown) writesPaused.set(true);
+        }
       }
-      await refresh();
     }, true);
   }
 
   async function controlProvider(method: "mcp_config.provider_start" | "mcp_config.provider_stop") {
+    if (action()?.phase === "pending") return;
     await perform(async () => {
       notice.set(null);
-      const receipt = await props.sdk.invoke(method, {}) as ProviderStatus;
-      if (!active()) return;
-      if (receipt.error) throw new Error(receipt.error);
-      provider.set(receipt);
-      await refresh();
+      const params = {};
+      const attempt = newProviderAction(actionStore, method, params);
+      publishProviderAction(actionStore, attempt);
+      try {
+        const receipt = await props.sdk.invokeOnConnection(method, {
+          idempotency_key: attempt.idempotencyKey,
+        }) as ProviderStatus;
+        const hasStatus = isProviderStatus(receipt);
+        const status = hasStatus ? receipt : undefined;
+        if (status && active()) provider.set(status);
+        const receiptError = typeof receipt?.error === "string" && receipt.error.length > 0 ? receipt.error : null;
+        const label = method.endsWith("provider_start") ? "Start" : "Stop";
+        const message = !hasStatus
+          ? `Provider ${label.toLowerCase()} returned an invalid receipt.`
+          : receiptError ? `Provider ${label.toLowerCase()} reported an error: ${receiptError}`
+          : `Provider ${label.toLowerCase()} completed.`;
+        publishProviderAction(actionStore, {
+          ...attempt, phase: hasStatus ? "confirmed" : "failed", status, message,
+        });
+        if (active()) await refresh();
+      } catch (failure) {
+        const unknown = failure instanceof RpcError && failure.code === HOST_UNAVAILABLE;
+        const message = unknown
+          ? "The provider action outcome is unknown. Refresh provider status before retrying."
+          : `Provider action failed: ${(failure as Error).message}`;
+        publishProviderAction(actionStore, { ...attempt, phase: unknown ? "unknown" : "failed", message });
+        if (active()) {
+          error.set(message);
+          if (unknown) writesPaused.set(true);
+        }
+      }
     }, true);
   }
 
@@ -214,7 +322,10 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
       </View>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={notice()}>{(message) => <Text class="text-foreground">{message()}</Text>}</If>
+      <If when={action()?.message}>{(message) => <Text class={action()?.phase === "failed" || action()?.phase === "unknown" ? "text-destructive" : "text-foreground"}>{message()}</Text>}</If>
       <If when={pending()}><Text class="text-muted-foreground">Working…</Text></If>
+      <If when={installedError()}>{(message) => <Text class="text-destructive">Installed extensions unavailable · {message()}</Text>}</If>
+      <If when={providerError()}>{(message) => <Text class="text-destructive">Provider status unavailable · {message()}</Text>}</If>
       <If when={provider()}>
         {(status) => (
           <View class="gap-2 rounded border border-border p-3">
@@ -224,13 +335,13 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
             <Text class="text-muted-foreground">Actual revision · {status().actual_revision ?? "—"}</Text>
             <If when={status().error}>{(message) => <Text class="text-destructive">Provider error · {message()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={pending() || writesPaused()} accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
+              <Button disabled={pending() || writesPaused() || action()?.phase === "pending"} accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
                 onPress={() => void updateProviderEnabled(!status().enabled)}>
                 <Text>{status().enabled ? "Disable" : "Enable"} Provider</Text>
               </Button>
-              <Button disabled={pending() || writesPaused()} accessibilityLabel="Start MCP Provider"
+              <Button disabled={pending() || writesPaused() || !status().enabled || action()?.phase === "pending"} accessibilityLabel="Start MCP Provider"
                 onPress={() => void controlProvider("mcp_config.provider_start")}><Text>Start Provider</Text></Button>
-              <Button disabled={pending() || writesPaused()} accessibilityLabel="Stop MCP Provider"
+              <Button disabled={pending() || writesPaused() || action()?.phase === "pending"} accessibilityLabel="Stop MCP Provider"
                 onPress={() => void controlProvider("mcp_config.provider_stop")}><Text>Stop Provider</Text></Button>
               <Button disabled={pending()} accessibilityLabel="Refresh MCP Provider status" onPress={() => void perform(refresh)}>
                 <Text>Refresh Provider status</Text>
