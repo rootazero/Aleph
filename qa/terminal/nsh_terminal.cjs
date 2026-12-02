@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { chromium } = require('@playwright/test');
 const WebSocket = require('ws');
@@ -44,7 +45,7 @@ async function revokePanelDevice(origin, ticket) {
 }
 
 async function main() {
-  const { origin, width, bookmark, spki, operator, member, admin } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, width, bookmark, spki, operator, member, admin, expectedWasm } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome', args: spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [] });
   const pair = async (context, ticket) => {
     await context.route(`${origin}/__terminal_qa__`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
@@ -100,8 +101,20 @@ async function main() {
     const composer = page.getByPlaceholder('Terminal input');
     const add = page.getByRole('button', { name: 'New terminal' });
     const destination = `${origin}/v1/panel/#/terminal`;
+    const wasm = expectedWasm && page.waitForResponse(response =>
+      response.ok() && response.url() === `${origin}${expectedWasm.path}`, { timeout: 20_000 });
+    wasm?.catch(() => {});
     await page.goto(bookmark ? `${origin}/terminal` : destination);
     assert.equal(page.url(), destination);
+    let wasmSha256;
+    if (wasm) {
+      const response = await wasm;
+      assert.match(response.headers()['content-type'], /^application\/wasm/);
+      const delivered = await context.request.get(response.url());
+      assert.equal(delivered.status(), 200);
+      wasmSha256 = createHash('sha256').update(await delivered.body()).digest('hex');
+      assert.equal(wasmSha256, expectedWasm.sha256);
+    }
     await page.getByText('No terminal sessions', { exact: true }).waitFor();
     await add.click();
     await composer.waitFor();
@@ -205,7 +218,7 @@ async function main() {
     assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
     assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
     assert.deepEqual(faults, []);
-    console.log(JSON.stringify({ commands: calls.filter(call => call.method?.startsWith('pty.')).map(call => call.method), terminalOutput: true, alternateScreen: true, composedText: true, memberDenied, revoked, history: true, reattached: true, legacyAssets: 0 }));
+    console.log(JSON.stringify({ commands: calls.filter(call => call.method?.startsWith('pty.')).map(call => call.method), terminalOutput: true, alternateScreen: true, composedText: true, memberDenied, revoked, history: true, reattached: true, legacyAssets: 0, wasmSha256 }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1800));
     console.error('Calls:', calls.map(call => [call.method, call.reply?.error?.code, call.reply?.error?.message]));

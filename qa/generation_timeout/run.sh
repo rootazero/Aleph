@@ -6,7 +6,6 @@
 #   ./qa/generation_timeout/run.sh auto        # "unset" lets a request outlive the 8s window
 #   ./qa/generation_timeout/run.sh deploy      # ~/.aleph/defaults.toml still reaches the client
 #   ./qa/generation_timeout/run.sh precedence  # explicit config outranks the deployment override
-#   ./qa/generation_timeout/run.sh panel       # boot + hold, for the Panel's Auto checkbox
 #
 # ## What `auto` measures, exactly
 #
@@ -73,8 +72,8 @@ set -uo pipefail
 
 PHASE="${1:-cap}"
 case "$PHASE" in
-  cap|auto|deploy|precedence|panel) ;;
-  *) echo "unknown phase: $PHASE (cap|auto|deploy|precedence|panel)" >&2; exit 64 ;;
+  cap|auto|deploy|precedence) ;;
+  *) echo "unknown phase: $PHASE (cap|auto|deploy|precedence)" >&2; exit 64 ;;
 esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -207,7 +206,7 @@ case "$PHASE" in
   cap)
     node "$HERE/patch_config.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" 2 || exit 1
     ;;
-  auto|panel)
+  auto)
     # No provider timeout, no defaults.toml: the state that used to be
     # impossible to express, because serde's default made it read as 120.
     node "$HERE/patch_config.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" none || exit 1
@@ -314,49 +313,12 @@ if [ "$REGISTERED" != "1" ]; then
 fi
 echo "generation providers registered: $REGISTERED (qa-stall)"
 
-RC=0
-case "$PHASE" in
-  panel)
-    cat <<EOF
-
-=== panel scenario: holding ===
-  Panel:       http://127.0.0.1:$GATEWAY_PORT/settings/generation-providers
-               (the arm that renders it: interfaces/webchat/src/app.rs's
-                desktop_settings_body, "/settings/generation-providers" =>
-                GenerationProvidersView. \`/dashboard/*\` and \`/settings/*\`
-                are SIBLING route families, not a prefix and a subpath — the
-                first draft of this line spelled a URL that renders nothing,
-                which would have read as "the Panel is broken".)
-  provider:    qa-stall (image), configured with NO timeout_seconds
-  config file: $CONFIG
-  server log:  $QA_ROOT/server.log
-
-  What to check in the browser, in this order:
-    1. open qa-stall's detail panel. The timeout row must read "Auto" and the
-       Auto checkbox must be CHECKED, with the number input disabled — the
-       config has no timeout_seconds, and a slider showing 60 would be the
-       Panel inventing a value the server never sent.
-    2. uncheck Auto, set a number, Save. \`grep timeout_seconds "$CONFIG"\`
-       must now show it under [generation.image_providers.qa-stall].
-    3. check Auto again, Save. The key must be GONE from the config file —
-       not written as 0, not left at the old number. That is the assertion
-       \`just wasm\` cannot make: it proves the field is omitted from the
-       payload, which is the only way "unset" crosses the wire.
-    4. reload the page and reopen the panel: it must come back Auto.
-
-  stop: touch "$QA_ROOT/stop"   (or Ctrl-C)
-EOF
-    while [ ! -f "$QA_ROOT/stop" ]; do sleep 1; done
-    ;;
-  *)
-    say "drive ($PHASE)"
-    node "$HERE/drive_timeout.mjs" "$GATEWAY_PORT" "$MOCK_PORT" "$MOCK_LOG" "$PHASE"
-    RC=$?
-    if [ "$RC" != "0" ]; then
-      echo; echo "--- server log tail ---"; tail -40 "$QA_ROOT/server.log"
-      echo "--- mock log tail ---"; tail -30 "$QA_ROOT/mock.log"
-    fi
-    ;;
-esac
+say "drive ($PHASE)"
+node "$HERE/drive_timeout.mjs" "$GATEWAY_PORT" "$MOCK_PORT" "$MOCK_LOG" "$PHASE"
+RC=$?
+if [ "$RC" != "0" ]; then
+  echo; echo "--- server log tail ---"; tail -40 "$QA_ROOT/server.log"
+  echo "--- mock log tail ---"; tail -30 "$QA_ROOT/mock.log"
+fi
 
 exit "$RC"

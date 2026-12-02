@@ -685,9 +685,9 @@ test-helpers = []          # 集成测试工具
 
 ### Desktop host / 桌面宿主
 
-The NSH 0.7.2 host (`desktop/nsh-shell`) and bundled HTTPS Web entry share `interfaces/panel`. Local mode manages the packaged server on loopback, and Remote connects to a selected Gateway. Windows Local and the compatibility routes use the retained Leptos/WASM assets. / 默认桌面和 HTTPS 浏览器入口共用 NSH Panel。Windows Local 与兼容路径使用 Leptos/WASM。Core 持有业务事实和授权。
+The NSH 0.7.2 host (`desktop/nsh-shell`) and the Gateway Web entry share `interfaces/panel`. Local mode manages the packaged Core on loopback. Windows Local opens the same Panel through WebView2. Remote connects to the selected Gateway. / 桌面和 Gateway Web 共用 NSH Panel。Windows Local 经 WebView2 打开同一呈现。Core 持有业务事实和授权。
 
-`shared/protocol/src/panel_shell.rs` defines the typed `ShellRequest` and `PanelReply` envelopes. `desktop/nsh-shell/src/panel_bridge.rs` and `interfaces/webchat/src/app/shell_bridge.rs` connect the two ends. The host owns window, tray, OS integration and the bundled-server lifecycle. [Desktop shell](DESKTOP_SHELL.md) · [Release](RELEASE.md)
+`shared/protocol/src/panel_shell.rs` defines the typed `ShellRequest` and `PanelReply` envelopes. `desktop/nsh-shell/src/panel_host.rs` supplies the native host interface. `desktop/nsh-shell/src/panel_bridge.rs` and `interfaces/panel/web/host.js` connect the Windows Local WebView2 surface. The host owns window, tray, OS integration and the bundled-server lifecycle. [Desktop shell](DESKTOP_SHELL.md) · [Release](RELEASE.md)
 
 ### Desktop Bridge
 
@@ -728,7 +728,6 @@ method reference, error envelope, and debugging procedures.
 
 ```
 interfaces/panel/            # Shared NSH desktop and Web Panel
-interfaces/webchat/          # Leptos/WASM compatibility Panel
 ```
 
 ### Terminal Interface (TUI)

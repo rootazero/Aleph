@@ -1015,59 +1015,6 @@ mod tests {
     use std::time::Duration;
     use tempfile::NamedTempFile;
 
-    /// The crossing test for a wire contract whose two halves live in two
-    /// crates. `aleph-panel` cannot depend on `alephcore`, so the only place
-    /// this can be checked is here, against the Panel's SOURCE — a runtime
-    /// check would need the very decoder it is checking.
-    ///
-    /// Withholding a key from a member and leaving it required in the sole
-    /// decoder does not degrade that key; it fails the whole response, taking
-    /// every field beside it. Both composer pills read this one DTO, so the
-    /// blast radius of `default` alone was both of them.
-    #[test]
-    fn every_key_withheld_from_a_member_is_optional_in_the_panel_decoder() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("interfaces/webchat/src/api/tool_permissions.rs");
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read the Panel decoder at {}: {e}", path.display()));
-
-        let body = src
-            .split_once("pub struct ToolPermissionsResponse {")
-            .expect("the Panel decoder must still declare ToolPermissionsResponse")
-            .1
-            .split_once("\n}")
-            .expect("ToolPermissionsResponse must be a closed struct body")
-            .0;
-
-        for key in aleph_protocol::tool_permissions::OPERATOR_ONLY_KEYS {
-            let mut defaulted = false;
-            let mut found = false;
-            for line in body.lines().map(str::trim) {
-                if line.starts_with("#[serde(") && line.contains("default") {
-                    defaulted = true;
-                } else if let Some(decl) = line.strip_prefix("pub ") {
-                    if decl.starts_with(&format!("{key}:")) {
-                        found = true;
-                        break;
-                    }
-                    // A different field consumed whatever annotation preceded it.
-                    defaulted = false;
-                }
-            }
-            assert!(
-                found,
-                "`{key}` is withheld from members but the Panel decoder no longer declares it — \
-                 either the withholding list or the DTO moved without the other"
-            );
-            assert!(
-                defaulted,
-                "`{key}` is stripped from a member's `config.get_tool_permissions` response, so \
-                 the Panel decoder must mark it `#[serde(default)]` — without it a member decodes \
-                 nothing at all, losing every sibling field too"
-            );
-        }
-    }
-
     /// The two tier catalogues answer two different questions, and the pill
     /// that reads the wrong one either loses `plan` or offers an install
     /// setting that cannot be honoured. Every id in both must parse.
@@ -1514,8 +1461,7 @@ model = "claude-opus-4-5"
     /// carve-out shipped inert for a round while both this file's tests and the
     /// Panel's stayed green, each reading only its own literal. The key set now
     /// lives in `aleph_protocol`, the crate both sides depend on, and this
-    /// asserts the server emits exactly it. Its twin lives in
-    /// `interfaces/webchat/src/api/tool_permissions.rs`.
+    /// asserts the server emits exactly it. The NSH reasoning picker reads `think_levels` from the partial reply.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
         use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};

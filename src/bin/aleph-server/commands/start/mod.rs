@@ -45,7 +45,6 @@ use builder::{
     register_memory_handlers, register_oauth_handlers, register_projects_handlers,
     register_session_handlers, register_session_management_handlers, register_teams_handlers,
     register_voice_capability_handlers, register_workspace_handlers, setup_config_watcher,
-    start_webchat_server,
 };
 
 mod orchestrator_init;
@@ -183,33 +182,14 @@ impl<'a> StartedGateway<'a> {
 
 /// Start the gateway server
 pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
-    start_server_with(
-        args,
-        #[cfg(all(test, windows))]
-        None,
-    )
-    .await
-}
-
-async fn start_server_with(
-    args: &Args,
-    #[cfg(all(test, windows))] overflow_control: Option<PathBuf>,
-) -> Result<(), Box<dyn std::error::Error>> {
     let mut startup_resources = builder::StartupResources::new();
-    let result = start_server_body(
-        args,
-        &mut startup_resources,
-        #[cfg(all(test, windows))]
-        overflow_control,
-    )
-    .await;
+    let result = start_server_body(args, &mut startup_resources).await;
     startup_resources.finish(result).await
 }
 
 async fn start_server_body(
     args: &Args,
     startup_resources: &mut builder::StartupResources,
-    #[cfg(all(test, windows))] overflow_control: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
 
@@ -611,10 +591,6 @@ async fn start_server_body(
         markdown_session_store.clone();
 
     let event_bus = server.event_bus().clone();
-    #[cfg(all(test, windows))]
-    if let Some(control) = overflow_control {
-        panel_overflow_fixture::watch(&event_bus, control);
-    }
 
     // Shared sink that bumps the `config` state-version + broadcasts a
     // `tools.changed` topic event whenever the tool catalog mutates. Boot
@@ -4210,8 +4186,6 @@ async fn start_server_body(
     .await
     .map(|(_, handle)| handle);
 
-    let webchat_handle = start_webchat_server(args, &final_bind, final_port).await?;
-
     let ipc_data_dir = match alephcore::utils::paths::get_data_dir() {
         Ok(d) => Some(d),
         Err(e) => {
@@ -4267,14 +4241,6 @@ async fn start_server_body(
             async |event, env| fire_global_observer(event, "gateway", env).await,
         ),
     );
-    if let Some(handle) = webchat_handle {
-        handle.abort();
-        if let Err(e) = handle.await {
-            if !e.is_cancelled() {
-                tracing::warn!("WebChat server task ended with error: {}", e);
-            }
-        }
-    }
     let quiesce_producers = async {
         // Cancel config watcher background task if it was spawned
         if let Some(handle) = config_watcher_handle {
@@ -4480,9 +4446,6 @@ async fn start_server_body(
 
     Ok(())
 }
-
-#[cfg(all(test, windows))]
-mod panel_overflow_fixture;
 
 #[cfg(test)]
 mod tests {

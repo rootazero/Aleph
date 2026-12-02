@@ -29,6 +29,7 @@ def main():
     parser.add_argument('--transport', choices=('loopback', 'native', 'proxy'), default='loopback')
     parser.add_argument('--width', type=int, choices=(390, 1100), default=1100)
     parser.add_argument('--bookmark', action='store_true')
+    parser.add_argument('--bundled', action='store_true', help='Serve assets embedded in the packaged Core')
     args = parser.parse_args()
     server, web, provider, out = (path.resolve() for path in (args.server, args.web, args.provider, args.out))
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -44,6 +45,9 @@ def main():
         write_config(aleph, port, web, reverse_proxy=args.transport == 'proxy', preview_bookmarks=args.bookmark)
         config = aleph / 'config.toml'
         text = config.read_text()
+        if args.bundled:
+            text = ''.join(line for line in text.splitlines(keepends=True)
+                           if not line.startswith('panel_web_dir = '))
         if args.transport == 'loopback':
             text = text.replace('[gateway.tls]\nenabled = true', '[gateway.tls]\nenabled = false')
         config.write_text(text + '\n[policies.terminal]\nenabled = true\n')
@@ -51,6 +55,11 @@ def main():
             gateway = Gateway(server, root, env, port, gateway_log)
             proxy = None
             fixture = {'origin': f'http://127.0.0.1:{port}', 'width': args.width, 'bookmark': args.bookmark}
+            if args.bundled:
+                wasm, = web.glob('nsh.*.wasm')
+                with wasm.open('rb') as payload:
+                    fixture['expectedWasm'] = {'path': '/v1/panel/' + wasm.name,
+                                               'sha256': hashlib.file_digest(payload, 'sha256').hexdigest()}
             browser_env = os.environ.copy()
             try:
                 gateway.start()

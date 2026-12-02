@@ -1647,9 +1647,7 @@ mod outcome_tests {
     /// The equality runs in both directions on purpose. Left-only is a token
     /// that renders on screen as a raw wire string (`hit_max_iterations` at a
     /// person, which `aleph watch` really did print). Right-only is words for a
-    /// token that no longer exists — dead weight that also has to be carried
-    /// through `interfaces/webchat`'s locale files, since the panel's guard
-    /// walks the same table.
+    /// token that no longer exists. NSH and terminal clients read the same table.
     ///
     /// Not in scope, said plainly: this checks that a token is *labelled*, not
     /// that any particular surface renders it. `gateway::i18n::render_loop_halt`
@@ -1710,8 +1708,7 @@ mod outcome_tests {
             "left = tokens `TerminateReason::as_static_str` can produce, \
              right = tokens `aleph_protocol::terminate` has words for. A \
              left-only token renders on screen as its raw wire string; a \
-             right-only one is dead words in this crate AND in \
-             interfaces/webchat/locales/{{en,zh}}.json.",
+             right-only token is an unused label in the shared protocol.",
         );
     }
 

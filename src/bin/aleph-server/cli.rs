@@ -78,14 +78,6 @@ pub struct Args {
     /// Maximum number of concurrent connections
     #[arg(long)]
     pub max_connections: Option<usize>,
-
-    /// `WebChat` UI directory (serves static files)
-    #[arg(long)]
-    pub webchat_dir: Option<PathBuf>,
-
-    /// `WebChat` HTTP port (default: same as WebSocket port)
-    #[arg(long)]
-    pub webchat_port: Option<u16>,
 }
 
 /// Gateway subcommands

@@ -61,8 +61,6 @@ pub mod surface;
 pub mod tls;
 pub mod tool_display;
 
-// ControlPlane: Embedded web UI
-pub mod control_plane;
 
 // Phase 4: Multi-Agent & Dispatcher
 pub mod agent_binding;
