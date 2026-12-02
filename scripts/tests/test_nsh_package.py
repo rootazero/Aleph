@@ -5,6 +5,7 @@ Windows regression uses stub tools to exercise installer replacement.
 """
 
 import hashlib
+import io
 import json
 import os
 import platform
@@ -131,6 +132,52 @@ class StandaloneStaging(unittest.TestCase):
             self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
             self.assertEqual((provider / VERSION / "aleph-feishu-provider").read_text(),
                              "aleph-feishu-provider")
+
+
+class ReleaseManifestSelection(unittest.TestCase):
+    def test_update_manifest_receives_the_mcp_bundle_and_its_exact_digest(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-mcp-manifest-") as work:
+            root = Path(work)
+            out = root / "release"
+            archive = root / f"Aleph-{VERSION}-linux-x86_64.tar.gz"
+            with tarfile.open(archive, "w:gz") as bundle:
+                for name, contents in (
+                    (f"Aleph/aleph-providers/mcp/{VERSION}/aleph-mcp-provider", b"mcp executable"),
+                    (f"Aleph/aleph-providers/mcp/{VERSION}/manifest.json", b'{"protocol":1}'),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(contents)
+                    bundle.addfile(info, io.BytesIO(contents))
+            key = root / "fixture.secret"
+            key.write_text("fixture signing key")
+            tools = root / "tools"
+            tools.mkdir()
+            nsh = tools / "nsh"
+            nsh.write_text("""#!/usr/bin/env python3
+import hashlib, json, pathlib, sys
+args = sys.argv[1:]
+out = pathlib.Path(args[args.index('-o') + 1])
+archives = [pathlib.Path(item) for item in args[args.index('-o') + 2:]]
+(out / 'latest.json').write_text(json.dumps({'archives': [
+    {'name': item.name, 'sha256': hashlib.sha256(item.read_bytes()).hexdigest()}
+    for item in archives
+]}))
+(out / 'latest.json.sig').write_text('fixture signature')
+""")
+            nsh.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(MANIFEST_SCRIPT), "--out", str(out), "--key", str(key), str(archive)],
+                env={**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]},
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            manifest = json.loads((out / "aleph-update.json").read_text())
+            self.assertEqual(manifest["archives"], [{
+                "name": archive.name,
+                "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            }])
+            self.assertEqual((out / "latest.json.sig").read_text(), "fixture signature")
+            self.assertFalse((out / "latest.json").exists())
 
 
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
