@@ -1317,14 +1317,12 @@ where
                     }));
                 }
 
-                // Autonomous-continuation hook (R7/R10-safe, opt-in).
+                // Standing goals claim their next step after a successful turn.
                 // Fires only when the session has a standing goal with
                 // `PursuitMode::Active` that still needs more work. The whole
                 // post-run decision — lazy token-baseline capture, in-flight
                 // dedupe, cap enforcement, iteration bump — is ONE atomic store
-                // call (`GoalStore::try_claim_continuation`) inside
-                // `goal_continuation`: the clock-less sibling of the loop's
-                // `try_claim_tick` just below.
+                // call (`GoalStore::try_claim_continuation`).
                 let owned_worktree = request
                     .workspace_override
                     .as_ref()
@@ -1332,35 +1330,21 @@ where
                 if let (Some(cont_deps), false) = (self.continuation_deps.get(), owned_worktree) {
                     // Continuations can outlive a checkout owner. Only
                     // ordinary runs may publish a path to these new runs.
-                    // Both continuation chains inherit this turn's policy inputs;
+                    // Goal continuations inherit this turn's policy inputs;
                     // chaining is transitive, since continuation N's own post_run
                     // reads them back out of N's metadata.
                     let policy_meta = carry_policy_metadata(&request.metadata);
                     // …and this turn's project root. It is NOT recoverable from
                     // the ambient context at hook time:
                     // `projects::run_context` is already closed by the time this
-                    // hook runs. (`goal` DOES persist its own copy —
-                    // `Goal.workspace` — so a goal's own continuation can
-                    // rebuild it in the same project; `looping` has no such
-                    // field, so a hook-less loop wake falls back to the agent
-                    // workspace.) Without it an unattended continuation silently
+                    // hook runs. A goal also stores its project root for a
+                    // wake without a preceding turn. Without the project root
+                    // an unattended continuation silently
                     // drops the project's CLAUDE.md / AGENTS.md and project
                     // skills, and its workspace_directive tells the model its cwd
                     // is the agent workspace.
                     let workspace = request.workspace_path();
                     super::goal_continuation::post_run(
-                        cont_deps,
-                        &self.session_manager,
-                        &request.session_key,
-                        &agent,
-                        &policy_meta,
-                        workspace,
-                    )
-                    .await;
-
-                    // Loop continuation hook (see `loop_post_run`): the
-                    // clock-gated sibling of the goal hook above.
-                    loop_post_run(
                         cont_deps,
                         &self.session_manager,
                         &request.session_key,
@@ -1542,6 +1526,7 @@ where
 /// clobbered, and two completing runs can never each enqueue a parallel tick
 /// chain. The snapshot read before the (awaited) token gate is only a hint;
 /// the claim re-verifies the loop's identity and returns its live origin.
+#[cfg(test)]
 pub(super) async fn loop_post_run(
     cont_deps: &super::ContinuationDeps,
     session_manager: &Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
@@ -1552,7 +1537,10 @@ pub(super) async fn loop_post_run(
 ) {
     if let Some(loop_reg) = crate::looping::global() {
         let session_key_str = session_key.to_key_string();
-        if let Some(state) = loop_reg.get_active(&session_key_str) {
+        if let Some(state) = loop_reg
+            .get_active(&session_key_str)
+            .filter(|state| state.creator_principal.is_none())
+        {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
@@ -1677,6 +1665,7 @@ pub(super) enum ContinuationKind {
     /// `LoopRegistry::try_claim_tick`; at fire time the tick must
     /// `confirm_fire` with it — a mismatch means the loop was stopped or
     /// replaced during the delay and the tick must not execute.
+    #[cfg(test)]
     Loop { wake_ms: u64, instance: u64 },
 }
 
@@ -1761,7 +1750,7 @@ fn continuation_metadata(
 
 /// The `RunRequest` one continuation fire hands the adapter, before the
 /// fire-time authority gate ([`admit_continuation`]) stamps it.
-fn continuation_request(
+pub(crate) fn continuation_request(
     session_key: &crate::routing::session_key::SessionKey,
     prompt: String,
     policy_meta: std::collections::HashMap<String, String>,
@@ -1916,6 +1905,7 @@ pub(super) fn spawn_continuation_run(
         // fallback for exactly the case where `cont_agent` never shows up).
         let mut goal_out_of_bounds_note: Option<String> = None;
         match kind {
+            #[cfg(test)]
             ContinuationKind::Loop { wake_ms, instance } => {
                 let confirmed = crate::looping::global()
                     .is_some_and(|reg| reg.confirm_fire_for(&session_key_str, wake_ms, instance));
@@ -1995,6 +1985,7 @@ pub(super) fn spawn_continuation_run(
                 "continuation: agent no longer exists — terminating instead of skipping"
             );
             match kind {
+                #[cfg(test)]
                 ContinuationKind::Loop { instance, .. } => {
                     halt_loop_on_agent_miss(&session_key_str, instance, &cont_agent_id);
                 }
@@ -2072,6 +2063,7 @@ pub(super) fn spawn_continuation_run(
                 warn!(session = %session_key_str, kind = ?kind, reason = %reason,
                     "continuation: authority unknown at fire time; re-arming the same step");
                 let rearmed = match kind {
+                    #[cfg(test)]
                     ContinuationKind::Loop { instance, .. } => rearm_loop_after_busy(
                         &session_key_str,
                         instance,
@@ -2190,6 +2182,7 @@ pub(super) fn spawn_continuation_run(
                 // failed run never reaches the continuation hook, so nothing
                 // re-armed the goal).
                 let (delay_ms, next_kind) = match kind {
+                    #[cfg(test)]
                     ContinuationKind::Loop { instance, .. } => match rearm_loop_after_busy(
                         &session_key_str,
                         instance,
@@ -2234,6 +2227,7 @@ pub(super) fn spawn_continuation_run(
                         )
                         .await;
                     }
+                    #[cfg(test)]
                     ContinuationKind::Loop { instance, .. } => {
                         match park_loop_on_transient_failure(
                             &session_key_str,
@@ -2307,6 +2301,7 @@ pub(super) fn spawn_continuation_run(
 /// the busy window looks exactly like "ours, ready to re-arm" without it; the
 /// re-spawned tick would then carry the OLD creator origin onto the NEW loop.
 /// A mismatch is a [`crate::looping::RearmDecision::Drop`]: nothing written.
+#[cfg(test)]
 pub(super) async fn rearm_loop_after_busy(
     session_key_str: &str,
     instance: u64,
@@ -2348,6 +2343,7 @@ pub(super) async fn rearm_loop_after_busy(
 /// been stopped and restarted meanwhile, and a stale tick must not stop the
 /// replacement. The strategy is cleared only when this call really stopped the
 /// loop. Returns whether it did.
+#[cfg(test)]
 pub(super) fn halt_loop_on_agent_miss(
     session_key_str: &str,
     instance: u64,
@@ -2397,6 +2393,7 @@ pub(super) async fn halt_on_refused_authority(
 ) {
     use crate::scope::authority::RefusalReason;
     match kind {
+        #[cfg(test)]
         ContinuationKind::Loop { instance, .. } => {
             let Some(reg) = crate::looping::global() else {
                 return;
@@ -2453,6 +2450,7 @@ pub(super) async fn halt_on_refused_authority(
 
 /// What [`park_loop_on_transient_failure`] did with a failed tick, so the
 /// caller neither double-notifies nor stops a loop the park path already ended.
+#[cfg(test)]
 enum TransientPark {
     /// Same tick re-armed; re-spawn it after `delay_ms` confirming `wake_ms`.
     Rearmed { delay_ms: u64, wake_ms: u64 },
@@ -2470,12 +2468,14 @@ enum TransientPark {
 /// this is one question — "how long is it sane to wait out a provider the whole
 /// fallback chain just failed on" — and the two continuation kinds must not
 /// answer it differently.
+#[cfg(test)]
 const LOOP_TRANSIENT_PARK_FALLBACK_MS: u64 = 300_000;
 
 /// Ceiling on a single transient park, even when the provider's own
 /// `Retry-After` asks for more. See the goal sibling for the derivation
 /// (`providers::failover::MAX_COOLDOWN`); must stay `>=`
 /// [`LOOP_TRANSIENT_PARK_FALLBACK_MS`].
+#[cfg(test)]
 const LOOP_TRANSIENT_PARK_MAX_MS: u64 = 600_000;
 
 /// A tick run failed with something that is not a cancellation and not a busy
@@ -2507,6 +2507,7 @@ const LOOP_TRANSIENT_PARK_MAX_MS: u64 = 600_000;
 ///   from re-arming a tick that would wake past `timeout_minutes`. A loop with
 ///   NO deadline and no iteration cap left will retry for as long as the
 ///   provider stays down, which is the intended reading of an unbounded loop.
+#[cfg(test)]
 async fn park_loop_on_transient_failure(
     session_key_str: &str,
     instance: u64,
@@ -2578,6 +2579,7 @@ async fn park_loop_on_transient_failure(
 /// the loop a stuck `Active` in the registry that the continuation hook never
 /// re-fired (it only runs on a run's success path) — a silent stall where
 /// `loop(action='status')` lies.
+#[cfg(test)]
 pub(super) async fn stop_loop_on_failure(
     session_key_str: &str,
     instance: u64,
@@ -2674,6 +2676,7 @@ pub(super) async fn notify_origin(origin: Option<&OriginRoute>, text: String) {
 /// `builtin_tools/loop_manage.rs`. Mirrors
 /// `goal_continuation::clear_goal_welded_strategy` (the continuation siblings
 /// keep parity).
+#[cfg(test)]
 pub(super) fn clear_loop_welded_strategy(session: &str, context: &str) {
     if let Some(strat) = crate::strategy::global() {
         if let Err(e) = strat.delete(&crate::strategy::loop_key(session)) {

@@ -1,0 +1,529 @@
+//! Durable transitions for the single in-flight wake of a session loop.
+
+use aleph_protocol::loop_wakeups::LoopKey;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::{schedule::next_after, Cadence, LoopRegistry, LoopState, LoopStatus};
+use crate::error::Result;
+use crate::gateway::execution_engine::ExecutionError;
+use crate::gateway::session_store::SessionStore;
+use crate::routing::session_key::SessionKey;
+use crate::scope::authority::{FireAuthority, FireSubject};
+
+const MAX_REASONS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum WakeReason {
+    Schedule {
+        due_ms: u64,
+    },
+    TaskSettled {
+        task_id: String,
+        status: aleph_protocol::loop_wakeups::TaskOutcome,
+    },
+    ProcessObserved {
+        process_id: u64,
+        status: String,
+    },
+    WorkflowObserved {
+        run_id: String,
+        status: String,
+    },
+    BatchSettled {
+        batch_id: Uuid,
+        outcomes: Vec<(Uuid, super::batch::BatchItemStatus)>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoopWakeOrigin {
+    pub key: LoopKey,
+    pub wake_id: Uuid,
+    pub run_id: String,
+}
+
+tokio::task_local! {
+    pub(crate) static WAKE_ORIGIN: LoopWakeOrigin;
+}
+
+pub(crate) fn current_origin() -> Option<LoopWakeOrigin> {
+    WAKE_ORIGIN.try_with(Clone::clone).ok()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct WakeIntent {
+    pub origin: LoopWakeOrigin,
+    pub reasons: Vec<WakeReason>,
+    pub admitted_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunSettlement {
+    Completed,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ClosedWake {
+    pub origin: LoopWakeOrigin,
+    pub at_ms: u64,
+}
+
+pub(crate) async fn admit_gateway_wakeup(
+    registry: &LoopRegistry,
+    origin: &LoopWakeOrigin,
+    key: &SessionKey,
+    sessions: &dyn SessionStore,
+) -> std::result::Result<(), ExecutionError> {
+    let row = registry
+        .read(&origin.key.session_id)
+        .map_err(|error| ExecutionError::Failed(error.to_string()))?
+        .filter(|row| matches_wake(&row.state, origin, false))
+        .ok_or(ExecutionError::Cancelled)?;
+    authority(&row.state, key, sessions).await?;
+    let tokens = if row.state.token_budget.is_some() {
+        sessions
+            .get_total_tokens(key)
+            .await
+            .map_err(|error| ExecutionError::Failed(error.to_string()))?
+    } else {
+        None
+    };
+    let admitted = registry
+        .admit_wakeup(origin, crate::session::events::now_ms() as u64, tokens)
+        .map_err(|error| ExecutionError::Failed(error.to_string()))?;
+    admitted.then_some(()).ok_or(ExecutionError::Cancelled)
+}
+
+pub(super) async fn authority(
+    state: &LoopState,
+    key: &SessionKey,
+    sessions: &dyn SessionStore,
+) -> std::result::Result<FireAuthority, ExecutionError> {
+    let principal = state
+        .creator_principal
+        .as_deref()
+        .ok_or(ExecutionError::Cancelled)?;
+    let session = sessions
+        .get_metadata(key)
+        .await
+        .map_err(|error| ExecutionError::Failed(error.to_string()))?
+        .filter(|session| super::control::binding_matches(state, session, principal))
+        .ok_or(ExecutionError::Cancelled)?;
+    let authority = crate::scope::authority::resolve(&FireSubject {
+        owner: session.owner_user_id.as_deref(),
+        scope: session.scope_id.as_deref(),
+        author: Some(principal),
+        carried_role: state.creator_role.as_deref(),
+    });
+    match authority {
+        FireAuthority::Granted(_) => Ok(authority),
+        FireAuthority::Unknown(_) => Err(ExecutionError::Failed(
+            "Wakeup creator could not be verified".into(),
+        )),
+        FireAuthority::Legacy | FireAuthority::Refused(_) => Err(ExecutionError::Cancelled),
+    }
+}
+
+impl LoopRegistry {
+    pub(super) fn commit_workflow(
+        &self,
+        key: &LoopKey,
+        expected: &super::workflow::WorkflowWatch,
+        next: super::workflow::WorkflowWatch,
+        reason: Option<WakeReason>,
+    ) -> Result<()> {
+        self.store.change(&key.session_id, |row| {
+            let Some(state) = row.as_mut().filter(|state| {
+                state.instance == key.instance_id && state.workflow_watch.as_ref() == Some(expected)
+            }) else {
+                return;
+            };
+            if reason.is_some() && !state.is_adjustable() {
+                return;
+            }
+            state.workflow_watch = Some(next);
+            if let Some(reason) = reason {
+                record(state, reason);
+            }
+        })
+    }
+
+    pub(super) fn observe_process(
+        &self,
+        key: &LoopKey,
+        expected: &super::monitor::ProcessWatch,
+        observation: crate::builtin_tools::process_registry::ProcessObservation,
+    ) -> Result<()> {
+        self.store.change(&key.session_id, |row| {
+            let Some(state) = row.as_mut().filter(|state| {
+                state.instance == key.instance_id
+                    && (state.is_adjustable() || expected.owned_pending())
+                    && state.process_watch.as_ref() == Some(expected)
+            }) else {
+                return;
+            };
+            let adjustable = state.is_adjustable();
+            let Some(watch) = &mut state.process_watch else {
+                return;
+            };
+            if let Some(reason) = watch
+                .sample(observation, std::time::Instant::now())
+                .filter(|_| adjustable)
+            {
+                record(state, reason);
+            }
+        })
+    }
+
+    pub(super) fn observe_task(
+        &self,
+        key: &LoopKey,
+        expected: &super::task_events::TaskWatch,
+        task: &crate::agents::swarm::tasks::CoordTask,
+    ) -> Result<()> {
+        self.store.change(&key.session_id, |row| {
+            let Some(state) = row.as_mut().filter(|state| {
+                state.instance == key.instance_id
+                    && state.is_adjustable()
+                    && state.task_watch.as_ref() == Some(expected)
+            }) else {
+                return;
+            };
+            let Some(watch) = &mut state.task_watch else {
+                return;
+            };
+            watch.status = task.status.as_str().into();
+            if watch.settled {
+                return;
+            }
+            use crate::agents::swarm::tasks::CoordTaskStatus;
+            use aleph_protocol::loop_wakeups::TaskOutcome;
+            let status = match task.status {
+                CoordTaskStatus::Completed => TaskOutcome::Completed,
+                CoordTaskStatus::Failed => TaskOutcome::Failed,
+                CoordTaskStatus::Cancelled => TaskOutcome::Cancelled,
+                CoordTaskStatus::Skipped => TaskOutcome::Skipped,
+                _ => return,
+            };
+            watch.settled = true;
+            if watch.outcomes.is_empty() || watch.outcomes.contains(&status) {
+                record(
+                    state,
+                    WakeReason::TaskSettled {
+                        task_id: task.id.clone(),
+                        status,
+                    },
+                );
+            }
+        })
+    }
+
+    pub(super) fn clock_due(
+        &self,
+        session_id: &str,
+        instance: u64,
+        now: u64,
+    ) -> Result<Option<WakeIntent>> {
+        self.store.change(session_id, |row| {
+            let state = row
+                .as_mut()
+                .filter(|state| state.instance == instance && state.is_active())?;
+            if let Some(reason) = stop_reason(state, now) {
+                end(state, reason);
+                return None;
+            }
+            if state.next_wake_ms.is_none() && state.wakeup.is_none() {
+                state.next_wake_ms = next_after(&state.cadence, state.created_at_ms, now);
+            }
+            if let Some(due_ms) = state.next_wake_ms.filter(|due| *due <= now) {
+                state.next_wake_ms = match state.cadence {
+                    Cadence::ModelPaced { .. } => None,
+                    _ => next_after(&state.cadence, state.created_at_ms, now),
+                };
+                record(state, WakeReason::Schedule { due_ms });
+            }
+            state
+                .wakeup
+                .as_ref()
+                .filter(|wake| wake.admitted_at_ms.is_none())
+                .cloned()
+        })
+    }
+
+    pub(crate) fn admit_wakeup(
+        &self,
+        origin: &LoopWakeOrigin,
+        now: u64,
+        session_tokens: Option<u64>,
+    ) -> Result<bool> {
+        self.store.change(&origin.key.session_id, |row| {
+            let Some(state) = row
+                .as_mut()
+                .filter(|state| state.is_active() && matches_wake(state, origin, false))
+            else {
+                return false;
+            };
+            if state.token_budget.is_some() {
+                let Some(tokens) = session_tokens else {
+                    return false;
+                };
+                if !state.baseline_captured {
+                    state.tokens_at_start = tokens;
+                    state.baseline_captured = true;
+                }
+            }
+            if let Some(reason) = stop_reason(state, now) {
+                end(state, reason);
+                return false;
+            }
+            if session_tokens.is_some_and(|tokens| state.over_budget(tokens)) {
+                end(state, "Session wakeup reached its token budget".into());
+                return false;
+            }
+            if let Some(wake) = state.wakeup.as_mut() {
+                wake.admitted_at_ms = Some(now);
+            }
+            state.iterations_used = state.iterations_used.saturating_add(1);
+            true
+        })
+    }
+
+    pub(crate) fn settle_wakeup(
+        &self,
+        origin: &LoopWakeOrigin,
+        outcome: RunSettlement,
+        now: u64,
+        session_tokens: Option<u64>,
+    ) -> Result<bool> {
+        self.store.change(&origin.key.session_id, |row| {
+            let Some(state) = row
+                .as_mut()
+                .filter(|state| matches_wake(state, origin, true))
+            else {
+                return false;
+            };
+            state.wakeup = None;
+            state.last_wake = Some(ClosedWake {
+                origin: origin.clone(),
+                at_ms: now,
+            });
+            let uncertain_budget = state.token_budget.is_some() && session_tokens.is_none();
+            state.token_budget_needs_confirmation |= uncertain_budget;
+            if !state.is_active() {
+                if state.status == LoopStatus::Paused {
+                    state.wakeup = state.deferred_wake.take();
+                } else {
+                    state.deferred_wake = None;
+                }
+                return true;
+            }
+            if outcome != RunSettlement::Completed || uncertain_budget {
+                state.status = LoopStatus::Paused;
+                state.stop_reason = Some(if uncertain_budget {
+                    "Session wakeup token usage is uncertain. Confirm a token budget to resume."
+                        .into()
+                } else {
+                    format!("Session wakeup run settled as {outcome:?}")
+                });
+                state.next_wake_ms = None;
+                state.wakeup = state.deferred_wake.take();
+            } else if session_tokens.is_some_and(|tokens| state.over_budget(tokens)) {
+                end(state, "Session wakeup reached its token budget".into());
+            } else if let Some(reason) = stop_reason(state, now) {
+                end(state, reason);
+            } else {
+                state.wakeup = state.deferred_wake.take();
+                if matches!(state.cadence, Cadence::ModelPaced { .. })
+                    && state.next_wake_ms.is_none()
+                {
+                    state.next_wake_ms = next_after(&state.cadence, state.created_at_ms, now);
+                }
+            }
+            true
+        })
+    }
+
+    pub(super) fn deny_pending(&self, origin: &LoopWakeOrigin, reason: &str) -> Result<()> {
+        self.store.change(&origin.key.session_id, |row| {
+            if let Some(state) = row
+                .as_mut()
+                .filter(|state| matches_wake(state, origin, false))
+            {
+                end(state, reason.to_owned());
+            }
+        })
+    }
+
+    pub(super) fn pause_pending(&self, origin: &LoopWakeOrigin, reason: String) -> Result<()> {
+        self.store.change(&origin.key.session_id, |row| {
+            if let Some(state) = row
+                .as_mut()
+                .filter(|state| state.is_active() && matches_wake(state, origin, false))
+            {
+                state.status = LoopStatus::Paused;
+                state.stop_reason = Some(reason);
+                state.wakeup = None;
+                state.deferred_wake = None;
+                state.next_wake_ms = None;
+            }
+        })
+    }
+
+    pub(super) fn repair_clock(&self, session_id: &str, instance: u64, now: u64) -> Result<()> {
+        self.store.change(session_id, |row| {
+            let Some(state) = row
+                .as_mut()
+                .filter(|state| state.instance == instance && state.is_active())
+            else {
+                return;
+            };
+            let missed = state.next_wake_ms.is_some_and(|due| due <= now);
+            if missed
+                && matches!(state.cadence, Cadence::ModelPaced { .. })
+                && state.wakeup.is_none()
+            {
+                state.status = LoopStatus::Paused;
+                state.stop_reason =
+                    Some("Adaptive wake was missed while the Gateway was offline".into());
+                state.next_wake_ms = None;
+            } else if missed || state.next_wake_ms.is_none() {
+                state.next_wake_ms = next_after(&state.cadence, state.created_at_ms, now);
+            }
+        })
+    }
+}
+
+fn matches_wake(state: &LoopState, origin: &LoopWakeOrigin, admitted: bool) -> bool {
+    state.instance == origin.key.instance_id
+        && state
+            .wakeup
+            .as_ref()
+            .is_some_and(|wake| &wake.origin == origin && wake.admitted_at_ms.is_some() == admitted)
+}
+
+pub(super) fn record(state: &mut LoopState, reason: WakeReason) {
+    let target = if state
+        .wakeup
+        .as_ref()
+        .is_some_and(|wake| wake.admitted_at_ms.is_some())
+    {
+        &mut state.deferred_wake
+    } else {
+        &mut state.wakeup
+    };
+    let wake = target.get_or_insert_with(|| WakeIntent {
+        origin: LoopWakeOrigin {
+            key: LoopKey {
+                session_id: state.session_id.clone(),
+                instance_id: state.instance,
+            },
+            wake_id: Uuid::new_v4(),
+            run_id: Uuid::new_v4().to_string(),
+        },
+        reasons: Vec::new(),
+        admitted_at_ms: None,
+    });
+    // A busy conversation needs only one clock notification. Keep space for
+    // a task or other state change arriving while that notification is queued.
+    if matches!(reason, WakeReason::Schedule { .. }) {
+        if let Some(existing) = wake
+            .reasons
+            .iter_mut()
+            .find(|reason| matches!(reason, WakeReason::Schedule { .. }))
+        {
+            *existing = reason;
+            return;
+        }
+    }
+    if wake.reasons.len() < MAX_REASONS && !wake.reasons.contains(&reason) {
+        wake.reasons.push(reason);
+    }
+}
+
+fn stop_reason(state: &LoopState, now: u64) -> Option<String> {
+    if state.deadline_ms.is_some_and(|deadline| now > deadline) {
+        Some("Session wakeup reached its deadline".into())
+    } else if state
+        .max_iterations
+        .is_some_and(|max| state.iterations_used >= max)
+        && !state
+            .wakeup
+            .as_ref()
+            .is_some_and(|wake| wake.admitted_at_ms.is_some())
+    {
+        Some("Session wakeup reached its iteration cap".into())
+    } else {
+        None
+    }
+}
+
+fn end(state: &mut LoopState, reason: String) {
+    state.status = LoopStatus::Stopped;
+    state.stop_reason = Some(reason);
+    state.next_wake_ms = None;
+    state.deferred_wake = None;
+    if !state
+        .wakeup
+        .as_ref()
+        .is_some_and(|wake| wake.admitted_at_ms.is_some())
+    {
+        state.wakeup = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_pending_wake_survives_multiple_due_slots_and_consumes_an_iteration_on_admission() {
+        let registry = LoopRegistry::default();
+        let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100);
+        state.next_wake_ms = Some(110);
+        let row = registry.try_put(state, None).unwrap().unwrap();
+        let instance = row.state.instance;
+        let first = registry
+            .clock_due("session", instance, 110)
+            .unwrap()
+            .unwrap();
+        let retry = registry
+            .clock_due("session", instance, 121)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.origin, retry.origin);
+        assert_eq!(retry.reasons, vec![WakeReason::Schedule { due_ms: 120 }]);
+        registry
+            .store
+            .change("session", |row| {
+                record(
+                    row.as_mut().unwrap(),
+                    WakeReason::TaskSettled {
+                        task_id: "task-1".into(),
+                        status: aleph_protocol::loop_wakeups::TaskOutcome::Completed,
+                    },
+                );
+            })
+            .unwrap();
+        let mixed = registry
+            .clock_due("session", instance, 122)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.origin, mixed.origin);
+        assert_eq!(mixed.reasons.len(), 2);
+        assert_eq!(registry.get("session").unwrap().iterations_used, 0);
+        assert!(registry.admit_wakeup(&first.origin, 121, Some(0)).unwrap());
+        assert!(!registry.admit_wakeup(&first.origin, 121, Some(0)).unwrap());
+        assert!(registry
+            .settle_wakeup(&first.origin, RunSettlement::Completed, 122, Some(0))
+            .unwrap());
+        assert!(!registry
+            .settle_wakeup(&first.origin, RunSettlement::Completed, 122, Some(0))
+            .unwrap());
+        assert_eq!(registry.get("session").unwrap().iterations_used, 1);
+    }
+}

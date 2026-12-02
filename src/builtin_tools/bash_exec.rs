@@ -100,6 +100,9 @@ pub struct BashExecArgs {
     /// of blocking until it finishes. Poll/kill it later with `process_action`.
     #[serde(default)]
     pub background: bool,
+    /// For a background launch, wake this conversation on exit and optional inactivity.
+    #[serde(default)]
+    pub monitor: Option<BashWakeupMonitor>,
     /// Initial observation window in milliseconds (1–10000, launch only).
     /// This does not change the command timeout.
     #[serde(default)]
@@ -123,6 +126,12 @@ pub struct BashExecArgs {
     /// parity.
     #[serde(default)]
     pub justification: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct BashWakeupMonitor {
+    pub prompt: String,
+    pub idle_ms: Option<u64>,
 }
 
 /// Bash execution tool - wraps `CodeExecTool` for bash/shell commands
@@ -427,6 +436,9 @@ impl AlephTool for BashExecTool {
                 "bash: `cursor` is only accepted by `process_action: read`",
             ));
         }
+        if args.monitor.is_some() && (!args.background || args.process_action.is_some()) {
+            return Ok(error_output("bash: `monitor` requires a background launch"));
+        }
         if args.process_action.as_deref() == Some("read") {
             return Ok(read_process(args.process_id, args.cursor.as_deref()));
         }
@@ -472,7 +484,7 @@ impl AlephTool for BashExecTool {
             } else {
                 clamp_foreground_timeout(code_exec_args.timeout_seconds)
             };
-            let id = match self.spawn_background(code_exec_args) {
+            let id = match self.spawn_background(code_exec_args, args.monitor).await {
                 Ok(id) => id,
                 Err(output) => return Ok(output),
             };
@@ -510,9 +522,10 @@ impl AlephTool for BashExecTool {
 
 impl BashExecTool {
     /// Reserve before launching so even a fast command settles the same row.
-    fn spawn_background(
+    async fn spawn_background(
         &self,
         code_exec_args: CodeExecArgs,
+        monitor: Option<BashWakeupMonitor>,
     ) -> std::result::Result<u64, CodeExecOutput> {
         use crate::tools::turn_context::{
             current_originator, current_turn_context, with_originator, TURN_CONTEXT,
@@ -537,6 +550,16 @@ impl BashExecTool {
                 return Err(error_output("bash: shell launch is closed during shutdown"));
             }
         };
+        let monitored = monitor.is_some();
+        let mut reservation = UnstartedShell {
+            id,
+            control: Some(control.clone()),
+        };
+        if let Some(monitor) = monitor {
+            crate::looping::monitor::bind_owned_process(id, monitor.prompt, monitor.idle_ms)
+                .await
+                .map_err(error_output)?;
+        }
         let live = Arc::new(LiveTail::for_shell());
         registry.attach_live(id, live.clone());
         let inner = self.inner.clone();
@@ -567,7 +590,7 @@ impl BashExecTool {
             let output = result.unwrap_or_else(|error| {
                 error_output(format!("bash: background task error: {error}"))
             });
-            let announcement = sid.as_ref().map(|_| {
+            let announcement = sid.as_ref().filter(|_| !monitored).map(|_| {
                 process_completion::completion_event(
                     id,
                     &command,
@@ -582,7 +605,23 @@ impl BashExecTool {
                 process_completion::broadcast(&sid, event).await;
             }
         });
+        reservation.control = None;
         Ok(id)
+    }
+}
+
+/// Release a native reservation when binding a monitored launch fails or is cancelled.
+struct UnstartedShell {
+    id: u64,
+    control: Option<Arc<crate::sandbox::shell_lifecycle::ShellLifecycle>>,
+}
+
+impl Drop for UnstartedShell {
+    fn drop(&mut self) {
+        if let Some(control) = self.control.take() {
+            let error = control.cancel_before_spawn();
+            process_registry().complete(self.id, error_output(error.to_string()));
+        }
     }
 }
 
@@ -1485,6 +1524,7 @@ mod tests {
             allow_subprocess: false,
             extra_writable_paths: Vec::new(),
             background: false,
+            monitor: None,
             yield_ms: None,
             process_action: Some(action.to_string()),
             process_id: id,
@@ -1580,6 +1620,7 @@ mod tests {
                     allow_subprocess: false,
                     extra_writable_paths: Vec::new(),
                     background: false,
+                    monitor: None,
                     yield_ms: None,
                     process_action: None,
                     process_id: None,
@@ -1608,6 +1649,7 @@ mod tests {
             allow_subprocess: false,
             extra_writable_paths: Vec::new(),
             background: false,
+            monitor: None,
             yield_ms: None,
             process_action: None,
             process_id: None,
@@ -1679,6 +1721,7 @@ mod tests {
                         allow_subprocess: false,
                         extra_writable_paths: Vec::new(),
                         background: true,
+                        monitor: None,
                         yield_ms: None,
                         process_action: None,
                         process_id: None,
@@ -1702,6 +1745,7 @@ mod tests {
                             allow_subprocess: false,
                             extra_writable_paths: Vec::new(),
                             background: false,
+                            monitor: None,
                             yield_ms: None,
                             process_action: Some("poll".to_string()),
                             process_id: Some(id),
@@ -1850,6 +1894,7 @@ mod tests {
                         allow_subprocess: false,
                         extra_writable_paths: Vec::new(),
                         background: true,
+                        monitor: None,
                         yield_ms: None,
                         process_action: None,
                         process_id: None,
@@ -1947,6 +1992,7 @@ mod tests {
                         allow_subprocess: false,
                         extra_writable_paths: Vec::new(),
                         background: true,
+                        monitor: None,
                         yield_ms: None,
                         process_action: None,
                         process_id: None,
@@ -2023,6 +2069,7 @@ mod tests {
                         allow_subprocess: false,
                         extra_writable_paths: Vec::new(),
                         background: true,
+                        monitor: None,
                         yield_ms: None,
                         process_action: None,
                         process_id: None,
@@ -2258,6 +2305,7 @@ mod tests {
             allow_subprocess: false,
             extra_writable_paths: Vec::new(),
             background: true,
+            monitor: None,
             yield_ms: None,
             process_action: None,
             process_id: None,
@@ -2294,6 +2342,7 @@ mod tests {
                         allow_subprocess: false,
                         extra_writable_paths: Vec::new(),
                         background: true,
+                        monitor: None,
                         yield_ms: None,
                         process_action: None,
                         process_id: None,

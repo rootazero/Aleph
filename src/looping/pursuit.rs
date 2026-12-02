@@ -53,6 +53,11 @@ const fn cadence_default_ms(state: &LoopState) -> u64 {
     match state.cadence {
         Cadence::Fixed { interval_ms } => interval_ms,
         Cadence::ModelPaced { fallback_ms } => fallback_ms,
+        Cadence::Calendar { .. }
+        | Cadence::Event { .. }
+        | Cadence::Process { .. }
+        | Cadence::Workflow { .. }
+        | Cadence::Batch { .. } => 0,
     }
 }
 
@@ -82,6 +87,14 @@ pub fn is_final_deadline_tick(state: &LoopState, now_ms: u64) -> bool {
 pub fn tick_delay_ms(state: &LoopState, now_ms: u64) -> u64 {
     match &state.cadence {
         Cadence::Fixed { interval_ms } => *interval_ms,
+        Cadence::Calendar { .. }
+        | Cadence::Event { .. }
+        | Cadence::Process { .. }
+        | Cadence::Workflow { .. }
+        | Cadence::Batch { .. } => {
+            super::schedule::next_after(&state.cadence, state.created_at_ms, now_ms)
+                .map_or(u64::MAX, |wake| wake.saturating_sub(now_ms))
+        }
         Cadence::ModelPaced { fallback_ms } => match state.next_wake_ms {
             // `now_ms == 0` means the clock is unavailable — `wake.saturating_sub(0)`
             // would return the raw epoch (~54 years) when `wake` is a real epoch
@@ -181,7 +194,12 @@ fn cadence_hint(state: &LoopState) -> &'static str {
         Cadence::ModelPaced { .. } => {
             " To change the cadence, call loop(action='update', next_wake='8m')."
         }
-        Cadence::Fixed { .. } => "",
+        Cadence::Fixed { .. }
+        | Cadence::Calendar { .. }
+        | Cadence::Event { .. }
+        | Cadence::Process { .. }
+        | Cadence::Workflow { .. }
+        | Cadence::Batch { .. } => "",
     }
 }
 

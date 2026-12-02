@@ -459,29 +459,34 @@ pub fn unanswered_seed_provenance(
     bearing: &[SessionEventRecord],
     user_seq: EventSeq,
 ) -> PersistedTelecomMarker {
-    let Some(turn) = bearing.iter().find_map(|r| match &r.event {
+    match unanswered_seed_marker(bearing, user_seq) {
+        Some(SessionEvent::SeedProvenance {
+            telecom_provenance, ..
+        }) => telecom_provenance.clone(),
+        _ => PersistedTelecomMarker::Legacy,
+    }
+}
+
+pub(crate) fn unanswered_seed_marker(
+    bearing: &[SessionEventRecord],
+    user_seq: EventSeq,
+) -> Option<&SessionEvent> {
+    let turn = bearing.iter().find_map(|r| match &r.event {
         SessionEvent::UserMessage {
             turn_id,
             synthetic: false,
             ..
         } if r.seq == user_seq => Some(*turn_id),
         _ => None,
-    }) else {
-        return PersistedTelecomMarker::Legacy;
-    };
+    })?;
     bearing
         .iter()
         .rev()
         .filter(|r| r.seq < user_seq)
         .find_map(|r| match &r.event {
-            SessionEvent::SeedProvenance {
-                turn_id,
-                telecom_provenance,
-                ..
-            } if *turn_id == turn => Some(telecom_provenance.clone()),
+            event @ SessionEvent::SeedProvenance { turn_id, .. } if *turn_id == turn => Some(event),
             _ => None,
         })
-        .unwrap_or(PersistedTelecomMarker::Legacy)
 }
 
 /// The one derivation of "is this interrupted, or is someone left waiting".
@@ -1526,6 +1531,7 @@ mod tests {
         SessionEvent::SeedProvenance {
             turn_id,
             source_run_id: None,
+            loop_wakeup: None,
             telecom_provenance: m,
             at: 5,
         }

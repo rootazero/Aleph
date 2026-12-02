@@ -1,18 +1,23 @@
-//! Loop subsystem: a per-session, timer-driven repeat managed by the LLM via
-//! the `loop` tool (R8) and re-fired each turn by the execution engine's
-//! continuation hook. The clock-gated sibling of `goal` (condition-gated).
-//!
-//! Storage is PROCESS MEMORY ONLY — never `tasks.db`. A daemon restart clears
-//! every loop, which is the physical guarantee of the "dies with the session" semantics.
+//! Session loops, scheduling bounds, and durable control state.
 
+pub(crate) mod batch;
+pub mod control;
+pub(crate) mod monitor;
 pub mod pursuit;
+pub mod runtime;
+pub(crate) mod schedule;
+mod store;
+pub mod task_events;
 pub mod types;
+pub mod wakeups;
+pub(crate) mod workflow;
 
+pub use store::{LoopStore, StoredLoop};
 pub use types::{Cadence, LoopState, LoopStatus};
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
-use crate::sync_primitives::{Arc, Mutex, MutexGuard};
-use std::collections::HashMap;
+use crate::error::Result;
+use crate::sync_primitives::Arc;
 
 /// How long past its scheduled wake an in-flight tick may stay unconfirmed
 /// before the registry treats it as dead and lets a new tick be claimed. A
@@ -98,50 +103,62 @@ pub enum TransitionOutcome {
     Missing,
 }
 
-/// In-memory map of `session_key` → `LoopState`.
-#[derive(Default)]
+/// The session-keyed loop authority. Every transition commits to SQLite.
 pub struct LoopRegistry {
-    inner: Mutex<HashMap<String, LoopState>>,
+    store: LoopStore,
+}
+
+#[cfg(test)]
+impl Default for LoopRegistry {
+    fn default() -> Self {
+        Self {
+            store: LoopStore::in_memory().expect("open test loop store"),
+        }
+    }
 }
 
 impl LoopRegistry {
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, LoopState>> {
-        // Poison-safe (project rule P7): recover the guard rather than panic.
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn with_store(store: LoopStore) -> Result<Self> {
+        // Validate the current persisted rows before offering the authority to callers.
+        store.list()?;
+        Ok(Self { store })
     }
 
-    /// Insert or overwrite the loop for a session.
+    pub fn try_put(
+        &self,
+        state: LoopState,
+        expected_revision: Option<u64>,
+    ) -> Result<Option<StoredLoop>> {
+        self.store.replace(state, expected_revision)
+    }
+
+    #[cfg(test)]
     pub fn put(&self, state: LoopState) {
-        self.lock().insert(state.session_id.clone(), state);
+        self.store
+            .put_for_test(&state)
+            .expect("write test loop state");
     }
 
-    /// Read the loop for a session regardless of status.
+    pub fn read(&self, session_id: &str) -> Result<Option<StoredLoop>> {
+        self.store.get(session_id)
+    }
+
     #[must_use]
     pub fn get(&self, session_id: &str) -> Option<LoopState> {
-        self.lock().get(session_id).cloned()
+        log_store_failure(self.read(session_id), None).map(|row| row.state)
     }
 
-    /// Read the loop only if it is `Active`.
     #[must_use]
     pub fn get_active(&self, session_id: &str) -> Option<LoopState> {
-        self.lock()
-            .get(session_id)
-            .filter(|l| l.is_active())
-            .cloned()
+        self.get(session_id).filter(LoopState::is_active)
     }
 
-    /// Snapshot every loop across ALL sessions, any status. Backs
-    /// `loop(action='list')`: a loop started on one channel is invisible to
-    /// `status`, which keys by the current session — the same cross-session gap
-    /// `goal(action='list')` closes for goals (R6 one core, many channels / R8 chat IS the admin panel).
-    /// The registry keeps at most one entry per session (`start` overwrites), so
-    /// this is small — one row per session that started a loop this daemon
-    /// lifetime. Process memory only, so it is exactly the loops alive now (no
-    /// orphan rows to reconcile, matching the "dies with the session" contract). Ordering is
-    /// the caller's to impose.
     #[must_use]
     pub fn list_all(&self) -> Vec<LoopState> {
-        self.lock().values().cloned().collect()
+        log_store_failure(self.store.list(), Vec::new())
+            .into_iter()
+            .map(|row| row.state)
+            .collect()
     }
 
     /// The one atomic lifecycle move: `pause`, `resume` and every flavour of
@@ -208,44 +225,27 @@ impl LoopRegistry {
         to: LoopStatus,
         reason: Option<String>,
     ) -> TransitionOutcome {
-        let mut map = self.lock();
-        let Some(live) = map.get(session_id) else {
-            return TransitionOutcome::Missing;
-        };
-        let from = live.status;
-        if expected_instance.is_some_and(|i| live.instance != i) {
-            return TransitionOutcome::Refused { current: from };
-        }
-        let legal = match (from, to) {
-            (LoopStatus::Active, LoopStatus::Paused | LoopStatus::Stopped)
-            | (LoopStatus::Paused, LoopStatus::Active | LoopStatus::Stopped) => true,
-            // Stopped is terminal, and same→same is a no-op worth reporting.
-            _ => false,
-        };
-        if !legal {
-            return TransitionOutcome::Refused { current: from };
-        }
-        // Leaving Active retires a tick that is still asleep — it never ran, so
-        // give its claim back (see `refund_iteration`). A tick already
-        // executing has cleared the marker itself, so nothing is refunded then.
-        let retires_unrun_tick = from == LoopStatus::Active && live.pending_tick_wake_ms.is_some();
-        let base = if retires_unrun_tick {
-            live.clone().refund_iteration()
-        } else {
-            live.clone()
-        };
-        let next = base
-            .with_status(to)
-            .with_stop_reason(if to == LoopStatus::Active {
-                None
-            } else {
-                reason
+        let result = self.store.change(session_id, |current| {
+            transition_row(current, expected_instance, to, reason)
+        });
+        log_store_failure(result, TransitionOutcome::Missing)
+    }
+
+    pub(crate) fn transition_at_revision(
+        &self,
+        session_id: &str,
+        revision: u64,
+        to: LoopStatus,
+        reason: Option<String>,
+    ) -> Result<Option<TransitionOutcome>> {
+        self.store
+            .change_at_revision(session_id, Some(revision), |current| {
+                transition_row(current, None, to, reason)
             })
-            // Leaving Active retires the in-flight tick; entering it starts with
-            // no tick claimed (the resuming turn's completion hook claims one).
-            .with_pending_tick(None);
-        map.insert(session_id.to_string(), next);
-        TransitionOutcome::Applied { from }
+    }
+
+    pub(crate) fn list_rows(&self) -> Result<Vec<StoredLoop>> {
+        self.store.list()
     }
 
     /// Kill switch: stop every loop that is still running or merely paused,
@@ -261,36 +261,20 @@ impl LoopRegistry {
     /// conversation at all (R6 one core many channels / R8 chat IS the admin
     /// panel).
     pub fn stop_all(&self, reason: &str) -> Vec<String> {
-        let mut map = self.lock();
-        let targets: Vec<String> = map
-            .values()
-            .filter(|l| l.status != LoopStatus::Stopped)
-            .map(|l| l.session_id.clone())
-            .collect();
-        for session in &targets {
-            if let Some(live) = map.get(session) {
-                // Leaving Active retires a tick that is still asleep — it
-                // never ran, so give its claim back (see `refund_iteration`).
-                // A tick already executing has cleared the marker itself,
-                // so nothing is refunded then. Without this, a kill-switch
-                // hit on a 1-cap loop could leave a Stopped row with
-                // `iterations_used: 1/1` having executed nothing — exactly
-                // the bug `transition` already defends against.
-                let retires_unrun_tick =
-                    live.status == LoopStatus::Active && live.pending_tick_wake_ms.is_some();
-                let base = if retires_unrun_tick {
-                    live.clone().refund_iteration()
-                } else {
-                    live.clone()
-                };
-                let next = base
+        let result = self.store.change_all(|states| {
+            let mut stopped = Vec::new();
+            for state in states
+                .iter_mut()
+                .filter(|state| state.status != LoopStatus::Stopped)
+            {
+                *state = withdraw_pending(state.clone())
                     .with_status(LoopStatus::Stopped)
-                    .with_stop_reason(Some(reason.to_string()))
-                    .with_pending_tick(None);
-                map.insert(session.clone(), next);
+                    .with_stop_reason(Some(reason.to_owned()));
+                stopped.push(state.session_id.clone());
             }
-        }
-        targets
+            stopped
+        });
+        log_store_failure(result, Vec::new())
     }
 
     /// Deactivation freeze (spec §10): pause every loop OWNED BY `user_id`
@@ -313,54 +297,20 @@ impl LoopRegistry {
     /// principal OWNS. See [`Self::count_owned_by`].
     pub fn pause_all_owned_by(&self, user_id: &str) -> usize {
         let reason = format!("Account '{user_id}' was deactivated — pursuit frozen.");
-        let mut map = self.lock();
-        // Snapshot + transition under a single lock guard, matching
-        // `stop_all`'s atomic shape: no release between the scan and the
-        // per-row transitions, so a concurrent `start` cannot insert a new
-        // loop belonging to the same user that this snapshot silently misses.
-        let targets: Vec<String> = map
-            .values()
-            .filter(|l| {
-                l.status != LoopStatus::Stopped
-                    && aleph_protocol::users::owned_by(l.owner_user_id.as_deref(), user_id)
-            })
-            .map(|l| l.session_id.clone())
-            .collect();
-        let mut applied = 0usize;
-        for session_id in &targets {
-            let Some(live) = map.get(session_id) else {
-                continue;
-            };
-            let from = live.status;
-            // Pause is legal from Active or Paused (no-op counted below).
-            let legal = matches!(from, LoopStatus::Active | LoopStatus::Paused);
-            if !legal {
-                continue;
+        let result = self.store.change_all(|states| {
+            let mut applied = 0;
+            for state in states.iter_mut().filter(|state| {
+                state.status != LoopStatus::Stopped
+                    && aleph_protocol::users::owned_by(state.owner_user_id.as_deref(), user_id)
+            }) {
+                applied += usize::from(state.status == LoopStatus::Active);
+                *state = withdraw_pending(state.clone())
+                    .with_status(LoopStatus::Paused)
+                    .with_stop_reason(Some(reason.clone()));
             }
-            // Leaving Active retires a tick that is still asleep — it never
-            // ran, so give its claim back (see `refund_iteration`). A tick
-            // already executing has cleared the marker itself, so nothing
-            // is refunded then. Without this, a freeze on a 1-cap loop
-            // could leave a Paused row with `iterations_used: 1/1` having
-            // executed nothing — the same bug class `stop_all` defends
-            // against.
-            let retires_unrun_tick =
-                from == LoopStatus::Active && live.pending_tick_wake_ms.is_some();
-            let base = if retires_unrun_tick {
-                live.clone().refund_iteration()
-            } else {
-                live.clone()
-            };
-            let next = base
-                .with_status(LoopStatus::Paused)
-                .with_stop_reason(Some(reason.clone()))
-                .with_pending_tick(None);
-            map.insert(session_id.clone(), next);
-            if from == LoopStatus::Active {
-                applied += 1;
-            }
-        }
-        applied
+            applied
+        });
+        log_store_failure(result, 0)
     }
 
     /// How many loops `user_id` OWNS — the read-only counterpart of
@@ -374,8 +324,8 @@ impl LoopRegistry {
     /// stopped loops the operator is about to leave without an owner.
     #[must_use]
     pub fn count_owned_by(&self, user_id: &str) -> usize {
-        self.lock()
-            .values()
+        self.list_all()
+            .iter()
             .filter(|l| aleph_protocol::users::owned_by(l.owner_user_id.as_deref(), user_id))
             .count()
     }
@@ -400,7 +350,10 @@ impl LoopRegistry {
         tokens_total: Option<u64>,
         now_ms: u64,
     ) -> TickDecision {
-        Self::claim_tick_locked(&mut self.lock(), session_id, tokens_total, now_ms)
+        let result = self.store.change(session_id, |state| {
+            Self::claim_tick_locked(state, tokens_total, now_ms)
+        });
+        log_store_failure(result, TickDecision::Idle)
     }
 
     /// [`Self::try_claim_tick`] for the loop incarnation the caller PRE-READ
@@ -423,29 +376,29 @@ impl LoopRegistry {
         tokens_total: Option<u64>,
         now_ms: u64,
     ) -> BoundTick {
-        let mut map = self.lock();
-        let (origin, instance) = match map.get(&expected.session_id) {
-            Some(live) if live.is_active() && live.instance == expected.instance => {
-                (live.telecom_origin.clone(), live.instance)
+        let result = self.store.change(&expected.session_id, |state| {
+            let (origin, instance) = match state.as_ref() {
+                Some(live) if live.is_active() && live.instance == expected.instance => {
+                    (live.telecom_origin.clone(), live.instance)
+                }
+                _ => return BoundTick::Replaced,
+            };
+            let decision = Self::claim_tick_locked(state, tokens_total, now_ms);
+            BoundTick::Claimed {
+                decision,
+                origin,
+                instance,
             }
-            _ => return BoundTick::Replaced,
-        };
-        let decision =
-            Self::claim_tick_locked(&mut map, &expected.session_id, tokens_total, now_ms);
-        BoundTick::Claimed {
-            decision,
-            origin,
-            instance,
-        }
+        });
+        log_store_failure(result, BoundTick::Replaced)
     }
 
     fn claim_tick_locked(
-        map: &mut HashMap<String, LoopState>,
-        session_id: &str,
+        slot: &mut Option<LoopState>,
         tokens_total: Option<u64>,
         now_ms: u64,
     ) -> TickDecision {
-        let Some(current) = map.get(session_id) else {
+        let Some(current) = slot.as_ref() else {
             return TickDecision::Idle;
         };
         if !current.is_active() {
@@ -482,7 +435,7 @@ impl LoopRegistry {
         if let Some(wake) = state.pending_tick_wake_ms {
             if now_ms != 0 && now_ms < wake.saturating_add(PENDING_TICK_STALE_GRACE_MS) {
                 // Persist a just-seeded baseline even when skipping.
-                map.insert(session_id.to_string(), state);
+                *slot = Some(state);
                 return TickDecision::Idle;
             }
         }
@@ -501,8 +454,7 @@ impl LoopRegistry {
             // would fall through to the iteration-cap wording.
             let bound_at = if out_of_bounds { wake_ms } else { now_ms };
             let note = pursuit::stop_reason_note(&state, tokens_now, bound_at);
-            map.insert(
-                session_id.to_string(),
+            *slot = Some(
                 state
                     .with_status(LoopStatus::Stopped)
                     .with_stop_reason(Some(note.clone())),
@@ -514,8 +466,7 @@ impl LoopRegistry {
             // the consumed model-paced wake so a model that forgot to re-set
             // `next_wake` falls back to the cadence default instead of
             // busy-looping on a stale past wake.
-            map.insert(
-                session_id.to_string(),
+            *slot = Some(
                 state
                     .spent_iteration()
                     .with_next_wake_ms(None)
@@ -611,42 +562,44 @@ impl LoopRegistry {
         delay_ms: u64,
         expected_instance: Option<u64>,
     ) -> RearmDecision {
-        let mut map = self.lock();
-        match map.get(session_id) {
-            Some(s)
-                if s.is_active()
-                    && s.pending_tick_wake_ms.is_none()
-                    && expected_instance.is_none_or(|i| s.instance == i) =>
-            {
-                // Deadline may have passed while the collision played out;
-                // token budget is claim-side only (no live counter here). The
-                // retry wake is projected for the same reason `try_claim_tick`
-                // projects its own: re-arming into a wake past the deadline
-                // would run a full turn out of bounds.
-                let wake = now_ms.saturating_add(delay_ms);
-                let out_of_bounds = pursuit::fires_out_of_bounds(s, wake, now_ms);
-                let deadline_expired = s.deadline_ms.is_some_and(|d| now_ms != 0 && now_ms > d);
-                let iteration_overflow =
-                    s.max_iterations.is_some_and(|max| s.iterations_used > max);
-                if deadline_expired || out_of_bounds || iteration_overflow {
-                    let bound_at = if out_of_bounds { wake } else { now_ms };
-                    let note = pursuit::stop_reason_note(s, 0, bound_at);
-                    let stopped = s
-                        .clone()
-                        .with_status(LoopStatus::Stopped)
-                        .with_stop_reason(Some(note.clone()));
-                    map.insert(session_id.to_string(), stopped);
-                    return RearmDecision::Exhausted { note };
+        let result = self.store.change(session_id, |slot| {
+            match slot.as_ref() {
+                Some(s)
+                    if s.is_active()
+                        && s.pending_tick_wake_ms.is_none()
+                        && expected_instance.is_none_or(|i| s.instance == i) =>
+                {
+                    // Deadline may have passed while the collision played out;
+                    // token budget is claim-side only (no live counter here). The
+                    // retry wake is projected for the same reason `try_claim_tick`
+                    // projects its own: re-arming into a wake past the deadline
+                    // would run a full turn out of bounds.
+                    let wake = now_ms.saturating_add(delay_ms);
+                    let out_of_bounds = pursuit::fires_out_of_bounds(s, wake, now_ms);
+                    let deadline_expired = s.deadline_ms.is_some_and(|d| now_ms != 0 && now_ms > d);
+                    let iteration_overflow =
+                        s.max_iterations.is_some_and(|max| s.iterations_used > max);
+                    if deadline_expired || out_of_bounds || iteration_overflow {
+                        let bound_at = if out_of_bounds { wake } else { now_ms };
+                        let note = pursuit::stop_reason_note(s, 0, bound_at);
+                        let stopped = s
+                            .clone()
+                            .with_status(LoopStatus::Stopped)
+                            .with_stop_reason(Some(note.clone()));
+                        *slot = Some(stopped);
+                        return RearmDecision::Exhausted { note };
+                    }
+                    let rearmed = s.clone().with_pending_tick(Some(wake));
+                    *slot = Some(rearmed);
+                    RearmDecision::Retry {
+                        delay_ms,
+                        wake_ms: wake,
+                    }
                 }
-                let rearmed = s.clone().with_pending_tick(Some(wake));
-                map.insert(session_id.to_string(), rearmed);
-                RearmDecision::Retry {
-                    delay_ms,
-                    wake_ms: wake,
-                }
+                _ => RearmDecision::Drop,
             }
-            _ => RearmDecision::Drop,
-        }
+        });
+        log_store_failure(result, RearmDecision::Drop)
     }
 
     /// Atomically commit a tool-side field update (caps / prompt / cadence /
@@ -683,60 +636,92 @@ impl LoopRegistry {
     /// un-pause the loop.
     #[must_use]
     pub fn commit_field_update(&self, next: LoopState, reschedule: bool) -> bool {
-        let mut map = self.lock();
-        match map.get(&next.session_id) {
-            Some(live) if live.is_adjustable() && live.instance == next.instance => {
-                let pending = if reschedule {
-                    None
-                } else {
-                    live.pending_tick_wake_ms
-                };
-                let (status, stop_reason) = (live.status, live.stop_reason.clone());
-                // Owner/scope attribution (P1 data isolation) is stamped once
-                // at creation and never re-derived from a tool snapshot —
-                // same ownership rule as `status`/`stop_reason` above.
-                let (owner_user_id, scope_id) = (live.owner_user_id.clone(), live.scope_id.clone());
-                // The creator's telecom origin is likewise creation-owned.
-                let telecom_origin = live.telecom_origin.clone();
-                // ...and so is the incarnation identity: a tool snapshot
-                // (possibly of a replaced loop) must never re-label the live row.
-                let instance = live.instance;
-                let session = next.session_id.clone();
-                // A reschedule discards a still-sleeping tick the same way
-                // `transition` does, so it owes the same refund. `next` carries
-                // the tool's snapshot of `iterations_used`, which is not
-                // concurrently mutated during a user turn.
-                let mut next = if reschedule && live.pending_tick_wake_ms.is_some() {
-                    next.refund_iteration()
-                } else {
-                    next
-                };
-                next.owner_user_id = owner_user_id;
-                next.scope_id = scope_id;
-                next.telecom_origin = telecom_origin;
-                next.instance = instance;
-                // Honest accounting: `is_adjustable` accepts an Active loop that
-                // has already hit the iteration cap (Active means "the hook will
-                // look at it", not "the hook will fire it"). Without this, a
-                // `loop(action='update', max_iterations=10)` on a 5/5 Active
-                // loop silently succeeds and the next claim Exhausted-stops it
-                // anyway — the user reported a change that never ran. Pass 0 for
-                // `tokens_now` and `now_ms`: only the iteration-cap arm of
-                // `exhausted` fires without inputs, and that is the case the
-                // caller here actually has visibility into (deadline/budget
-                // exhaustion is the hook's own stop path).
-                if pursuit::exhausted(&next, 0, 0) {
-                    return false;
+        log_store_failure(
+            self.commit_field_update_inner(next, reschedule, None),
+            false,
+        )
+    }
+
+    pub(crate) fn commit_field_update_at_revision(
+        &self,
+        next: LoopState,
+        reschedule: bool,
+        revision: u64,
+    ) -> Result<bool> {
+        self.commit_field_update_inner(next, reschedule, Some(revision))
+    }
+
+    fn commit_field_update_inner(
+        &self,
+        next: LoopState,
+        reschedule: bool,
+        expected_revision: Option<u64>,
+    ) -> Result<bool> {
+        let session_id = next.session_id.clone();
+        let update = |slot: &mut Option<LoopState>| {
+            match slot.as_ref() {
+                Some(live) if live.is_adjustable() && live.instance == next.instance => {
+                    let pending = if reschedule {
+                        None
+                    } else {
+                        live.pending_tick_wake_ms
+                    };
+                    let (status, stop_reason) = (live.status, live.stop_reason.clone());
+                    // Owner/scope attribution (P1 data isolation) is stamped once
+                    // at creation and never re-derived from a tool snapshot —
+                    // same ownership rule as `status`/`stop_reason` above.
+                    let (owner_user_id, scope_id) =
+                        (live.owner_user_id.clone(), live.scope_id.clone());
+                    // The creator's telecom origin is likewise creation-owned.
+                    let telecom_origin = live.telecom_origin.clone();
+                    // ...and so is the incarnation identity: a tool snapshot
+                    // (possibly of a replaced loop) must never re-label the live row.
+                    let instance = live.instance;
+                    // A reschedule discards a still-sleeping tick the same way
+                    // `transition` does, so it owes the same refund. `next` carries
+                    // the tool's snapshot of `iterations_used`, which is not
+                    // concurrently mutated during a user turn.
+                    let mut next = if reschedule && live.pending_tick_wake_ms.is_some() {
+                        next.refund_iteration()
+                    } else {
+                        next
+                    };
+                    next.owner_user_id = owner_user_id;
+                    next.scope_id = scope_id;
+                    next.telecom_origin = telecom_origin;
+                    next.instance = instance;
+                    if reschedule && next.creator_principal.is_some() {
+                        discard_wakes(&mut next);
+                    }
+                    // Honest accounting: `is_adjustable` accepts an Active loop that
+                    // has already hit the iteration cap (Active means "the hook will
+                    // look at it", not "the hook will fire it"). Without this, a
+                    // `loop(action='update', max_iterations=10)` on a 5/5 Active
+                    // loop silently succeeds and the next claim Exhausted-stops it
+                    // anyway — the user reported a change that never ran. Pass 0 for
+                    // `tokens_now` and `now_ms`: only the iteration-cap arm of
+                    // `exhausted` fires without inputs, and that is the case the
+                    // caller here actually has visibility into (deadline/budget
+                    // exhaustion is the hook's own stop path).
+                    if pursuit::exhausted(&next, 0, 0) {
+                        return false;
+                    }
+                    *slot = Some(
+                        next.with_status(status)
+                            .with_stop_reason(stop_reason)
+                            .with_pending_tick(pending),
+                    );
+                    true
                 }
-                map.insert(
-                    session,
-                    next.with_status(status)
-                        .with_stop_reason(stop_reason)
-                        .with_pending_tick(pending),
-                );
-                true
+                _ => false,
             }
-            _ => false,
+        };
+        match expected_revision {
+            Some(revision) => self
+                .store
+                .change_at_revision(&session_id, Some(revision), update)
+                .map(|updated| updated.unwrap_or(false)),
+            None => self.store.change(&session_id, update),
         }
     }
 
@@ -769,18 +754,98 @@ impl LoopRegistry {
         wake_ms: u64,
         expected_instance: Option<u64>,
     ) -> bool {
-        let mut map = self.lock();
-        match map.get(session_id) {
+        let result = self.store.change(session_id, |slot| match slot.as_ref() {
             Some(s)
                 if s.is_active()
                     && s.pending_tick_wake_ms == Some(wake_ms)
                     && expected_instance.is_none_or(|i| s.instance == i) =>
             {
                 let cleared = s.clone().with_pending_tick(None);
-                map.insert(session_id.to_string(), cleared);
+                *slot = Some(cleared);
                 true
             }
             _ => false,
+        });
+        log_store_failure(result, false)
+    }
+}
+
+fn transition_row(
+    current: &mut Option<LoopState>,
+    expected_instance: Option<u64>,
+    to: LoopStatus,
+    reason: Option<String>,
+) -> TransitionOutcome {
+    let Some(live) = current.as_ref() else {
+        return TransitionOutcome::Missing;
+    };
+    let from = live.status;
+    let legal = matches!(
+        (from, to),
+        (LoopStatus::Active, LoopStatus::Paused | LoopStatus::Stopped)
+            | (LoopStatus::Paused, LoopStatus::Active | LoopStatus::Stopped)
+    );
+    if !legal || expected_instance.is_some_and(|instance| live.instance != instance) {
+        return TransitionOutcome::Refused { current: from };
+    }
+    let mut next = if to == LoopStatus::Active {
+        live.clone()
+    } else {
+        withdraw_pending(live.clone())
+    }
+    .with_status(to);
+    if next.creator_principal.is_some() {
+        match to {
+            LoopStatus::Active => {
+                let now = crate::session::events::now_ms() as u64;
+                if !matches!(next.cadence, Cadence::ModelPaced { .. })
+                    || next.next_wake_ms.is_none_or(|due| due <= now)
+                {
+                    next.next_wake_ms =
+                        schedule::next_after(&next.cadence, next.created_at_ms, now);
+                }
+            }
+            LoopStatus::Paused => {}
+            LoopStatus::Stopped => next.next_wake_ms = None,
+        }
+    }
+    next.stop_reason = if to == LoopStatus::Active {
+        None
+    } else {
+        reason
+    };
+    *current = Some(next);
+    TransitionOutcome::Applied { from }
+}
+
+fn withdraw_pending(state: LoopState) -> LoopState {
+    let state = if state.is_active() && state.pending_tick_wake_ms.is_some() {
+        state.refund_iteration()
+    } else {
+        state
+    };
+    let mut state = state.with_pending_tick(None);
+    discard_wakes(&mut state);
+    state
+}
+
+fn discard_wakes(state: &mut LoopState) {
+    if state
+        .wakeup
+        .as_ref()
+        .is_some_and(|wake| wake.admitted_at_ms.is_none())
+    {
+        state.wakeup = None;
+    }
+    state.deferred_wake = None;
+}
+
+fn log_store_failure<T>(result: Result<T>, fallback: T) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::error!(%error, "loop storage operation failed");
+            fallback
         }
     }
 }
@@ -822,6 +887,31 @@ mod tests {
 
     fn st(sess: &str) -> LoopState {
         LoopState::new(sess, "p", Cadence::Fixed { interval_ms: 1000 }, 0)
+    }
+
+    #[test]
+    fn durable_registry_reloads_state_and_fences_a_replaced_instance() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("loops.db");
+        let reg = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        let original = reg.try_put(st("session"), None).unwrap().unwrap();
+        assert!(reg.confirm_fire_for("session", 500, original.state.instance) == false);
+        drop(reg);
+
+        let reg = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        let observed = reg.read("session").unwrap().unwrap();
+        assert_eq!(observed, original);
+        let replacement = reg
+            .try_put(st("session"), Some(original.revision))
+            .unwrap()
+            .unwrap();
+        assert!(replacement.revision > original.revision);
+        assert_ne!(replacement.state.instance, original.state.instance);
+        assert!(reg
+            .try_put(st("session"), Some(original.revision))
+            .unwrap()
+            .is_none());
+        assert_eq!(reg.read("session").unwrap(), Some(replacement));
     }
 
     #[test]

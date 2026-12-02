@@ -224,6 +224,7 @@ pub struct LiveTail {
     stdout: Mutex<Ring>,
     stderr: Mutex<Ring>,
     child: Mutex<ChildSlot>,
+    activity: Mutex<(u64, Option<std::time::Instant>)>,
     check_before_eviction: bool,
 }
 
@@ -250,6 +251,7 @@ impl LiveTail {
             stdout: Mutex::new(Ring::new(cap)),
             stderr: Mutex::new(Ring::new(cap)),
             check_before_eviction: false,
+            activity: Mutex::new((0, None)),
             child: Mutex::new(ChildSlot {
                 pid: None,
                 hook: None,
@@ -310,6 +312,21 @@ impl LiveTail {
             ring.check_before_eviction(bytes);
         }
         ring.push(bytes);
+        if !bytes.is_empty() {
+            let mut activity = self
+                .activity
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            activity.0 = activity.0.saturating_add(1);
+            activity.1 = Some(std::time::Instant::now());
+        }
+    }
+
+    pub(crate) fn activity(&self) -> (u64, Option<std::time::Instant>) {
+        *self
+            .activity
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     /// Read both rings. The two locks are taken one at a time, so a snapshot is

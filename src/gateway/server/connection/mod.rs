@@ -357,22 +357,32 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
     match request.method.as_str() {
         "trace.by_runs" => request.params.as_ref().is_some_and(|params| {
             params.get("thoughts_only").and_then(Value::as_bool) == Some(true)
-                && params.get("run_ids").and_then(Value::as_array).is_some_and(|runs| {
-                    matches!(runs.as_slice(), [Value::String(id)] if !id.is_empty())
-                })
+                && params.get("run_ids").and_then(Value::as_array).is_some_and(
+                    |runs| matches!(runs.as_slice(), [Value::String(id)] if !id.is_empty()),
+                )
         }),
         "config.get" => request.params.as_ref().is_some_and(|params| {
-            matches!(params.get("section").and_then(Value::as_str), Some("acp" | "channels"))
+            matches!(
+                params.get("section").and_then(Value::as_str),
+                Some("acp" | "channels")
+            )
         }),
         "config.patch" => request.params.as_ref().is_some_and(|params| {
-            let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
-            let Some(patch) = params.get("patch").and_then(Value::as_object) else { return false };
+            let Some(path) = params.get("path").and_then(Value::as_str) else {
+                return false;
+            };
+            let Some(patch) = params.get("patch").and_then(Value::as_object) else {
+                return false;
+            };
             if path == "acp" {
                 return patch.len() == 1 && patch.get("enabled").is_some_and(Value::is_boolean);
             }
-            path.strip_prefix("channels.").is_some_and(|id| !id.is_empty() && !id.contains('.'))
+            path.strip_prefix("channels.")
+                .is_some_and(|id| !id.is_empty() && !id.contains('.'))
                 && !patch.is_empty()
-                && patch.keys().all(|key| key != "type" && !key.starts_with("has_"))
+                && patch
+                    .keys()
+                    .all(|key| key != "type" && !key.starts_with("has_"))
         }),
         method => v1_mounted(method),
     }
@@ -384,20 +394,45 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
     use crate::gateway::protocol::JsonRpcRequest;
     use serde_json::json;
 
-    let mounted = |method, params| v1_request_mounted(&JsonRpcRequest::notification(method, params));
+    let mounted =
+        |method, params| v1_request_mounted(&JsonRpcRequest::notification(method, params));
     assert!(mounted("config.get", Some(json!({"section": "acp"}))));
     assert!(!mounted("config.get", None));
-    assert!(!mounted("config.get", Some(json!({"section": "providers"}))));
-    assert!(mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false}}))));
-    assert!(!mounted("config.patch", Some(json!({"path": "acp.adapters", "patch": {"enabled": false}}))));
-    assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false, "adapters": {}}}))));
-    assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": "false"}}))));
+    assert!(!mounted(
+        "config.get",
+        Some(json!({"section": "providers"}))
+    ));
+    assert!(mounted(
+        "config.patch",
+        Some(json!({"path": "acp", "patch": {"enabled": false}}))
+    ));
+    assert!(!mounted(
+        "config.patch",
+        Some(json!({"path": "acp.adapters", "patch": {"enabled": false}}))
+    ));
+    assert!(!mounted(
+        "config.patch",
+        Some(json!({"path": "acp", "patch": {"enabled": false, "adapters": {}}}))
+    ));
+    assert!(!mounted(
+        "config.patch",
+        Some(json!({"path": "acp", "patch": {"enabled": "false"}}))
+    ));
     assert!(mounted("config.get", Some(json!({"section": "channels"}))));
-    assert!(mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"enabled": false}}))));
+    assert!(mounted(
+        "config.patch",
+        Some(json!({"path": "channels.fixture", "patch": {"enabled": false}}))
+    ));
     for path in ["channels", "channels.", "channels.fixture.child", "gateway"] {
-        assert!(!mounted("config.patch", Some(json!({"path": path, "patch": {"enabled": false}}))));
+        assert!(!mounted(
+            "config.patch",
+            Some(json!({"path": path, "patch": {"enabled": false}}))
+        ));
     }
-    assert!(!mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))));
+    assert!(!mounted(
+        "config.patch",
+        Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))
+    ));
 }
 
 #[cfg(test)]
@@ -406,12 +441,21 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
     use crate::gateway::protocol::JsonRpcRequest;
     use serde_json::json;
 
-    let mounted = |params| v1_request_mounted(&JsonRpcRequest::notification("trace.by_runs", params));
-    assert!(mounted(Some(json!({"session_key": "last", "run_ids": ["run-1"], "thoughts_only": true}))));
+    let mounted =
+        |params| v1_request_mounted(&JsonRpcRequest::notification("trace.by_runs", params));
+    assert!(mounted(Some(
+        json!({"session_key": "last", "run_ids": ["run-1"], "thoughts_only": true})
+    )));
     assert!(!mounted(Some(json!({"run_ids": ["run-1"]}))));
-    assert!(!mounted(Some(json!({"run_ids": ["run-1"], "thoughts_only": false}))));
-    assert!(!mounted(Some(json!({"run_ids": ["run-1", "run-2"], "thoughts_only": true}))));
-    assert!(!mounted(Some(json!({"run_ids": [""], "thoughts_only": true}))));
+    assert!(!mounted(Some(
+        json!({"run_ids": ["run-1"], "thoughts_only": false})
+    )));
+    assert!(!mounted(Some(
+        json!({"run_ids": ["run-1", "run-2"], "thoughts_only": true})
+    )));
+    assert!(!mounted(Some(
+        json!({"run_ids": [""], "thoughts_only": true})
+    )));
 }
 
 /// The optional `system.hello` features both v1 entries implement. Granted
@@ -448,6 +492,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::artifact::TOPIC,
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
     "cron.job.changed",
+    "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
@@ -497,18 +542,28 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
                     );
             }
             V1_EVENT_TOPICS.contains(&topic)
-                || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(|(team_id, kind)| {
-                    use aleph_protocol::team_topic::TeamTopicKind;
-                    match kind {
-                        TeamTopicKind::Message | TeamTopicKind::System | TeamTopicKind::Fanout => true,
-                        TeamTopicKind::Task => matches!(
-                            &topic["team.".len() + team_id.len() + ".task.".len()..],
-                            "created" | "updated" | "completed" | "failed" | "cancelled"
-                                | "waiting_review" | "skipped" | "paused"
-                        ),
-                        TeamTopicKind::Activity => false,
-                    }
-                })
+                || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(
+                    |(team_id, kind)| {
+                        use aleph_protocol::team_topic::TeamTopicKind;
+                        match kind {
+                            TeamTopicKind::Message
+                            | TeamTopicKind::System
+                            | TeamTopicKind::Fanout => true,
+                            TeamTopicKind::Task => matches!(
+                                &topic["team.".len() + team_id.len() + ".task.".len()..],
+                                "created"
+                                    | "updated"
+                                    | "completed"
+                                    | "failed"
+                                    | "cancelled"
+                                    | "waiting_review"
+                                    | "skipped"
+                                    | "paused"
+                            ),
+                            TeamTopicKind::Activity => false,
+                        }
+                    },
+                )
         })
 }
 

@@ -83,11 +83,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     tx.commit().map_err(db_err)
 }
 
-pub(super) fn read(
-    tx: &Transaction<'_>,
-    team_id: &str,
-    after: Option<TaskObservationCut>,
-) -> crate::error::Result<TaskObservation> {
+pub(super) fn cut(tx: &Transaction<'_>, team_id: &str) -> crate::error::Result<TaskObservationCut> {
     let epoch = tx
         .query_row(
             "SELECT epoch FROM coord_task_observation_epoch WHERE id = 1",
@@ -104,7 +100,15 @@ pub(super) fn read(
         .optional()
         .map_err(db_err)?
         .unwrap_or(0);
-    let cut = TaskObservationCut { epoch, revision };
+    Ok(TaskObservationCut { epoch, revision })
+}
+
+pub(super) fn read(
+    tx: &Transaction<'_>,
+    team_id: &str,
+    after: Option<TaskObservationCut>,
+) -> crate::error::Result<TaskObservation> {
+    let cut = cut(tx, team_id)?;
     let mut changed_task_ids = Vec::new();
     if let Some(after) = after {
         if after.epoch != cut.epoch

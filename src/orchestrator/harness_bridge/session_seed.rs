@@ -69,6 +69,8 @@ async fn emit_seed_provenance(
             SessionEvent::SeedProvenance {
                 turn_id,
                 source_run_id: source_run_id.map(str::to_owned),
+                loop_wakeup: crate::looping::wakeups::current_origin()
+                    .filter(|origin| origin.key.session_id == session_id.to_key_string()),
                 telecom_provenance: origin,
                 at: now_ms(),
             },
