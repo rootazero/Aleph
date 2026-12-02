@@ -18,6 +18,10 @@ This directory preserves the retired source, the Leptos dist files tracked by Gi
 
 `selection.json` pins the last active source revision, `66b31a85dc7669df86a7c8d919d83ad3629c83ec`. `final/` contains 556 deleted files and 48 mixed-file preimages, totaling 604 files and 87,502,293 bytes. The selection covers the complete `interfaces/webchat` tree and the former build, serving, test and QA paths. The nine tracked dist files have a separate tarball. Two independent runs produced byte-identical outputs and both extractions matched the Git objects. The verifier rejected escaping, duplicate and missing paths and checked all 604 staged paths, modes and blobs against the removal preview.
 
+后续清查另外保留了 13 份原件。`retired-guides-preimages` 对应仍引用 Trunk 的三份指南，`retired-status-preimages` 对应四份旧桌面状态探针及接线，`voice-qa-preimages` 对应三份 Classic 浏览器探针文件，`fixture-preimages` 对应 Terminal 和 Memory 的三个探针调用方。每组以同名 `.json` 固定 Git 来源，均在对应变更前提交。
+
+Four supplemental archives preserve another 13 originals. `retired-guides-preimages` covers three guides that still referenced Trunk, `retired-status-preimages` covers four files for the former desktop status probe, `voice-qa-preimages` covers three Classic browser probe files, and `fixture-preimages` covers three Terminal and Memory probe callers. Each group has a matching `.json` selection with pinned Git provenance and was committed before the corresponding change.
+
 ## 生成和校验 / Reproduce and verify
 
 从仓库根目录运行，使用 Python 3.11 或更新版本。`$SELECTION` 指向固定选择清单，`$OUT` 为新输出目录。用同一环境重复生成并逐字节比较 `SHA256SUMS`。校验器在临时目录解包，逐项比对归档、清单和原始 Git 对象。
