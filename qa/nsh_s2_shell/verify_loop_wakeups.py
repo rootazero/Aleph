@@ -317,8 +317,8 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
 
             stages = await wait_until(workflow_tasks, lambda tasks: len(tasks) == 2,
                                       "Ordered workflow tasks were not materialized together")
-            lead, tail = sorted(stages, key=lambda entry: len(entry["blocked_by"]))
-            assert lead["blocked_by"] == [] and tail["blocked_by"] == [lead["id"]], stages
+            lead, tail = sorted(stages, key=lambda entry: len(entry["dependencies"]))
+            assert lead["dependencies"] == [] and tail["dependencies"] == [lead["id"]], stages
             await wait_until(recovered, lambda current: current["iterations_used"] == 1 and not current["cleanup_pending"],
                              "Ordered workflow did not settle and wake its conversation", timeout=60)
             await wait_until(read_model(model), lambda requests: any(
