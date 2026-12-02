@@ -34,6 +34,19 @@ pub(super) enum Command {
     },
 }
 
+impl Command {
+    pub(super) fn retires_startup(&self) -> bool {
+        matches!(
+            self,
+            Self::Stop { .. }
+                | Self::Reconcile {
+                    desired: McpProviderPolicy { enabled: false, .. },
+                    ..
+                }
+        )
+    }
+}
+
 pub(super) struct Supervisor {
     server_exe: PathBuf,
     state_dir: PathBuf,
@@ -79,7 +92,11 @@ impl Supervisor {
         }
     }
 
-    pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Command>) {
+    pub(super) async fn run(
+        mut self,
+        mut inbox: mpsc::Receiver<Command>,
+        retirement: watch::Sender<usize>,
+    ) {
         let mut poll = time::interval(PROCESS_POLL);
         poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -100,9 +117,12 @@ impl Supervisor {
                 }
                 command = inbox.recv() => command,
             };
+            if command.as_ref().is_some_and(Command::retires_startup) {
+                retirement.send_modify(|pending| *pending -= 1);
+            }
             match command {
                 Some(Command::Ensure(flight)) => {
-                    let result = self.ensure_ready(None).await;
+                    let result = self.ensure_ready(None, &retirement).await;
                     if let Some(tx) = flight
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -115,7 +135,7 @@ impl Supervisor {
                     if !self.closed && self.desired.enabled {
                         self.stopped = false;
                     }
-                    let result = self.ensure_ready(None).await;
+                    let result = self.ensure_ready(None, &retirement).await;
                     let _ = reply.send(result);
                 }
                 Some(Command::FailGeneration { generation, reply }) => {
@@ -136,7 +156,7 @@ impl Supervisor {
                     let _ = reply.send(result);
                 }
                 Some(Command::Reconcile { desired, reply }) => {
-                    let result = self.reconcile(desired).await;
+                    let result = self.reconcile(desired, &retirement).await;
                     let _ = reply.send(result);
                 }
                 None => {
@@ -152,7 +172,11 @@ impl Supervisor {
         let _ = self.retire(ProviderState::Failed, Some(error)).await;
     }
 
-    async fn ensure_ready(&mut self, install: Option<InstalledTerminalProvider>) -> StartResult {
+    async fn ensure_ready(
+        &mut self,
+        install: Option<InstalledTerminalProvider>,
+        retirement: &watch::Sender<usize>,
+    ) -> StartResult {
         if self.closed {
             return Err(ProviderError::Unavailable);
         }
@@ -162,10 +186,18 @@ impl Supervisor {
         if self.stopped {
             return Err(ProviderError::Stopped);
         }
-        if let Some(session) = &self.session {
-            if !session.is_closed() {
-                return Ok(session.clone());
+        {
+            let pending = retirement.borrow();
+            if *pending != 0 {
+                return Err(ProviderError::Unavailable);
             }
+            if let Some(session) = &self.session {
+                if !session.is_closed() {
+                    return Ok(session.clone());
+                }
+            }
+        }
+        if self.session.is_some() {
             self.crashed().await;
         }
         if self.cleanup_unconfirmed {
@@ -174,10 +206,14 @@ impl Supervisor {
             ));
         }
         debug_assert!(self.worker.is_none());
-        self.start_worker(install).await
+        self.start_worker(install, retirement).await
     }
 
-    async fn start_worker(&mut self, install: Option<InstalledTerminalProvider>) -> StartResult {
+    async fn start_worker(
+        &mut self,
+        install: Option<InstalledTerminalProvider>,
+        retirement: &watch::Sender<usize>,
+    ) -> StartResult {
         self.detail = None;
         self.transition(ProviderState::Starting)?;
         self.publish();
@@ -195,37 +231,58 @@ impl Supervisor {
         };
         self.worker = Some(worker);
         self.active_revision = Some(revision);
+        let worker = self.worker.as_mut().expect("launched worker");
+        // Assign the Job before the interruptible Hello, even when a retire
+        // command was submitted during spawn.
+        if let Err(error) = worker.assign() {
+            return self
+                .fail_start(ProviderError::Startup(error.to_string()))
+                .await;
+        }
         let deadline = Instant::now() + self.start_budget;
-        let handshake = process::handshake(
-            self.worker.as_mut().expect("launched worker"),
-            generation,
-            deadline,
-        )
-        .await;
-        match handshake {
-            Ok((input, output)) => {
-                let session = ProviderSession::start(
-                    generation,
-                    input,
-                    output,
-                    self.control.clone(),
-                    self.status.clone(),
-                );
-                self.session = Some(session.clone());
-                let mut committed = Ok(());
-                if session.publish_ready(|| {
-                    committed = self.transition(ProviderState::Ready);
-                    self.publish();
-                }) {
-                    committed?;
-                    return Ok(session);
+        let mut interrupt = retirement.subscribe();
+        let handshake = tokio::select! {
+            biased;
+            _ = interrupt.wait_for(|pending| *pending != 0) => None,
+            result = process::handshake(
+                worker,
+                generation,
+                deadline,
+            ) => Some(result),
+        };
+        let ready = {
+            let pending = retirement.borrow();
+            match handshake {
+                Some(Ok((input, output))) if *pending == 0 => {
+                    let session = ProviderSession::start(
+                        generation,
+                        input,
+                        output,
+                        self.control.clone(),
+                        self.status.clone(),
+                    );
+                    self.session = Some(session.clone());
+                    let mut committed = Ok(());
+                    if session.publish_ready(|| {
+                        committed = self.transition(ProviderState::Ready);
+                        self.publish();
+                    }) {
+                        return committed.map(|()| session);
+                    }
+                    Some(ProviderError::Startup(
+                        "provider exited before admission".into(),
+                    ))
                 }
-                self.fail_start(ProviderError::Startup(
-                    "provider exited before admission".into(),
-                ))
-                .await
+                Some(Err(error)) if *pending == 0 => Some(error),
+                _ => None,
             }
-            Err(error) => self.fail_start(error).await,
+        };
+        match ready {
+            Some(error) => self.fail_start(error).await,
+            None => {
+                self.retire(ProviderState::Stopped, None).await?;
+                Err(ProviderError::Unavailable)
+            }
         }
     }
 
@@ -251,13 +308,20 @@ impl Supervisor {
         .map_err(|error| ProviderError::Cleanup(error.to_string()))?
     }
 
-    async fn reconcile(&mut self, desired: McpProviderPolicy) -> ProviderReceipt {
+    async fn reconcile(
+        &mut self,
+        desired: McpProviderPolicy,
+        retirement: &watch::Sender<usize>,
+    ) -> ProviderReceipt {
         if self.closed {
             return self.receipt(false, Some(ProviderError::Unavailable));
         }
         if self.desired == desired {
             return self.receipt(true, None);
         }
+        // Verify the candidate's installed digest and manifest protocol while
+        // the incumbent serves. Hello requires the new process, which only
+        // starts after confirmed retirement of the incumbent tree.
         let install = if desired.enabled {
             match verify(&self.server_exe, &desired).await {
                 Ok(install) => Some(install),
@@ -282,7 +346,7 @@ impl Supervisor {
             if let Err(error) = self.retire(ProviderState::Stopped, None).await {
                 return self.receipt(true, Some(error));
             }
-            let result = self.ensure_ready(install).await;
+            let result = self.ensure_ready(install, retirement).await;
             return self.receipt(true, result.err());
         }
         if enabled_now && !self.cleanup_unconfirmed {
