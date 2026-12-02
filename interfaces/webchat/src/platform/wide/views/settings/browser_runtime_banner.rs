@@ -51,39 +51,10 @@ use crate::context::DashboardState;
 use crate::i18n::{t, t_string, use_i18n};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use shared_ui_logic::browser_settings::required_runtimes;
 
-/// The `cdp` driver's chain: one engine binary, installed from Aleph's own
-/// runtime ledger.
-///
-/// The name is `aleph_protocol`'s, not a literal: it has to be the string the
-/// server puts in `runtimes.list`, and a private copy here would filter nothing
-/// and report READY — the very defect this list is being fixed for, restored
-/// silently (判据 §10). `alephcore::runtimes::specs::OBSCURA_RUNTIME` is
-/// defined as the same constant, so there is one author.
-const CDP_RUNTIMES: &[&str] = &[aleph_protocol::browser::OBSCURA_RUNTIME_WIRE];
-
-/// The `managed` driver's chain: `playwright-cli`, which runs on node, which
-/// fnm provides.
+#[cfg(test)]
 const MANAGED_RUNTIMES: &[&str] = &["fnm", "node", "playwright-cli"];
-
-/// What the browser needs installed, given the driver this install is set to.
-///
-/// `None` is "this build does not know", and it is reachable: the wire
-/// vocabulary is the server's (`aleph_protocol::browser::BROWSER_DRIVER_WIRE`),
-/// so a driver added there arrives here as a value this `match` has no arm for.
-/// Answering `&[]` for it would read as "nothing is missing", which is a
-/// verdict this build has no basis for.
-fn required_runtimes(driver: &str) -> Option<&'static [&'static str]> {
-    match driver {
-        "cdp" => Some(CDP_RUNTIMES),
-        "managed" => Some(MANAGED_RUNTIMES),
-        // The user's own Chrome, attached to rather than launched. Aleph
-        // installs nothing for it, so there is nothing this banner can find
-        // missing — an empty requirement, not an unknown one.
-        "existing_session" => Some(&[]),
-        _ => None,
-    }
-}
 
 /// What the banner is entitled to say about the browser runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]

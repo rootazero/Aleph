@@ -1,3 +1,4 @@
+pub mod browser_settings;
 pub mod browser_viewer;
 pub mod canvas_ops;
 pub mod connection;

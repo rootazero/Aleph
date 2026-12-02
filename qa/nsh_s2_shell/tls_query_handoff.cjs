@@ -116,6 +116,174 @@ async function verifyPrimaryBookmark(page, route) {
   return { route, method, successfulReplies: results.length, visibleAfterReload: true, legacyAssets: 0 };
 }
 
+async function verifyBrowserSettings(page) {
+  const route = '/settings/browser/';
+  const calls = [];
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    const pending = new Map();
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const { id, method, params } = JSON.parse(payload.subarray(4));
+      if (!method?.startsWith('browser_config.') && method !== 'runtimes.list') return;
+      const call = { method, params };
+      pending.set(id, call);
+      calls.push(call);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const reply = JSON.parse(payload.subarray(4));
+      const call = pending.get(reply.id);
+      if (call) { call.reply = reply; pending.delete(reply.id); }
+    });
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/browser`);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const timeout = page.getByRole('textbox', { name: 'Navigation timeout', exact: true });
+  await button('Load browser settings').click();
+  await expect(timeout).toBeVisible();
+  await expect.poll(() => calls.some(call => call.method === 'runtimes.list' && call.reply?.result)).toBe(true);
+  const before = calls.find(call => call.method === 'browser_config.get').reply.result;
+  await timeout.fill('0');
+  await button('Save browser settings').click();
+  await expect(page.getByText('Enter positive timeouts in whole seconds.', { exact: true })).toBeVisible();
+  assert(!calls.some(call => call.method === 'browser_config.update'));
+  await timeout.fill('43');
+  await button('Save browser settings').click();
+  await expect(page.getByText(/Browser settings saved\./)).toBeVisible();
+  const update = calls.find(call => call.method === 'browser_config.update');
+  assert.equal(update?.reply?.result?.reload_impact?.kind, 'restart');
+  assert.equal(update.params.nav_timeout_secs, 43);
+  for (const name of ['block_private', 'block_secrets_in_url', 'block_secrets_in_input', 'redact_secrets_in_content']) {
+    assert.equal(update.params[name], before[name]);
+  }
+  await page.reload();
+  await button('Load browser settings').click();
+  await expect(timeout).toHaveValue('43');
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { route, navigationTimeout: 43, runtimeRead: true, reloadImpact: 'restart', policyPreserved: true, legacyAssets: 0 };
+}
+
+async function verifyNetworkSettings(page) {
+  const route = '/settings/network/';
+  const calls = [];
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    const pending = new Map();
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const { id, method, params } = JSON.parse(payload.subarray(4));
+      if (method !== 'environments.list' && !method?.startsWith('cluster.')) return;
+      const call = { method, params };
+      pending.set(id, call);
+      calls.push(call);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const reply = JSON.parse(payload.subarray(4));
+      const call = pending.get(reply.id);
+      if (call) {
+        call.reply = reply;
+        pending.delete(reply.id);
+      }
+    });
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/network`);
+  const connection = page.getByText('Gateway connection: connected', { exact: true });
+  await expect(connection).toBeVisible();
+  await expect(page.getByText(new URL(fixture.origin).host, { exact: true })).toBeVisible();
+  const button = name => page.getByRole('button', { name, exact: true });
+  const name = 'nsh-network-node';
+  if (fixture.width === 390) {
+    await expect(button('Load nodes')).toHaveCount(0);
+    await page.reload();
+    await expect(connection).toBeVisible();
+    assert.deepEqual(calls, []);
+  } else {
+    await button('Load nodes').click();
+    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+    const nodeName = page.getByRole('textbox', { name: 'Node name', exact: true });
+    await nodeName.fill(name);
+    await button('Enroll node').click();
+    const offline = page.getByText(`${name} · offline`, { exact: true });
+    await expect(offline).toBeVisible();
+    const enroll = calls.find(call => call.method === 'cluster.enroll');
+    assert(enroll?.reply?.result?.node_id);
+    await page.reload();
+    await button('Load nodes').click();
+    await expect(offline).toBeVisible();
+    await button(`Deregister ${name}`).click();
+    await button('Cancel').click();
+    assert(!calls.some(call => call.method === 'cluster.deregister'));
+    await button(`Deregister ${name}`).click();
+    await button('Confirm deregistration').click();
+    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+    const removal = calls.find(call => call.method === 'cluster.deregister');
+    assert.equal(removal?.params.node, enroll.reply.result.node_id);
+    assert.equal(removal?.reply?.result?.node_id, enroll.reply.result.node_id);
+    assert.equal(removal.reply.result.device_removed, true);
+    await page.reload();
+    await button('Load nodes').click();
+    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+    assert(calls.length >= 6 && calls.every(call => call.reply?.result));
+  }
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { route, connection: true, nodeLifecycle: fixture.width === 1100, legacyAssets: 0 };
+}
+
+async function verifyGeneralSettings(page) {
+  const replies = [];
+  const methods = new Set(['general_config.get', 'general_config.update', 'config.reload']);
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    const calls = new Map();
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const request = JSON.parse(payload.subarray(4));
+      if (methods.has(request.method)) calls.set(request.id, request.method);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const response = JSON.parse(payload.subarray(4));
+      if (calls.has(response.id)) replies.push({ method: calls.get(response.id), response });
+    });
+  });
+  const results = method => replies.filter(reply => reply.method === method && reply.response.result !== undefined);
+  await page.goto(`${fixture.origin}/settings/general/`);
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/general`);
+  const button = name => page.getByRole('button', { name, exact: true });
+  await expect(button('English')).toBeDisabled();
+  await button('Chinese').click();
+  await page.getByText('语言已保存', { exact: true }).waitFor();
+  await expect(button('简体中文')).toBeDisabled();
+  await button('重载配置').click();
+  await expect.poll(() => results('config.reload').length).toBe(1);
+  const reload = results('config.reload')[0].response.result;
+  if (reload.ok) {
+    await expect(page.getByText('配置已重载', { exact: true })).toBeVisible();
+  } else {
+    await expect(page.getByText(`重载失败的子系统 ${reload.failed.map(row => row.subsystem).join(', ')}`, { exact: true })).toBeVisible();
+  }
+  await page.reload();
+  await expect(button('简体中文')).toBeDisabled();
+  assert.equal(results('general_config.update').length, 1);
+  assert.equal(results('general_config.get').at(-1).response.result.language, 'zh');
+  assert(replies.every(({ response }) => !response.error));
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { savedLocale: 'zh', reload, visibleAfterRefresh: true, legacyAssets: 0 };
+}
+
 async function verifyPhoneAlerts(page) {
   const legacy = [];
   const pending = [];
@@ -194,10 +362,13 @@ async function verifyPhoneAlerts(page) {
       }, null, 2));
       return;
     }
-    if (fixture.primaryBookmark || fixture.phoneAlerts) {
+    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings) {
       try {
         let report;
         if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
+        else if (fixture.generalSettings) report = { general: await verifyGeneralSettings(first.page) };
+        else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
+        else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page) };
         else report = { alerts: await verifyPhoneAlerts(first.page) };
         fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
           width: fixture.width, transport: fixture.transport, ...report,

@@ -772,6 +772,12 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/settings/sessions", "/v1/panel/#/settings/sessions"),
         ("/settings/skills", "/v1/panel/#/settings/skills"),
         ("/settings/memory", "/v1/panel/#/settings/memory"),
+        ("/settings/general", "/v1/panel/#/settings/general"),
+        ("/settings/general/", "/v1/panel/#/settings/general"),
+        ("/settings/browser", "/v1/panel/#/settings/browser"),
+        ("/settings/browser/", "/v1/panel/#/settings/browser"),
+        ("/settings/network", "/v1/panel/#/settings/network"),
+        ("/settings/network/", "/v1/panel/#/settings/network"),
         ("/settings/providers", "/v1/panel/#/settings/providers"),
         (
             "/settings/embedding-providers",
