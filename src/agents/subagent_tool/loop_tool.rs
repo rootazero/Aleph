@@ -1333,7 +1333,7 @@ impl SubagentTool {
     /// ("batch task {idx}: ", ""). Inherent method (not a trait method), so it
     /// lives here rather than inside the `impl LoopTool for SubagentTool` block
     /// where the trait-method-only check would reject it.
-    fn resolve_agent_or_error(
+    pub(super) fn resolve_agent_or_error(
         &self,
         agent_type: Option<&str>,
         error_prefix: &str,

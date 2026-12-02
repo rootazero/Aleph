@@ -9,6 +9,7 @@ use std::panic::AssertUnwindSafe;
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
 
+use super::types::{RunArgs, SubagentAction};
 use super::SubagentTool;
 use crate::agents::background_tracker::{CompletedOutcome, SpawnMeta};
 use crate::agents::runtime::{
@@ -16,6 +17,7 @@ use crate::agents::runtime::{
 };
 use crate::agents::subagent_tree_events::now_ms;
 use crate::agents::AgentDef;
+use crate::tools::runtime::ToolResult;
 use aleph_protocol::subagent_tree::{NodeLifecycle, SubagentNode, SubagentTreeEvent};
 
 /// The carrier for the three task-locals a spawned unit of work must keep.
@@ -43,7 +45,165 @@ pub(super) struct StartingContext {
     pub(super) source: Option<crate::agents::subagent_spawner::fork::ForkSource>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BackgroundLaunchError {
+    #[error("{0}")]
+    BeforeDispatch(String),
+    #[error("subagent dispatch intent already exists")]
+    ExistingDispatch,
+    #[error("subagent launch cancelled")]
+    Cancelled,
+}
+
+fn parse_supervised_args(input: &serde_json::Value) -> Result<RunArgs, String> {
+    const FIELDS: &[&str] = &[
+        "task",
+        "agent_type",
+        "model",
+        "timeout_secs",
+        "context",
+        "context_summary",
+    ];
+    let fields = input
+        .as_object()
+        .ok_or_else(|| "subagent batch item must be an object".to_owned())?;
+    if let Some(field) = fields
+        .keys()
+        .find(|field| !FIELDS.contains(&field.as_str()))
+    {
+        return Err(format!("unsupported subagent batch item field '{field}'"));
+    }
+    match super::parse::parse_args(input)? {
+        SubagentAction::Run(args) => Ok(args),
+        _ => Err("subagent batch item must be a single run".to_owned()),
+    }
+}
+
+#[test]
+fn supervised_input_reuses_native_single_run_validation() {
+    let args = parse_supervised_args(&serde_json::json!({
+        "task": "check the integration",
+        "agent_type": "reviewer",
+        "model": "provider/model",
+        "timeout_secs": 7,
+        "context": "summary",
+        "context_summary": "current findings",
+    }))
+    .unwrap();
+    assert_eq!(args.task, "check the integration");
+    assert_eq!(args.agent_type.as_deref(), Some("reviewer"));
+    assert_eq!(args.model.as_deref(), Some("provider/model"));
+    assert_eq!(args.timeout_secs, 7);
+    assert_eq!(args.context_summary.as_deref(), Some("current findings"));
+    assert!(matches!(
+        args.spawn_context,
+        Some(crate::agents::SpawnContext::Summary)
+    ));
+    assert!(parse_supervised_args(&serde_json::json!({"task": "work", "model": 42})).is_err());
+    assert!(
+        parse_supervised_args(&serde_json::json!({"task": "work", "context": "typo"})).is_err()
+    );
+    assert!(
+        parse_supervised_args(&serde_json::json!({"task": "work", "action": "cancel"})).is_err()
+    );
+}
+
 impl SubagentTool {
+    /// Dispatch an already-authorized single item through the native worker.
+    /// Session supervision owns delivery; the native tracker owns the child.
+    pub(crate) async fn launch_supervised(
+        &self,
+        dispatch_id: &str,
+        input: &serde_json::Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), BackgroundLaunchError> {
+        use BackgroundLaunchError::{BeforeDispatch, Cancelled};
+
+        if !uuid::Uuid::parse_str(dispatch_id).is_ok_and(|id| id.to_string() == dispatch_id) {
+            return Err(BeforeDispatch("invalid subagent dispatch ID".to_owned()));
+        }
+        if self
+            .memory
+            .parent_session_id
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        {
+            return Err(BeforeDispatch(
+                "subagent dispatch has no owner session".to_owned(),
+            ));
+        }
+        if crate::sandbox::context::current_exec_workspace_binding()
+            .is_some_and(|binding| binding.is_owned_worktree())
+        {
+            return Err(BeforeDispatch(
+                "a supervised subagent cannot outlive an owned worktree".to_owned(),
+            ));
+        }
+        let args = parse_supervised_args(input).map_err(BeforeDispatch)?;
+        let project = crate::projects::current_project_root();
+        let agent_def = self
+            .resolve_agent_or_error(args.agent_type.as_deref(), "", project.as_deref())
+            .map_err(|result| match result {
+                ToolResult::Error { error, .. } => BeforeDispatch(error),
+                _ => BeforeDispatch("subagent role could not be resolved".to_owned()),
+            })?;
+        let mode = args.spawn_context.unwrap_or_else(|| {
+            crate::agents::SpawnContext::from_context_mode(&agent_def.context_mode)
+        });
+        if mode.is_fork() {
+            return Err(BeforeDispatch(
+                "subagent batch items cannot fork without a parent turn".to_owned(),
+            ));
+        }
+        let child_chain =
+            self.tools.chain.child().ok_or_else(|| {
+                BeforeDispatch("maximum subagent nesting depth exceeded".to_owned())
+            })?;
+        let capability = self.capability.as_ref().ok_or_else(|| {
+            BeforeDispatch("native Subagents capability is unavailable".to_owned())
+        })?;
+        capability
+            .ensure_enabled()
+            .await
+            .map_err(|error| BeforeDispatch(format!("{error:?}")))?;
+        let ready = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(Cancelled),
+            ready = capability.ensure_initialized() => ready,
+        };
+        if !ready {
+            return Err(BeforeDispatch("Subagents is shutting down".to_owned()));
+        }
+        let lease = capability
+            .acquire(cancel)
+            .await
+            .map_err(|error| {
+                if cancel.is_cancelled() {
+                    Cancelled
+                } else {
+                    BeforeDispatch(format!("{error:?}"))
+                }
+            })?
+            .ok_or_else(|| BeforeDispatch("native Subagents worker is unavailable".to_owned()))?;
+        self.spawn_background_with_dispatch(
+            agent_def,
+            args.task,
+            StartingContext {
+                summary: args.context_summary,
+                mode: args.spawn_context,
+                source: None,
+            },
+            args.model,
+            args.timeout_secs,
+            child_chain,
+            cancel,
+            Some(lease),
+            Some(dispatch_id),
+        )?;
+        Ok(())
+    }
+
     /// A3 — a fresh child token derived from the parent run's token (cancelled
     /// when the parent is). Falls back to a standalone token for tests / direct
     /// callers with no parent token wired.
@@ -116,7 +276,42 @@ impl SubagentTool {
         harness_cancel: &CancellationToken,
         lease: Option<crate::gateway::subagents::Lease>,
     ) -> Result<String, String> {
-        let request_id = uuid::Uuid::new_v4().to_string();
+        self.spawn_background_with_dispatch(
+            agent_def,
+            task,
+            starting,
+            model,
+            timeout_secs,
+            child_chain,
+            harness_cancel,
+            lease,
+            None,
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_background_with_dispatch(
+        &self,
+        agent_def: AgentDef,
+        task: String,
+        starting: StartingContext,
+        model: Option<String>,
+        timeout_secs: u64,
+        child_chain: crate::harness::chain_context::ChainContext,
+        harness_cancel: &CancellationToken,
+        lease: Option<crate::gateway::subagents::Lease>,
+        supervised_dispatch: Option<&str>,
+    ) -> Result<String, BackgroundLaunchError> {
+        use BackgroundLaunchError::{BeforeDispatch, Cancelled, ExistingDispatch};
+
+        let supervised = supervised_dispatch.is_some();
+        if supervised && harness_cancel.is_cancelled() {
+            return Err(Cancelled);
+        }
+        let request_id = supervised_dispatch
+            .map(str::to_owned)
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
         // Phase 0/1 — capture tree identity before `child_chain` is moved into
         // `build_runtime`. `root_session` is the owning top-level session (the
@@ -145,17 +340,28 @@ impl SubagentTool {
                 &task,
                 &agent_def.id,
                 generation,
+                supervised,
             )
         };
         match &lease {
             Some(lease) => lease
                 .commit_if_current(record)
-                .ok_or_else(|| "Subagents generation was revoked".to_owned())?,
+                .ok_or_else(|| BeforeDispatch("Subagents generation was revoked".to_owned()))?,
             None => record(),
         }
-        .map_err(|error| format!("Could not persist subagent intent: {error}"))?;
+        .map_err(|error| {
+            if supervised && error.kind() == std::io::ErrorKind::AlreadyExists {
+                ExistingDispatch
+            } else {
+                BeforeDispatch(format!("Could not persist subagent intent: {error}"))
+            }
+        })?;
 
-        let cancel_token = self.cancel_for_child_with(harness_cancel);
+        let cancel_token = if supervised {
+            harness_cancel.child_token()
+        } else {
+            self.cancel_for_child_with(harness_cancel)
+        };
         self.background.background_tracker.register_with_meta(
             request_id.clone(),
             cancel_token.clone(),
@@ -194,8 +400,7 @@ impl SubagentTool {
                     child_session: Some(child_session.clone()),
                     total_tokens: None,
                 },
-            },
-        );
+            });
 
         // Held past the `build_runtime` move so the spawned run task can fire
         // it on completion, terminating the `cancel_for_child_with` bridge
@@ -339,7 +544,8 @@ impl SubagentTool {
                     }
                 }
             };
-            let suppress_notice = matches!(label, "cancelled" | "effect_outcome_unknown");
+            let no_notice_outcome = matches!(label, "cancelled" | "effect_outcome_unknown");
+            let suppress_notice = supervised || no_notice_outcome;
             let persist = || {
                 let text = match &outcome {
                     CompletedOutcome::Ok { final_text, .. } => final_text,
@@ -351,8 +557,8 @@ impl SubagentTool {
                 Some(lease) => lease.commit_if_current(persist),
                 None => Some(persist()),
             };
-            let notify = match committed {
-                Some(Ok(())) => !suppress_notice,
+            let complete = match committed {
+                Some(Ok(())) => !no_notice_outcome,
                 Some(Err(error)) => {
                     tracing::warn!(%error, request_id = %rid, "Subagent terminal result could not be persisted");
                     outcome = CompletedOutcome::Err(format!(
@@ -362,7 +568,7 @@ impl SubagentTool {
                 }
                 None => {
                     let (label, text) = match &outcome {
-                        CompletedOutcome::Err(error) if suppress_notice => (label, error.clone()),
+                        CompletedOutcome::Err(error) if no_notice_outcome => (label, error.clone()),
                         _ => (
                             "effect_outcome_unknown",
                             format!("{UNKNOWN}: Subagents generation ended before commit"),
@@ -423,22 +629,24 @@ impl SubagentTool {
             // outcome is not news") held for every producer, not just that one.
             // Suppression is exact-match only (`lifecycle_from_outcome`): a
             // timeout or a genuine failure is still news.
-            let announce = announce_session_id.filter(|_| notify).map(|sid| {
-                let result = crate::event::SubAgentCompletionEvent {
-                    agent_id: announce_agent_id.clone(),
-                    child_session_id: rid.clone(),
-                    summary,
-                    success,
-                    error,
-                    request_id: Some(rid.clone()),
-                    // One child, named explicitly rather than left to the
-                    // reader's fallback: the field means "everyone this notice
-                    // speaks for", and this notice speaks for exactly one.
-                    request_ids: vec![rid.clone()],
-                };
-                (sid, result)
-            });
-            if notify {
+            let announce = announce_session_id
+                .filter(|_| complete && !supervised)
+                .map(|sid| {
+                    let result = crate::event::SubAgentCompletionEvent {
+                        agent_id: announce_agent_id.clone(),
+                        child_session_id: rid.clone(),
+                        summary,
+                        success,
+                        error,
+                        request_id: Some(rid.clone()),
+                        // One child, named explicitly rather than left to the
+                        // reader's fallback: the field means "everyone this notice
+                        // speaks for", and this notice speaks for exactly one.
+                        request_ids: vec![rid.clone()],
+                    };
+                    (sid, result)
+                });
+            if complete {
                 if let Some(receive) = deferred_effects {
                     if let Ok(effects) = receive.await {
                         effects.await;
