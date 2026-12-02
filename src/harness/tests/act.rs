@@ -3858,3 +3858,410 @@ async fn a_service_without_repair_refuses() {
         .await;
     assert!(refused.is_err());
 }
+
+// =============================================================================
+// Stage 2: one commit path for serial and parallel calls
+// =============================================================================
+
+/// Large output, safe to run in parallel.
+struct ChattyParallelTools;
+
+#[async_trait]
+impl ToolService for ChattyParallelTools {
+    async fn execute(
+        &self,
+        _name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ok_output(serde_json::Value::String(chatty_text())))
+    }
+
+    async fn list(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
+    async fn describe(&self, _name: &str) -> Option<ToolDefinition> {
+        None
+    }
+
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from([])
+    }
+
+    async fn call_concurrency_claim(
+        &self,
+        _name: &str,
+        _input: &serde_json::Value,
+    ) -> crate::tools::concurrency::ConcurrencyClaim {
+        crate::tools::concurrency::ConcurrencyClaim::Shared
+    }
+}
+
+/// Records the model-facing text of every successful live completion.
+#[derive(Default)]
+struct DoneTextCallback {
+    texts: Vec<(String, String)>,
+}
+
+impl crate::harness::HarnessCallback for DoneTextCallback {
+    fn on_tool_call_done(
+        &mut self,
+        id: &str,
+        result: Option<&crate::session::events::ToolOutput>,
+        _error: Option<&str>,
+        _duration_ms: u64,
+    ) {
+        if let Some(output) = result {
+            let text = crate::providers::message::value_as_model_text(&output.value).into_owned();
+            self.texts.push((id.to_string(), text));
+        }
+    }
+}
+
+/// Model-facing text of each persisted `ToolResult`, keyed by call id.
+fn persisted_result_texts(
+    events: &[crate::session::events::SessionEventRecord],
+) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolResult {
+                call_id, output, ..
+            } => Some((
+                call_id.clone(),
+                crate::providers::message::value_as_model_text(&output.value).into_owned(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The live completion shows what the model will read. A parallel result the
+/// Layer-3 budget spilled reaches the callback as the same marker the session
+/// log stores, exactly as on the serial path.
+#[tokio::test]
+async fn parallel_done_callback_sees_the_budgeted_output() {
+    let (_scratch, store) = scratch_store();
+    let calls: Vec<NativeToolCall> = (0..2)
+        .map(|index| NativeToolCall {
+            thought_signature: None,
+            id: format!("chatty-{index}"),
+            name: "chatty".into(),
+            arguments: serde_json::json!({ "part": index }),
+        })
+        .collect();
+    let session = durable_session().await;
+    let mut deps = scoped_deps(session.clone(), Arc::new(ChattyParallelTools));
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.turn_budget = Some(Arc::new(crate::tools::turn_budget::TurnResultBudget::new(
+        10,
+    )));
+    deps.result_store = Some(store);
+    deps.parallel_tool_concurrency = Some(4);
+
+    let mut callback = DoneTextCallback::default();
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut callback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    let events = session
+        .get_events(&sample_session_id(), None, None)
+        .await
+        .unwrap();
+    let mut persisted = persisted_result_texts(&events);
+    persisted.sort();
+    let mut live = callback.texts;
+    live.sort();
+    assert_eq!(persisted.len(), 2, "one ToolResult per call");
+    assert!(
+        persisted
+            .iter()
+            .any(|(_, text)| text.contains("[Full output persisted: ")),
+        "precondition: the budget spilled a result:\n{persisted:?}"
+    );
+    assert_eq!(
+        live, persisted,
+        "the live completion must carry the stored text"
+    );
+}
+
+/// Private JSONL input never reaches the Layer-3 budget: neither the stored
+/// result nor the live completion is replaced by a spill marker.
+#[tokio::test]
+async fn private_input_result_is_never_spilled() {
+    let (_scratch, store) = scratch_store();
+    let call = NativeToolCall {
+        id: "jsonl-0".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({
+            "process_action": "write_stdin",
+            "process_id": 19,
+            "record": "RECORD"
+        }),
+        thought_signature: None,
+    };
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("write")]);
+    let tools = ScriptedTools::new_capturing(vec![Ok(ok_output(serde_json::Value::String(
+        chatty_text(),
+    )))]);
+    let mut deps = capturing_deps(session.clone(), tools, vec![call]);
+    deps.turn_budget = Some(Arc::new(crate::tools::turn_budget::TurnResultBudget::new(
+        10,
+    )));
+    deps.result_store = Some(store);
+
+    let mut callback = DoneTextCallback::default();
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut callback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    let persisted = persisted_result_texts(&session.snapshot().await);
+    assert_eq!(persisted, vec![("jsonl-0".to_string(), chatty_text())]);
+    assert_eq!(callback.texts, persisted);
+}
+
+// =============================================================================
+// Stage 2: one admission path for serial and parallel calls
+// =============================================================================
+
+/// Offers one parallel-safe tool, `sleep_tool`. Any other name is unknown and
+/// gets the `Global` claim, as in the scoped service.
+#[derive(Default)]
+struct RepairableSleepTools {
+    names: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ToolService for RepairableSleepTools {
+    async fn execute(&self, name: &str, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        self.names.lock().await.push(name.to_string());
+        if name != "sleep_tool" {
+            return Err(ToolError::NotFound { name: name.into() });
+        }
+        let ms = input
+            .get("delay_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        Ok(ok_output(serde_json::json!({ "slept_ms": ms })))
+    }
+
+    async fn list(&self) -> Vec<ToolDefinition> {
+        vec![ToolDefinition {
+            name: "sleep_tool".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
+            source: crate::tools::service::ToolSource::Builtin,
+            metadata: Default::default(),
+        }]
+    }
+
+    async fn describe(&self, name: &str) -> Option<ToolDefinition> {
+        self.list().await.into_iter().find(|def| def.name == name)
+    }
+
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from([])
+    }
+
+    async fn call_concurrency_claim(
+        &self,
+        name: &str,
+        _input: &serde_json::Value,
+    ) -> crate::tools::concurrency::ConcurrencyClaim {
+        if name == "sleep_tool" {
+            crate::tools::concurrency::ConcurrencyClaim::Shared
+        } else {
+            crate::tools::concurrency::ConcurrencyClaim::global()
+        }
+    }
+}
+
+/// Name repair runs before grouping, so a call whose name only needed
+/// repair is scheduled with the claim of the tool it actually reaches.
+#[tokio::test]
+async fn a_repaired_name_joins_the_parallel_group() {
+    let calls = vec![
+        NativeToolCall {
+            thought_signature: None,
+            id: "r-0".into(),
+            name: "Sleep_Tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 200 }),
+        },
+        NativeToolCall {
+            thought_signature: None,
+            id: "r-1".into(),
+            name: "sleep_tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 200, "part": 1 }),
+        },
+    ];
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let tools = Arc::new(RepairableSleepTools::default());
+    let mut deps = scoped_deps(session.clone(), tools.clone());
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.parallel_tool_concurrency = Some(4);
+
+    let started = std::time::Instant::now();
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+    let elapsed = started.elapsed();
+
+    assert_eq!(
+        *tools.names.lock().await,
+        vec!["sleep_tool".to_string(), "sleep_tool".to_string()]
+    );
+    let requested: Vec<String> = session
+        .snapshot()
+        .await
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolCallRequested { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requested, vec!["sleep_tool", "sleep_tool"]);
+    assert!(
+        elapsed < std::time::Duration::from_millis(350),
+        "the repaired call must run beside its sibling, took {elapsed:?}"
+    );
+}
+
+/// Two identical calls in one batch execute once; the second answer is the
+/// first result with zero latency.
+#[tokio::test]
+async fn duplicate_calls_in_one_batch_run_once() {
+    let calls: Vec<NativeToolCall> = ["dup-0", "dup-1"]
+        .iter()
+        .map(|id| NativeToolCall {
+            thought_signature: None,
+            id: (*id).into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({ "path": "a.txt" }),
+        })
+        .collect();
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("read")]);
+    let tools = ScriptedTools::new_capturing(vec![Ok(ok_output(serde_json::json!("A")))]);
+    let mut deps = capturing_deps(session.clone(), tools.clone(), calls);
+    deps.parallel_tool_concurrency = Some(4);
+
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    assert_eq!(
+        tools.calls().await.len(),
+        1,
+        "the duplicate must not execute"
+    );
+    let results: Vec<(String, u64)> = session
+        .snapshot()
+        .await
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolResult {
+                call_id, output, ..
+            } => Some((call_id.clone(), output.metadata.latency_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2, "both calls are answered");
+    assert_eq!(results[1], ("dup-1".to_string(), 0));
+}
+
+// =============================================================================
+// Stage 2: one execution future for serial and parallel calls
+// =============================================================================
+
+/// Delays every `ToolCallRequested` write by 150 ms.
+struct SlowRequestSession {
+    inner: Arc<MockSession>,
+}
+
+#[async_trait]
+impl SessionService for SlowRequestSession {
+    async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.attach(id).await
+    }
+
+    async fn get_events(
+        &self,
+        id: &SessionId,
+        from: Option<EventSeq>,
+        to: Option<EventSeq>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        self.inner.get_events(id, from, to).await
+    }
+
+    async fn emit_event(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventSeq, SessionError> {
+        if matches!(event, SessionEvent::ToolCallRequested { .. }) {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+        self.inner.emit_event(id, event).await
+    }
+
+    async fn subscribe(
+        &self,
+        id: &SessionId,
+    ) -> Result<broadcast::Receiver<SessionEventRecord>, SessionError> {
+        self.inner.subscribe(id).await
+    }
+
+    async fn wake(&self, id: &SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.wake(id).await
+    }
+
+    async fn detach(&self, id: &SessionId) -> Result<(), SessionError> {
+        self.inner.detach(id).await
+    }
+}
+
+/// A serial call's duration is its execution, not the bookkeeping before it,
+/// matching the parallel path.
+#[tokio::test]
+async fn serial_call_is_timed_from_its_own_start() {
+    let call = NativeToolCall {
+        thought_signature: None,
+        id: "s-0".into(),
+        name: "sleep_tool".into(),
+        arguments: serde_json::json!({ "delay_ms": 10 }),
+    };
+    let inner = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let session = Arc::new(SlowRequestSession {
+        inner: inner.clone(),
+    });
+    let mut deps = scoped_deps(session, Arc::new(DelayByArgTools));
+    deps.llm = CapturingProvider::with_tool_calls("calling…", vec![call]);
+
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    let latency = inner
+        .snapshot()
+        .await
+        .iter()
+        .find_map(|record| match &record.event {
+            SessionEvent::ToolResult { output, .. } => Some(output.metadata.latency_ms),
+            _ => None,
+        })
+        .expect("one ToolResult");
+    assert!(
+        latency < 100,
+        "latency {latency} ms includes the request write"
+    );
+}
