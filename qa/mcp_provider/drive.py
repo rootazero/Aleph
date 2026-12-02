@@ -222,7 +222,18 @@ def verify_model_tools(requests, markers):
         check(ECHO in offered, ('first model tool snapshot', marker, offered))
 
 
-def gateway_sandbox(root, home):
+def sandbox_install(install):
+    identity = hashlib.sha256(os.fsencode(install.resolve())).hexdigest()[:24]
+    return Path('/mnt') / f'aleph-mcp-qa-{identity}'
+
+
+def provider_process_path(provider):
+    provider = Path(provider)
+    install = provider.parents[3]
+    return str(sandbox_install(install) / provider.relative_to(install))
+
+
+def gateway_sandbox(root, home, install):
     account = pwd.getpwuid(os.getuid())
     passwd = root / 'passwd'
     lines = []
@@ -233,8 +244,13 @@ def gateway_sandbox(root, home):
             line = ':'.join(fields)
         lines.append(line)
     passwd.write_text('\n'.join(lines) + '\n')
+    # Bubblewrap's user namespace makes host root-owned ancestors appear
+    # unowned. Give the staged installation an operator-owned ancestor while
+    # retaining the production verifier's checks on every installation entry.
     command = ['bwrap', '--die-with-parent', '--ro-bind', '/', '/', '--proc', '/proc',
                '--dev-bind', '/dev', '/dev', '--bind', str(root), str(root),
+               '--perms', '0755', '--tmpfs', '/mnt',
+               '--ro-bind', str(install), str(sandbox_install(install)),
                '--ro-bind', str(passwd), '/etc/passwd']
     real_home = Path(account.pw_dir)
     for name in ('.agents', '.aleph', '.claude'):
@@ -256,8 +272,9 @@ async def gateway(root, server, port, log_name):
     for key in ('XDG_RUNTIME_DIR', 'TMPDIR'):
         Path(env[key]).mkdir(mode=0o700, exist_ok=True)
     with (root / log_name).open('wb') as log:
-        command = gateway_sandbox(root, home)
-        process = await asyncio.create_subprocess_exec(*command, str(server), '--port', str(port), 'start',
+        command = gateway_sandbox(root, home, server.parent)
+        sandbox_server = str(sandbox_install(server.parent) / server.name)
+        process = await asyncio.create_subprocess_exec(*command, sandbox_server, '--port', str(port), 'start',
                                                        cwd=root, env=env, stdout=log, stderr=log)
 
         def gateway_child():
@@ -265,7 +282,7 @@ async def gateway(root, server, port, log_name):
             if process.pid not in table:
                 return None
             return next(((pid, table[pid]) for pid in descendants(table, process.pid) | {process.pid}
-                         if table[pid][2] == str(server)), None)
+                         if table[pid][2] == sandbox_server), None)
 
         try:
             def listening():
@@ -411,9 +428,10 @@ def tool_json(result):
 
 
 def providers(table, paths, gateway_pid=None):
+    identities = {provider_process_path(path) for path in paths}
     children = descendants(table, gateway_pid) if gateway_pid is not None else set()
     return {pid: row for pid, row in table.items()
-            if row[2] in paths or (pid in children and row[2]
+            if row[2] in identities or (pid in children and row[2]
                                    and Path(row[2]).name == 'aleph-mcp-provider')}
 
 
@@ -457,7 +475,8 @@ class Tree:
         if expected:
             pid, identity = next(iter(leaders.items()))
             guardian, = guardians
-            if (identity[2] != str(expected) or sidecars[guardian][2] != str(expected)
+            expected_path = provider_process_path(expected)
+            if (identity[2] != expected_path or sidecars[guardian][2] != expected_path
                     or pid not in descendants(table, parent) or guardian not in descendants(table, pid)):
                 return None
             parent = guardian
