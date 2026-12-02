@@ -7,17 +7,23 @@
 //! (CLAUDE.md 禁用清单).
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
-use arc_swap::ArcSwap;
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tokio::sync::watch;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::capability::backend::TOOL_NAMESPACE;
 use crate::capability::descriptor::CapabilityId;
+use crate::capability::facade::Cursor;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::executor::ToolRegistry;
+use crate::extension::plugin_target::PluginAccess;
+use crate::extension::visibility::VisibilityCtx;
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition, ToolResultContent};
+use crate::mcp::McpManagerHandle;
 use crate::session::events::ToolOutput;
 use crate::sync_primitives::Arc;
 use crate::tool_metadata::{ToolHealthCache, UnifiedTool};
@@ -60,9 +66,7 @@ const UNAVAILABLE_MARKER: &str = "(Unavailable)";
 /// The face. One per process, installed by boot ([`install_mcp_face`]).
 pub struct McpFace {
     enabled: bool,
-    /// The whitelist. Swapped whole by `apply_expose` (P6.9); every call
-    /// loads it once and works on that snapshot.
-    expose: ArcSwap<BTreeSet<String>>,
+    expose: watch::Sender<Arc<BTreeSet<String>>>,
     /// Non-plugin rows of the executor's runtime map, snapshotted at boot
     /// (builtins with full schemas). Plugin and MCP-bridged tools are read
     /// live per call — that is what `list_changed` promises.
@@ -78,7 +82,10 @@ pub struct McpFace {
     canonical_registry: Option<Arc<crate::tools::registry::ToolHandlerRegistry>>,
     canonical_host: Option<Arc<crate::capability::projection_host::ProjectionHost>>,
     capability_policy: Option<Arc<crate::capability::policy::PolicyEngine>>,
+    mcp_manager: Option<McpManagerHandle>,
 }
+
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl McpFace {
     #[must_use]
@@ -145,9 +152,7 @@ impl McpFace {
     ) -> Self {
         Self {
             enabled: config.enabled,
-            expose: ArcSwap::from_pointee(
-                config.expose.iter().cloned().collect::<BTreeSet<String>>(),
-            ),
+            expose: watch::Sender::new(Arc::new(config.expose.iter().cloned().collect())),
             static_tools: static_tools
                 .into_iter()
                 .filter(|t| !matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
@@ -160,7 +165,15 @@ impl McpFace {
             canonical_registry,
             canonical_host,
             capability_policy,
+            mcp_manager: None,
         }
+    }
+
+    /// Attach the process manager used by the bridge publishing into this face's registry.
+    #[must_use]
+    pub fn with_mcp_manager(mut self, manager: McpManagerHandle) -> Self {
+        self.mcp_manager = Some(manager);
+        self
     }
 
     #[must_use]
@@ -173,10 +186,22 @@ impl McpFace {
         &self.sessions
     }
 
-    /// A snapshot of the whitelist (one `ArcSwap` load).
+    /// The current whitelist, loaded as one snapshot.
     #[must_use]
     pub fn expose(&self) -> Arc<BTreeSet<String>> {
-        self.expose.load_full()
+        self.expose.borrow().clone()
+    }
+
+    /// Replace the live whitelist for requests and existing subscribers.
+    pub fn apply_expose(&self, expose: &[String]) {
+        let next = expose.iter().cloned().collect::<BTreeSet<_>>();
+        self.expose.send_if_modified(|current| {
+            if **current == next {
+                return false;
+            }
+            *current = Arc::new(next);
+            true
+        });
     }
 
     /// G5, runtime half: every exposed name the face cannot serve right now.
@@ -253,6 +278,112 @@ impl McpFace {
             })
     }
 
+    fn visible_servers(visibility: VisibilityCtx) -> crate::tools::handlers::McpServerFilter {
+        crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers(
+            visibility,
+            crate::extension::try_extension_manager().cloned(),
+        )
+    }
+
+    /// Inbound sessions carry no authorized project root.
+    fn visibility() -> VisibilityCtx {
+        VisibilityCtx::default()
+    }
+
+    async fn prepare_discovery(&self, requested: Option<&str>) {
+        use crate::config::types::policies::{effective_permission, ToolFacts};
+        use crate::extension::PermissionAction;
+        use crate::tools::service::ToolSource;
+
+        let (Some(manager), Some(host), Some((registry, _))) = (
+            self.mcp_manager.as_ref(),
+            self.canonical_host.as_ref(),
+            self.canonical_source(),
+        ) else {
+            return;
+        };
+        if !self.enabled
+            || !manager
+                .provider_runtime()
+                .is_some_and(|runtime| runtime.snapshot().enabled)
+        {
+            return;
+        }
+
+        let visibility = Self::visibility();
+        let visible = Self::visible_servers(visibility.clone());
+        let access = PluginAccess::Scoped(visibility);
+        let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+        let prepare = async {
+            let permissions = match &self.app_config {
+                Some(config) => Some(config.read().await.policies.tool_permissions.clone()),
+                None => None,
+            };
+            let expose = self.expose();
+            let names: Vec<_> = expose
+                .iter()
+                .filter(|name| requested.is_none_or(|requested| requested == name.as_str()))
+                .filter(|name| {
+                    // Apply denials that are already determined by name. The scoped
+                    // service checks tier and capability facts against live descriptors.
+                    effective_permission(
+                        permissions.as_ref(),
+                        None,
+                        ToolFacts::for_tool(name, None),
+                    ) != PermissionAction::Deny
+                })
+                .collect();
+            let entries = registry.entries_snapshot();
+            let servers = if names
+                .iter()
+                .any(|name| !entries.contains_key(name.as_str()))
+            {
+                manager.list_servers().await?
+            } else {
+                Vec::new()
+            };
+            let current_expose = self.expose();
+            let server_ids: BTreeSet<_> = names
+                .into_iter()
+                .filter(|name| current_expose.contains(*name))
+                .filter_map(|name| match entries.get(name) {
+                    Some(entry) => match &entry.descriptor.source {
+                        ToolSource::Mcp { server_id } if visible(server_id) => {
+                            Some(server_id.as_str())
+                        }
+                        _ => None,
+                    },
+                    None => unique_server_for_tool(
+                        name,
+                        servers
+                            .iter()
+                            .map(|server| server.id.as_str())
+                            .filter(|id| visible(id)),
+                    ),
+                })
+                .collect();
+            if server_ids.is_empty() {
+                return Ok(());
+            }
+            let ids: Vec<_> = server_ids.into_iter().map(str::to_owned).collect();
+            manager
+                .prepare_servers(&access, Some(&ids), deadline)
+                .await?;
+            manager.wait_for_tool_projection(deadline).await?;
+            host.wait_for_registry_revision(Cursor(registry.revision()))
+                .await
+                .ok_or_else(|| {
+                    crate::error::AlephError::other("MCP capability projection closed")
+                })?;
+            Ok::<_, crate::error::AlephError>(())
+        };
+        match tokio::time::timeout_at(deadline, prepare).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!(%error, "MCP inbound discovery unavailable"),
+            Err(_) => tracing::debug!("MCP inbound discovery reached its deadline"),
+        }
+    }
+
     /// The per-call registry: `expose ∩ (static builtins ∪ live plugin tools
     /// ∪ bridged MCP tools)`. Same three sources, same join order and same
     /// "existing names win" rule as `run_loop/inner.rs`.
@@ -263,10 +394,7 @@ impl McpFace {
         BTreeSet<String>,
     ) {
         let expose = self.expose();
-        let visible = crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers(
-            crate::extension::visibility::VisibilityCtx::default(),
-            crate::extension::try_extension_manager().cloned(),
-        );
+        let visible = Self::visible_servers(Self::visibility());
         if self.canonical_registry.is_some() {
             let mut registry = crate::tools::runtime::LoopToolRegistry::new();
             let mut allowed = BTreeSet::new();
@@ -339,8 +467,8 @@ impl McpFace {
         &self,
         caller: &McpCaller,
         session: &SessionView,
-    ) -> Arc<dyn ToolService> {
-        let (registry, allowed) = self.surface();
+        required: Option<&str>,
+    ) -> Option<Arc<dyn ToolService>> {
         let (global_tier, explicit) = match self.app_config.as_ref() {
             Some(cfg) => {
                 let guard = cfg.read().await;
@@ -384,20 +512,26 @@ impl McpFace {
             side_question: false,
             telecom_authority: None,
         };
-        crate::gateway::execution_engine::build_request_tool_service(
-            registry,
-            allowed,
-            None,
-            Some(turn_context),
-            hook_executor,
-            session.aleph_key.to_key_string(),
-            explicit,
-            exec_tier,
-            unattended,
-            &[],
-            false,
-            crate::tools::scoped::DeferredTools::empty(),
-            self.tool_health.clone(),
+        let (registry, allowed) = self.surface();
+        if required.is_some_and(|name| !allowed.contains(name)) {
+            return None;
+        }
+        Some(
+            crate::gateway::execution_engine::build_request_tool_service(
+                registry,
+                allowed,
+                None,
+                Some(turn_context),
+                hook_executor,
+                session.aleph_key.to_key_string(),
+                explicit,
+                exec_tier,
+                unattended,
+                &[],
+                false,
+                crate::tools::scoped::DeferredTools::empty(),
+                self.tool_health.clone(),
+            ),
         )
     }
 
@@ -407,8 +541,20 @@ impl McpFace {
         caller: &McpCaller,
         session: &SessionView,
     ) -> Vec<ToolDefinition> {
-        let svc = self.tool_service(caller, session).await;
-        svc.list()
+        self.prepare_discovery(None).await;
+        self.list_published_tools(caller, session).await
+    }
+
+    async fn list_published_tools(
+        &self,
+        caller: &McpCaller,
+        session: &SessionView,
+    ) -> Vec<ToolDefinition> {
+        let Some(svc) = self.tool_service(caller, session, None).await else {
+            return Vec::new();
+        };
+        let mut tools: Vec<_> = svc
+            .list()
             .await
             .into_iter()
             .map(|d| ToolDefinition {
@@ -420,7 +566,9 @@ impl McpFace {
                     ..ToolAnnotations::default()
                 }),
             })
-            .collect()
+            .collect();
+        tools.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        tools
     }
 
     /// `tools/call`. `Err` only for a name the face does not serve; every
@@ -436,6 +584,14 @@ impl McpFace {
         if !self.expose().contains(name) {
             return Err(UnknownTool(name.to_string()));
         }
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => {}
+            () = self.prepare_discovery(Some(name)) => {}
+        }
+        if !self.expose().contains(name) {
+            return Err(UnknownTool(name.to_string()));
+        }
         if self.configured_capability_id(name).is_some() {
             let canonical_target_available = self
                 .canonical_source()
@@ -447,7 +603,10 @@ impl McpFace {
                 }));
             }
         }
-        let svc = self.tool_service(caller, session).await;
+        let svc = self
+            .tool_service(caller, session, Some(name))
+            .await
+            .ok_or_else(|| UnknownTool(name.to_string()))?;
         let owner = caller.device_id.as_ref().and(caller.user.clone());
         let journal =
             match crate::tools::execution_journal::ExecutionJournal::start_operation(name, owner)
@@ -463,7 +622,12 @@ impl McpFace {
             None,
             crate::tools::execution_journal::ExecutionJournal::scope(
                 Some(journal.clone()),
-                svc.execute_with_cancel(name, arguments, cancel),
+                async {
+                    if !self.expose().contains(name) {
+                        return Err(ToolError::NotFound { name: name.into() });
+                    }
+                    svc.execute_with_cancel(name, arguments, cancel).await
+                },
             ),
         )
         .await;
@@ -481,19 +645,61 @@ impl McpFace {
         }
     }
 
-    /// `notifications/tools/list_changed` to every open stream. Called by
-    /// `lifecycle::after_transition` (P1). No-op when the face is disabled.
-    pub fn notify_tools_list_changed(&self) {
-        if !self.enabled {
-            return;
+    /// Build a passive stream for an already admitted SSE request. Subscribe before
+    /// reading the initial view so changes during setup cause a fresh comparison.
+    async fn tools_list_changes(
+        self: Arc<Self>,
+        caller: McpCaller,
+        session: SessionView,
+        stream: CancellationToken,
+    ) -> impl futures::Stream<Item = crate::gateway::protocol::JsonRpcRequest> {
+        use crate::gateway::protocol::JsonRpcRequest;
+        use tokio::sync::broadcast::error::RecvError;
+
+        let mut expose_changes = self.expose.subscribe();
+        let mut publications = self
+            .canonical_registry
+            .as_ref()
+            .map(|registry| registry.subscribe_publications());
+        let mut previous = serde_json::json!(self.list_published_tools(&caller, &session).await);
+        let stream_guard = stream.clone().drop_guard();
+        async_stream::stream! {
+            let _stream_guard = stream_guard;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = stream.cancelled() => break,
+                    change = expose_changes.changed() => {
+                        if change.is_err() {
+                            break;
+                        }
+                    }
+                    change = async {
+                        match &mut publications {
+                            Some(publications) => publications.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        // Lag triggers a fresh snapshot, just like a publication.
+                        if matches!(change, Err(RecvError::Closed)) {
+                            publications = None;
+                        }
+                    }
+                }
+                let current = serde_json::json!(self.list_published_tools(&caller, &session).await);
+                if current != previous && !stream.is_cancelled() {
+                    previous = current;
+                    yield JsonRpcRequest::notification("notifications/tools/list_changed", None);
+                }
+            }
         }
-        let note = crate::gateway::protocol::JsonRpcRequest::notification(
-            "notifications/tools/list_changed",
-            None,
-        );
-        let delivered = self.sessions.broadcast(&note);
-        tracing::debug!(delivered, "mcp_face: tools/list_changed broadcast");
     }
+}
+
+fn unique_server_for_tool<'a>(name: &str, ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut matches = ids.filter(|id| crate::tools::handlers::mcp::is_tool_key_of_server(id, name));
+    let server = matches.next()?;
+    matches.next().is_none().then_some(server)
 }
 
 fn operation_persistence_error(name: &str, error: crate::session::SessionError) -> ToolCallResult {
@@ -540,9 +746,7 @@ fn error_to_result(err: &ToolError) -> ToolCallResult {
 
 // ── process-global handle ────────────────────────────────────────────────
 
-/// `FailsClosed`: without the face, `/mcp` is not mounted (404) and
-/// `notify_tools_list_changed` has nobody to call — the feature is dead and
-/// says nothing, which is the honest reading of "boot never installed it".
+/// `FailsClosed`: without the face, `/mcp` is not mounted (404).
 static MCP_FACE: CapabilitySlot<Arc<McpFace>> =
     CapabilitySlot::new("gateway/mcp-face", MissingSemantics::FailsClosed);
 
@@ -563,7 +767,7 @@ pub fn decline_mcp_face(because: &'static str) {
     MCP_FACE.decline(because);
 }
 
-/// The installed face, if any. Lifecycle notifies through this.
+/// The installed face, if any.
 pub fn try_mcp_face() -> Option<&'static Arc<McpFace>> {
     MCP_FACE.get()
 }
@@ -851,22 +1055,36 @@ mod tests {
         assert!(text_of(&shaped).ends_with(MCP_APPROVAL_HINT));
     }
 
-    #[tokio::test]
-    async fn notify_reaches_open_streams_and_is_a_no_op_when_disabled() {
-        let f = face(&["echo"], true);
-        let s = session(&f);
-        let mut rx = f.sessions().attach_stream(&operator(), &s.id).unwrap();
-        f.notify_tools_list_changed();
+    #[test]
+    fn cold_discovery_matches_one_qualified_namespace() {
+        let plugin_server = crate::extension::mcp_config::plugin_server_id("my-plug", "my.srv");
         assert_eq!(
-            rx.recv().await.unwrap().method,
-            "notifications/tools/list_changed"
+            unique_server_for_tool(
+                "plugin_my-plug_my_srv__search",
+                [plugin_server.as_str(), "other"].into_iter()
+            ),
+            Some(plugin_server.as_str())
         );
-
-        let off = face(&["echo"], false);
-        let s2 = session(&off);
-        let mut rx2 = off.sessions().attach_stream(&operator(), &s2.id).unwrap();
-        off.notify_tools_list_changed();
-        assert!(rx2.try_recv().is_err(), "disabled face must not broadcast");
+        assert_eq!(
+            unique_server_for_tool("server__*", ["server"].into_iter()),
+            None
+        );
+        assert_eq!(
+            unique_server_for_tool("server__", ["server"].into_iter()),
+            None
+        );
+        assert_eq!(
+            unique_server_for_tool("server_search", ["server"].into_iter()),
+            None
+        );
+        assert_eq!(
+            unique_server_for_tool("a_b__search", ["a.b", "a:b"].into_iter()),
+            None
+        );
+        assert_eq!(
+            unique_server_for_tool("a__b__search", ["a", "a__b"].into_iter()),
+            None
+        );
     }
 
     struct CountingCanonicalHandler {
@@ -893,7 +1111,7 @@ mod tests {
         }
     }
 
-    async fn canonical_mcp_fixture(
+    pub(super) async fn canonical_mcp_fixture(
         required_conditions: bool,
     ) -> (
         McpFace,
@@ -967,6 +1185,54 @@ mod tests {
             policy,
         );
         (face, host, registry, effects, root)
+    }
+
+    #[tokio::test]
+    async fn canonical_publications_only_notify_when_the_authorized_tools_change() {
+        use futures::StreamExt;
+
+        let (face, host, registry, effects, _root) = canonical_mcp_fixture(false).await;
+        let face = Arc::new(face);
+        let caller = operator();
+        let session = session(&face);
+        assert_eq!(face.list_tools(&caller, &session).await.len(), 1);
+        let stream = face.sessions().attach_stream(&caller, &session.id).unwrap();
+        let changes = face
+            .clone()
+            .tools_list_changes(caller, session, stream)
+            .await;
+        futures::pin_mut!(changes);
+
+        let definition = crate::tools::service::ToolDefinition {
+            name: "unexposed_fixture".into(),
+            description: "Unexposed MCP fixture".into(),
+            input_schema: json!({"type": "object"}),
+            source: crate::tools::service::ToolSource::Builtin,
+            metadata: Default::default(),
+        };
+        registry
+            .register(
+                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(&definition, 0),
+                Arc::new(CountingCanonicalHandler {
+                    definition,
+                    effects,
+                }),
+            )
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), changes.next())
+                .await
+                .is_err()
+        );
+
+        registry.unregister("mcp_policy_fixture").unwrap();
+        let note = tokio::time::timeout(Duration::from_secs(1), changes.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(note.method, "notifications/tools/list_changed");
+        assert!(note.id.is_none());
+        host.close_and_await().await;
     }
 
     #[tokio::test]
