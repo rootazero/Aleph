@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use super::OwnerIdentity;
+use super::{guardian_linux::ROLE as GUARDIAN_ROLE, OwnerIdentity};
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const POLL: Duration = Duration::from_millis(30);
 
@@ -97,6 +97,17 @@ impl Evidence {
         &self.record.token
     }
 
+    pub(super) fn record_unconfirmed(&self) -> io::Result<()> {
+        let marker = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(self.path.with_extension("unconfirmed"))?;
+        marker.sync_all()?;
+        File::open(self.path.parent().expect("evidence has a parent"))?.sync_all()
+    }
+
     pub(super) fn settle(&self, deadline: Instant) -> io::Result<()> {
         let entry = format!("{}={}", self.owner.token_env, self.record.token);
         let mut empty_scan = false;
@@ -114,18 +125,36 @@ impl Evidence {
                 let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
                     continue;
                 };
-                if let Some(identity) = matches_owner(pid, self.record.uid, entry.as_bytes())? {
+                if let Some(identity) = matches_owner(
+                    pid,
+                    self.record.uid,
+                    entry.as_bytes(),
+                    self.owner.uses_guardians,
+                )? {
+                    found = true;
+                    if identity.guardian {
+                        continue;
+                    }
                     // The pidfd binds the signal to a single process even if its PID is reused.
                     if let Some(fd) = pidfd(pid)? {
-                        if matches_owner(pid, self.record.uid, entry.as_bytes())? == Some(identity)
+                        if matches_owner(
+                            pid,
+                            self.record.uid,
+                            entry.as_bytes(),
+                            self.owner.uses_guardians,
+                        )? == Some(identity)
                         {
-                            found = true;
                             terminate(fd)?;
                         }
                     }
                 }
             }
             if !found && empty_scan {
+                if self.owner.uses_guardians
+                    && self.path.with_extension("unconfirmed").try_exists()?
+                {
+                    return Err(io::Error::other("MCP guardian cleanup is unconfirmed"));
+                }
                 return self.remove();
             }
             empty_scan = !found;
@@ -134,6 +163,13 @@ impl Evidence {
     }
 
     pub(super) fn remove(&self) -> io::Result<()> {
+        if self.owner.uses_guardians {
+            match fs::remove_file(self.path.with_extension("unconfirmed")) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         match fs::remove_file(&self.path) {
             Ok(()) => File::open(self.path.parent().expect("evidence has a parent"))?.sync_all(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -252,7 +288,18 @@ fn invalid_stat() -> io::Error {
     io::Error::other("invalid /proc process identity")
 }
 
-fn matches_owner(pid: u32, uid: u32, entry: &[u8]) -> io::Result<Option<u64>> {
+#[derive(PartialEq, Eq)]
+struct OwnedProcess {
+    birth: u64,
+    guardian: bool,
+}
+
+fn matches_owner(
+    pid: u32,
+    uid: u32,
+    entry: &[u8],
+    uses_guardians: bool,
+) -> io::Result<Option<OwnedProcess>> {
     let owner = match fs::metadata(format!("/proc/{pid}")) {
         Ok(metadata) => metadata.uid(),
         Err(error) if process_vanished(&error) => return Ok(None),
@@ -269,7 +316,13 @@ fn matches_owner(pid: u32, uid: u32, entry: &[u8]) -> io::Result<Option<u64>> {
     };
     match fs::read(format!("/proc/{pid}/environ")) {
         Ok(env) if env.split(|byte| *byte == 0).any(|value| value == entry) => {
-            Ok(Some(identity.birth))
+            Ok(Some(OwnedProcess {
+                birth: identity.birth,
+                guardian: uses_guardians
+                    && env
+                        .split(|byte| *byte == 0)
+                        .any(|value| value == GUARDIAN_ROLE),
+            }))
         }
         Ok(_) => Ok(None),
         Err(error)

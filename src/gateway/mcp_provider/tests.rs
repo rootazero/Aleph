@@ -515,6 +515,7 @@ async fn built_provider_stop_and_crash_reap_real_stdio_descendants() {
     fs::write(&child, include_str!("test_mcp_stdio.py")).unwrap();
     fs::set_permissions(&child, fs::Permissions::from_mode(0o700)).unwrap();
     let child_pid_file = child.with_extension("pid");
+    let detached_pid_file = child.with_extension("detached");
     let runtime = &fixture.runtime;
     let _control = runtime.take_control().unwrap();
     assert!(processes_for_executable(&executable).is_empty());
@@ -537,11 +538,16 @@ async fn built_provider_stop_and_crash_reap_real_stdio_descendants() {
             .unwrap()
             .parse()
             .unwrap();
-        assert!(live(pid) && live(child_pid));
+        let detached_pid: u32 = fs::read_to_string(&detached_pid_file)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(live(pid) && live(child_pid) && live(detached_pid));
         if crash {
             let mut status = runtime.subscribe();
-            // These PIDs belong to the fixture's installed executable.
-            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+            // Only the fixture's Provider group receives SIGKILL. Its
+            // independent guardian must reap the escaped session.
+            assert_eq!(unsafe { libc::kill(-(pid as i32), libc::SIGKILL) }, 0);
             timeout(
                 Duration::from_secs(5),
                 status.wait_for(|snapshot| snapshot.state == ProviderState::Failed),
@@ -554,9 +560,10 @@ async fn built_provider_stop_and_crash_reap_real_stdio_descendants() {
         }
         assert!(!runtime.snapshot().accepting);
         assert!(!runtime.snapshot().cleanup_unconfirmed);
-        assert!(!live(pid) && !live(child_pid));
+        assert!(!live(pid) && !live(child_pid) && !live(detached_pid));
         assert!(processes_for_executable(&executable).is_empty());
         fs::remove_file(&child_pid_file).unwrap();
+        fs::remove_file(&detached_pid_file).unwrap();
     }
     runtime.shutdown().await.unwrap();
 }

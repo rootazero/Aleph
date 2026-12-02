@@ -35,6 +35,11 @@ if MODE == "crash_with_open_stdout":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
     (ROOT / "descendant").write_text(str(child.pid))
 
+if guardian_receipts := os.environ.get("ALEPH_MCP_GUARDIAN_FD"):
+    guardian_receipts = int(guardian_receipts)
+    os.set_inheritable(guardian_receipts, False)
+    os.write(guardian_receipts, struct.pack("<BI", 0, os.getpid()))
+
 first = receive()
 assert sys.argv[1:] == ["--stdio"] and first["request"]["type"] == "hello"
 hello = first["request"]["hello"]
