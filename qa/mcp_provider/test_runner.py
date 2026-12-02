@@ -31,6 +31,7 @@ from drive import (
     sample,
     stage_gateway,
     stage_provider,
+    tool_json,
     verify_model_tools,
     wait_list_changed,
 )
@@ -54,6 +55,19 @@ class RunnerTests(unittest.TestCase):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.root = Path(workspace.name)
+
+    def test_reads_structured_mcp_text_with_a_matching_sanitizer_fence(self):
+        header = '<<<EXTERNAL_UNTRUSTED_CONTENT id="qa-id" source="mcp_tool tool=list">'
+        payload = '{"resources": []}'
+        footer = '<<<END_EXTERNAL_UNTRUSTED_CONTENT id="qa-id">'
+        result = {'content': [{'type': 'text', 'text': f'{header}\n{payload}\n{footer}'}]}
+        self.assertEqual(tool_json(result), {'resources': []})
+        wrong_footer = '<<<END_EXTERNAL_UNTRUSTED_CONTENT id="other">'
+        result['content'][0]['text'] = f'{header}\n{payload}\n{wrong_footer}'
+        with self.assertRaisesRegex(AssertionError, 'fence mismatch'):
+            tool_json(result)
+        result['content'][0]['text'] = payload
+        self.assertEqual(tool_json(result), {'resources': []})
 
     def test_stage_copies_existing_manifest_and_rejects_tampering(self):
         source = self.root / 'dev-test' / 'aleph-mcp-provider'

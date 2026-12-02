@@ -367,6 +367,18 @@ def tool_text(result):
     return '\n'.join(part['text'] for part in result.get('content', []) if part['type'] == 'text')
 
 
+def tool_json(result):
+    text = tool_text(result)
+    header, _, rest = text.partition('\n')
+    fence = re.fullmatch(r'<<<EXTERNAL_UNTRUSTED_CONTENT id="([^"\n]+)" source="[^"\n]*">', header)
+    if fence:
+        body, separator, footer = rest.rpartition('\n')
+        check(separator and footer == f'<<<END_EXTERNAL_UNTRUSTED_CONTENT id="{fence[1]}">',
+              ('untrusted content fence mismatch', result))
+        text = body
+    return json.loads(text)
+
+
 def providers(table, paths, gateway_pid=None):
     children = descendants(table, gateway_pid) if gateway_pid is not None else set()
     return {pid: row for pid, row in table.items()
@@ -500,13 +512,12 @@ async def verify_echo(mcp, marker):
 
 
 async def verify_consumers(mcp, root):
-    await verify_echo(mcp, 'tool-consumer')
     resources = await mcp.invoke(RESOURCE_LIST, {'server': SERVER_ID})
     prompts = await mcp.invoke(PROMPT_LIST, {'server': SERVER_ID})
     check(not resources.get('isError') and not prompts.get('isError'), (resources, prompts))
-    resource_id, = [entry['uri'] for entry in json.loads(tool_text(resources))['resources']
+    resource_id, = [entry['uri'] for entry in tool_json(resources)['resources']
                     if entry['server'] == SERVER_ID and entry['name'] == 'QA provider resource']
-    prompt_id, = [entry['name'] for entry in json.loads(tool_text(prompts))['prompts']
+    prompt_id, = [entry['name'] for entry in tool_json(prompts)['prompts']
                   if entry['server'] == SERVER_ID and entry['name'].endswith(':' + PROMPT_NAME)]
     resource = await mcp.invoke(RESOURCE_READ, {'uri': resource_id})
     prompt = await mcp.invoke(PROMPT_GET, {'name': prompt_id, 'arguments': {'message': 'consumer'}})
@@ -631,6 +642,7 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
             check(len(init) == 1, ('concurrent demand created duplicate bindings', init))
             report('concurrent_eligible_demand', owned_pids=sorted(identities), initializations=len(init),
                    revision=ready['actual_revision'], first_model_snapshots=snapshots, sse_list_changed=True)
+            await verify_echo(client, 'tool-consumer')
             await verify_consumers(client, root)
             if measure:
                 pss['active'] = await sample(tree, identities)
@@ -713,6 +725,7 @@ async def run_base(root, server, model_port, requests):
             await wait_publication(client)
             configured_boot = await sample(tree, identities)
             await model_demand(port, requests)
+            await verify_echo(client, 'tool-consumer')
             await verify_consumers(client, root)
             active = await sample(tree, identities)
             await owner.result('mcp_config.delete', {'id': SERVER_ID})
