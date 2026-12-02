@@ -158,6 +158,8 @@ pub enum OwnershipChange {
     Revoked { capability: CapabilityId },
     /// A lifetime scope was irreversibly disposed.
     Disposed { scope: LifetimeScope },
+    /// A live source committed or withdrew its binding snapshot.
+    SourceBindingsChanged,
 }
 
 // =============================================================================
@@ -596,6 +598,12 @@ impl OwnershipTree {
             );
         }
         Ok(Some(tokens))
+    }
+
+    /// Invalidate projections after a source has committed its matching snapshot.
+    pub(crate) fn notify_source_bindings_changed(&self) {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = inner.changes.send(OwnershipChange::SourceBindingsChanged);
     }
 
     /// Read the live generation of an exact source binding, provided its

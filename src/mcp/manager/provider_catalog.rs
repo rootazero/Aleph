@@ -53,7 +53,16 @@ impl BindingCatalog {
             {
                 return false;
             }
+            let had_current_resources = !state.resources.is_empty()
+                && state.snapshot.as_ref().map(|view| view.revision) == state.announced_revision;
             state.announced_revision = Some(revision);
+            if let Some(ownership) = self
+                .resource_ownership
+                .as_ref()
+                .filter(|_| had_current_resources)
+            {
+                ownership.tree.notify_source_bindings_changed();
+            }
             true
         })
     }
@@ -76,6 +85,7 @@ impl BindingCatalog {
             {
                 return false;
             }
+            let had_resources = !state.resources.is_empty();
             if let Some(ownership) = &self.resource_ownership {
                 let Some(resources) = ownership.replace(&state.resources, &snapshot) else {
                     return false;
@@ -84,6 +94,13 @@ impl BindingCatalog {
             }
             state.announced_revision = Some(snapshot.revision);
             state.snapshot = Some(Arc::new(snapshot));
+            if let Some(ownership) = self
+                .resource_ownership
+                .as_ref()
+                .filter(|_| had_resources || !state.resources.is_empty())
+            {
+                ownership.tree.notify_source_bindings_changed();
+            }
             true
         })
     }
@@ -136,10 +153,15 @@ impl BindingCatalog {
             }
             state.retired = true;
             state.snapshot = None;
-            if let Some(ownership) = &self.resource_ownership {
+            if let Some(ownership) = self
+                .resource_ownership
+                .as_ref()
+                .filter(|_| !state.resources.is_empty())
+            {
                 for token in state.resources.drain(..) {
                     ownership.tree.rollback_if_matches(&token);
                 }
+                ownership.tree.notify_source_bindings_changed();
             }
             true
         });
@@ -218,6 +240,62 @@ mod tests {
             Some("Follow the new instructions")
         );
         assert!(previous.resources.is_empty() && previous.prompts.is_empty());
+    }
+
+    #[test]
+    fn resource_only_updates_invalidate_projection_without_a_tool_publication() {
+        use crate::capability::ownership::{OwnershipChange, OwnershipTree};
+        use crate::extension::visibility::ScopeKey;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let mut events = tree.subscribe_changes();
+        let key = key(3, 2, "scope", "owner");
+        let catalog = BindingCatalog::new(
+            key.clone(),
+            Some(ResourceOwnership {
+                tree,
+                scope: ScopeKey::Global,
+            }),
+        );
+        let mut first = snapshot(&key, 1);
+        first.prompts.push(McpPrompt {
+            name: "same:server:first".into(),
+            description: None,
+            arguments: Vec::new(),
+        });
+
+        assert!(catalog.commit(first.clone()));
+        assert_eq!(
+            events.try_recv().unwrap(),
+            OwnershipChange::SourceBindingsChanged
+        );
+        let old = catalog.resources().pop().unwrap();
+        assert_eq!(old.0.id.name, "same:server:same:server:first");
+        assert!(catalog.announce(&key, 2));
+        assert_eq!(
+            events.try_recv().unwrap(),
+            OwnershipChange::SourceBindingsChanged
+        );
+        assert!(catalog.resources().is_empty());
+        assert!(!catalog.commit(first.clone()));
+        assert!(events.try_recv().is_err());
+
+        first.revision = 2;
+        assert!(catalog.commit(first));
+        assert_eq!(
+            events.try_recv().unwrap(),
+            OwnershipChange::SourceBindingsChanged
+        );
+        let new = catalog.resources().pop().unwrap();
+        assert_eq!(new.0.id, old.0.id);
+        assert_ne!(new.1, old.1);
+
+        catalog.retire();
+        assert_eq!(
+            events.try_recv().unwrap(),
+            OwnershipChange::SourceBindingsChanged
+        );
+        assert!(catalog.resources().is_empty());
     }
 
     #[tokio::test]
