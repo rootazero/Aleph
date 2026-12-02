@@ -994,7 +994,7 @@ async fn test_list_namespace_children_empty() {
 
 /// The curated builtins expose the cross-tool-standard shortcuts every
 /// reference CLI (codex/openclaw/hermes/kimi) ships: `/skills`, `/new`,
-/// `/clear`, plus the newly-surfaced `/goal` and `/help`. Each must resolve to
+/// `/clear`, plus `/goal`, `/loop`, and `/help`. Each must resolve to
 /// its canonical tool via the alias tier of `find_best_match`.
 #[tokio::test]
 async fn curated_builtins_expose_friendly_slash_aliases() {
@@ -1005,6 +1005,7 @@ async fn curated_builtins_expose_friendly_slash_aliases() {
         ("/skills", "skill_list"),
         ("/new", "session_new"),
         ("/clear", "session_new"),
+        ("/loop", "loop"),
         ("/goal", "goal"),
         ("/help", "help"),
     ] {
