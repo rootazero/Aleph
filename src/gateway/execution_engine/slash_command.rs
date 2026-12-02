@@ -389,13 +389,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         // Build tool arguments — map slash command args to the
         // correct field names for each tool's expected schema.
-        let arguments = build_tool_arguments(tool_id, args_str, &request.input);
+        let arguments = build_tool_arguments(tool_id, args_str, &request.input)
+            .map_err(ExecutionError::Failed)?;
 
         // Fail closed: a gated call leaves the fast path entirely rather than
         // running ungated here. A call that may run gets the envelope the
         // gate resolved, frozen onto the run marker below.
-        let envelope = match self
-            .slash_gate_reason(tool_id, &arguments, request, agent)
+        let (envelope, turn) = match self
+            .slash_gate_reason(tool_id, &arguments, request, run_id, agent)
             .await
         {
             Ok(envelope) => envelope,
@@ -448,6 +449,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
+        let cron_request = (tool_id == "cron_manage").then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let execution = async move {
@@ -471,7 +473,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         .await
                 },
             ));
-            tokio::spawn(owner).await.map_err(|_| {
+            let task = if let Some(request) = cron_request {
+                // Creation reads the caller scope and delivery route on the owner task.
+                tokio::spawn(async move {
+                    super::run_loop::with_request_scope(
+                        &request,
+                        crate::tools::turn_context::TURN_CONTEXT.scope(turn, owner),
+                    )
+                    .await
+                })
+            } else {
+                tokio::spawn(owner)
+            };
+            task.await.map_err(|_| {
                 ExecutionError::Failed(
                     "tool execution owner ended before reporting its result".into(),
                 )
@@ -692,8 +706,15 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         name: &str,
         arguments: &serde_json::Value,
         request: &RunRequest,
+        run_id: &str,
         agent: &AgentInstance,
-    ) -> Result<crate::session::events::RunEnvelopeSnapshot, String> {
+    ) -> Result<
+        (
+            crate::session::events::RunEnvelopeSnapshot,
+            crate::tools::turn_context::TurnContext,
+        ),
+        String,
+    > {
         use crate::config::types::policies::effective_permission;
         use crate::extension::PermissionAction;
 
@@ -704,12 +725,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // command here. The full loop re-evaluates every dispatch with the
         // run's own `ScopedToolService`, which is where that floor actually
         // lives.
+        let permissions = self.resolve_turn_permissions(request, agent).await;
+        let turn = permissions.turn_context(request, run_id, false);
         let super::turn_permissions::TurnPermissions {
             tier: exec_tier,
             explicit: tool_permissions,
             plan_gate: _,
             side_question: _,
-        } = self.resolve_turn_permissions(request, agent).await;
+        } = permissions;
         // The permissions resolver above persists a request-carried tier onto
         // the session as a side effect (stamp-on-carry). Its twins carry the
         // same contract, and a fast-path dispatch IS the turn: run every one of
@@ -780,7 +803,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 ));
             }
         }
-        Ok(crate::session::events::RunEnvelopeSnapshot {
+        let envelope = crate::session::events::RunEnvelopeSnapshot {
             // The `/btw` stamp, copied verbatim as `run_loop` does for a full
             // turn. On the shipped catalog this is always `None`: the channel
             // router claims `/btw` ahead of the parser, and no shipped command
@@ -808,14 +831,23 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 think,
                 Some(memory),
             )
-        })
+        };
+        Ok((envelope, turn))
     }
 }
 
 /// Build tool arguments from slash command args, mapping to the correct field
 /// names for each tool's expected schema.
-fn build_tool_arguments(tool_id: &str, args_str: &str, raw_input: &str) -> serde_json::Value {
-    match tool_id {
+fn build_tool_arguments(
+    tool_id: &str,
+    args_str: &str,
+    raw_input: &str,
+) -> Result<serde_json::Value, String> {
+    if tool_id == "cron_manage" {
+        return serde_json::to_value(parse_cron_manage_args(args_str)?)
+            .map_err(|error| error.to_string());
+    }
+    Ok(match tool_id {
         "agent_delete" | "agent_switch" => serde_json::json!({
             "agent_id": args_str,
         }),
@@ -918,7 +950,60 @@ fn build_tool_arguments(tool_id: &str, args_str: &str, raw_input: &str) -> serde
                 })
             }
         }
+    })
+}
+
+fn parse_cron_manage_args(args: &str) -> Result<crate::builtin_tools::CronManageArgs, String> {
+    use serde_json::Value;
+
+    let args = args.trim();
+    let mut fields = if args.starts_with('{') {
+        serde_json::from_str(args).map_err(|error| format!("/cron manage: {error}"))?
+    } else {
+        let Value::Object(mut fields) = parse_cli_args(args) else {
+            unreachable!("CLI argument parser always returns an object");
+        };
+        if let Some(id) = fields.remove("id") {
+            if fields.insert("job_id".into(), id).is_some() {
+                return Err("/cron manage: use a single job ID".into());
+            }
+        }
+        let mut positional = args
+            .split_whitespace()
+            .take_while(|arg| !arg.starts_with("--"));
+        for field in ["action", "job_id"] {
+            if let Some(value) = positional.next() {
+                if fields
+                    .insert(field.into(), Value::String(value.into()))
+                    .is_some()
+                {
+                    return Err(format!("/cron manage: duplicate {field}"));
+                }
+            }
+        }
+        if positional.next().is_some() {
+            return Err("/cron manage: expected an action and optional job ID".into());
+        }
+        for key in [
+            "enabled",
+            "clear_failure_alert",
+            "clear_chain",
+            "runs_limit",
+        ] {
+            if let Some(value) = fields.get_mut(key) {
+                if let Some(raw) = value.as_str() {
+                    *value = serde_json::from_str(raw)
+                        .map_err(|error| format!("/cron manage: invalid --{key}: {error}"))?;
+                }
+            }
+        }
+        fields
+    };
+    // The registry supplies these fields from the turn, never the command.
+    for key in ["__channel", "__conversation_id", "__current_time_ms"] {
+        fields.remove(key);
     }
+    serde_json::from_value(Value::Object(fields)).map_err(|error| format!("/cron manage: {error}"))
 }
 
 /// Parse CLI-style `--key value` arguments into a JSON object.
@@ -1036,6 +1121,40 @@ mod arg_mapping_tests {
     use crate::executor::create_tool_boxed;
     use crate::tool_metadata::aliases::SHORTHAND_ALIASES;
 
+    #[test]
+    fn cron_manage_positional_and_flag_forms_bind_typed_action() {
+        use crate::builtin_tools::{CronAction, CronManageArgs};
+
+        for input in ["list", "--action list", r#"{"action":"list"}"#] {
+            let arguments =
+                build_tool_arguments("cron_manage", input, "/cron manage list").unwrap();
+            let args: CronManageArgs = serde_json::from_value(arguments).unwrap();
+            assert!(matches!(args.action, CronAction::List), "{input}");
+        }
+
+        let run =
+            build_tool_arguments("cron_manage", "run job-123", "/cron manage run job-123").unwrap();
+        let args: CronManageArgs = serde_json::from_value(run).unwrap();
+        assert!(matches!(args.action, CronAction::Run));
+        assert_eq!(args.job_id.as_deref(), Some("job-123"));
+    }
+
+    #[test]
+    fn cron_manage_keeps_action_with_named_create_fields() {
+        use crate::builtin_tools::{cron_manage::ScheduleInput, CronAction, CronManageArgs};
+
+        let input = r#"create --name 'Nightly review' --prompt 'Review open tasks' --schedule '{"type":"every","every_ms":60000}'"#;
+        let create = build_tool_arguments("cron_manage", input, "/cron manage create").unwrap();
+        let args: CronManageArgs = serde_json::from_value(create).unwrap();
+        assert!(matches!(args.action, CronAction::Create));
+        assert_eq!(args.name.as_deref(), Some("Nightly review"));
+        assert_eq!(args.prompt.as_deref(), Some("Review open tasks"));
+        assert!(matches!(
+            args.schedule,
+            Some(ScheduleInput::Every { every_ms: 60_000 })
+        ));
+    }
+
     /// Required-field names declared by a tool's own JSON schema.
     fn required_fields(schema: &serde_json::Value) -> Vec<String> {
         schema
@@ -1085,7 +1204,7 @@ mod arg_mapping_tests {
             }
 
             let raw_input = format!("/{alias} {SAMPLE}");
-            let args = build_tool_arguments(target, SAMPLE, &raw_input);
+            let args = build_tool_arguments(target, SAMPLE, &raw_input).unwrap();
             let obj = args.as_object().unwrap_or_else(|| {
                 panic!("/{alias} -> `{target}`: build_tool_arguments produced a non-object payload")
             });
@@ -1113,7 +1232,8 @@ mod arg_mapping_tests {
     #[test]
     fn model_shorthand_maps_the_argument_onto_the_model_field() {
         let args =
-            build_tool_arguments("select_model", "claude-sonnet-5", "/model claude-sonnet-5");
+            build_tool_arguments("select_model", "claude-sonnet-5", "/model claude-sonnet-5")
+                .unwrap();
         assert_eq!(args["model"], "claude-sonnet-5");
         assert!(
             args.get("input").is_none(),
@@ -1125,7 +1245,7 @@ mod arg_mapping_tests {
     /// refusal); it must not fail schema validation before getting there.
     #[test]
     fn bare_model_shorthand_still_carries_the_required_field() {
-        let args = build_tool_arguments("select_model", "", "/model");
+        let args = build_tool_arguments("select_model", "", "/model").unwrap();
         assert_eq!(args["model"], "");
     }
 

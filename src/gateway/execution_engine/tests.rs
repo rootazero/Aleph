@@ -1917,6 +1917,159 @@ impl crate::executor::ToolRegistry for CountingToolRegistry {
     }
 }
 
+struct CronSlashRegistry(crate::builtin_tools::CronManageTool);
+
+impl crate::executor::ToolRegistry for CronSlashRegistry {
+    fn get_tool(&self, _name: &str) -> Option<&crate::tool_metadata::UnifiedTool> {
+        None
+    }
+
+    fn execute_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = crate::error::Result<serde_json::Value>> + Send + '_>,
+    > {
+        assert_eq!(name, "cron_manage");
+        Box::pin(async move {
+            use crate::AlephTool;
+
+            let args = serde_json::from_value(arguments).unwrap();
+            let result = self.0.call(args).await?;
+            Ok(serde_json::to_value(result).unwrap())
+        })
+    }
+}
+
+#[tokio::test]
+async fn cron_manage_create_is_visible_to_rpc_with_its_creators_scope() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    use crate::scope::ScopeAttribution;
+    use crate::tasks::cron::config::{ExecutionResult, RunStatus, TriggerSource};
+    use crate::tasks::cron::service::concurrency::{phase1_mark_due_jobs, phase3_writeback};
+    use crate::tasks::cron::{store::CronStore, CronConfig, CronService};
+    use crate::tasks::shared::clock::Clock;
+
+    let temp = tempfile::tempdir().unwrap();
+    let db_path = temp.path().join("cron.db");
+    let service = CronService::new(CronConfig {
+        db_path: db_path.to_string_lossy().into_owned(),
+        ..CronConfig::default()
+    })
+    .unwrap();
+    let service = Arc::new(tokio::sync::Mutex::new(service));
+    let registry = Arc::new(CronSlashRegistry(
+        crate::builtin_tools::CronManageTool::new(service.clone()),
+    ));
+    let engine = slash_engine(registry);
+    let agent = gate_test_agent(&temp, "cron-slash-owner").await;
+    let session = SessionKey::main("cron-slash-owner");
+    let mut request = slash_request(&session, Some("operator"));
+    let caller = ScopeAttribution::personal("u-cron-slash-owner");
+    crate::scope::stamp_metadata(&mut request.metadata, &caller);
+    let flags = r#"--action create --name nightly --prompt 'Review open tasks' --schedule '{"type":"every","every_ms":60000}'"#;
+    request.input = format!("/cron manage {flags}");
+    let mode = serde_json::json!({"tool_id": "cron_manage", "args": flags});
+    let journal = crate::session::in_process::install_test_session_service();
+    let run_id = format!("cron-slash-{}", uuid::Uuid::new_v4().simple());
+    engine
+        .execute_direct_tool(
+            &run_id,
+            &mode,
+            &request,
+            &agent,
+            Arc::new(TestEmitter::new()),
+            Some(journal.clone()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let response = crate::scope::with_scope(
+        Some(caller.clone()),
+        crate::gateway::handlers::cron::handle_list(
+            JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(serde_json::json!(1)),
+                method: "cron.list".into(),
+                params: None,
+            },
+            service.clone(),
+        ),
+    )
+    .await;
+    let result = response.result.unwrap();
+    assert_eq!(result["jobs"][0]["name"], "nightly");
+    let persisted = CronStore::load(db_path).unwrap();
+    let job = &persisted.jobs()[0];
+    assert_eq!(result["jobs"][0]["id"], job.id);
+    assert_eq!(
+        ScopeAttribution::from_persisted(job.owner_user_id.as_deref(), job.scope_id.as_deref()),
+        Some(caller),
+    );
+
+    let args = format!("run {}", job.id);
+    request.input = format!("/cron manage {args}");
+    let mode = serde_json::json!({"tool_id": "cron_manage", "args": args});
+    engine
+        .execute_direct_tool(
+            &format!("{run_id}-manual"),
+            &mode,
+            &request,
+            &agent,
+            Arc::new(TestEmitter::new()),
+            Some(journal),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let state = service.lock().await.state().clone();
+    let snapshots = phase1_mark_due_jobs(&state.store, state.clock.as_ref(), 300_000)
+        .await
+        .unwrap();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0].id, job.id);
+    assert_eq!(snapshots[0].trigger_source, TriggerSource::Manual);
+    let time = state.clock.now_ms();
+    let outcome = ExecutionResult {
+        started_at: time,
+        ended_at: time,
+        duration_ms: 0,
+        status: RunStatus::Ok,
+        output: Some("reviewed".into()),
+        error: None,
+        error_reason: None,
+        delivery_status: None,
+        trigger_source: snapshots[0].trigger_source,
+        retry_hint: None,
+        unadmitted: false,
+    };
+    phase3_writeback(
+        &state.store,
+        state.clock.as_ref(),
+        &[(job.id.clone(), outcome)],
+        false,
+    )
+    .await
+    .unwrap();
+    let history = crate::gateway::handlers::cron::handle_runs(
+        JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(serde_json::json!(2)),
+            method: "cron.runs".into(),
+            params: Some(serde_json::json!({"job_id": job.id})),
+        },
+        service,
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(history["runs"][0]["job_id"], job.id);
+    assert_eq!(history["runs"][0]["trigger_source"], "manual");
+}
+
 fn slash_engine<R: crate::executor::ToolRegistry + 'static>(
     registry: Arc<R>,
 ) -> ExecutionEngine<crate::thinker::SingleProviderRegistry, R> {
