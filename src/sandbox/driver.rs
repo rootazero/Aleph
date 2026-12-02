@@ -18,6 +18,13 @@ pub struct ExecutionPolicy {
     pub(crate) provider_generation: Option<u64>,
 }
 
+impl ExecutionPolicy {
+    /// Return the effective capabilities Core approved for this execution.
+    pub fn capabilities(&self) -> &SandboxCapabilities {
+        &self.capabilities
+    }
+}
+
 #[async_trait]
 pub trait OsSandboxDriverTrait: Send + Sync + 'static {
     /// Platform identifier in the form `"os/mechanism"` (e.g. `"macos/seatbelt"`,
