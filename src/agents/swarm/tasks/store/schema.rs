@@ -138,6 +138,13 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
             completed_at INTEGER
         );
 
+        -- Keep the initial ordered launch binding after team task deletion,
+        -- so a stale retry cannot recreate a deleted run.
+        CREATE TABLE IF NOT EXISTS coord_workflow_runs (
+            run_id TEXT PRIMARY KEY NOT NULL,
+            request_digest BLOB NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS coord_task_dependencies (
             task_id TEXT NOT NULL,
             depends_on TEXT NOT NULL,
