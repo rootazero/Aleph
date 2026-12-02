@@ -567,11 +567,11 @@ test("a stored tab the gateway no longer offers renders unavailable", async () =
   await app.waitFor("Gateway: healthy");
 });
 
-test("a DOM-ABI community tab shows unavailable in this renderer", async () => {
+test("a DOM-ABI community tab opens its loading surface", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("label:Open Notes");
   await app.press("label:Open Notes");
-  await app.waitFor("Notes is unavailable");
+  await app.waitFor("Loading Notes…");
 });
 
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
