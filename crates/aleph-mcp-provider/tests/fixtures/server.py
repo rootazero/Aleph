@@ -3,6 +3,7 @@ import os
 import queue
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -63,7 +64,7 @@ class Peer:
             if mode == 'change':
                 self.epoch += 1
                 emit({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
-            if mode == 'mrtr-http-rejection':
+            if mode.startswith('mrtr-'):
                 assert 'requestState' not in params
                 return reply(ident, {'resultType': 'input_required', 'requestState': 'fixture-state',
                                      'inputRequests': {'sample': {'method': 'sampling/createMessage',
@@ -72,7 +73,7 @@ class Peer:
                 return reply(ident, {'isError': True, 'content': [
                     {'type': 'text', 'text': 'session expired while processing document'},
                     {'type': 'text', 'text': 'Authorization: Bearer raw-fixture-secret'},
-                    {'type': 'text', 'text': 'echo: ' + os.getenv('FIXTURE_API_KEY', 'current')},
+                    {'type': 'text', 'text': 'echo: ' + os.getenv('FIXTURE_LICENSE', 'current')},
                     {'type': 'text', 'text': 'é' * 1500},
                 ]})
             if mode == 'remote-error':
@@ -121,13 +122,22 @@ child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'],
 print(child.pid)
 '''], check=True, capture_output=True, text=True)
         descendant = int(intermediate.stdout)
-    if pid_file and mode != 'refresh-pages':
+    if pid_file and mode not in ('refresh-pages', 'idle-sampling'):
         with open(pid_file, 'w') as f:
             f.write(f'{os.getpid()} {descendant}\n')
     peer = Peer(mode, pid_file if mode == "refresh-pages" else None)
 
     def emit(message):
         print(json.dumps(message), flush=True)
+
+    if mode == 'idle-sampling':
+        def sample_when_idle():
+            while not os.path.exists(pid_file):
+                time.sleep(0.01)
+            emit({'jsonrpc': '2.0', 'id': 'idle-sample', 'method': 'sampling/createMessage',
+                  'params': {'messages': [{'role': 'user', 'content': {'type': 'text', 'text': 'idle'}}], 'maxTokens': 3}})
+
+        threading.Thread(target=sample_when_idle, daemon=True).start()
 
     for line in sys.stdin:
         message = json.loads(line)
@@ -219,8 +229,21 @@ class HttpFixture(BaseHTTPRequestHandler):
         if method == 'tools/call' and mode == 'correlated-400':
             return self.send_value(400, {'jsonrpc': '2.0', 'id': message['id'],
                                          'error': {'code': -32602, 'message': 'invalid arguments'}})
-        if mode == 'mrtr-http-rejection' and 'requestState' in message['params']:
-            return self.send_value(405)
+        if mode.startswith('mrtr-') and 'requestState' in message['params']:
+            assert message['params']['requestState'] == 'fixture-state'
+            assert message['params']['inputResponses']['sample']['content']['text'] == 'ok'
+            if mode == 'mrtr-http-rejection':
+                return self.send_value(405)
+            if mode == 'mrtr-matching-rejection':
+                return self.send_value(400, {'jsonrpc': '2.0', 'id': message['id'],
+                                             'error': {'code': -32602, 'message': 'invalid arguments'}})
+            if mode == 'mrtr-missing-terminal-type':
+                return self.send_value(200, success(message['id'], 'untrusted result'))
+            if mode == 'mrtr-terminal-complete':
+                terminal = success(message['id'], 'confirmed result')
+                terminal['result']['resultType'] = 'complete'
+                return self.send_value(200, terminal)
+            raise AssertionError(mode)
         events = []
         response = peer.handle(message, events.append)
         if method == 'tools/call' and peer is self.server.http:

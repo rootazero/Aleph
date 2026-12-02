@@ -2,11 +2,11 @@ use std::{
     ffi::OsString,
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     process::{Command as SyncCommand, Stdio},
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
     thread,
     time::Instant,
 };
@@ -18,6 +18,77 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 const SUPERVISOR_ARGUMENT: &str = "--internal-stdio-supervisor";
+const OBSERVER_FD: &str = "ALEPH_MCP_GUARDIAN_FD";
+const OWNER_TOKEN: &str = "ALEPH_MCP_PROVIDER_OWNER_TOKEN";
+const GUARDIAN_ROLE: &str = "ALEPH_MCP_PROVIDER_GUARDIAN";
+static OBSERVER: OnceLock<OwnedFd> = OnceLock::new();
+
+pub(crate) fn start_guardian_observation() -> io::Result<()> {
+    if let Some(observer) = inherited_observer()? {
+        emit(&observer, 0)?;
+        OBSERVER
+            .set(observer)
+            .map_err(|_| io::Error::from(io::ErrorKind::AlreadyExists))?;
+    }
+    Ok(())
+}
+
+fn inherited_observer() -> io::Result<Option<OwnedFd>> {
+    let Some(fd) = std::env::var_os(OBSERVER_FD) else {
+        return Ok(None);
+    };
+    let fd = fd
+        .to_str()
+        .and_then(|fd| fd.parse::<RawFd>().ok())
+        .filter(|fd| *fd > libc::STDERR_FILENO)
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    set_cloexec(fd, true)?;
+    let observer = unsafe { OwnedFd::from_raw_fd(fd) };
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || (flags & libc::O_ACCMODE) != libc::O_WRONLY {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if unsafe { libc::fstat(fd, metadata.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    if (unsafe { metadata.assume_init() }.st_mode & libc::S_IFMT) != libc::S_IFIFO {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Some(observer))
+}
+
+fn set_cloexec(fd: RawFd, close: bool) -> io::Result<()> {
+    let flags = if close { libc::FD_CLOEXEC } else { 0 };
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn emit(observer: &OwnedFd, tag: u8) -> io::Result<()> {
+    // A single write below PIPE_BUF preserves records across concurrent guardians.
+    let mut record = [tag; 5];
+    record[1..].copy_from_slice(&std::process::id().to_le_bytes());
+    loop {
+        // Rust's executable entry point ignores SIGPIPE, so a lost observer is EPIPE.
+        let written =
+            unsafe { libc::write(observer.as_raw_fd(), record.as_ptr().cast(), record.len()) };
+        if written == record.len() as libc::ssize_t {
+            return Ok(());
+        }
+        if written >= 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
 
 pub(in crate::transport) struct ChildTree {
     control: Mutex<Option<AsyncUnixStream>>,
@@ -38,10 +109,21 @@ impl ChildTree {
         // Resolve the running image in the kernel, including after its install path changes.
         let mut process = Command::new("/proc/self/exe");
         configure(&mut process);
+        let server_group = unsafe { libc::getpgrp() };
+        process.process_group(0);
+        process.env(GUARDIAN_ROLE, "1");
+        if let Some(token) = std::env::var_os(OWNER_TOKEN) {
+            process.env(OWNER_TOKEN, token);
+        }
+        let observer = OBSERVER.get().map(AsRawFd::as_raw_fd);
+        if let Some(observer) = observer {
+            process.env(OBSERVER_FD, observer.to_string());
+        }
         #[cfg(not(test))]
         process
             .arg(SUPERVISOR_ARGUMENT)
             .arg(fd)
+            .arg(server_group.to_string())
             .arg(command)
             .args(args);
         #[cfg(test)]
@@ -52,6 +134,7 @@ impl ChildTree {
                 "transport::process::linux::supervisor_test_entry",
             ]);
             process.env("ALEPH_TEST_SUPERVISOR_FD", fd);
+            process.env("ALEPH_TEST_SUPERVISOR_GROUP", server_group.to_string());
             process.env(
                 "ALEPH_TEST_SUPERVISOR_COMMAND",
                 serde_json::to_string(&(command, args)).unwrap(),
@@ -60,8 +143,9 @@ impl ChildTree {
         // The socket is inherited only by this exec, never by unrelated launches.
         unsafe {
             process.as_std_mut().pre_exec(move || {
-                if libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
+                set_cloexec(inherited.as_raw_fd(), false)?;
+                if let Some(observer) = observer {
+                    set_cloexec(observer, false)?;
                 }
                 Ok(())
             });
@@ -115,35 +199,54 @@ pub(crate) fn supervisor_main(args: impl Iterator<Item = OsString>) -> Option<bo
     let fd = args
         .next()
         .and_then(|fd| fd.to_str()?.parse::<RawFd>().ok());
-    Some(match (fd, args.next()) {
-        (Some(fd), Some(command)) => supervise(fd, command, args).is_ok(),
+    let group = args
+        .next()
+        .and_then(|group| group.to_str()?.parse::<libc::pid_t>().ok());
+    Some(match (fd, group, args.next()) {
+        (Some(fd), Some(group), Some(command)) => supervise(fd, group, command, args).is_ok(),
         _ => false,
     })
 }
 
-fn supervise(fd: RawFd, command: OsString, args: impl Iterator<Item = OsString>) -> io::Result<()> {
-    if fd <= libc::STDERR_FILENO {
+fn supervise(
+    fd: RawFd,
+    group: libc::pid_t,
+    command: OsString,
+    args: impl Iterator<Item = OsString>,
+) -> io::Result<()> {
+    if fd <= libc::STDERR_FILENO || group <= 0 || group == unsafe { libc::getpgrp() } {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
+    set_cloexec(fd, true)?;
     let control = unsafe { UnixStream::from_raw_fd(fd) };
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1
-        || unsafe {
-            libc::prctl(
-                libc::PR_SET_CHILD_SUBREAPER,
-                1 as libc::c_ulong,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong,
-            )
-        } == -1
+    if unsafe {
+        libc::prctl(
+            libc::PR_SET_CHILD_SUBREAPER,
+            1 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+        )
+    } == -1
     {
         return Err(io::Error::last_os_error());
     }
+    let observer = inherited_observer()?;
+    if let Some(observer) = &observer {
+        emit(observer, 1)?;
+    }
     let mut process = SyncCommand::new(command);
-    process.args(args).stderr(Stdio::null());
+    process
+        .args(args)
+        .stderr(Stdio::null())
+        .process_group(group)
+        .env_remove(OBSERVER_FD)
+        .env_remove(OWNER_TOKEN)
+        .env_remove(GUARDIAN_ROLE);
     #[cfg(test)]
     process
         .env_remove("ALEPH_TEST_SUPERVISOR_FD")
+        .env_remove("ALEPH_TEST_SUPERVISOR_GROUP")
         .env_remove("ALEPH_TEST_SUPERVISOR_COMMAND");
     let started = process.spawn().is_ok();
     // Only the server and its descendants may hold the data pipes open.
@@ -155,7 +258,12 @@ fn supervise(fd: RawFd, command: OsString, args: impl Iterator<Item = OsString>)
         // Also clean up if the provider dies or drops the socket without a request.
         let _ = (&control).read_exact(&mut [0]);
     }
-    reap_descendants()
+    reap_descendants()?;
+    if let Some(observer) = &observer {
+        // The per-binding proof is still valid if Core has already closed its reader.
+        let _ = emit(observer, 2);
+    }
+    Ok(())
 }
 
 fn reap_descendants() -> io::Result<()> {
@@ -210,7 +318,17 @@ fn supervisor_test_entry() {
     };
     let (command, args): (String, Vec<String>) =
         serde_json::from_str(&std::env::var("ALEPH_TEST_SUPERVISOR_COMMAND").unwrap()).unwrap();
+    let provider_group = std::env::var("ALEPH_TEST_SUPERVISOR_GROUP")
+        .unwrap()
+        .parse()
+        .unwrap();
     std::process::exit(i32::from(
-        supervise(fd, command.into(), args.into_iter().map(OsString::from)).is_err(),
+        supervise(
+            fd,
+            provider_group,
+            command.into(),
+            args.into_iter().map(OsString::from),
+        )
+        .is_err(),
     ));
 }
