@@ -136,7 +136,7 @@ enabled = false
 [policies.browser]
 enabled = false
 '''
-    for section in ('cron', 'heartbeat', 'acp', 'evolution', 'memory', 'skills'):
+    for section in ('cron', 'heartbeat', 'acp', 'evolution', 'memory', 'skills.provider'):
         config += f'\n[{section}]\nenabled = false\n'
     if provider:
         config += '\n[mcp_provider]\nenabled = true\n'

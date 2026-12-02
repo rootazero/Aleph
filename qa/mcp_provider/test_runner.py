@@ -95,6 +95,7 @@ class RunnerTests(unittest.TestCase):
         config = tomllib.loads((self.root / 'home/.aleph/config.toml').read_text())
         self.assertIn(ECHO, config['mcp_server']['expose'])
         self.assertEqual(config['mcp_provider'], {'enabled': True})
+        self.assertEqual(config['skills'], {'provider': {'enabled': False}})
         self.assertEqual(config['unified_tools']['mcp'][SERVER_ID], fixture_config(self.root))
         self.assertEqual(config['providers']['qa-local']['base_url'], 'http://127.0.0.1:12346')
 
