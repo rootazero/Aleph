@@ -1,0 +1,33 @@
+# MCP Provider production QA / MCP Provider 生产验收
+
+The runner drives an existing Linux Gateway build using a staged MCP Provider, an isolated Gateway HOME and store, a real stdio MCP server, and a local Anthropic-protocol fixture. It requires Python 3.11+, `websockets` 15+, Linux procfs, and pidfd support. It copies the supplied artifacts into a private installation and uses the Provider's existing `manifest.json`. The runner has no build step. / Runner 使用已构建的 Linux Gateway、已暂存的 MCP Provider、独立的 Gateway HOME 和存储、真实 stdio MCP Server，以及本地 Anthropic 协议夹具。需要 Python 3.11+、`websockets` 15+、Linux procfs 和 pidfd。Runner 将传入产物复制到私有安装目录，并沿用 Provider 的 `manifest.json`。构建在运行前完成。
+
+For a development build, produce the staged binary and manifest with `scripts/stage_development_provider.sh <debug|release> mcp` in the build checkout. Point `--provider` at the `aleph-mcp-provider` under `aleph-providers/mcp/<revision>/`, beside the manifest. Pick a work directory with trusted ancestors if the default cache path fails the Provider's installation checks. / 开发构建可在构建 checkout 运行 `scripts/stage_development_provider.sh <debug|release> mcp`，再将 `--provider` 指向 `aleph-providers/mcp/<revision>/` 中与 manifest 相邻的可执行文件。若默认缓存目录未通过 Provider 安装信任检查，请选择具有可信上级目录的工作目录。
+
+```sh
+uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
+  --gateway /path/to/release/aleph-server \
+  --provider /path/to/release/aleph-providers/mcp/REVISION/aleph-mcp-provider \
+  --keep
+```
+
+`--keep` retains logs and fixture traffic after success. A failed run always keeps its artifacts and prints the directory. JSON lines on stdout record the completed stages and their evidence. / `--keep` 在成功后保留日志及夹具流量。失败时总是保留产物并打印目录。标准输出中的 JSON 行记录已通过的阶段及对应证据。
+
+## Assertions / 断言
+
+- Read migrated server inventory and provider status, pair a member and verify the three management methods reject that role, then open an inbound `/mcp` session and SSE stream while the Provider and fixture remain absent. / 读取迁移后的 Server 清单及 Provider 状态，配对 member 并验证三个管理方法拒绝该角色，再打开入站 `/mcp` 会话和 SSE 流，确认期间没有 Provider 或 stdio 子进程。
+- Send two eligible Gateway runs concurrently. Each first model tool snapshot must contain the fixture tool, and the stdio trace must show a single initialization. Require an inbound `tools/list_changed` notification and re-list the exposed tools. / 并发提交两次有权限的 Gateway 运行。两次首个模型工具快照均须包含夹具工具，stdio 记录须只有一次初始化，同时验证入站 `tools/list_changed` 通知并重新读取曝光工具。
+- Invoke the Tool, discover Resource and Prompt IDs, then pass those IDs to `mcp_read_resource` and `mcp_get_prompt`. Verify fixture payloads and the received outbound operations. / 调用 Tool，发现 Resource 和 Prompt ID，再将返回的 ID 传给 `mcp_read_resource` 和 `mcp_get_prompt`，验证实际返回的夹具内容与出站操作。
+- Stop and explicitly start again. Hold a dispatched Tool call, kill the verified Provider PID, require an unknown outcome and exactly one dispatch through recovery, and require the old Provider and stdio process to exit. / 停止并显式重启 Provider。夹具收到 Tool 调用后暂停回复，runner 终止已验证身份的 Provider，要求返回结果未知、恢复前后合计仅派发一次，且旧 Provider 和 stdio 子进程均退出。
+- Set `mcp_provider.enabled` to `false` via `config.patch`, check disk persistence, restart the Gateway against the same store, and require admission and dispatch to remain blocked. The inbound route uses `[mcp_server]` throughout. / 经 `config.patch` 将 `mcp_provider.enabled` 设为 `false`，检查配置写盘，再使用同一存储重启 Gateway，验证仍拒绝启动与派发。入站路由始终由 `[mcp_server]` 配置。
+- Pass `--replacement-provider` with a distinct staged revision to additionally check live selection, new process ownership, incumbent retirement, and a successful invocation after re-publication. / 传入不同暂存版本的 `--replacement-provider`，额外验证在线切换、新进程归属、旧代际回收和重新发布后的调用结果。
+
+The local suite checks actual fixture stdio, loopback HTTP/SSE framing, model-request recording, and Linux process/PSS observations. The production journey uses stdio outbound and SSE inbound. Production outbound HTTP/SSE, OAuth/Sampling, project scope isolation, and Memory consumers require separate integration evidence. / 本地测试验证真实夹具 stdio、回环 HTTP/SSE 帧、模型请求记录，以及 Linux 进程和 PSS 观测。生产旅程通过 stdio 出站，通过 SSE 入站。生产出站 HTTP/SSE、OAuth/Sampling、项目作用域隔离和 Memory 消费者需要独立集成证据。
+
+```sh
+uv run --no-project --with 'websockets>=15' python -B -m unittest discover -s qa/mcp_provider -v
+```
+
+## Optional comparison / 可选对照测量
+
+Supply `--base-gateway` for a pre-cutover release Gateway with `mcp_config.create` and `.delete`. Feature and base run sequentially with separate stores, matched model/stdio fixtures and the same consumer probes. The feature uses provider stop and the base uses deletion to reach a quiet process tree. The base starts without the outbound definition because old Gateway builds auto-start enabled entries. The output includes five samples per phase, KiB medians for Gateway and its descendant tree, observed PIDs, and feature-minus-base deltas. Both binaries should come from comparable release builds on the same host. / 传入支持 `mcp_config.create` 和 `.delete` 的切换前 release Gateway 作为 `--base-gateway`。两组顺序运行，使用独立存储与相同模型、stdio 夹具和消费者探针。功能版通过停止 Provider 达到静默进程树，基线通过删除连接达成。旧 Gateway 会立即启动启用的连接，因此基线冷态从未添加该连接开始。输出记录每阶段五次采样、以 KiB 为单位的 Gateway 与子孙进程树中位数、观测到的 PID，以及功能版减基线的差值。建议比较同机同类 release 构建。
