@@ -4,6 +4,8 @@
 
 工作分支 / Branch · `refactor/mcp-capability-provider`
 
+实施范围更新 / Implementation scope update · 子 Agent 使用现有授权作用域内的已注册 MCP 服务。生产入口拒绝内联命令，因为父运行缺少绑定到该子运行及精确命令定义的执行授权。/ Child agents can use registered MCP servers within the existing authorized scope. The production entry refuses inline commands because the parent run lacks an execution grant bound to the child run and the exact command definition. [Task 5](../plans/2026-12-02-mcp-capability-provider.md)
+
 ## 目标 / Intent
 
 Gateway 在冷启动时可以读配置、展示 MCP 状态和提供入站 `/mcp`。出站 MCP 连接由经校验的独立 `aleph-mcp-provider` 按需建立。停止使旧绑定失效，撤下其公开目录，并等待 Provider 及其托管子进程退出。启用或换版后，合资格的消费者可以使用新一代连接。
