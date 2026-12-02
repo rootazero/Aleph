@@ -144,6 +144,30 @@ impl ChatModel {
     }
 
     /// Show the last measured request without imputing provider usage.
+    pub fn context_occupancy(&self, measurement: JsonValue, terminal: bool) -> JsonValue {
+        use shared_ui_logic::transcript::{project_occupancy, ContextOccupancy};
+
+        let tokens = |key| {
+            measurement[key]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+        };
+        let used = tokens("context_tokens").filter(|value| !terminal || *value > 0);
+        let window = tokens("context_window");
+        let occupancy = project_occupancy(used, window, None);
+        match occupancy {
+            ContextOccupancy::Measured {
+                used_tokens,
+                window_tokens,
+                ..
+            } => serde_json::json!({ "used": used_tokens, "window": window_tokens }),
+            ContextOccupancy::CapacityOnly { window_tokens } => {
+                serde_json::json!({ "window": window_tokens })
+            }
+            ContextOccupancy::Unknown => JsonValue::Null,
+        }
+    }
+
     pub fn context_view(&self, breakdown: JsonValue) -> JsonValue {
         serde_json::from_value(breakdown).map_or(JsonValue::Null, |report| {
             shared_ui_logic::transcript::panel_context_view(&report)
