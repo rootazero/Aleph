@@ -1614,6 +1614,19 @@ async function verifySettledThoughts(page, trace, translation, raw, reply, step)
   step('settled_thoughts', { singleRun: true, translation: true, noLiveReasoning: true });
 }
 
+async function verifyChatCache(page, reply, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Show cache usage from this provider call');
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  const cache = page.getByText('Cache 75%', { exact: true });
+  await cache.waitFor();
+  await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();
+  await cache.waitFor({ state: 'detached' });
+  step('chat_cache', { percentage: 75, reset: true });
+}
+
 async function verifyChatModel(page, chat, context, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
@@ -2477,6 +2490,7 @@ async function run(fixturePath) {
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
     if (traceFrames) await verifySettledThoughts(page, traceFrames, translationFrames, rawThoughtFrames, fixture.settled_thoughts_reply, step);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, contextFrames, step, shot, fixture.chat_model_reply);
+    if (fixture.chat_cache_reply) await verifyChatCache(page, fixture.chat_cache_reply, step);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);

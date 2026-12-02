@@ -508,23 +508,7 @@ pub(crate) fn apply_trace_event(
 /// number the TUI status bar and the core DB rollup show for the same call.
 /// Pure so the wire-shape contract is host-testable.
 fn provider_usage_pct(trace_event: &serde_json::Value) -> Option<u64> {
-    let read = trace_event
-        .get("cache_read_tokens")
-        .and_then(serde_json::Value::as_u64);
-    let creation = trace_event
-        .get("cache_creation_tokens")
-        .and_then(serde_json::Value::as_u64);
-    if read.unwrap_or(0) == 0 && creation.unwrap_or(0) == 0 {
-        return None;
-    }
-    let input = trace_event
-        .get("input_tokens")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    // `unwrap_or(0.0)`: a pure cold write (creation reported, read not) is a
-    // 0% call, not an unknown one.
-    let ratio = aleph_protocol::cache_hit_ratio(input, read).unwrap_or(0.0);
-    Some((ratio * 100.0).round() as u64)
+    shared_ui_logic::transcript::provider_cache_percentage(trace_event)
 }
 
 /// Reconstruct one assistant run's chat bubbles + workspace tool payloads from
