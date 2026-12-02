@@ -462,7 +462,11 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.press("Create session wakeup");
   await app.waitFor("Session wakeup created.");
   await app.waitFor("Release notes · active");
-  expect(requests).toContainEqual({ action: "start", session: "s-1", prompt: "Check the release",
+  const withoutKey = () => requests.map(({ idempotency_key, ...fields }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return fields;
+  });
+  expect(withoutKey()).toContainEqual({ action: "start", session: "s-1", prompt: "Check the release",
     trigger: { kind: "fixed", interval_ms: 300000 } });
   await app.press("label:Open session wakeup Release notes");
   await app.waitFor("Status · active");
@@ -480,16 +484,18 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.type("label:Session wakeup prompt", " again");
   await app.press("Save session wakeup");
   await app.waitFor("Session wakeup updated.");
-  expect(requests).toContainEqual({ action: "update", session: "s-1", prompt: "Check the release again",
+  expect(withoutKey()).toContainEqual({ action: "update", session: "s-1", prompt: "Check the release again",
     trigger: { kind: "fixed", interval_ms: 300000 }, max_iterations: 10, token_budget: 1000 });
   await app.press("label:Open session wakeup Release notes");
   await app.waitFor("Status · active");
   await app.press("Stop session wakeup");
   await app.waitFor("Session wakeup stopped.");
   await app.waitFor("Status · stopped");
-  expect(requests).toContainEqual({ action: "pause", session: "s-1" });
-  expect(requests).toContainEqual({ action: "resume", session: "s-1" });
-  expect(requests).toContainEqual({ action: "stop", session: "s-1" });
+  const actions = withoutKey();
+  for (const action of ["pause", "resume", "stop"]) {
+    expect(actions).toContainEqual({ action, session: "s-1" });
+  }
+  expect(new Set(requests.map((request) => request.idempotency_key)).size).toBe(requests.length);
   await app.press("Open session");
   await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === "s-1"));
 });

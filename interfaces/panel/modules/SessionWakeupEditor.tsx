@@ -7,6 +7,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { newIdempotencyKey } from "./chatIdempotency";
 import {
   durationInput,
   instanceIdOf,
@@ -116,7 +117,7 @@ export function SessionWakeupEditor(props: {
     const current = () => alive && sdk.active();
     let accepted = false;
     try {
-      const result = await sdk.invoke("loop.wakeup.manage", request) as ManageReply | null;
+      const result = await sdk.invoke("loop.wakeup.manage", { ...request, idempotency_key: newIdempotencyKey() }) as ManageReply | null;
       if (!current()) return;
       accepted = true;
       if (result?.success !== true) {

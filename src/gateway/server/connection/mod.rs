@@ -187,6 +187,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.task.journal.get",
     "goal.list",
     "loop.list",
+    "loop.wakeup.manage",
     "heartbeat.list",
     "heartbeat.get",
     "heartbeat.runs",
