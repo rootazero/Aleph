@@ -122,7 +122,10 @@ struct Shared {
 }
 
 enum AdmittedRpc {
-    Ordinary(OwnedSemaphorePermit),
+    Ordinary {
+        permit: OwnedSemaphorePermit,
+        attempt: u64,
+    },
     Voice(voice::AdmittedVoice),
 }
 
@@ -553,7 +556,8 @@ impl Shared {
                 "ordinary RPC exceeds its wire budget",
             ));
         }
-        Ok(AdmittedRpc::Ordinary(permit))
+        let attempt = self.link().attempt;
+        Ok(AdmittedRpc::Ordinary { permit, attempt })
     }
 
     #[cfg(test)]
@@ -573,14 +577,24 @@ impl Shared {
         params: Option<&Value>,
         admission: AdmittedRpc,
     ) -> Value {
-        let _permit = match admission {
+        let (permit, attempt) = match admission {
             AdmittedRpc::Voice(voice) => return self.voice_rpc(method, params, voice).await,
-            AdmittedRpc::Ordinary(permit) => permit,
+            AdmittedRpc::Ordinary { permit, attempt } => (permit, attempt),
         };
+        let _permit = permit;
         let _turn = self.turn.lock().await;
-        let client = self.link().client.clone();
-        let Some(client) = client else {
-            return error_reply(PANEL_HOST_UNAVAILABLE, "the Gateway is not connected");
+        let client = {
+            let link = self.link();
+            if link.closed || link.state != "connected" || link.attempt != attempt {
+                return error_reply(
+                    PANEL_HOST_UNAVAILABLE,
+                    "the Gateway connection changed before dispatch",
+                );
+            }
+            let Some(client) = link.client.clone() else {
+                return error_reply(PANEL_HOST_UNAVAILABLE, "the Gateway is not connected");
+            };
+            client
         };
         let result = client
             .call_with_timeout::<_, Value>(method, params, CALL_TIMEOUT)
@@ -823,11 +837,41 @@ mod tests {
         let host = &handle.shared;
         assert!(matches!(
             host.admit_rpc(&json!({ "method": "chat.send" })),
-            Ok(AdmittedRpc::Ordinary(_))
+            Ok(AdmittedRpc::Ordinary { .. })
         ));
         let voice = host.admit_rpc(&json!({ "method": "voice.turn.capture" }));
         assert!(
             matches!(voice, Err(reply) if reply["error"]["message"] == "native voice is unavailable")
+        );
+    }
+
+    #[test]
+    fn queued_ordinary_rpc_is_rejected_after_gateway_generation_changes() {
+        let handle = Handle::start(
+            HostChannel::default(),
+            Target::Unavailable("test transport is disabled"),
+            true,
+            true,
+            Arc::default(),
+            || {},
+        )
+        .unwrap();
+        let host = &handle.shared;
+        let admission = host
+            .admit_rpc(&json!({ "method": "config.patch" }))
+            .unwrap();
+        {
+            let mut link = host.link();
+            link.attempt += 1;
+            link.state = "connected";
+        }
+        let reply = host
+            .runtime
+            .block_on(host.dispatch_rpc("config.patch", None, admission));
+        assert_eq!(reply["error"]["code"], json!(PANEL_HOST_UNAVAILABLE));
+        assert_eq!(
+            reply["error"]["message"],
+            json!("the Gateway connection changed before dispatch")
         );
     }
 
