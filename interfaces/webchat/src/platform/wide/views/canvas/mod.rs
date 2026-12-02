@@ -77,7 +77,7 @@ use library::{create_canvas, fetch_open_doc, refresh_rows};
 /// tool is a second copy of that tool's name (CANVAS.md §6 / §4.11 round-12);
 /// this constant is the one copy, and `tests/canvas_wire.rs` resolves it
 /// against the real tool table server-side.
-pub(crate) const CANVAS_TOOL: &str = "canvas";
+pub(crate) use shared_ui_logic::canvas_prompt::CANVAS_TOOL;
 
 /// The canvas a `canvas` tool result touched, if any.
 ///

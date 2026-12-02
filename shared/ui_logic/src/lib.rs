@@ -1,6 +1,8 @@
 pub mod browser_settings;
 pub mod browser_viewer;
 pub mod canvas_ops;
+pub mod canvas_prompt;
+pub mod canvas_reconcile;
 pub mod connection;
 pub mod markdown_stream;
 pub mod nebula;

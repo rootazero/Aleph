@@ -232,6 +232,11 @@ pub(in crate::gateway::server) fn routes(
         stop,
     }));
     let router = router.merge(panel_routes(panel_web_dir));
+    let router = if panel_available {
+        router.route("/v1/canvas-frame", get(canvas_frame))
+    } else {
+        router
+    };
     let router = if panel_available && (panel_web_root || preview_bookmarks) {
         router.route("/v1/panel-entry.js", get(panel_entry_script))
     } else {
@@ -388,6 +393,25 @@ async fn redirect_panel_entry(
         Redirect::temporary(destination),
     )
         .into_response()
+}
+
+async fn canvas_frame() -> impl IntoResponse {
+    let document = include_str!("canvas_frame.html").replace(
+        "MAX_CANVAS_FRAME_CHARS",
+        &aleph_protocol::canvas::MAX_HTML_ASSET_BYTES.to_string(),
+    );
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; frame-src about:; base-uri 'none'; form-action 'none'",
+            ),
+        ],
+        Html(document),
+    )
 }
 
 async fn panel_entry_script() -> impl IntoResponse {

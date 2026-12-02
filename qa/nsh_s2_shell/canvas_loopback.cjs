@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { chromium, expect } = require('@playwright/test');
 const WebSocket = require('ws');
 
-async function seedImage(origin, data, title) {
+async function seedAsset(origin, data, title, kind = 'image') {
   const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/ws`, { origin });
   let id = 0;
   async function call(method, params) {
@@ -28,15 +28,16 @@ async function seedImage(origin, data, title) {
   }
   try {
     await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
-    const auth = await call('connect', { client_info: { name: 'canvas-image-qa' } });
+    const auth = await call('connect', { client_info: { name: 'canvas-asset-qa' } });
     assert.equal(auth.authorized, true);
     const { canvas } = await call('canvas.create', { title });
     const { asset_id } = await call('canvas.asset.put', {
-      canvas_id: canvas.id, mime_type: 'image/png', data,
+      canvas_id: canvas.id, mime_type: kind === 'html' ? 'text/html' : 'image/png', data,
     });
+    const shape = { type: kind, id: 'sample-asset', asset_id, z: 'V', x: 16, y: 16, w: 230, h: 110 };
+    if (kind === 'image') Object.assign(shape, { w: 64, h: 64, natural_w: 4, natural_h: 4 });
     await call('canvas.apply', { canvas_id: canvas.id, base_revision: canvas.revision, ops: [{
-      op: 'upsert_shape', shape: { type: 'image', id: 'sample-image', asset_id, z: 'V',
-        x: 16, y: 16, w: 64, h: 64, natural_w: 4, natural_h: 4 },
+      op: 'upsert_shape', shape,
     }] });
     return asset_id;
   } finally {
@@ -60,15 +61,36 @@ async function readPixel(drawing, x = 48, y = 48) {
 }
 
 async function main() {
-  const { origin, image, upload } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, image, upload, html, realtime, generate } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome' });
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
   const page = await context.newPage();
   const calls = [];
   const errors = [];
+  const consoleWarnings = [];
   const assets = [];
+  const deliveredRevisions = [];
+  let dropNextUpdate = false;
+  await page.routeWebSocket(`${origin.replace(/^http/, "ws")}/v1/ws`, client => {
+    const upstream = client.connectToServer();
+    upstream.onMessage(payload => {
+      if (Buffer.isBuffer(payload)) {
+        const message = JSON.parse(payload.subarray(4));
+        const update = message.method === "canvas.updated" ? message.params
+          : message.method === "event" && message.params?.topic === "canvas.updated" ? message.params.data : null;
+        if (update) {
+          if (dropNextUpdate) { dropNextUpdate = false; return; }
+          deliveredRevisions.push(update.revision);
+        }
+      }
+      client.send(payload);
+    });
+  });
   function observe(view) {
     view.on('pageerror', error => errors.push(error.message));
+    view.on('console', message => {
+      if (['error', 'warning'].includes(message.type())) consoleWarnings.push(message.text());
+    });
     view.on('request', request => assets.push(new URL(request.url()).pathname));
     view.on('websocket', socket => {
       if (new URL(socket.url()).pathname !== '/v1/ws') return;
@@ -99,8 +121,47 @@ async function main() {
     await expect(view.getByLabel('Canvas drawing')).toBeVisible();
   };
   try {
+    if (html) {
+      const markup = `<button id="count">Frame count 0</button><p id="isolation"></p><script>
+        const label = document.getElementById('isolation');
+        let isolated = false;
+        try { void parent.document; } catch (error) { isolated = error.name === 'SecurityError'; }
+        label.textContent = self.origin === 'null' && isolated ? 'Isolated Canvas content' : 'Unexpected frame origin';
+        let count = 0;
+        document.getElementById('count').onclick = event => event.target.textContent = 'Frame count ' + (++count);
+      </script>`;
+      const encoded = Buffer.from(markup, 'utf8').toString('base64');
+      const assetId = await seedAsset(origin, encoded, title, 'html');
+      await page.goto(`${origin}/v1/panel/#/chat`);
+      const content = page.frameLocator('iframe').first().frameLocator('iframe[title="Canvas HTML content"]');
+      for (let visit = 0; visit < 2; visit++) {
+        if (visit) await page.reload();
+        await mountedCanvas();
+        try {
+          await expect(content.getByText('Isolated Canvas content', { exact: true })).toBeVisible();
+        } catch (error) {
+          console.error(JSON.stringify({ frames: page.frames().map(frame => frame.url()),
+            canvasAssetReads: calls.filter(call => call.method === 'canvas.asset.read_chunk')
+              .map(call => ({ size: call.reply?.result?.size, mime: call.reply?.result?.mime_type, error: call.reply?.error })),
+            htmlFrames: await page.getByLabel('Canvas HTML frame', { exact: true }).count(), consoleWarnings, errors }));
+          throw error;
+        }
+        const chunk = calls.filter(call => call.method === 'canvas.asset.read_chunk' && call.reply?.result).at(-1);
+        assert.equal(chunk.params.asset_id, assetId);
+        assert.equal(chunk.reply.result.mime_type, 'text/html');
+        assert.equal(chunk.reply.result.data, encoded);
+        await page.getByLabel('Canvas drawing').click({ position: { x: 70, y: 54 } });
+        await content.getByRole('button', { name: 'Frame count 0' }).click();
+        await expect(content.getByRole('button', { name: 'Frame count 1' })).toBeVisible();
+      }
+      assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+      assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ htmlFrame: true, opaqueOrigin: true, interactiveAfterSelection: true, reload: true, legacyAssets: 0 }));
+      return;
+    }
     if (image && !upload) {
-      const assetId = await seedImage(origin, image, title);
+      const assetId = await seedAsset(origin, image, title);
       await page.goto(`${origin}/v1/panel/#/chat`);
       await mountedCanvas();
       const chunks = () => calls.filter(call => call.method === 'canvas.asset.read_chunk' && call.reply?.result);
@@ -125,6 +186,36 @@ async function main() {
     await button(`Open canvas ${title}`).click();
     await expect(button('Add rectangle')).toBeEnabled();
     await expect(page.getByLabel('Canvas drawing')).toBeVisible();
+    if (generate) {
+      await button('Add image frame').click();
+      await expect.poll(() => mutations().length).toBe(1);
+      const frame = mutations()[0].params.ops[0].shape;
+      assert.equal(frame.type, 'ai_image_frame');
+      await page.getByRole('textbox', { name: 'Image prompt', exact: true }).fill('Fixture green square');
+      await button('Generate image').click();
+      await expect.poll(() => mutations().length).toBe(2);
+      const armed = mutations()[1].params.ops[0].shape;
+      assert.deepEqual([armed.id, armed.status], [frame.id, 'pending']);
+      await expect.poll(() => calls.some(call => call.method === 'chat.send' && call.reply?.result),
+        { timeout: 12000 }).toBe(true);
+      const drawing = page.getByLabel('Canvas drawing');
+      const pixel = () => readPixel(drawing, Math.floor(frame.x + 2), Math.floor(frame.y + 2));
+      await expect.poll(pixel, { timeout: 20000 }).toEqual([7, 185, 74, 255]);
+      await page.reload();
+      await mountedCanvas();
+      const last = calls.filter(call => call.method === 'canvas.get' && call.reply?.result).at(-1);
+      const [shape] = last.reply.result.canvas.shapes;
+      assert.equal(last.reply.result.canvas.shapes.length, 1);
+      assert.equal(shape.type, 'image');
+      assert.notEqual(shape.id, frame.id);
+      assert.deepEqual([shape.x, shape.y, shape.w, shape.h], [frame.x, frame.y, frame.w, frame.h]);
+      await expect.poll(pixel).toEqual([7, 185, 74, 255]);
+      assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+      assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ generated: true, persisted: true, replacedFrame: frame.id, image: shape.id, legacyAssets: 0 }));
+      return;
+    }
     if (upload) {
       const chooser = page.waitForEvent('filechooser');
       await button('Add image').click();
@@ -165,22 +256,46 @@ async function main() {
     observe(peer);
     await peer.goto(`${origin}/v1/panel/#/chat`);
     await mountedCanvas(peer);
+    const reads = () => calls.filter(call => call.view === page && call.method === 'canvas.get' && call.reply?.result);
+    const beforePeer = reads().length;
+    if (!realtime) dropNextUpdate = true;
     await button('Add rectangle', peer).click();
     await expect.poll(() => mutations(peer).length).toBe(1);
+    const peerRevision = mutations(peer).at(-1).reply.result.revision;
+    if (realtime) {
+      await expect.poll(() => deliveredRevisions).toContain(peerRevision);
+      await expect(button('Add rectangle')).toBeEnabled();
+      assert.equal(reads().length, beforePeer, 'A contiguous event needs no refetch');
+    }
     await button('Add rectangle').click();
     await expect.poll(() => mutations().length).toBe(4);
     const conflict = calls.find(call => call.method === 'canvas.apply' && call.reply?.error);
-    assert(conflict, 'Concurrent edit should reach the Core revision fence');
-    assert.equal(mutations().at(-1).params.base_revision, conflict.params.base_revision + 1);
+    if (realtime) {
+      assert.equal(conflict, undefined, 'A live peer update should advance the local revision before the edit');
+      assert.equal(mutations().at(-1).params.base_revision, peerRevision);
+      dropNextUpdate = true;
+      await button('Add rectangle', peer).click();
+      await expect.poll(() => mutations(peer).length).toBe(2);
+      await expect.poll(() => dropNextUpdate).toBe(false);
+      await button('Add rectangle', peer).click();
+      await expect.poll(() => mutations(peer).length).toBe(3);
+      await expect.poll(() => reads().length).toBe(beforePeer + 1);
+      const readback = reads().at(-1).reply.result.canvas;
+      assert.equal(readback.revision, mutations(peer).at(-1).reply.result.revision);
+      assert.equal(readback.shapes.length, 5);
+    } else {
+      assert(conflict, 'Concurrent edit should reach the Core revision fence');
+      assert.equal(mutations().at(-1).params.base_revision, conflict.params.base_revision + 1);
+    }
     await peer.close();
     await page.reload();
     await mountedCanvas();
     const reopened = calls.filter(call => call.method === 'canvas.get' && call.reply?.result).at(-1);
-    assert.equal(reopened.reply.result.canvas.shapes.length, 3);
+    assert.equal(reopened.reply.result.canvas.shapes.length, realtime ? 5 : 3);
     assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
     assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ created: true, shapeCountAfterReload: 3, undo: true, redo: true, concurrentRevisionRecovered: true, applied: mutations().length, legacyAssets: 0 }));
+    console.log(JSON.stringify({ created: true, shapeCountAfterReload: reopened.reply.result.canvas.shapes.length, undo: true, redo: true, concurrentRevisionRecovered: !realtime, realtime, applied: mutations().length, legacyAssets: 0 }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1600));
     console.error('Canvas calls:', calls.filter(call => call.method?.startsWith('canvas.')).map(call => [call.method, call.reply?.error]));

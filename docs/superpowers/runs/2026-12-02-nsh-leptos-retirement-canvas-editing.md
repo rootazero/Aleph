@@ -50,4 +50,19 @@ The NSH picker selected a 51,293-byte PNG. Core accepted two `canvas.asset.put_c
 python3 qa/nsh_s2_shell/canvas_loopback.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR" --image-upload
 ```
 
-剩余 Canvas 门禁包含隔离 HTML 呈现、旧 `/canvas` 入口、两个 TLS 路径和最终整包。 / The remaining Canvas gates cover isolated HTML rendering, the old `/canvas` entry, both TLS paths and the final packages.
+## HTML 隔离、协同更新与生成 / HTML isolation, live updates and generation
+
+Chromium 从 Core 读取 HTML 素材，在独立沙箱运行脚本，验证父页 DOM 隔离和刷新后的可交互性。第二个真实浏览器标签页接收连续修订，期间零次全量读取。故意丢掉一次更新后，标签页通过一次 `canvas.get` 恢复完整状态。另一个探针保留写入冲突、重读和重放验证。生成探针使用本地确定性模型夹具，经真实 Chat、`canvas insert_image` 和已保存画布位置验证实际像素。
+
+Chromium loaded the HTML asset from Core and ran its script in a sandbox. The probe checked parent DOM isolation and interaction after reload. A second tab applied consecutive revisions without a full read. After an intentionally dropped update, it recovered with one `canvas.get`. A separate probe exercised write conflicts, refresh and replay. The generation probe used a local deterministic model fixture and verified the resulting pixels and saved placement through real Chat and `canvas insert_image`.
+
+| 输入 / Input | SHA-256 |
+| --- | --- |
+| Core | `385271c5e4b8720e551d481fc91290b954869e15536663af965658b145388227` |
+| NSH HTML and image upload engine | `733c8abc23d4129863ef12f6257287fb1fa4ad46524853cd1255d1c75b6f0ece` |
+| NSH live updates engine | `14dfe3aeab16af06638c4f0e645aea4d1b502a940cb2e11568d2cc54d0c87784` |
+| NSH generation engine | `b1d0118fc33d73d50ba3ae259f58ff77c652a7c5a3503e7836d0345a873341d7` |
+
+以独立输出目录分别运行 `qa/nsh_s2_shell/canvas_loopback.py` 的 `--html`、`--image-upload`、`--realtime`、`--generate` 和默认冲突场景。五组浏览器和 Core 退出码均为 0。仍需验证区域标注与最终整包。
+
+Run `qa/nsh_s2_shell/canvas_loopback.py` with fresh evidence directories for `--html`, `--image-upload`, `--realtime`, `--generate` and the default conflict case. The browser and Core exited 0 in all five cases. Region annotation and the final packages still require verification.

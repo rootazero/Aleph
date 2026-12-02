@@ -53,7 +53,7 @@ def verify_archived_attachment(aleph, source):
             'sha256': hashlib.sha256(content).hexdigest()}
 
 
-def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None):
+def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -108,6 +108,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             elif fixture_turn == 'desktophello' and '"qa_s3_edit"' in history:
                 text = RICH_REPLY
                 release = desktop_release
+            if tool_turn is not None:
+                step = tool_turn(messages, tools) or step
             with log.open('a', encoding='utf-8') as stream:
                 print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
                       f'wait={release.name if release else None}', file=stream)

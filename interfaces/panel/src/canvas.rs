@@ -1,18 +1,22 @@
 //! Document editing bindings for the NSH Canvas view.
 
 use aleph_protocol::{
-    canvas::{CanvasApplyParams, CanvasEnvelope, CanvasOp, FracIndex},
+    canvas::{CanvasApplyParams, CanvasEnvelope, CanvasOp, CanvasUpdated, FracIndex},
     jsonrpc::REVISION_CONFLICT,
 };
 use nsh_core::{JsonValue, prelude::*};
 use serde_json::json;
-use shared_ui_logic::canvas_ops::{SendQueue, UndoStack, apply_local, invert};
+use shared_ui_logic::{
+    canvas_ops::{SendQueue, UndoStack, apply_local, invert},
+    canvas_reconcile::{Reconcile, reconcile},
+};
 
 #[class]
 pub struct CanvasModel {
     envelope: Option<CanvasEnvelope>,
     history: UndoStack,
     pending: SendQueue,
+    observed_revision: u64,
 }
 
 #[class]
@@ -22,6 +26,7 @@ impl CanvasModel {
             envelope: None,
             history: UndoStack::new(),
             pending: SendQueue::new(),
+            observed_revision: 0,
         }
     }
 
@@ -39,15 +44,104 @@ impl CanvasModel {
         json!(self.envelope)
     }
 
+    pub fn observe(
+        &mut self,
+        canvas_id: String,
+        event: JsonValue,
+        apply_incrementally: bool,
+    ) -> bool {
+        let Ok(frame) = serde_json::from_value::<CanvasUpdated>(event) else {
+            return false;
+        };
+        if frame.canvas_id != canvas_id {
+            return false;
+        }
+        let Some(envelope) = &mut self.envelope else {
+            self.observed_revision = self.observed_revision.max(frame.revision);
+            return false;
+        };
+        let inflight = self.pending.inflight();
+        let revision = envelope.canvas.revision;
+        match reconcile(revision, &frame, inflight.map(|ops| (revision, ops))) {
+            Reconcile::DropEcho => false,
+            Reconcile::ApplyOps if apply_incrementally && inflight.is_none() => {
+                apply_local(&mut envelope.canvas, &frame.ops);
+                envelope.canvas.revision = frame.revision;
+                true
+            }
+            Reconcile::ApplyOps | Reconcile::Refetch => {
+                self.observed_revision = self.observed_revision.max(frame.revision);
+                false
+            }
+        }
+    }
+
+    pub fn needs_refresh(&self) -> bool {
+        self.envelope
+            .as_ref()
+            .is_some_and(|open| open.canvas.revision < self.observed_revision)
+    }
+
+    pub fn refresh_document(&mut self, reply: JsonValue) -> bool {
+        let Ok(fresh) = serde_json::from_value::<CanvasEnvelope>(reply) else {
+            return false;
+        };
+        if self.pending.inflight().is_some()
+            || !self.envelope.as_ref().is_some_and(|open| {
+                open.canvas.id == fresh.canvas.id && open.canvas.revision <= fresh.canvas.revision
+            })
+        {
+            return false;
+        }
+        self.envelope = Some(fresh);
+        true
+    }
+
+    pub fn generation_message(&self, frame_id: String) -> Option<String> {
+        use aleph_protocol::canvas::{AiFrameStatus, Shape};
+
+        let canvas = &self.envelope.as_ref()?.canvas;
+        let Shape::AiImageFrame {
+            prompt,
+            reference_asset_ids,
+            status: AiFrameStatus::Pending,
+            ..
+        } = canvas.shapes.iter().find(|shape| shape.id() == frame_id)?
+        else {
+            return None;
+        };
+        Some(shared_ui_logic::canvas_prompt::generation_message(
+            &canvas.id,
+            &frame_id,
+            prompt,
+            reference_asset_ids.len(),
+        ))
+    }
+
     pub fn asset_limits(&self) -> JsonValue {
         json!({
             "chunk": aleph_protocol::canvas::ASSET_READ_CHUNK_BYTES,
             "uploadChunk": aleph_protocol::canvas::ASSET_PUT_CHUNK_BYTES,
             "max": aleph_protocol::canvas::MAX_ASSET_BYTES,
+            "htmlMax": aleph_protocol::canvas::MAX_HTML_ASSET_BYTES,
             "images": aleph_protocol::canvas::ASSET_MIME_TABLE.iter()
                 .filter(|(mime, _)| mime.starts_with("image/"))
                 .collect::<Vec<_>>(),
         })
+    }
+
+    pub fn decode_html(&self, encoded: String) -> Option<String> {
+        use base64::Engine;
+
+        let limit = aleph_protocol::canvas::MAX_HTML_ASSET_BYTES;
+        if encoded.len() > limit.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+        if bytes.len() > limit {
+            return None;
+        }
+        String::from_utf8(bytes).ok()
     }
 
     pub fn next_z(&self) -> JsonValue {
@@ -158,6 +252,37 @@ mod tests {
 
     fn rename(title: &str) -> JsonValue {
         json!([{"op": "set_doc_meta", "title": title}])
+    }
+
+    fn update(id: &str, revision: u64, title: &str) -> JsonValue {
+        json!({"canvas_id": id, "revision": revision, "ops": rename(title)})
+    }
+
+    #[test]
+    fn external_updates_follow_only_the_open_canvas_and_wait_for_optimistic_edits() {
+        let mut model = CanvasModel::new();
+        assert!(model.open(canvas(1, "Initial")));
+        let id = "cv-one".to_string();
+        assert!(!model.observe(id.clone(), update("cv-other", 4, "Other document"), true));
+        assert!(!model.needs_refresh());
+        assert!(model.observe(id.clone(), update("cv-one", 2, "Other editor"), true));
+        assert_eq!(model.document()["canvas"]["title"], "Other editor");
+
+        let batch = model.commit(rename("Local edit"));
+        assert_eq!(batch["base_revision"], 2);
+        assert!(!model.observe(id.clone(), update("cv-one", 3, "Local edit"), true));
+        assert!(!model.needs_refresh());
+        assert!(!model.observe(id, update("cv-one", 4, "Newer edit"), true));
+        assert!(model.needs_refresh());
+        assert!(!model.refresh_document(canvas(4, "Newer edit")));
+        assert_eq!(model.document()["canvas"]["title"], "Local edit");
+
+        assert!(model.acknowledged(3).is_null());
+        assert!(model.needs_refresh());
+        assert!(!model.refresh_document(canvas(2, "Stale read")));
+        assert!(model.refresh_document(canvas(4, "Newer edit")));
+        assert!(!model.needs_refresh());
+        assert_eq!(model.document()["canvas"]["title"], "Newer edit");
     }
 
     #[test]

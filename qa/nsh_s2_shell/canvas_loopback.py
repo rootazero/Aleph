@@ -4,9 +4,11 @@ import argparse
 import base64
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
 
@@ -27,6 +29,29 @@ def sample_png():
     ])
 
 
+def generation_turn(messages, tools):
+    if 'canvas' not in tools or 'qa_canvas_insert' in json.dumps(messages):
+        return None
+    for message in reversed(messages):
+        if message.get('role') != 'user':
+            continue
+        content = message.get('content', '')
+        texts = [content] if isinstance(content, str) else [
+            block.get('text', '') for block in content if block.get('type') == 'text'
+        ]
+        for text in texts:
+            match = re.search(r'\[canvas\] Generate an image for frame ([\w-]+) on canvas (cv-[\w-]+)\.\n'
+                              r'Prompt: Fixture green square\n', text)
+            if match:
+                frame_id, canvas_id = match.groups()
+                data = base64.b64encode(sample_png()).decode('ascii')
+                return ('qa_canvas_insert', 'canvas', {
+                    'action': 'insert_image', 'canvas_id': canvas_id, 'frame_id': frame_id,
+                    'location': f'data:image/png;base64,{data}',
+                })
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('server', 'assets', 'evidence'):
@@ -34,6 +59,9 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--image', action='store_true')
     scenario.add_argument('--image-upload', action='store_true')
+    scenario.add_argument('--html', action='store_true')
+    scenario.add_argument('--realtime', action='store_true')
+    scenario.add_argument('--generate', action='store_true')
     args = parser.parse_args()
     server, assets, evidence = (path.resolve() for path in (args.server, args.assets, args.evidence))
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -47,11 +75,23 @@ def main():
         write_config(aleph, port, assets)
         config = aleph / 'config.toml'
         config.write_text(config.read_text().replace('[gateway.tls]\nenabled = true', '[gateway.tls]\nenabled = false'))
+        provider = None
+        if args.generate:
+            sys.path.insert(0, str(scratch.parent / 'nsh_s3_chat'))
+            from fixture_provider import install
+
+            provider = install(aleph, root / 'desktop.ready', root / 'desktop.release', root / 'web.release',
+                               evidence / 'provider.log', tool_turn=generation_turn)
         with (evidence / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             try:
                 gateway.start()
-                fixture = {'origin': f'http://127.0.0.1:{port}'}
+                fixture = {
+                    'origin': f'http://127.0.0.1:{port}',
+                    'html': args.html,
+                    'realtime': args.realtime,
+                    'generate': args.generate,
+                }
                 if args.image or args.image_upload:
                     fixture['image'] = base64.b64encode(sample_png()).decode('ascii')
                     fixture['upload'] = args.image_upload
@@ -60,6 +100,9 @@ def main():
             finally:
                 code = gateway.stop() if gateway.child is not None else None
                 (evidence / 'core.exit').write_text(f'{code}\n')
+                if provider is not None:
+                    provider.shutdown()
+                    provider.server_close()
         assert code == 0, code
 
 

@@ -2,7 +2,7 @@ import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { CanvasEditor } from "./CanvasEditor";
+import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
 
 type CanvasRow = {
   id: string;
@@ -11,7 +11,12 @@ type CanvasRow = {
   shape_count: number;
 };
 
-export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
+export function CanvasLibrary(props: {
+  sdk: PanelSdk;
+  canSend(): boolean;
+  send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
+  close(): void;
+}) {
   const rows = signal<CanvasRow[]>([]);
   const opened = signal<string | null>(null);
   const editor = signal<{ row: CanvasRow | null } | null>(null);
@@ -132,7 +137,7 @@ export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
         </View>
       </Scroll>
     </View>}>
-      <CanvasEditor canvasId={opened() ?? ""} sdk={props.sdk} close={() => {
+      <CanvasEditor canvasId={opened() ?? ""} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
         opened.set(null);
         void reload();
       }} />
