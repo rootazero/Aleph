@@ -8,9 +8,9 @@ use aleph_mcp_provider_ipc::{
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::provider_catalog::BindingCatalog;
+use super::{provider_catalog::BindingCatalog, provider_definitions::DefinitionOwner};
 use crate::{
-    extension::{plugin_target::PluginAccess, visibility::ScopeKey},
+    extension::plugin_target::PluginAccess,
     gateway::mcp_provider::ProviderSession,
     mcp::{
         prompts::{McpPrompt, PromptResult},
@@ -27,7 +27,8 @@ use crate::{
 pub struct McpBinding {
     pub(super) catalog: Arc<BindingCatalog>,
     pub(super) session: ProviderSession,
-    pub(super) scope: ScopeKey,
+    pub(super) owner: DefinitionOwner,
+    pub(super) inline_alias: Option<String>,
     pub(super) timeout: Duration,
 }
 
@@ -37,7 +38,7 @@ impl McpBinding {
     }
 
     pub fn is_retired(&self) -> bool {
-        self.session.is_closed() || self.catalog.is_retired()
+        self.session.is_closed() || self.catalog.is_retired() || self.owner.is_revoked()
     }
 
     pub(crate) fn timeout_seconds(&self) -> u64 {
@@ -45,34 +46,41 @@ impl McpBinding {
     }
 
     pub(crate) fn is_ready(&self) -> bool {
-        !self.is_retired() && self.catalog.ready().is_some()
+        self.readable_catalog().is_some()
     }
 
     pub(crate) fn allows(&self, access: &PluginAccess) -> bool {
-        access.allows(&self.scope) && !self.is_retired()
+        self.owner.allows(access) && !self.is_retired()
+    }
+
+    pub(crate) fn inline_alias(&self) -> Option<&str> {
+        self.inline_alias.as_deref()
+    }
+
+    fn readable_catalog(&self) -> Option<Arc<CatalogSnapshot>> {
+        if self.is_retired() || !self.owner.can_read_catalog() {
+            return None;
+        }
+        self.catalog.ready()
     }
 
     pub fn list_tools(&self) -> Vec<McpTool> {
-        self.catalog
-            .ready()
+        self.readable_catalog()
             .map_or_else(Vec::new, |snapshot| snapshot.tools.clone())
     }
 
     pub fn list_resources(&self) -> Vec<McpResource> {
-        self.catalog
-            .ready()
+        self.readable_catalog()
             .map_or_else(Vec::new, |snapshot| snapshot.resources.clone())
     }
 
     pub fn list_resource_templates(&self) -> Vec<McpResourceTemplate> {
-        self.catalog
-            .ready()
+        self.readable_catalog()
             .map_or_else(Vec::new, |snapshot| snapshot.resource_templates.clone())
     }
 
     pub fn list_prompts(&self) -> Vec<McpPrompt> {
-        self.catalog
-            .ready()
+        self.readable_catalog()
             .map_or_else(Vec::new, |snapshot| snapshot.prompts.clone())
     }
 
@@ -186,16 +194,20 @@ impl McpBinding {
     ) -> Result<Response, WireFailure> {
         // The transport owns the dispatch boundary. Once submission starts,
         // cancelling on retirement cannot establish whether a tool executed.
-        if !self
-            .catalog
-            .ready()
-            .is_some_and(|snapshot| Arc::ptr_eq(&snapshot, expected))
+        if self.owner.is_revoked()
+            || !self
+                .catalog
+                .ready()
+                .is_some_and(|snapshot| Arc::ptr_eq(&snapshot, expected))
         {
             return Err(unavailable());
         }
         tokio::select! {
             biased;
             () = self.catalog.retired() => Err(WireFailure::OutcomeUnknown {
+                diagnosis: Diagnosis::Cancelled,
+            }),
+            () = self.owner.wait_revoked() => Err(WireFailure::OutcomeUnknown {
                 diagnosis: Diagnosis::Cancelled,
             }),
             reply = self.session.request(request, Instant::now() + self.timeout) => reply,

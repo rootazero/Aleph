@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     capability::ownership::OwnershipTree,
-    extension::{plugin_target::PluginAccess, visibility::ScopeKey},
+    extension::plugin_target::PluginAccess,
     gateway::mcp_provider::{McpProviderRuntime, ProviderCallback, ProviderControl},
     mcp::sampling::SamplingCallback,
     secrets::AsyncSecretResolver,
@@ -169,21 +169,21 @@ impl ProviderManager {
         if self.shutdown.is_cancelled() {
             return None;
         }
-        let (attempt, created, config, scope) = {
+        let (attempt, created, config, owner) = {
             let mut definitions = self.definitions();
-            if owner.is_some_and(|owner| definitions.get(id).is_none_or(|row| &row.owner != owner))
-            {
+            let row = definitions.get(id)?;
+            if !row.owner.matches_lookup(owner) {
                 return None;
             }
+            let (config, owner) = (row.config.clone(), row.owner.clone());
             let (attempt, created) = definitions.begin(id, access, explicit)?;
-            let row = definitions.get(id)?;
-            (attempt, created, row.config.clone(), row.scope().clone())
+            (attempt, created, config, owner)
         };
         if created {
             let manager = self.clone();
             let flight = attempt.clone();
             tokio::spawn(async move {
-                let result = manager.connect(&flight, &config, scope).await;
+                let result = manager.connect(&flight, &config, owner).await;
                 let ready = result.is_ok();
                 flight.complete(result);
                 if ready {
@@ -202,7 +202,7 @@ impl ProviderManager {
         &self,
         attempt: &Arc<Attempt>,
         config: &McpManagerConfig,
-        scope: ScopeKey,
+        owner: DefinitionOwner,
     ) -> Result<(), String> {
         let _transport = attempt.transport.lock().await;
         let deadline = Instant::now() + DISCOVERY_TIMEOUT;
@@ -215,11 +215,12 @@ impl ProviderManager {
             }
         };
         let key = attempt.key(session.generation(), &config.id);
-        let sampling = self
-            .sampling
-            .read()
-            .expect("MCP sampling lock poisoned")
-            .is_some();
+        let sampling = owner.public_scope().is_some()
+            && self
+                .sampling
+                .read()
+                .expect("MCP sampling lock poisoned")
+                .is_some();
         let secrets = self
             .secrets
             .read()
@@ -241,17 +242,19 @@ impl ProviderManager {
                 McpTransportType::Stdio => 30,
                 McpTransportType::Http | McpTransportType::Sse => 300,
             });
+            let inline_alias = owner.public_scope().is_none().then(|| config.name.clone());
             let live = LiveBinding {
                 binding: McpBinding {
                     catalog: Arc::new(BindingCatalog::new(
                         key.clone(),
-                        Some(ResourceOwnership {
+                        owner.public_scope().map(|scope| ResourceOwnership {
                             tree: self.ownership.clone(),
                             scope: scope.clone(),
                         }),
                     )),
                     session,
-                    scope,
+                    owner,
+                    inline_alias,
                     timeout: Duration::from_secs(timeout),
                 },
                 oauth,
@@ -318,7 +321,7 @@ impl ProviderManager {
             return Err("MCP connection admission ended".into());
         }
         let previous = live.binding.catalog.snapshot();
-        if live.binding.catalog.commit(snapshot) {
+        if live.binding.catalog.commit(snapshot) && live.binding.owner.public_scope().is_some() {
             if is_ready
                 && previous
                     .as_ref()
@@ -379,7 +382,12 @@ impl ProviderManager {
 
     async fn handle_callback(&self, callback: ProviderCallback) {
         let deadline = Instant::now() + CALLBACK_TIMEOUT;
-        let result = if let Some(attempt) = self.exact_attempt(callback.key()) {
+        let result = if let Some(attempt) = self.exact_attempt(callback.key()).filter(|attempt| {
+            attempt
+                .live
+                .get()
+                .is_some_and(|live| live.binding.owner.public_scope().is_some())
+        }) {
             let live = attempt
                 .live
                 .get()
@@ -448,14 +456,16 @@ impl ProviderManager {
             {
                 return Ok(());
             }
-            let name = row.config.name.clone();
+            let name = row.owner.public_scope().map(|_| row.config.name.clone());
             definitions.cancel_current(id);
             name
         };
-        let _ = self.events.send(McpManagerEvent::ServerStopped {
-            server_id: id.to_owned(),
-            server_name: name,
-        });
+        if let Some(server_name) = name {
+            let _ = self.events.send(McpManagerEvent::ServerStopped {
+                server_id: id.to_owned(),
+                server_name,
+            });
+        }
         if let Some(live) = attempt
             .live
             .get()
@@ -493,7 +503,7 @@ impl ProviderManager {
     ) -> Option<McpBinding> {
         let definitions = self.definitions();
         let row = definitions.get(id)?;
-        if owner.is_some_and(|owner| &row.owner != owner) {
+        if !row.owner.matches_lookup(owner) || !row.owner.can_read_catalog() {
             return None;
         }
         let attempt = row.attempt()?;

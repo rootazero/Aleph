@@ -98,7 +98,11 @@ impl ProviderManager {
             .await
     }
 
-    async fn remove_locked(&self, id: &str, owner: &DefinitionOwner) -> Result<(), String> {
+    pub(super) async fn remove_locked(
+        &self,
+        id: &str,
+        owner: &DefinitionOwner,
+    ) -> Result<(), String> {
         let name = {
             let definitions = self.definitions();
             let Some(row) = definitions.get(id).filter(|row| &row.owner == owner) else {
@@ -106,12 +110,17 @@ impl ProviderManager {
             };
             row.config.name.clone()
         };
-        self.stop_server_locked(id).await?;
-        self.definitions().remove(id, owner);
-        let _ = self.events.send(McpManagerEvent::ServerRemoved {
-            server_id: id.into(),
-            server_name: name,
-        });
+        let result = self.stop_server_locked(id).await;
+        if result.is_ok() || owner.public_scope().is_none() {
+            self.definitions().remove(id, owner);
+        }
+        result?;
+        if owner.public_scope().is_some() {
+            let _ = self.events.send(McpManagerEvent::ServerRemoved {
+                server_id: id.into(),
+                server_name: name,
+            });
+        }
         Ok(())
     }
 
@@ -133,7 +142,14 @@ impl ProviderManager {
 
     pub(super) async fn stop_server(&self, id: &str) -> Result<(), String> {
         let _mutation = self.mutation.lock().await;
-        self.stop_server_locked(id).await
+        let public = self
+            .definitions()
+            .get(id)
+            .is_some_and(|row| row.owner.public_scope().is_some());
+        if public {
+            self.stop_server_locked(id).await?;
+        }
+        Ok(())
     }
 
     async fn stop_server_locked(&self, id: &str) -> Result<(), String> {
@@ -148,6 +164,7 @@ impl ProviderManager {
         let mut rows: Vec<_> = self
             .definitions()
             .iter()
+            .filter(|row| row.owner.public_scope().is_some())
             .map(|row| {
                 let (health, catalog) = status(row);
                 McpServerInfo {
@@ -171,6 +188,7 @@ impl ProviderManager {
     pub(super) fn status(&self, id: &str) -> Option<McpServerStatusDetail> {
         let definitions = self.definitions();
         let row = definitions.get(id)?;
+        row.owner.public_scope()?;
         let (health, catalog) = status(row);
         Some(McpServerStatusDetail {
             id: row.config.id.clone(),
@@ -192,7 +210,7 @@ impl ProviderManager {
         let mut writers: Vec<_> = self
             .definitions()
             .iter()
-            .filter(|row| access.allows(row.scope()))
+            .filter(|row| row.owner.public_scope().is_some() && row.owner.allows(access))
             .filter_map(|row| {
                 let attempt = row.attempt()?;
                 let binding = &attempt.live.get()?.binding;
@@ -238,7 +256,7 @@ fn status(row: &Definition) -> (ServerHealth, Option<Arc<CatalogSnapshot>>) {
     if catalog.is_some() {
         health.status = HealthStatus::Healthy;
     } else if let Some(snapshot) = live.binding.catalog.snapshot() {
-        match snapshot.status {
+        match &snapshot.status {
             ConnectionStatus::NeedsLogin => {
                 health.status = HealthStatus::Unhealthy;
                 health.last_error = Some("MCP OAuth login is required".into());

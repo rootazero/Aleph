@@ -1802,6 +1802,10 @@ impl ScopedToolService {
                         crate::tools::service::ToolSource::Builtin
                     )
             });
+            let is_mcp = matches!(
+                &entry.descriptor.source,
+                crate::tools::service::ToolSource::Mcp { .. }
+            );
             // The canonical owner carries the admitted invocation's turn and
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
@@ -1902,7 +1906,11 @@ impl ScopedToolService {
             }));
             // Dropping the waiter's JoinHandle never aborts this effect owner.
             // Policy's retained reservation is the shutdown drain authority.
-            let _owner = tokio::spawn(owned);
+            let _owner = if is_mcp {
+                tokio::spawn(crate::mcp::manager::carry_inline_mcp_owner(owned))
+            } else {
+                tokio::spawn(owned)
+            };
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(if journaled { ToolError::OutcomeUnknown { name } } else { ToolError::Cancelled { name } }),

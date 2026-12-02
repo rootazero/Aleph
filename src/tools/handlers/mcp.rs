@@ -123,7 +123,12 @@ impl McpHandler {
             .strip_prefix(self.server_id.as_str())
             .and_then(|rest| rest.strip_prefix(':'))
             .unwrap_or(&self.tool_name);
-        qualified_tool_name(&self.server_id, short)
+        let server_name = match &self.binding {
+            McpConnection::Provider(binding) => binding.inline_alias().unwrap_or(&self.server_id),
+            #[cfg(test)]
+            McpConnection::Legacy(_) => &self.server_id,
+        };
+        qualified_tool_name(server_name, short)
     }
 }
 

@@ -30,6 +30,10 @@ use crate::error::{AlephError, Result};
 #[cfg(test)]
 use crate::mcp::McpClient;
 
+#[cfg(test)]
+#[path = "provider_inline_tests.rs"]
+mod provider_inline_tests;
+
 /// Handle for interacting with the MCP Manager actor
 ///
 /// This is the public interface for the `McpManager`. It is cheap to clone
