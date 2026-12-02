@@ -20,9 +20,49 @@ class WakeupModel(Model):
         super().__init__()
         self.requests = []
 
+    async def respond_model(self, writer, request, text):
+        messages = request["messages"]
+        user_index = next((index for index in reversed(range(len(messages)))
+                           if messages[index]["role"] == "user"
+                           and isinstance(messages[index]["content"], str)
+                           and not messages[index]["content"].startswith("<system-reminder>")), None)
+        prompt = messages[user_index]["content"] if user_index is not None else ""
+        tools = {tool["name"] for tool in request.get("tools", [])}
+        if prompt in {"QA launch quiet command", "QA launch failing command"} and "bash" in tools:
+            has_result = any(isinstance(message["content"], list) and any(
+                block.get("type") == "tool_result" for block in message["content"]
+            ) for message in messages[user_index + 1:])
+            if not has_result:
+                command, idle_ms = ("printf 'started\\n'; sleep 6", 1000) if "quiet" in prompt else ("exit 7", None)
+                arguments = {"cmd": command, "background": True,
+                             "monitor": {"prompt": f"{prompt} wake", "idle_ms": idle_ms}}
+                self.requests.append(messages)
+                self.respond(writer, self.tool_use(request, "bash", arguments), "text/event-stream")
+                return
+        await super().respond_model(writer, request, text)
+
     def sse(self, request, text):
         self.requests.append(request["messages"])
         return super().sse(request, "Session wakeup QA reply")
+
+    def tool_use(self, request, name, arguments):
+        turn = len(self.requests)
+        events = [
+            ("message_start", {"message": {"id": f"qa-{turn}", "type": "message", "role": "assistant",
+             "model": request["model"], "content": [], "stop_reason": None, "stop_sequence": None,
+             "usage": {"input_tokens": 1, "output_tokens": 0}}}),
+            ("content_block_start", {"index": 0, "content_block": {
+                 "type": "tool_use", "id": f"toolu_qa_{turn}", "name": name, "input": {},
+             }}),
+            ("content_block_delta", {"index": 0, "delta": {
+                 "type": "input_json_delta", "partial_json": json.dumps(arguments),
+             }}),
+            ("content_block_stop", {"index": 0}),
+            ("message_delta", {"delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 4}}),
+            ("message_stop", {}),
+        ]
+        return "".join(f"event: {kind}\ndata: {json.dumps(fields | {'type': kind})}\n\n"
+                       for kind, fields in events).encode()
 
 
 @asynccontextmanager
@@ -64,7 +104,9 @@ async def scenario(server, root):
         config.write_text(
             config.read_text().replace("[cron]\nenabled = false", "[cron]\nenabled = true\ncheck_interval_secs = 1")
             .replace("[memory]\nenabled = true", "[memory]\nenabled = false")
-            .replace("[skills]\nenabled = false\n", ""), encoding="utf-8",
+            .replace("[skills]\nenabled = false\n", "")
+            + '\n[policies.tool_permissions]\nbash = "allow"\nsubagent = "allow"\n',
+            encoding="utf-8",
         )
 
         async with gateway(server, root, env, port, "gateway-first") as rpc:
@@ -197,6 +239,36 @@ async def scenario(server, root):
             await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
             receipt["workflow_wake"] = ordered["key"]
             receipt["ordered_tasks"] = [lead["id"], tail["id"]]
+
+            for source_prompt, settled, iterations in (
+                ("QA launch quiet command", "succeeded", 2),
+                ("QA launch failing command", "failed", 1),
+            ):
+                await rpc.result("chat.send", {"message": source_prompt, "session_key": session})
+                monitored = await wait_until(recovered, lambda row: (
+                    row.get("observed_status") == settled and row["iterations_used"] == iterations
+                    and not row["cleanup_pending"]
+                ), f"Monitored command did not reach {settled} with {iterations} wake(s)")
+                await wait_until(read_model(model), lambda requests: any(
+                    f"{source_prompt} wake" in json.dumps(messages) for messages in requests
+                ), "Managed process wake did not reach the model")
+                await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
+                receipt[f"process_{settled}"] = monitored["key"]
+
+            batch_tasks = ["QA native batch alpha", "QA native batch beta"]
+            await rpc.result("loop.wakeup.manage", {
+                "action": "start", "session": session, "prompt": "QA aggregated batch wake",
+                "max_iterations": 1,
+                "trigger": {"kind": "batch", "items": [{"task": task} for task in batch_tasks]},
+            })
+            batch = await wait_until(recovered, lambda row: row["iterations_used"] == 1 and not row["cleanup_pending"],
+                                     "Native batch did not converge to one wakeup", timeout=60)
+            await wait_until(read_model(model), lambda requests: all(any(
+                task in json.dumps(messages) for messages in requests
+            ) for task in batch_tasks) and any(
+                "QA aggregated batch wake" in json.dumps(messages) for messages in requests
+            ), "Native children or the aggregated parent wake did not reach the provider")
+            receipt["batch_wake"] = batch["key"]
     return receipt
 
 
