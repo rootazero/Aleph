@@ -399,6 +399,10 @@ jobs:
             test -s "artifacts/aleph-browser-provider-$triple$suffix"
             test -s "artifacts/aleph-skills-provider-$triple$suffix"
             test -s "artifacts/aleph-checksums-$triple.txt"
+            mcp_asset="aleph-mcp-provider-$triple$suffix"
+            test -s "artifacts/$mcp_asset"
+            mcp_digest="$(sha256sum "artifacts/$mcp_asset" | cut -d ' ' -f 1)"
+            grep -Fqx "$mcp_digest $mcp_asset" "artifacts/aleph-checksums-$triple.txt"
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"

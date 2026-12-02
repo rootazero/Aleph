@@ -4,12 +4,14 @@ The macOS integration tests inspect the signed bundle and archive. The
 Windows regression uses stub tools to exercise installer replacement.
 """
 
+import base64
 import hashlib
 import io
 import json
 import os
 import platform
 import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -91,7 +93,26 @@ class StandaloneStaging(unittest.TestCase):
             bin_dir = root / "bin"
             bin_dir.mkdir()
             curl = bin_dir / "curl"
-            curl.write_text('#!/bin/bash\nset -eu\ncp "$ALEPH_TEST_ASSETS/${2##*/}" "$4"\n')
+            curl.write_text("""#!/bin/bash
+set -eu
+if [[ "$*" == *"/releases/latest"* ]]; then
+    printf 'https://github.com/rootazero/Aleph/releases/tag/v%s' "$ALEPH_TEST_REVISION"
+elif [[ "$*" == *raw.githubusercontent.com* ]]; then
+    if [[ "${ALEPH_TEST_SOURCE_ERROR:-0}" == 1 ]]; then exit 22; fi
+    output=""
+    while (($#)); do
+        if [[ "$1" == -o ]]; then output="$2"; break; fi
+        shift
+    done
+    status="${ALEPH_TEST_SOURCE_STATUS:-200}"
+    if [[ "$status" == 200 ]]; then
+        printf '%s\n' 'pub const PROTOCOL_VERSION: u16 = 1;' 'pub const PROVIDER_ID: &str = "aleph-mcp-provider";' > "$output"
+    fi
+    printf '%s' "$status"
+else
+    cp "$ALEPH_TEST_ASSETS/${2##*/}" "$4"
+fi
+""")
             curl.chmod(0o755)
             checksum = assets / f"aleph-checksums-{triple}.txt"
             entries = []
@@ -110,21 +131,41 @@ class StandaloneStaging(unittest.TestCase):
                 (assets / filename).write_bytes(payload)
                 helper_entry = [f"{hashlib.sha256(payload).hexdigest()} {filename}"]
 
-            def install(dest, protocols, checksums, expected):
+            def install(dest, protocols, checksums, expected, revision=VERSION, source_status="200", source_error="0", tag=None, message=None):
                 checksums = [*checksums, *helper_entry]
-                checksum.write_text(f"{VERSION}{' 4' * protocols}\n" + "\n".join(checksums) + "\n")
+                checksum.write_text(f"{revision}{' 4' * protocols}\n" + "\n".join(checksums) + "\n")
+                release_tag = tag if tag is not None else f"v{revision}"
                 result = subprocess.run(
                     ["bash", str(ROOT / "scripts" / "install.sh")], capture_output=True, text=True,
                     env={**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
-                         "ALEPH_TEST_ASSETS": str(assets), "ALEPH_VERSION": f"v{VERSION}",
-                         "ALEPH_INSTALL_DIR": str(dest), "ALEPH_AUTOSTART": "0"},
+                         "ALEPH_TEST_ASSETS": str(assets), "ALEPH_TEST_REVISION": revision,
+                         "ALEPH_TEST_SOURCE_STATUS": source_status, "ALEPH_TEST_SOURCE_ERROR": source_error,
+                         "ALEPH_VERSION": release_tag, "ALEPH_INSTALL_DIR": str(dest),
+                         "ALEPH_AUTOSTART": "0"},
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
+                if message:
+                    self.assertIn(message, result.stderr)
+                return result
 
             dest = root / "current"
             install(dest, 9, entries, 0)
             self.assertFalse((dest / "aleph-providers" / "a2a" / "default-revision").exists())
-            install(dest, 9, entries[:-1], 1)
+            # v9 metadata may not omit the MCP checksum while retaining its protocol.
+            install(dest, 9, entries[:-1], 1, message="invalid companion checksum entry")
+            # A pinned release with MCP IPC source cannot omit both metadata entries.
+            install(dest, 8, entries[:-1], 1, message="has MCP source but omits its checksum entry")
+            # The latest channel always requires MCP, even if the source probe would be unavailable.
+            install(dest, 8, entries[:-1], 1, tag="latest", source_error="1",
+                    message="latest release metadata is missing the MCP checksum entry")
+            # A concrete pinned tag is legacy only when the authoritative IPC path returns 404.
+            legacy_revision = "0.1.0"
+            legacy_dest = root / "legacy"
+            install(legacy_dest, 8, entries[:-1], 0, revision=legacy_revision, source_status="404")
+            self.assertFalse((legacy_dest / "aleph-providers" / "mcp" / "default-revision").exists())
+            # Transport errors cannot be mistaken for evidence that the pin predates MCP.
+            install(root / "source-error", 8, entries[:-1], 1, revision=legacy_revision, source_error="1",
+                    message="could not inspect MCP IPC source at pinned release")
             install(dest, 6, entries, 1)
             (assets / f"aleph-feishu-provider-{triple}").write_text("tampered")
             install(dest, 9, entries, 1)
@@ -134,11 +175,86 @@ class StandaloneStaging(unittest.TestCase):
                              "aleph-feishu-provider")
 
 
+class ReleaseInstallVerification(unittest.TestCase):
+    triple = "x86_64-unknown-linux-gnu"
+    platform = "linux-x86_64"
+    revision = "9.8.7"
+    kinds = ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "mcp")
+
+    def fixture(self, root, kinds):
+        from qa.terminal.release_install import verify
+
+        installation = root / "Aleph"
+        assets = root / "assets"
+        root.mkdir(parents=True, exist_ok=True)
+        installation.mkdir()
+        assets.mkdir()
+        server = b"release server fixture"
+        (installation / "aleph-server").write_bytes(server)
+        (assets / f"aleph-server-{self.triple}").write_bytes(server)
+        entries = [f"{hashlib.sha256(server).hexdigest()} aleph-server-{self.triple}"]
+        for kind in kinds:
+            executable = f"aleph-{kind}-provider"
+            contents = f"{kind} fixture".encode()
+            asset = f"{executable}-{self.triple}"
+            (assets / asset).write_bytes(contents)
+            provider = installation / "aleph-providers" / kind
+            version_dir = provider / self.revision
+            version_dir.mkdir(parents=True)
+            (version_dir / executable).write_bytes(contents)
+            if kind != "a2a":
+                (provider / "default-revision").write_text(self.revision)
+            digest = hashlib.sha256(contents).hexdigest()
+            (version_dir / "manifest.json").write_text(json.dumps({
+                "revision": self.revision, "platform": self.platform, "protocol": 1, "sha256": digest,
+            }))
+            entries.append(f"{digest} {asset}")
+        metadata = f"{self.revision}{' 1' * len(kinds)}\n" + "\n".join(entries) + "\n"
+        (assets / f"aleph-checksums-{self.triple}.txt").write_text(metadata)
+        return verify, installation, assets
+
+    def test_v8_legacy_and_v9_mcp_release_fixtures_verify(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-release-verify-") as work:
+            root = Path(work)
+            verify, installation, assets = self.fixture(root / "v8", self.kinds[:-1])
+            verify(installation, assets, self.triple)
+            verify, installation, assets = self.fixture(root / "v9", self.kinds)
+            verify(installation, assets, self.triple)
+
+    def test_v9_missing_mcp_asset_or_checksum_entry_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-release-mcp-missing-") as work:
+            verify, installation, assets = self.fixture(Path(work), self.kinds)
+            (assets / f"aleph-mcp-provider-{self.triple}").unlink()
+            with self.assertRaisesRegex(ValueError, "Invalid release asset or digest for aleph-mcp-provider"):
+                verify(installation, assets, self.triple)
+            checksum = assets / f"aleph-checksums-{self.triple}.txt"
+            lines = checksum.read_text().splitlines()
+            lines.pop()
+            checksum.write_text("\n".join(lines) + "\n")
+            with self.assertRaisesRegex(ValueError, "Missing or unexpected provider metadata"):
+                verify(installation, assets, self.triple)
+
+
+@unittest.skipUnless(shutil.which("nsh") and shutil.which("openssl"), "requires NSH and OpenSSL for fixture signature verification")
 class ReleaseManifestSelection(unittest.TestCase):
-    def test_update_manifest_receives_the_mcp_bundle_and_its_exact_digest(self):
+    def test_signed_manifest_selects_the_mcp_bundle_by_exact_archive_digest(self):
         with tempfile.TemporaryDirectory(prefix="aleph-mcp-manifest-") as work:
             root = Path(work)
+            repo = root / "repo"
             out = root / "release"
+            key_dir = root / "keys"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "desktop/nsh-shell").mkdir(parents=True)
+            key_dir.mkdir()
+            out.mkdir()
+            app = json.loads((ROOT / "desktop/nsh-shell/nsh.json").read_text())
+            subprocess.run(["nsh", "keygen", str(key_dir / "fixture-update")], check=True, capture_output=True)
+            public_key = key_dir / "fixture-update.pub"
+            app["updater"]["publicKey"] = public_key.read_text().strip()
+            (repo / "desktop/nsh-shell/nsh.json").write_text(json.dumps(app))
+            script = repo / "scripts/nsh_update_manifest.sh"
+            shutil.copy2(MANIFEST_SCRIPT, script)
+
             archive = root / f"Aleph-{VERSION}-linux-x86_64.tar.gz"
             with tarfile.open(archive, "w:gz") as bundle:
                 for name, contents in (
@@ -148,49 +264,47 @@ class ReleaseManifestSelection(unittest.TestCase):
                     info = tarfile.TarInfo(name)
                     info.size = len(contents)
                     bundle.addfile(info, io.BytesIO(contents))
-            key = root / "fixture.secret"
-            key.write_text("fixture signing key")
-            tools = root / "tools"
-            tools.mkdir()
-            nsh = tools / "nsh"
-            nsh.write_text("""#!/usr/bin/env python3
-import hashlib, json, pathlib, sys
-args = sys.argv[1:]
-out = pathlib.Path(args[args.index('-o') + 1])
-archives = [pathlib.Path(item) for item in args[args.index('-o') + 2:]]
-(out / 'latest.json').write_text(json.dumps({'archives': [
-    {'name': item.name, 'sha256': hashlib.sha256(item.read_bytes()).hexdigest()}
-    for item in archives
-]}))
-(out / 'latest.json.sig').write_text('fixture signature')
-""")
-            nsh.chmod(0o755)
+
             result = subprocess.run(
-                ["bash", str(MANIFEST_SCRIPT), "--out", str(out), "--key", str(key), str(archive)],
-                env={**os.environ, "PATH": str(tools) + os.pathsep + os.environ["PATH"]},
-                capture_output=True, text=True, check=False,
+                ["bash", str(script), "--out", str(out), "--key", str(key_dir / "fixture-update.secret"), str(archive)],
+                cwd=repo, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            manifest = json.loads((out / "aleph-update.json").read_text())
-            self.assertEqual(manifest["archives"], [{
-                "name": archive.name,
-                "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-            }])
-            self.assertEqual((out / "latest.json.sig").read_text(), "fixture signature")
+            manifest = out / "aleph-update.json"
+            signed = json.loads(manifest.read_text())
+            self.assertEqual(signed["platforms"]["linux-x86_64"]["url"], archive.name)
+            self.assertEqual(signed["platforms"]["linux-x86_64"]["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+            self.assertTrue((out / "latest.json.sig").is_file())
             self.assertFalse((out / "latest.json").exists())
+
+            raw_public = base64.b64decode(public_key.read_text())
+            der_public = root / "fixture-update.der"
+            der_public.write_bytes(bytes.fromhex("302a300506032b6570032100") + raw_public)
+            signature = root / "fixture-update.sig"
+            signature.write_bytes(base64.b64decode((out / "latest.json.sig").read_text()))
+            signed_input = root / "fixture-update.manifest"
+            signed_input.write_bytes(b"nsh-updater-manifest\0" + manifest.read_bytes())
+            subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(der_public),
+                 "-keyform", "DER", "-rawin", "-in", str(signed_input), "-sigfile", str(signature)],
+                check=True, capture_output=True, text=True,
+            )
 
 
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
 class WindowsInstaller(unittest.TestCase):
     def test_missing_mcp_input_is_rejected_before_packaging(self):
         with tempfile.TemporaryDirectory(prefix="aleph-mcp-missing-") as work:
-            result = subprocess.run(
-                ["bash", str(SCRIPT), "--target", "windows", "--out", str(Path(work) / "out"),
-                 "--server", "server", "--provider", "terminal"],
-                capture_output=True, text=True, check=False,
-            )
+            args = ["bash", str(SCRIPT), "--target", "windows", "--out", str(Path(work) / "out")]
+            for option in (
+                "--server", "--provider", "--computer-use-provider", "--webhook-provider",
+                "--graph-provider", "--a2a-provider", "--feishu-provider",
+                "--browser-provider", "--skills-provider",
+            ):
+                args.extend((option, option.removeprefix("--")))
+            result = subprocess.run(args, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 2)
-            self.assertIn("usage:", result.stderr)
+            self.assertIn("--mcp-provider", result.stderr)
 
     def test_only_rebuilt_installer_is_left_at_the_release_path(self):
         with tempfile.TemporaryDirectory(prefix="aleph-inno-") as work:
