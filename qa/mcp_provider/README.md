@@ -30,10 +30,21 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 
 - Register a project through the Gateway, restart it, and drive turns inside and outside the project. The first model snapshots must see only the matching MCP copy, and a disabled project copy must continue to shadow its global sibling. / 经 Gateway 注册项目并重启，再分别执行项目内外回合。首轮模型工具列表只能看到相应的 MCP 实例，停用的项目实例继续遮蔽同名全局实例。
 
-The local suite checks actual fixture stdio, loopback HTTP/SSE framing, model-request recording, and Linux process/PSS observations. The production journey uses stdio outbound and SSE inbound. Production outbound HTTP/SSE and OAuth require separate integration evidence. / 本地测试验证真实夹具 stdio、回环 HTTP/SSE 帧、模型请求记录，以及 Linux 进程和 PSS 观测。生产旅程通过 stdio 出站，通过 SSE 入站。生产出站 HTTP/SSE 和 OAuth 需要独立集成证据。
+The local suite checks actual fixture stdio, loopback HTTP/SSE framing, model-request recording, and Linux process/PSS observations. The main production journey uses stdio outbound and SSE inbound. / 本地测试验证真实夹具 stdio、回环 HTTP/SSE 帧、模型请求记录，以及 Linux 进程和 PSS 观测。主生产旅程通过 stdio 出站，通过 SSE 入站。
 
 ```sh
 uv run --no-project --with 'websockets>=15' python -B -m unittest discover -s qa/mcp_provider -v
+```
+
+## Outbound HTTP and OAuth / 出站 HTTP 与 OAuth
+
+Run the HTTP fixture separately with a fresh work directory. It requires `ip` and unprivileged Bubblewrap network and user namespaces. Within a private namespace with no default route, the runner verifies a rejected bearer, Core OAuth refresh and credential persistence, an SSE-framed outbound tool reply, and Provider stop. The OAuth store uses synthetic fixtures. / 使用新的目录独立运行 HTTP 夹具。需要 `ip` 和 Bubblewrap 的非特权网络及用户命名空间。Runner 在无默认路由的独立网络内验证 Bearer 拒绝、Core 刷新与凭据持久化、通过 SSE 帧返回的出站工具结果，以及 Provider 停止。OAuth 存储使用合成夹具。
+
+```sh
+uv run --no-project --with 'websockets>=15' python -B qa/mcp_provider/remote.py \
+  --gateway /path/to/release/aleph-server \
+  --provider /path/to/release/aleph-providers/mcp/REVISION/aleph-mcp-provider \
+  --work-dir /path/to/new-work-dir
 ```
 
 ## Optional comparison / 可选对照测量
