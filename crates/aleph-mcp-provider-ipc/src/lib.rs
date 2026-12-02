@@ -509,8 +509,7 @@ impl fmt::Debug for CatalogSnapshot {
     }
 }
 
-/// Only fixed diagnostic codes cross this surface. Remote messages, URLs, paths
-/// and credential material belong in neither serialized failures nor their Debug output.
+/// Fixed diagnostic codes for transport, protocol and local failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(rename_all = "snake_case")]
 pub enum Diagnosis {
@@ -544,7 +543,103 @@ pub enum Diagnosis {
     Internal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+/// Bounded text from an official MCP tool failure. Treat its content as untrusted.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct ToolDiagnostic(String);
+
+impl ToolDiagnostic {
+    pub const MAX_BYTES: usize = 2048;
+
+    pub fn from_text<'a>(blocks: impl IntoIterator<Item = &'a str>, secrets: &[&str]) -> Self {
+        let mut output = String::new();
+        'blocks: for line in blocks.into_iter().flat_map(str::lines) {
+            if !output.is_empty() {
+                if output.len() == Self::MAX_BYTES {
+                    break;
+                }
+                output.push('\n');
+            }
+            // Avoid retaining or copying arbitrarily large lines from untrusted tool output.
+            let line = if line.len() > 4 * Self::MAX_BYTES {
+                "[redacted]".to_owned()
+            } else {
+                line.chars().filter(|ch| !ch.is_control() && !matches!(ch,
+                    '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                )).collect::<String>()
+            };
+            let folded = line.to_ascii_lowercase();
+            let secret = [
+                "authorization",
+                "bearer ",
+                "basic ",
+                "password",
+                "passwd",
+                "api_key",
+                "api-key",
+                "api key",
+                "apikey",
+                "access_token",
+                "access token",
+                "refresh_token",
+                "refresh token",
+                "client_secret",
+                "client secret",
+                "private key",
+                "cookie",
+                "secret=",
+                "secret:",
+                "token=",
+                "token:",
+                "://",
+            ]
+            .iter()
+            .any(|marker| folded.contains(marker))
+                || secrets
+                    .iter()
+                    .any(|secret| !secret.is_empty() && line.contains(secret));
+            let line = if secret { "[redacted]" } else { &line };
+            for ch in line.chars() {
+                if output.len() + ch.len_utf8() > Self::MAX_BYTES {
+                    break 'blocks;
+                }
+                output.push(ch);
+            }
+        }
+        output.truncate(output.trim_end_matches('\n').len());
+        Self(output)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for ToolDiagnostic {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = std::borrow::Cow::<str>::deserialize(deserializer)?;
+        if text.len() > Self::MAX_BYTES {
+            return Err(serde::de::Error::custom(
+                "MCP tool diagnostic exceeds the byte limit",
+            ));
+        }
+        Ok(Self::from_text([text.as_ref()], &[]))
+    }
+}
+
+impl fmt::Debug for ToolDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolDiagnostic").finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for ToolDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MCP tool diagnostic")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 #[serde(tag = "outcome", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WireFailure {
     /// Rejected before the underlying MCP operation was dispatched.
@@ -553,6 +648,9 @@ pub enum WireFailure {
     /// A conclusive MCP failure was received for the operation.
     #[error("MCP request failed: {diagnosis}")]
     Definitive { diagnosis: Diagnosis },
+    /// The tool returned an official `isError: true` result. It is never retryable.
+    #[error("MCP tool returned an error")]
+    ToolError { diagnostic: ToolDiagnostic },
     /// The operation may have executed without a conclusive reply.
     #[error("MCP request outcome is unknown: {diagnosis}")]
     OutcomeUnknown { diagnosis: Diagnosis },

@@ -124,16 +124,32 @@ impl Pipe {
         );
     }
 
-    async fn shutdown(mut self) {
-        assert!(matches!(
-            self.request(Request::Shutdown).await,
-            Ok(Response::Shutdown)
-        ));
+    async fn shutdown(self) {
+        self.shutdown_with_stdio(false).await;
+    }
+
+    async fn shutdown_with_stdio(mut self, stdio: bool) {
+        let response = self.request(Request::Shutdown).await;
+        if stdio && cfg!(all(unix, not(target_os = "linux"))) {
+            assert_eq!(response.unwrap_err(), stdio_failure(Diagnosis::Internal));
+        } else {
+            assert!(matches!(response, Ok(Response::Shutdown)));
+        }
         timeout(DEADLINE, self.task)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+}
+
+fn stdio_failure(diagnosis: Diagnosis) -> WireFailure {
+    if cfg!(all(unix, not(target_os = "linux"))) {
+        WireFailure::OutcomeUnknown {
+            diagnosis: Diagnosis::Internal,
+        }
+    } else {
+        WireFailure::NotDispatched { diagnosis }
     }
 }
 
@@ -359,7 +375,7 @@ async fn stdio_catalog_pagination_atomic_refresh_and_sampling() {
     );
     pipe.revision(&key, 2).await;
     assert_catalog(&pipe.snapshot(&key).await, 2, 2);
-    pipe.shutdown().await;
+    pipe.shutdown_with_stdio(true).await;
 }
 
 #[tokio::test]
@@ -380,24 +396,34 @@ async fn slow_stdio_does_not_block_other_binding_and_pending_connect_can_cancel(
     ));
     assert_eq!(
         pipe.response(id).await.unwrap_err(),
-        WireFailure::NotDispatched {
-            diagnosis: Diagnosis::Cancelled
-        }
+        stdio_failure(Diagnosis::Cancelled)
     );
     assert!(matches!(
-        pipe.request(Request::Disconnect { key: slow_key }).await,
-        Ok(Response::Disconnect)
+        pipe.request(Request::List).await,
+        Ok(Response::List { bindings }) if bindings.len() == 1 && bindings[0].key == fast_key
     ));
+    assert_eq!(
+        pipe.request(Request::Connect {
+            spec: stdio(1, "normal", None)
+        })
+        .await
+        .unwrap_err(),
+        WireFailure::NotDispatched {
+            diagnosis: Diagnosis::InvalidRequest
+        }
+    );
+    let replacement = stdio(3, "normal", None);
+    pipe.connect(replacement).await;
     assert_tool(
         pipe.request(call(&fast_key, "fixture:tool-1-1", "simple"))
             .await,
         "fixture tool result",
     );
-    pipe.shutdown().await;
+    pipe.shutdown_with_stdio(true).await;
 }
 
 #[tokio::test]
-async fn stdio_cancel_after_dispatch_reports_unknown_and_disconnect_joins_callback() {
+async fn stdio_cancel_after_dispatch_leaves_binding_usable() {
     let mut pipe = Pipe::new(SsrfPolicy::default()).await;
     let spec = stdio(1, "normal", None);
     let key = spec.key.clone();
@@ -416,10 +442,6 @@ async fn stdio_cancel_after_dispatch_reports_unknown_and_disconnect_joins_callba
             diagnosis: Diagnosis::Cancelled
         }
     );
-    assert!(matches!(
-        pipe.request(Request::Disconnect { key: key.clone() }).await,
-        Ok(Response::Disconnect)
-    ));
     let ProviderFrame::CallbackRequest { id, .. } = callback else {
         unreachable!()
     };
@@ -431,10 +453,13 @@ async fn stdio_cancel_after_dispatch_reports_unknown_and_disconnect_joins_callba
         }),
     })
     .await;
-    assert!(
-        matches!(pipe.request(Request::List).await, Ok(Response::List { bindings }) if bindings.is_empty())
+    assert_tool(
+        pipe.request(call(&key, "fixture:tool-1-1", "simple")).await,
+        "fixture tool result",
     );
-    pipe.shutdown().await;
+    assert!(matches!(pipe.request(Request::List).await,
+        Ok(Response::List { bindings }) if bindings.len() == 1 && bindings[0].status == ConnectionStatus::Ready));
+    pipe.shutdown_with_stdio(true).await;
 }
 
 #[tokio::test]
@@ -502,14 +527,209 @@ async fn streamable_http_session_sse_reply_auth_refresh_and_preflight() {
         pipe.request(preflight("mcp")).await,
         Ok(Response::Preflight)
     ));
+    for path in ["html", "xhtml"] {
+        assert_eq!(
+            pipe.request(preflight(path)).await.unwrap_err(),
+            WireFailure::Definitive {
+                diagnosis: Diagnosis::PreflightFailed
+            }
+        );
+    }
+    pipe.shutdown().await;
+    server.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn preflight_rejects_dns_resolution_failure() {
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
     assert_eq!(
-        pipe.request(preflight("html")).await.unwrap_err(),
-        WireFailure::Definitive {
+        pipe.request(Request::Preflight {
+            target: PreflightTarget::Remote {
+                key: key(1),
+                url: "http://aleph-mcp-preflight.invalid/mcp".into(),
+                headers: AccessHeaders::default(),
+            },
+        })
+        .await
+        .unwrap_err(),
+        WireFailure::NotDispatched {
             diagnosis: Diagnosis::PreflightFailed
         }
     );
     pipe.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_matching_http_error_receipts_can_end_invocations_definitively() {
+    let (mut server, base) = http_fixture().await;
+    let mut pipe = Pipe::new(local_policy()).await;
+    let legacy = remote(1, format!("{base}/mcp"), TransportPreference::Http);
+    let legacy_key = legacy.key.clone();
+    pipe.connect(legacy).await;
+    let modern = remote(2, format!("{base}/modern"), TransportPreference::Http);
+    let modern_key = modern.key.clone();
+    pipe.connect(modern).await;
+    for (key, mode) in [
+        (&legacy_key, "status-422"),
+        (&modern_key, "status-400"),
+        (&modern_key, "wrong-id-400"),
+    ] {
+        assert_eq!(
+            pipe.request(call(key, "fixture:tool-1-1", mode))
+                .await
+                .unwrap_err(),
+            WireFailure::OutcomeUnknown {
+                diagnosis: Diagnosis::RemoteError
+            }
+        );
+    }
+    assert_eq!(
+        pipe.request(call(&modern_key, "fixture:tool-1-1", "correlated-400"))
+            .await
+            .unwrap_err(),
+        WireFailure::Definitive {
+            diagnosis: Diagnosis::RemoteError
+        }
+    );
+    let call_id = pipe
+        .send(call(&modern_key, "fixture:tool-1-1", "mrtr-http-rejection"))
+        .await;
+    let callback = pipe
+        .frame(|frame| {
+            matches!(
+                frame,
+                ProviderFrame::CallbackRequest {
+                    request: CallbackRequest::MrtrSampling { .. },
+                    ..
+                }
+            )
+        })
+        .await;
+    let ProviderFrame::CallbackRequest {
+        id,
+        key,
+        request: CallbackRequest::MrtrSampling { input_id, .. },
+    } = callback
+    else {
+        unreachable!()
+    };
+    assert_eq!(key, modern_key);
+    let response = serde_json::from_value(
+        json!({"role":"assistant", "content":{"type":"text", "text":"ok"}, "model":"fixture"}),
+    )
+    .unwrap();
+    pipe.write(CoreFrame::CallbackResponse {
+        id,
+        key,
+        result: Ok(CallbackResponse::MrtrSampling { input_id, response }),
+    })
+    .await;
+    assert_eq!(
+        pipe.response(call_id).await.unwrap_err(),
+        WireFailure::OutcomeUnknown {
+            diagnosis: Diagnosis::RemoteError
+        }
+    );
+    pipe.shutdown().await;
     server.kill().await.unwrap();
+}
+
+#[tokio::test]
+async fn incomplete_pagination_never_replaces_a_complete_catalog() {
+    let paths = tempfile::tempdir().unwrap();
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    assert_eq!(
+        pipe.request(Request::Connect {
+            spec: stdio(1, "pages", None)
+        })
+        .await
+        .unwrap_err(),
+        stdio_failure(Diagnosis::Capacity)
+    );
+    let marker = paths.path().join("refresh-attempted");
+    let spec = stdio(2, "refresh-pages", Some(&marker));
+    let key = spec.key.clone();
+    pipe.connect(spec).await;
+    pipe.revision(&key, 1).await;
+    let before = pipe.snapshot(&key).await;
+    assert_eq!(before.tools.len(), 2);
+    assert_tool(
+        pipe.request(call(&key, "fixture:tool-1-1", "change")).await,
+        "fixture tool result",
+    );
+    timeout(DEADLINE, async {
+        while !marker.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_tool(
+        pipe.request(call(&key, "fixture:tool-1-1", "simple")).await,
+        "fixture tool result",
+    );
+    let after = pipe.snapshot(&key).await;
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(
+        serde_json::to_value(after.tools).unwrap(),
+        serde_json::to_value(before.tools).unwrap()
+    );
+    assert_eq!(after.status, ConnectionStatus::Ready);
+    pipe.shutdown_with_stdio(true).await;
+}
+
+#[tokio::test]
+async fn failed_modern_rediscovery_cannot_publish_ready() {
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    let spec = stdio(1, "modern-rediscovery-fails", None);
+    let key = spec.key.clone();
+    assert_eq!(
+        pipe.request(Request::Connect { spec }).await.unwrap_err(),
+        if cfg!(all(unix, not(target_os = "linux"))) {
+            stdio_failure(Diagnosis::Internal)
+        } else {
+            WireFailure::Definitive {
+                diagnosis: Diagnosis::RemoteError,
+            }
+        }
+    );
+    let snapshot = pipe.snapshot(&key).await;
+    assert!(matches!(snapshot.status, ConnectionStatus::Failed { .. }));
+    assert!(snapshot.tools.is_empty());
+    pipe.shutdown_with_stdio(true).await;
+}
+
+#[tokio::test]
+async fn official_tool_error_preserves_bounded_redacted_text_without_reconnect() {
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    let mut spec = stdio(1, "normal", None);
+    let ConnectionTransport::Stdio { env, .. } = &mut spec.transport else {
+        unreachable!()
+    };
+    env.insert("FIXTURE_API_KEY".into(), "another-fixture-secret".into());
+    let key = spec.key.clone();
+    pipe.connect(spec).await;
+    let failure = pipe
+        .request(call(&key, "fixture:tool-1-1", "tool-error"))
+        .await
+        .unwrap_err();
+    let WireFailure::ToolError { ref diagnostic } = failure else {
+        panic!("{failure:?}")
+    };
+    let text = diagnostic.as_str();
+    assert!(
+        text.starts_with("session expired while processing document\n[redacted]\n[redacted]\n")
+    );
+    assert!(!text.contains("fixture-secret"));
+    assert!(text.len() <= aleph_mcp_provider_ipc::ToolDiagnostic::MAX_BYTES);
+    assert!(text.ends_with('é'));
+    assert!(!format!("{failure:?} {failure}").contains("session expired"));
+    assert_tool(
+        pipe.request(call(&key, "fixture:tool-1-1", "simple")).await,
+        "fixture tool result",
+    );
+    assert_eq!(pipe.snapshot(&key).await.revision, 1);
+    pipe.shutdown_with_stdio(true).await;
 }
 
 #[tokio::test]
@@ -522,6 +742,14 @@ async fn legacy_sse_auto_fallback_and_separate_reverse_post() {
     pipe.revision(&key, 1).await;
     assert_catalog(&pipe.snapshot(&key).await, 1, 1);
     let id = pipe.send(call(&key, "fixture:tool-1-1", "sampling")).await;
+    let sampling = pipe
+        .frame(|frame| matches!(frame, ProviderFrame::CallbackRequest { .. }))
+        .await;
+    pipe.frames.push(sampling);
+    assert_tool(
+        pipe.request(call(&key, "fixture:tool-1-1", "simple")).await,
+        "fixture tool result",
+    );
     answer_sample(&mut pipe, &key).await;
     assert_tool(pipe.response(id).await, "forwarded sample");
     assert!(matches!(
@@ -609,7 +837,28 @@ mod linux_cleanup {
     }
 
     #[tokio::test]
-    async fn exited_leader_requires_aggregate_retirement_if_ancestry_is_unverified() {
+    async fn disconnect_reaps_adopted_descendant_while_server_leader_is_alive() {
+        let paths = tempfile::tempdir().unwrap();
+        let pid_path = paths.path().join("orphan-tree");
+        let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+        let spec = stdio(1, "orphan-tree", Some(&pid_path));
+        let key = spec.key.clone();
+        pipe.connect(spec).await;
+        let [leader, descendant] = read_pids(&pid_path);
+        assert!(live(leader) && live(descendant));
+        assert_ne!(unsafe { libc::getpgid(leader as i32) }, unsafe {
+            libc::getpgid(descendant as i32)
+        });
+        assert!(matches!(
+            pipe.request(Request::Disconnect { key }).await,
+            Ok(Response::Disconnect)
+        ));
+        assert!(!live(leader) && !live(descendant));
+        pipe.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn disconnect_reaps_descendant_after_server_leader_exits() {
         let paths = tempfile::tempdir().unwrap();
         let pid_path = paths.path().join("tree");
         let mut pipe = Pipe::new(SsrfPolicy::default()).await;
@@ -628,30 +877,11 @@ mod linux_cleanup {
                 diagnosis: Diagnosis::TransportLost
             }
         );
-        assert_eq!(
-            pipe.request(Request::Disconnect { key }).await.unwrap_err(),
-            WireFailure::OutcomeUnknown {
-                diagnosis: Diagnosis::Internal
-            }
-        );
-        assert!(live(descendant));
-        let processes = sysinfo::System::new_all();
-        assert!(
-            processes
-                .process(sysinfo::Pid::from_u32(descendant))
-                .unwrap()
-                .kill()
-        );
-        assert_eq!(
-            pipe.request(Request::Shutdown).await.unwrap_err(),
-            WireFailure::OutcomeUnknown {
-                diagnosis: Diagnosis::Internal
-            }
-        );
-        timeout(DEADLINE, pipe.task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        assert!(matches!(
+            pipe.request(Request::Disconnect { key }).await,
+            Ok(Response::Disconnect)
+        ));
+        assert!(!live(leader) && !live(descendant));
+        pipe.shutdown().await;
     }
 }

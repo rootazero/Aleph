@@ -24,7 +24,10 @@ use crate::{
     connection::{CatalogData, McpServerConnection, ParamHeaders, strip_server_prefix},
     error::{DISPATCHED, EngineError, Result},
     sampling::{Callbacks, SamplingHandler},
-    transport::{Events, McpTransport, RemoteTransport, StdioTransport, header_map},
+    transport::{
+        Events, INVOCATION_REVERSE, InvocationReverse, McpTransport, RemoteTransport,
+        StdioTransport, header_map,
+    },
 };
 
 const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
@@ -112,7 +115,7 @@ impl Binding {
         done.wait_for(Option::is_some)
             .await
             .map_err(|_| cleanup_failure())
-            .map(|result| result.unwrap())?
+            .map(|result| result.clone().unwrap())?
     }
 
     pub async fn invoke(&self, invocation: Invocation, cancel: CancellationToken) -> Reply {
@@ -143,13 +146,16 @@ impl Binding {
                     Invocation::GetPrompt(name, args) => connection.get_prompt(&name, args).await.map(|result| Response::GetPrompt { result }),
                 }
             };
+            let reverse = Arc::new(InvocationReverse::default());
+            let operation = INVOCATION_REVERSE.scope(reverse.clone(), operation);
             let result = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(EngineError::Local(Diagnosis::Cancelled)),
                 _ = self.stop.cancelled() => Err(EngineError::Local(Diagnosis::Cancelled)),
                 _ = ready.events.lost.cancelled() => Err(EngineError::Transport(Diagnosis::TransportLost)),
-                operation = tokio::time::timeout(self.timeout, operation) => operation.map_err(|_| EngineError::Local(Diagnosis::TimedOut))?,
+                operation = tokio::time::timeout(self.timeout, operation) => operation.unwrap_or(Err(EngineError::Local(Diagnosis::TimedOut))),
             };
+            reverse.close().await;
             if let Err(error) = &result {
                 let diagnosis = error.diagnosis();
                 if matches!(diagnosis, Diagnosis::AuthExpired | Diagnosis::SessionExpired) {
@@ -185,7 +191,7 @@ impl Binding {
             Err(error) => {
                 let failure = error.wire(false);
                 if !self.stop.is_cancelled() {
-                    self.publish_status(&spec.key, failed_status(failure), &output)
+                    self.publish_status(&spec.key, failed_status(failure.clone()), &output)
                         .await;
                 }
                 let _ = initial.send(Err(failure));
@@ -198,9 +204,13 @@ impl Binding {
         };
         if let Err(error) = self.publish_ready(&spec.key, &ready, data, &output).await {
             let cleanup = self.close(&ready).await;
-            let failure = error.wire(false);
+            let failure = cleanup
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_else(|| error.wire(false));
             if !self.stop.is_cancelled() {
-                self.publish_status(&spec.key, failed_status(failure), &output)
+                self.publish_status(&spec.key, failed_status(failure.clone()), &output)
                     .await;
             }
             let _ = initial.send(Err(failure));
@@ -213,7 +223,7 @@ impl Binding {
             let failure = self.monitor(&spec.key, &ready, &output).await;
             if let Err(failure) = self.close(&ready).await {
                 if !self.stop.is_cancelled() {
-                    self.publish_status(&spec.key, failed_status(failure), &output)
+                    self.publish_status(&spec.key, failed_status(failure.clone()), &output)
                         .await;
                 }
                 return Err(failure);
@@ -310,16 +320,15 @@ impl Binding {
                 requires_runtime,
             } => {
                 let events = self.events(sampling.clone());
-                let transport = self
-                    .until_stopped(StdioTransport::spawn(
-                        command,
-                        args,
-                        env,
-                        cwd.as_deref(),
-                        requires_runtime.as_deref(),
-                        events.clone(),
-                    ))
-                    .await?;
+                let transport = StdioTransport::spawn(
+                    command,
+                    args,
+                    env,
+                    cwd.as_deref(),
+                    requires_runtime.as_deref(),
+                    events.clone(),
+                )
+                .await?;
                 self.initialize(spec, Arc::new(transport), events).await
             }
             ConnectionTransport::Remote {
