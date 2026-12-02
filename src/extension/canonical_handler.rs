@@ -7,6 +7,7 @@ use super::runtime_owner::RuntimeOwner;
 use crate::session::events::ToolOutput;
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::ToolCallIdentity;
+use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::handlers::ToolHandler;
 use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolSource};
 use serde_json::Value;
@@ -73,6 +74,9 @@ impl ToolHandler for PluginColdHandler {
             .clone()
             .ok_or_else(|| error("activated plugin tool has no Ready proof".into()))?;
         let identity = ToolCallIdentity::from_descriptor(&lease.entry().descriptor);
+        if let Some(journal) = ExecutionJournal::in_handler() {
+            journal.validate_entry_authorization()?;
+        }
         crate::tools::dispatch_verdict::with_rebound_handler(
             identity,
             crate::tools::dispatch_verdict::with_plugin_publication(
@@ -182,6 +186,7 @@ impl ToolHandler for PluginCanonicalHandler {
         let generation = self.generation;
         let guest_input = input.clone();
         let proof = authority.publication_proof();
+        let journal = ExecutionJournal::in_handler();
         let result = tokio::task::spawn_blocking(move || {
             // A cancelled caller cannot release admission while the guest is
             // still running. Stop joins the permit, never cancels the guest.
@@ -194,6 +199,11 @@ impl ToolHandler for PluginCanonicalHandler {
                 return Err(super::error::ExtensionError::Runtime(
                     "canonical plugin authority or owner binding is stale".into(),
                 ));
+            }
+            if let Some(journal) = journal {
+                journal
+                    .validate_entry_authorization()
+                    .map_err(|error| super::error::ExtensionError::Runtime(error.to_string()))?;
             }
             let result = loader.call_bound(&binding, guest_input);
             operation

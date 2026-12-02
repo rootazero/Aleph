@@ -185,6 +185,21 @@ pub(crate) fn is_tool_key_of_server(server_id: &str, name: &str) -> bool {
     !suffix.is_empty() && sanitize_tool_name(name) == name
 }
 
+/// A saturated plain prefix can consume the complete tool suffix. Count it
+/// as a possible owner when checking for conflicts in the cold directory.
+pub(crate) fn could_own_tool_key(server_id: &str, name: &str) -> bool {
+    is_tool_key_of_server(server_id, name)
+        || (name.len() == TOOL_NAME_LIMIT && qualified_prefix(server_id) == name)
+}
+
+/// A full-width plain key may have lost its tool suffix to truncation.
+pub(crate) fn is_stable_tool_key_of_server(server_id: &str, name: &str) -> bool {
+    (is_project_server(server_id) || name.len() < TOOL_NAME_LIMIT)
+        && is_tool_key_of_server(server_id, name)
+}
+
+const TOOL_NAME_LIMIT: usize = 64;
+
 /// Map a candidate registry name onto the provider-safe alphabet
 /// `[A-Za-z0-9_-]`, truncating to 64 characters. Strict-schema providers
 /// (`OpenAI` function calling) reject names outside this set with a request-
@@ -198,7 +213,7 @@ fn sanitize_tool_name(raw: &str) -> String {
                 '_'
             }
         })
-        .take(64)
+        .take(TOOL_NAME_LIMIT)
         .collect()
 }
 
