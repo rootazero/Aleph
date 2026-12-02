@@ -906,7 +906,7 @@ fn the_harness_line_budget_does_not_grow() {
 /// The comparison is equality, so removing a mention also has to remove it here.
 const BACKEND_EXCEPTIONS: [(&str, usize); 4] = [
     ("src/harness/agent.rs", 1),
-    ("src/harness/agent/act.rs", 2),
+    ("src/harness/agent/act.rs", 1),
     ("src/harness/agent/guardrails.rs", 1),
     ("src/harness/agent/think.rs", 2),
 ];

@@ -59,6 +59,29 @@ struct Committed {
     output: Option<ToolOutput>,
 }
 
+/// How admission left a call.
+enum Admission {
+    /// Already answered: refused, blocked, or served from the batch memo
+    /// (`executed` is true only for a memo hit).
+    Settled { executed: bool },
+    /// Requested and cleared to execute.
+    Ready(AdmittedCall),
+}
+
+/// A call cleared to execute, with what execution and commit need.
+struct AdmittedCall {
+    call: NativeToolCall,
+    private_input: Option<serde_json::Value>,
+    journal: Option<ExecutionJournal>,
+    /// `(name, canonical args)`; `None` for private input, which never enters
+    /// a memo or the turn budget.
+    cache_key: Option<(String, String)>,
+    /// A guardrail rewrote the arguments after the batch computed its claims.
+    sanitized: bool,
+    /// When admission began.
+    started: Instant,
+}
+
 /// How long an aborting parallel group waits for calls already in flight.
 const GROUP_ABORT_WAIT: Duration = Duration::from_secs(5);
 
@@ -87,7 +110,6 @@ use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
 use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
 use crate::tools::execution_journal::ExecutionJournal;
-use crate::tools::service::ToolDefinition;
 use tokio_util::sync::CancellationToken;
 
 impl AgentHarness {
@@ -195,17 +217,60 @@ impl AgentHarness {
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
     ) -> Result<usize, HarnessError> {
+        // G3 (opencode-inspired): mechanical tool-name auto-repair via the
+        // unified resolver (`tools::name_repair`), once per batch and before
+        // grouping. Models emit names that miss the offered set by case
+        // (`Read`→`read`), separator (`web.search`↔`web_search`), or a
+        // single-edit typo (`web_serch`→`web_search`); an unknown name gets the
+        // conservative `Global` claim, so only a repaired call can join a
+        // parallel group. The resolver is conservative — exact match is a
+        // no-op, and every loose tier abstains on ambiguity. Private input
+        // keeps its exact name and never reaches the repairer. R10-safe:
+        // mechanical identifier repair against a fixed offered set; guardrails
+        // and approval still gate the resolved call. Listing tools may wait on
+        // health probes, so it comes before the first steer check.
+        let offered_defs = self.deps.tools.dispatchable_list().await;
+        let offered_names: Vec<&str> = offered_defs.iter().map(|d| d.name.as_str()).collect();
+        let calls: Vec<(NativeToolCall, Option<serde_json::Value>)> = tool_calls
+            .into_iter()
+            .map(|mut call| {
+                let private_input = crate::builtin_tools::bash_jsonl::project_arguments(
+                    &call.name,
+                    &call.arguments,
+                )
+                .map(|projected| std::mem::replace(&mut call.arguments, projected));
+                let repair = private_input
+                    .is_none()
+                    .then(|| {
+                        crate::tools::name_repair::repair_tool_name(&call.name, &offered_names)
+                    })
+                    .flatten()
+                    .filter(|repair| {
+                        repair.tier != crate::tools::name_repair::RepairTier::Exact
+                            && repair.name != call.name
+                    });
+                if let Some(repair) = repair {
+                    tracing::debug!(
+                        original = %call.name,
+                        repaired = %repair.name,
+                        tier = ?repair.tier,
+                        "tool name auto-repaired",
+                    );
+                    call.name = repair.name;
+                }
+                (call, private_input)
+            })
+            .collect();
+
         let parallel_enabled = matches!(self.deps.parallel_tool_concurrency, Some(n) if n >= 2);
-        let has_private_input = tool_calls
+        let has_private_input = calls
             .iter()
-            .any(|call| crate::builtin_tools::bash_jsonl::is_private(&call.name, &call.arguments));
+            .any(|(_, private_input)| private_input.is_some());
         let mut groups = Vec::new();
         let mut canonical: Vec<String> = Vec::new();
-        if parallel_enabled && tool_calls.len() >= 2 && !has_private_input {
-            // Signatures and claims are computed once per batch; `act_parallel`
-            // reuses the signatures.
-            let mut claims = Vec::with_capacity(tool_calls.len());
-            for call in &tool_calls {
+        if parallel_enabled && calls.len() >= 2 && !has_private_input {
+            let mut claims = Vec::with_capacity(calls.len());
+            for (call, _) in &calls {
                 canonical.push(super::canonical_json_string(&call.arguments));
                 claims.push(
                     self.deps
@@ -216,23 +281,23 @@ impl AgentHarness {
             }
             // The serial memo owns within-batch duplicates.
             let mut seen = HashSet::new();
-            let has_duplicate = tool_calls
+            let has_duplicate = calls
                 .iter()
                 .zip(&canonical)
-                .any(|(call, canon)| !seen.insert((call.name.as_str(), canon.as_str())));
+                .any(|((call, _), canon)| !seen.insert((call.name.as_str(), canon.as_str())));
             if !has_duplicate {
                 groups = crate::tools::concurrency::partition_parallel_groups(&claims);
             }
         }
         // Without a group of two, one serial group does the same work with one
-        // memo and one offered-tool snapshot.
+        // memo.
         if !groups.iter().any(|&(start, end)| end - start >= 2) {
-            groups = vec![(0, tool_calls.len())];
+            groups = vec![(0, calls.len())];
             canonical.clear();
         }
 
         let mut executed_count: usize = 0;
-        let mut remaining = tool_calls.into_iter();
+        let mut remaining = calls.into_iter();
         for (start, end) in groups {
             // Cancel checkpoint. Without it `/stop` still walks every remaining
             // group: each call is logged, dispatched into an instant
@@ -240,26 +305,20 @@ impl AgentHarness {
             // phantom failures next turn. Closing the pending blocks supplies
             // the tool_use↔result pairing dispatch would have.
             if run_cancel.is_cancelled() {
-                let pending: Vec<String> = remaining.by_ref().map(|call| call.id).collect();
+                let pending: Vec<String> = remaining.by_ref().map(|(call, _)| call.id).collect();
                 let reason = "the run was cancelled before this call started";
                 self.close_unexecuted_tool_uses(session_id, turn_id, &pending, reason)
                     .await;
                 break;
             }
             let parallel = end - start >= 2 && !canonical.is_empty();
-            // Listing tools may wait on health probes, so it comes before the
-            // steer check.
-            let offered_defs = if parallel {
-                Vec::new()
-            } else {
-                self.deps.tools.dispatchable_list().await
-            };
             // Cooperative steer checkpoint, once per group: each check is a
             // seq-ranged store read, and a parallel group is not interruptible
             // mid-flight by design. A newer user message defers everything still
             // pending. R7/R10: mechanical, no intent judgement here.
             if self.has_unanswered_user_message(session_id).await {
-                let deferred: Vec<NativeToolCall> = remaining.by_ref().collect();
+                let deferred: Vec<NativeToolCall> =
+                    remaining.by_ref().map(|(call, _)| call).collect();
                 self.emit_deferred_tool_results(session_id, turn_id, &deferred)
                     .await?;
                 if let Some(ref tracker) = self.stall_tracker {
@@ -267,8 +326,9 @@ impl AgentHarness {
                 }
                 break;
             }
-            let group: Vec<NativeToolCall> = remaining.by_ref().take(end - start).collect();
+            let group: Vec<_> = remaining.by_ref().take(end - start).collect();
             executed_count += if parallel {
+                let group = group.into_iter().map(|(call, _)| call).collect();
                 self.act_parallel(
                     session_id,
                     turn_id,
@@ -277,7 +337,6 @@ impl AgentHarness {
                     iteration,
                     budget_turn_id,
                     run_cancel,
-                    &canonical[start..end],
                 )
                 .await?
             } else {
@@ -289,7 +348,6 @@ impl AgentHarness {
                     iteration,
                     budget_turn_id,
                     run_cancel,
-                    &offered_defs,
                 )
                 .await?
             };
@@ -347,12 +405,11 @@ impl AgentHarness {
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
-        tool_calls: Vec<NativeToolCall>,
+        tool_calls: Vec<(NativeToolCall, Option<serde_json::Value>)>,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
-        offered_defs: &[ToolDefinition],
     ) -> Result<usize, HarnessError> {
         let mut executed_count: usize = 0;
 
@@ -363,15 +420,11 @@ impl AgentHarness {
         // against fresh state instead of replaying a stale result.
         let mut tool_call_cache: HashMap<(String, String), ToolOutput> = HashMap::new();
 
-        // Offered-tool snapshot for tool-name repair. An unknown name yields a
-        // conservative `Global` concurrency claim, so a typo always lands here.
-        let offered_names: Vec<&str> = offered_defs.iter().map(|d| d.name.as_str()).collect();
-
         let mut remaining = tool_calls.into_iter();
-        while let Some(mut call) = remaining.next() {
+        while let Some((call, private_input)) = remaining.next() {
             if run_cancel.is_cancelled() {
                 let pending: Vec<String> = std::iter::once(call)
-                    .chain(remaining)
+                    .chain(remaining.map(|(call, _)| call))
                     .map(|call| call.id)
                     .collect();
                 let reason = "the run was cancelled before this call started";
@@ -379,191 +432,31 @@ impl AgentHarness {
                     .await;
                 break;
             }
-            // G3 (opencode-inspired): mechanical tool-name auto-repair via the
-            // unified resolver (`tools::name_repair`). Models emit names that
-            // miss the offered set by case (`Read`→`read`), separator
-            // (`web.search`↔`web_search`), or a single-edit typo (`web_serch`→
-            // `web_search`); without repair the call bounces through ToolError
-            // before the model self-corrects. The resolver is conservative —
-            // exact match is a no-op, and every loose tier abstains on
-            // ambiguity — so it never mis-routes between two similar tools.
-            // R10-safe: mechanical identifier repair against a fixed offered
-            // set, not intent inference; downstream guardrails/approval still
-            // gate the resolved call.
-            let private_input =
-                crate::builtin_tools::bash_jsonl::project_arguments(&call.name, &call.arguments)
-                    .map(|projected| std::mem::replace(&mut call.arguments, projected));
-            // Private input requires the exact tool name and never goes to a name repairer.
-            if let Some(repair) = private_input
-                .is_none()
-                .then(|| crate::tools::name_repair::repair_tool_name(&call.name, &offered_names))
-                .flatten()
-            {
-                if repair.tier != crate::tools::name_repair::RepairTier::Exact
-                    && repair.name != call.name
-                {
-                    tracing::debug!(
-                        original = %call.name,
-                        repaired = %repair.name,
-                        tier = ?repair.tier,
-                        "tool name auto-repaired",
-                    );
-                    call.name = repair.name;
-                }
-            }
-            // Structured tool-start event (id + name + args).
-            callback.on_tool_call_start(&call.id, &call.name, &call.arguments);
-            let started = Instant::now();
-            self.emit(|| crate::harness::trace::LoopTraceEvent::ToolCallStarted {
-                iteration,
-                call: crate::harness::trace::ToolCallStartEvent {
-                    tool_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    input: call.arguments.clone(),
-                },
-            });
-            let request = SessionEvent::tool_call_requested(
-                turn_id,
-                call.id.clone(),
-                call.name.clone(),
-                call.arguments.clone(),
-                private_input
-                    .is_none()
-                    .then(|| {
-                        self.deps
-                            .tool_descriptor_lookup
-                            .as_ref()
-                            .and_then(|lookup| lookup.tool_call_identity(&call.name))
-                    })
-                    .flatten(),
-            );
-            let journal = self
-                .record_tool_request(session_id, turn_id, &call.id, request)
+            let admission = self
+                .admit_call(
+                    session_id,
+                    turn_id,
+                    call,
+                    private_input,
+                    &tool_call_cache,
+                    callback,
+                    iteration,
+                )
                 .await?;
-
-            // Stage 5b (#9): Tool-call guardrail (Block skips THIS call).
-            if let Some(registry) = self.deps.guardrails.as_ref() {
-                if private_input.is_some()
-                    && registry.is_enabled()
-                    && registry.tool_call_count() > 0
-                {
-                    self.emit_tool_error(
-                        session_id,
-                        turn_id,
-                        &call,
-                        crate::tools::service::ToolError::PermissionDenied {
-                            name: call.name.clone(),
-                            reason:
-                                "the active tool-call guardrail cannot process private JSONL input"
-                                    .into(),
-                        },
-                        started,
-                        iteration,
-                        callback,
-                    )
-                    .await?;
+            let AdmittedCall {
+                call,
+                private_input,
+                journal,
+                cache_key,
+                started,
+                ..
+            } = match admission {
+                Admission::Settled { executed } => {
+                    executed_count += usize::from(executed);
                     continue;
                 }
-                match self
-                    .apply_tool_call_guardrail(
-                        registry, session_id, turn_id, &call, started, iteration, callback,
-                    )
-                    .await?
-                {
-                    ToolCallGuardOutcome::Pass => {}
-                    ToolCallGuardOutcome::Sanitize(args) => call.arguments = args,
-                    ToolCallGuardOutcome::Block => {
-                        if let Some(ref tracker) = self.stall_tracker {
-                            tracker.record_activity().await;
-                        }
-                        continue;
-                    }
-                }
-            }
-
-            // Within-batch dedup: identical (tool_name, canonical_args) pairs
-            // inside this single tool batch return the first result without
-            // re-executing. The memo is per-`act()` call, so a cross-turn
-            // repeat always re-runs against fresh state.
-            let cache_key = private_input.is_none().then(|| {
-                (
-                    call.name.clone(),
-                    super::canonical_json_string(&call.arguments),
-                )
-            });
-
-            // Cross-batch dedup: refuse identical (tool, args) that already
-            // failed earlier in this run. The synthesized ToolError nudges
-            // the LLM to pivot instead of looping on the same deterministic
-            // failure (sandbox-blocked URL, quota-exhausted API, etc.). The
-            // failure set is cleared whenever any tool succeeds.
-            if cache_key
-                .as_ref()
-                .is_some_and(|(name, args)| self.is_recent_failure(name, args))
-            {
-                tracing::warn!(
-                    tool = %call.name,
-                    call_id = %call.id,
-                    "cross-batch dedup: refusing identical repeat of a previously-failed call",
-                );
-                self.emit_cross_batch_refusal(
-                    session_id, turn_id, &call, started, iteration, callback,
-                )
-                .await?;
-                continue;
-            }
-
-            if let Some(cached) = cache_key.as_ref().and_then(|key| tool_call_cache.get(key)) {
-                tracing::warn!(
-                    tool = %call.name,
-                    call_id = %call.id,
-                    "duplicate tool call deduplicated within batch (no re-execution)",
-                );
-                executed_count = executed_count.saturating_add(1);
-                let mut output = cached.clone();
-                output.metadata.latency_ms = 0;
-                // Live "done" event for the memo-hit (no re-execution but the
-                // model observed a result). Keeps the broadcast stream's
-                // ToolStart↔ToolEnd symmetry intact for deduplicated calls.
-                // 0 ms — nothing was executed (mirrors the trace event below).
-                self.deps
-                    .session
-                    .emit_event(
-                        session_id,
-                        SessionEvent::ToolResult {
-                            turn_id,
-                            call_id: call.id.clone(),
-                            output: output.clone(),
-                            at: now_ms(),
-                        },
-                    )
-                    .await?;
-                callback.on_tool_call_done(&call.id, Some(&output), None, 0);
-                let memo_value = self.deps.trace_sink.as_ref().map(|_| output.value.clone());
-                self.emit(
-                    || crate::harness::trace::LoopTraceEvent::ToolCallCompleted {
-                        iteration,
-                        call: crate::harness::trace::ToolCallEndEvent {
-                            tool_id: call.id.clone(),
-                            tool_name: call.name.clone(),
-                            input: call.arguments.clone(),
-                            duration_ms: 0,
-                            scratchpad_completion_seq: None,
-                        },
-                        result: crate::tools::runtime::ToolResult::Success {
-                            output: memo_value.unwrap_or_default(),
-                        },
-                    },
-                );
-                // Memo-hit invocations cost 0 ms; record them anyway so the
-                // tool count on the timeline matches what the agent actually
-                // observed (the model saw a result come back).
-                self.push_tool_invocation(call.id.clone(), call.name.clone(), 0, true, None);
-                if let Some(ref tracker) = self.stall_tracker {
-                    tracker.record_activity().await;
-                }
-                continue;
-            }
+                Admission::Ready(admitted) => admitted,
+            };
 
             // Fork a per-call cancel token from the run's parent so a
             // selective tool-level abort (or run-wide cancel) drops THIS
@@ -654,6 +547,176 @@ impl AgentHarness {
 
         Ok(executed_count)
     }
+
+    /// Admit one call: live start, trace, durable request, guardrail,
+    /// cross-batch refusal and the within-batch memo. Both paths admit here.
+    #[allow(clippy::too_many_arguments)]
+    async fn admit_call(
+        &self,
+        session_id: &SessionId,
+        turn_id: TurnId,
+        mut call: NativeToolCall,
+        private_input: Option<serde_json::Value>,
+        memo: &HashMap<(String, String), ToolOutput>,
+        callback: &mut dyn HarnessCallback,
+        iteration: usize,
+    ) -> Result<Admission, HarnessError> {
+        callback.on_tool_call_start(&call.id, &call.name, &call.arguments);
+        let started = Instant::now();
+        self.emit(|| crate::harness::trace::LoopTraceEvent::ToolCallStarted {
+            iteration,
+            call: crate::harness::trace::ToolCallStartEvent {
+                tool_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                input: call.arguments.clone(),
+            },
+        });
+        let identity = private_input
+            .is_none()
+            .then(|| {
+                self.deps
+                    .tool_descriptor_lookup
+                    .as_ref()
+                    .and_then(|lookup| lookup.tool_call_identity(&call.name))
+            })
+            .flatten();
+        let request = SessionEvent::tool_call_requested(
+            turn_id,
+            call.id.clone(),
+            call.name.clone(),
+            call.arguments.clone(),
+            identity,
+        );
+        let journal = self
+            .record_tool_request(session_id, turn_id, &call.id, request)
+            .await?;
+
+        // Stage 5b (#9): tool-call guardrail, after the request is logged and
+        // before dedup. Block skips THIS call; a rewrite executes the
+        // sanitised args while the request keeps the model's original.
+        let mut sanitized = false;
+        if let Some(registry) = self.deps.guardrails.as_ref() {
+            if private_input.is_some() && registry.is_enabled() && registry.tool_call_count() > 0 {
+                let refusal = crate::tools::service::ToolError::PermissionDenied {
+                    name: call.name.clone(),
+                    reason: "the active tool-call guardrail cannot process private JSONL input"
+                        .into(),
+                };
+                self.emit_tool_error(
+                    session_id, turn_id, &call, refusal, started, iteration, callback,
+                )
+                .await?;
+                return Ok(Admission::Settled { executed: false });
+            }
+            match self
+                .apply_tool_call_guardrail(
+                    registry, session_id, turn_id, &call, started, iteration, callback,
+                )
+                .await?
+            {
+                ToolCallGuardOutcome::Pass => {}
+                ToolCallGuardOutcome::Sanitize(args) => {
+                    call.arguments = args;
+                    sanitized = true;
+                }
+                ToolCallGuardOutcome::Block => {
+                    if let Some(ref tracker) = self.stall_tracker {
+                        tracker.record_activity().await;
+                    }
+                    return Ok(Admission::Settled { executed: false });
+                }
+            }
+        }
+
+        let cache_key = private_input.is_none().then(|| {
+            (
+                call.name.clone(),
+                super::canonical_json_string(&call.arguments),
+            )
+        });
+
+        // Cross-batch dedup: refuse identical (tool, args) that already
+        // failed earlier in this run. The synthesized ToolError nudges
+        // the LLM to pivot instead of looping on the same deterministic
+        // failure (sandbox-blocked URL, quota-exhausted API, etc.). The
+        // failure set is cleared whenever any tool succeeds.
+        if cache_key
+            .as_ref()
+            .is_some_and(|(name, args)| self.is_recent_failure(name, args))
+        {
+            tracing::warn!(
+                tool = %call.name,
+                call_id = %call.id,
+                "cross-batch dedup: refusing identical repeat of a previously-failed call",
+            );
+            self.emit_cross_batch_refusal(session_id, turn_id, &call, started, iteration, callback)
+                .await?;
+            return Ok(Admission::Settled { executed: false });
+        }
+
+        // Within-batch dedup: identical (tool_name, canonical_args) pairs
+        // inside this single tool batch return the first result without
+        // re-executing. The parallel path passes an empty memo because a
+        // batch with duplicates never reaches it.
+        if let Some(cached) = cache_key.as_ref().and_then(|key| memo.get(key)) {
+            tracing::warn!(
+                tool = %call.name,
+                call_id = %call.id,
+                "duplicate tool call deduplicated within batch (no re-execution)",
+            );
+            let mut output = cached.clone();
+            output.metadata.latency_ms = 0;
+            // Live "done" event for the memo-hit (no re-execution but the
+            // model observed a result). Keeps the broadcast stream's
+            // ToolStart↔ToolEnd symmetry intact for deduplicated calls.
+            self.deps
+                .session
+                .emit_event(
+                    session_id,
+                    SessionEvent::ToolResult {
+                        turn_id,
+                        call_id: call.id.clone(),
+                        output: output.clone(),
+                        at: now_ms(),
+                    },
+                )
+                .await?;
+            callback.on_tool_call_done(&call.id, Some(&output), None, 0);
+            let memo_value = self.deps.trace_sink.as_ref().map(|_| output.value.clone());
+            self.emit(
+                || crate::harness::trace::LoopTraceEvent::ToolCallCompleted {
+                    iteration,
+                    call: crate::harness::trace::ToolCallEndEvent {
+                        tool_id: call.id.clone(),
+                        tool_name: call.name.clone(),
+                        input: call.arguments.clone(),
+                        duration_ms: 0,
+                        scratchpad_completion_seq: None,
+                    },
+                    result: crate::tools::runtime::ToolResult::Success {
+                        output: memo_value.unwrap_or_default(),
+                    },
+                },
+            );
+            // Memo-hit invocations cost 0 ms; record them anyway so the
+            // tool count on the timeline matches what the agent actually
+            // observed (the model saw a result come back).
+            self.push_tool_invocation(call.id.clone(), call.name.clone(), 0, true, None);
+            if let Some(ref tracker) = self.stall_tracker {
+                tracker.record_activity().await;
+            }
+            return Ok(Admission::Settled { executed: true });
+        }
+
+        Ok(Admission::Ready(AdmittedCall {
+            call,
+            private_input,
+            journal,
+            cache_key,
+            sanitized,
+            started,
+        }))
+    }
 }
 
 // =============================================================================
@@ -661,18 +724,14 @@ impl AgentHarness {
 // =============================================================================
 
 impl AgentHarness {
-    /// Parallel fast path. Pre-emits `ToolCallRequested` events in input
-    /// order, dispatches the executes concurrently, and commits each result as
-    /// it completes. The first commit failure aborts the group: queued calls do
-    /// not start, running ones are cancelled and get [`GROUP_ABORT_WAIT`] to
-    /// finish, and that first error is returned.
+    /// Parallel fast path. Admits every call in input order, dispatches the
+    /// admitted ones concurrently, and commits each result as it completes.
+    /// The first commit failure aborts the group: queued calls do not start,
+    /// running ones are cancelled and get [`GROUP_ABORT_WAIT`] to finish, and
+    /// that first error is returned.
     ///
     /// Like the serial path, it owns no wall clock: each call's budget is
     /// enforced by the tool layer, below the approval gate.
-    ///
-    /// `canonical` carries the per-call canonical arg signatures pre-computed
-    /// by `dispatch_batch` (aligned by index with `tool_calls`, pre-guardrail — PASS 0
-    /// re-canonicalizes any guardrail-sanitised call).
     #[allow(clippy::too_many_arguments)]
     async fn act_parallel(
         &self,
@@ -683,147 +742,41 @@ impl AgentHarness {
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
-        canonical: &[String],
     ) -> Result<usize, HarnessError> {
         let mut executed_count: usize = 0;
-
-        // Cross-batch failures are probed in PASS 0 after guardrail
-        // sanitisation, matching the serial path's canonical signature.
-        // Skips emit the normal request plus synthetic error and never build a
-        // PASS 1 future.
-        let mut canonical_args: Vec<String> = canonical.to_vec();
-        let mut skip: Vec<bool> = vec![false; tool_calls.len()];
-
-        // PASS 0 records guardrail Block/Sanitize outcomes. Blocked calls
-        // reuse the no-future path; sanitized args replace execution input,
-        // while the request event retains the model's original input.
-        let mut blocked: Vec<bool> = vec![false; tool_calls.len()];
-        let mut sanitized: Vec<Option<serde_json::Value>> = vec![None; tool_calls.len()];
-
-        // PASS 0 emits request/trace events and applies guardrails; its clock
-        // only times synthetic-error paths, while dispatched calls are timed
-        // by their own futures.
-        let mut started_at: Vec<Instant> = Vec::with_capacity(tool_calls.len());
-        let mut journals = Vec::with_capacity(tool_calls.len());
-        for (idx, call) in tool_calls.iter().enumerate() {
-            // Structured tool-start event (parallel path parity with serial).
-            callback.on_tool_call_start(&call.id, &call.name, &call.arguments);
-            started_at.push(Instant::now());
-            self.emit(|| crate::harness::trace::LoopTraceEvent::ToolCallStarted {
-                iteration,
-                call: crate::harness::trace::ToolCallStartEvent {
-                    tool_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    input: call.arguments.clone(),
-                },
-            });
-            let request = SessionEvent::tool_call_requested(
-                turn_id,
-                call.id.clone(),
-                call.name.clone(),
-                call.arguments.clone(),
-                self.deps
-                    .tool_descriptor_lookup
-                    .as_ref()
-                    .and_then(|lookup| lookup.tool_call_identity(&call.name)),
-            );
-            journals.push(
-                self.record_tool_request(session_id, turn_id, &call.id, request)
-                    .await?,
-            );
-
-            // Stage 5b (#9): tool-call guardrail — applied here in the serial
-            // PASS 0 (Pi-style prep phase) so the parallel execute pass below
-            // stays guardrail-safe. Order matches the serial path: after the
-            // request is logged, before cross-batch dedup.
-            if let Some(registry) = self.deps.guardrails.as_ref() {
-                match self
-                    .apply_tool_call_guardrail(
-                        registry,
-                        session_id,
-                        turn_id,
-                        call,
-                        started_at[idx],
-                        iteration,
-                        callback,
-                    )
-                    .await?
-                {
-                    ToolCallGuardOutcome::Pass => {}
-                    ToolCallGuardOutcome::Sanitize(args) => {
-                        // Execute the rewritten args; keep the canonical
-                        // signature in sync so a later failure records the
-                        // sanitised form (serial parity).
-                        canonical_args[idx] = super::canonical_json_string(&args);
-                        sanitized[idx] = Some(args);
-                    }
-                    ToolCallGuardOutcome::Block => {
-                        // No future is needed for a settled guardrail refusal.
-                        blocked[idx] = true;
-                        if let Some(ref tracker) = self.stall_tracker {
-                            tracker.record_activity().await;
-                        }
-                        continue;
-                    }
-                }
-            }
-
-            // Cross-batch dedup probe — evaluated here (post-guardrail) so it
-            // sees the same canonical signature the serial path and
-            // `record_failure` use: `canonical_args[idx]` reflects the
-            // guardrail-sanitised args (updated above) when the call was
-            // rewritten, the model's original otherwise. (A `Block` outcome
-            // `continue`s above, so blocked indices keep `skip == false` and
-            // are handled by the `blocked[idx]` plumbing instead.)
-            skip[idx] = self.is_recent_failure(&call.name, &canonical_args[idx]);
-
-            if skip[idx] {
-                tracing::warn!(
-                    tool = %call.name,
-                    call_id = %call.id,
-                    "cross-batch dedup (parallel): refusing identical repeat of a previously-failed call",
-                );
-                self.emit_cross_batch_refusal(
-                    session_id,
-                    turn_id,
-                    call,
-                    started_at[idx],
-                    iteration,
-                    callback,
+        let no_memo = HashMap::new();
+        let mut ready: Vec<AdmittedCall> = Vec::with_capacity(tool_calls.len());
+        for call in tool_calls {
+            match self
+                .admit_call(
+                    session_id, turn_id, call, None, &no_memo, callback, iteration,
                 )
-                .await?;
-                continue;
+                .await?
+            {
+                Admission::Settled { executed } => executed_count += usize::from(executed),
+                Admission::Ready(admitted) => ready.push(admitted),
             }
         }
 
-        // PASS 1 dispatches live futures with bounded concurrency. A guardrail
-        // rewrite invalidates the pre-admission claim, so it serializes.
+        // A guardrail rewrite invalidates the batch's claims, so it serializes.
         let cap = self.deps.parallel_tool_concurrency.unwrap_or(0).max(2);
-        let rewritten = sanitized.iter().any(Option::is_some);
+        let rewritten = ready.iter().any(|admitted| admitted.sanitized);
         let parallelism = if rewritten { 1 } else { cap };
-        // Build futures only for live indices — skipped indices (cross-batch
-        // dedup / guardrail Block) already emitted their synthetic ToolError
-        // in PASS 0. Each future carries its original index to address its
-        // request and failure memo entry.
+        // Each future carries its index into `ready`.
         let mut live_futs: Vec<BoxFuture<'static, Option<(usize, JournaledOutcome, u64)>>> =
-            Vec::with_capacity(tool_calls.len());
+            Vec::with_capacity(ready.len());
         // Separate from `run_cancel`: a user stop keeps its own path for calls
         // that are still queued.
         let abort = run_cancel.child_token();
         let aborting = Arc::new(AtomicBool::new(false));
         // Keep cancellation registrations alive while dispatches are in flight.
         let mut in_flight_guards: Vec<crate::tools::in_flight::InFlightGuard> = Vec::new();
-        for (idx, (call, journal)) in tool_calls.iter().zip(journals).enumerate() {
-            if skip[idx] || blocked[idx] {
-                continue;
-            }
+        for (idx, admitted) in ready.iter_mut().enumerate() {
+            let journal = admitted.journal.take();
+            let call = &admitted.call;
             let tools = self.deps.tools.clone();
             let name = call.name.clone();
-            // Guardrail-sanitised args win over the model's original (the
-            // `ToolCallRequested` event already logged the original).
-            let args = sanitized[idx]
-                .take()
-                .unwrap_or_else(|| call.arguments.clone());
+            let args = call.arguments.clone();
             // Each parallel call owns a fresh child token, so a cancelled run
             // or an aborting group short-circuits every in-flight call.
             let call_cancel = abort.child_token();
@@ -866,7 +819,7 @@ impl AgentHarness {
         }
         // Commit each completed call before publishing its result. Keep memo
         // transitions in request order, independent of the storage order.
-        let mut memo_updates = vec![None; tool_calls.len()];
+        let mut memo_updates = vec![None; ready.len()];
         let mut completions = stream::iter(live_futs).buffer_unordered(parallelism);
         let mut aborted: Option<(HarnessError, tokio::time::Instant)> = None;
         loop {
@@ -884,7 +837,7 @@ impl AgentHarness {
                 .commit_call(
                     session_id,
                     turn_id,
-                    &tool_calls[idx],
+                    &ready[idx].call,
                     false,
                     outcome,
                     dur_ms,
@@ -910,13 +863,11 @@ impl AgentHarness {
             }
         }
         drop(in_flight_guards);
-        for (idx, update) in memo_updates.into_iter().enumerate() {
-            match update {
-                Some(true) => self.clear_failures(),
-                Some(false) => {
-                    self.record_failure(tool_calls[idx].name.clone(), canonical_args[idx].clone())
-                }
-                None => {}
+        for (admitted, update) in ready.into_iter().zip(memo_updates) {
+            match (update, admitted.cache_key) {
+                (Some(true), _) => self.clear_failures(),
+                (Some(false), Some((name, args))) => self.record_failure(name, args),
+                _ => {}
             }
         }
 
