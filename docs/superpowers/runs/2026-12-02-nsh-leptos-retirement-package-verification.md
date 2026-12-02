@@ -38,6 +38,19 @@ The 21 Chromium scenarios ran against the Core and Terminal provider extracted f
 
 Run the listed loopback, Terminal and TLS scripts from the repository root. Pass the extracted Core and provider. Run a separate bookmark and ticket case at each transport and width. The Community, Canvas and Viewer fixtures omit `panel_web_dir` for this package check. Voice uses installed Chrome and a private output directory outside the checkout. The initial Viewer proxy run appended an IP SAN already present in the current harness. The successful rerun used the current proxy without that shim. Playwright's default bundled browser rejected synthetic audio capture on this machine. The installed Chrome run completed the Voice turn.
 
+## 重跑内嵌入口 / Replay the shipped entry checks
+
+以新建的隔离目录为输出位置。`$core` 和 `$provider` 分别指向通过摘要与签名校验的整包内 Core 和 Terminal provider，`$web` 指向同源 Web 包用于校验资源预期字节。TLS 书签和设备连续性各使用 `native`、`proxy` 与 `390`、`1100` 的四种组合，分别启动隔离 Core。/ Use new isolated output directories. Set `$core` and `$provider` to the verified binaries extracted from the package and `$web` to the matching NSH Web tree for byte comparisons. These checks serve the embedded assets and run a fresh Core for each transport and viewport combination.
+
+```sh
+python3 qa/nsh_s2_shell/plain_loopback.py "$core" "$web" "$out/loopback" --bundled --entry-options retired
+python3 qa/terminal/nsh_terminal.py "$core" "$web" "$provider" "$out/terminal" --bundled --bookmark
+python3 qa/nsh_s2_shell/tls_query_handoff.py "$core" "$web" "$out/routes-$transport-$width" "$transport" "$width" --bookmark-inventory
+python3 qa/nsh_s2_shell/tls_query_handoff.py "$core" "$web" "$out/handoff-$transport-$width" "$transport" "$width"
+```
+
+Community DOM、Canvas 与 Viewer 的夹具生成配置省去 `panel_web_dir`，并设置 `panel_web_root=true` 以使用同一份内嵌资源。Voice 使用 `qa/nsh_voice/run.py --bundled --case success`。实际 Core 退出码随场景报告保存。/ The Community DOM, Canvas and Viewer fixtures omit `panel_web_dir` in their generated configuration and set `panel_web_root=true`. The Voice acceptance runs `qa/nsh_voice/run.py --bundled --case success`. Scenario reports record the actual Core exit status.
+
 ## macOS 原生 / macOS native
 
 整包 Local 窗口和内嵌 NSH 就绪。原生菜单退出后，已验证所属 Core 子进程及监听端口释放。原生 Remote 使用保存的 literal loopback HTTP 地址和无凭据连接，真实 Chat 可用，夹具关闭时 Core 退出 0。原生双拼以物理按键码产生预编辑和 `你`，发送前 SQLite 只有原始测试消息，发送后多一条 UTF-8 `E4BDA0`。Save As 第一次取消，第二次保存正好 26 字节，目录中只有目标文件。macOS Remote 的这一最终整包验证覆盖明文回环，独立 TLS 验证参见入口回执。
