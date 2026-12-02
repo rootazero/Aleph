@@ -57,7 +57,7 @@ class RunnerTests(unittest.TestCase):
         self.root = Path(workspace.name)
 
     def test_reads_structured_mcp_text_with_a_matching_sanitizer_fence(self):
-        header = '<<<EXTERNAL_UNTRUSTED_CONTENT id="qa-id" source="mcp_tool tool=list">'
+        header = '<<<EXTERNAL_UNTRUSTED_CONTENT id="qa-id" source="mcp_tool server="" tool="list"">'
         payload = '{"resources": []}'
         footer = '<<<END_EXTERNAL_UNTRUSTED_CONTENT id="qa-id">'
         result = {'content': [{'type': 'text', 'text': f'{header}\n{payload}\n{footer}'}]}
