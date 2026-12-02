@@ -1173,9 +1173,7 @@ mod chat_cancel_gate_tests {
     use async_trait::async_trait;
     use tokio_util::sync::CancellationToken;
 
-    use crate::agents::background_tracker::{
-        BackgroundAgentTracker, RunningRegistration, SpawnMeta,
-    };
+    use crate::agents::background_tracker::{RunningRegistration, SpawnMeta};
     use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
     use crate::gateway::context::GatewayContext;
     use crate::gateway::event_emitter::EventEmitter;
@@ -1186,7 +1184,7 @@ mod chat_cancel_gate_tests {
         SqliteSessionStore, SqliteSessionStoreConfig,
     };
     use crate::gateway::session_store::SessionStore;
-    use crate::teams::broadcast::{team_of_fanout_run, GroupChatBroadcaster};
+    use crate::teams::broadcast::GroupChatBroadcaster;
     // The seeded-team fixture is shared with the sibling suite rather than
     // re-derived: "a team that is in the store" has one definition here.
     use super::tests::team_store_with;
@@ -1279,6 +1277,7 @@ mod chat_cancel_gate_tests {
     /// adding a test-only accessor to production code. The index entry still
     /// comes from the real `register_fanout` write.
     fn live_fanout(
+        ctx: &GatewayContext,
         team_id: &str,
     ) -> (
         String,
@@ -1289,9 +1288,13 @@ mod chat_cancel_gate_tests {
     ) {
         let run_id = format!("fanout-{}", uuid::Uuid::new_v4());
         let member_run_id = format!("member-{}", uuid::Uuid::new_v4());
-        let fanout = GroupChatBroadcaster::register_fanout(run_id.clone(), team_id);
-
-        let tracker = BackgroundAgentTracker::global();
+        let tracker = ctx.subagents().tracker().clone();
+        let fanout = GroupChatBroadcaster::register_fanout(
+            ctx.fanout_teams(),
+            tracker.clone(),
+            run_id.clone(),
+            team_id,
+        );
         let probe = CancellationToken::new();
         let tree_probe = RunningRegistration::register(
             Arc::clone(&tracker),
@@ -1333,9 +1336,9 @@ mod chat_cancel_gate_tests {
     #[tokio::test]
     async fn the_owning_caller_still_cancels_the_tree_and_its_members() {
         let teams = team_store_with(&["team-owned"]).await;
-        let (run_id, member_run_id, probe, _regs, _fanout) = live_fanout("team-owned");
         let adapter = Arc::new(RecordingCancelAdapter::default());
         let (_scratch, ctx) = gateway_context(Arc::clone(&adapter));
+        let (run_id, member_run_id, probe, _regs, _fanout) = live_fanout(&ctx, "team-owned");
 
         let resp = handle_chat_cancel(cancel_req(&run_id), ctx, teams).await;
 
@@ -1362,12 +1365,12 @@ mod chat_cancel_gate_tests {
     #[tokio::test]
     async fn a_caller_who_cannot_see_the_team_cannot_touch_its_fanout() {
         let teams = team_store_with(&[]).await;
-        let (run_id, _member_run_id, probe, _regs, _fanout) = live_fanout("team-foreign");
         let adapter = Arc::new(RecordingCancelAdapter::default());
         let (_scratch, ctx) = gateway_context(Arc::clone(&adapter));
+        let (run_id, _member_run_id, probe, _regs, _fanout) = live_fanout(&ctx, "team-foreign");
 
         assert_eq!(
-            team_of_fanout_run(&run_id).as_deref(),
+            ctx.fanout_teams().team_of(&run_id).as_deref(),
             Some("team-foreign"),
             "fixture sanity: the run IS attributable, the team is just unreachable"
         );
@@ -1390,11 +1393,11 @@ mod chat_cancel_gate_tests {
     /// byte-identical, or the refusal itself enumerates live fan-outs.
     #[tokio::test]
     async fn a_foreign_run_id_and_an_unknown_one_refuse_identically() {
-        let (run_id, _member_run_id, _probe, _regs, _fanout) = live_fanout("team-foreign");
         let unknown = format!("fanout-{}", uuid::Uuid::new_v4());
-
         let (_foreign_scratch, foreign_ctx) =
             gateway_context(Arc::new(RecordingCancelAdapter::default()));
+        let (run_id, _member_run_id, _probe, _regs, _fanout) =
+            live_fanout(&foreign_ctx, "team-foreign");
         let foreign =
             handle_chat_cancel(cancel_req(&run_id), foreign_ctx, team_store_with(&[]).await).await;
         let (_absent_scratch, absent_ctx) =

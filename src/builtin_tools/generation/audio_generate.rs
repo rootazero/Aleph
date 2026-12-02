@@ -83,7 +83,10 @@ impl AudioGenerateTool {
         info!(provider = %provider_name, "Using audio provider");
 
         let request = GenerationRequest::audio(&args.prompt);
-        let output = provider.generate(request).await.map_err(AlephError::from)?;
+        let output = provider
+            .generate(request)
+            .await
+            .map_err(crate::generation::error::into_aleph_error)?;
 
         let duration_ms = start.elapsed().as_millis() as u64;
 

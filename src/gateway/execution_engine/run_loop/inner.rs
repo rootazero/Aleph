@@ -981,7 +981,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // pollable (`check_status` / `list`) and cancellable on turns
                 // AFTER the one that spawned them. A per-request tracker here
                 // silently dropped every result once the spawning run returned.
-                let background_tracker = self.background_tracker.clone();
+                let background_tracker = self.subagents.tracker().clone();
                 let run_chain = crate::harness::chain_context::ChainContext::new();
                 let sub_session = orchestrator.session_service.clone();
                 // Phase 3 — route spawned subagents through the same
@@ -999,13 +999,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     ),
                 };
                 let mut t = run_trace_sinks
-                    .hand_to_subagents(SubagentTool::new(
-                        sub_provider,
-                        run_chain,
-                        agent_registry,
-                        background_tracker,
-                        sub_session,
-                        parent_view_for_children,
+                    .hand_to_subagents(self.subagents.attach(
+                        SubagentTool::new(
+                            sub_provider,
+                            run_chain,
+                            agent_registry,
+                            background_tracker,
+                            sub_session,
+                            parent_view_for_children,
+                        ),
+                        run_id,
                     ))
                     .with_parent_agent_id(request.session_key.agent_id().to_string())
                     .with_parent_session_id(request.session_key.to_key_string())

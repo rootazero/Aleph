@@ -35,7 +35,10 @@ def verify(installation, assets, triple):
     revision, *protocols = settings.split()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', revision) or len(revision) > 128:
         raise ValueError('Invalid release revision')
-    kinds = ('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills', 'mcp')
+    kinds = (
+        'terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu',
+        'browser', 'skills', 'subagents', 'sandbox', 'voice', 'mcp',
+    )
     helper_entry = provider_entries.pop() if triple == 'aarch64-apple-darwin' and provider_entries else None
     if (triple == 'aarch64-apple-darwin' and helper_entry is None
             or not 4 <= len(protocols) <= len(kinds) or len(protocols) != len(provider_entries)):
@@ -56,8 +59,17 @@ def verify(installation, assets, triple):
         print(f'{digest}  {installed}')
         return digest
 
+    provider_assets = {f'aleph-{kind}-provider-{triple}{suffix}': kind for kind in kinds}
+    declared_kinds = tuple(
+        provider_assets.get(asset) for _, asset in (entry.split() for entry in provider_entries)
+    )
+    declared_set = set(declared_kinds)
+    if (declared_kinds[:4] != kinds[:4]
+            or declared_kinds != tuple(kind for kind in kinds if kind in declared_set)):
+        raise ValueError('Missing or unexpected provider metadata')
+
     verify_binary('aleph-server', server_root, server_entry)
-    for kind, protocol, entry in zip(kinds, protocols, provider_entries):
+    for kind, protocol, entry in zip(declared_kinds, protocols, provider_entries, strict=True):
         provider = provider_root / 'aleph-providers' / kind
         if kind != 'a2a' and (provider / 'default-revision').read_text(encoding='utf-8').strip() != revision:
             raise ValueError(f'Invalid default provider revision for {provider}')

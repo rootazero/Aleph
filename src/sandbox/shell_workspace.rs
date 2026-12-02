@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 /// Keep the launch directory open to prevent its inode from being reused.
-pub(crate) struct ShellWorkspace {
+pub struct ShellWorkspace {
     path: PathBuf,
     directory: File,
 }

@@ -218,6 +218,24 @@ Task 1 保持 `source_revision` 与 descriptor revision 独立，并让所有 so
 
 This section records the October read/lease baseline. The Generic Webhook production mount is described below. / 本节记录十月的 read/lease 基线。Generic Webhook 的生产挂载见下节。
 
+### Capability Group composition / 能力组编排
+
+`Config` is the durable authority for group membership and native settings. Its default `capability_groups` map is empty. The first supported member IDs are `terminal` and `memory`, and each can belong to one group. `ConfigPatcher` and explicit reload serialize validation, persistence or adoption, and source admission changes with the config writer. `GroupRuntime` submits independent source operations and retains their receipts after the request ends. Its revision includes the service incarnation, so an edit based on a view from a prior process must re-read the group.
+
+`Config` 持久保存成员归属与原生设置，`capability_groups` 默认为空。首批成员 ID 为 `terminal` 与 `memory`，每个成员可归属一个组。`ConfigPatcher` 和显式重载在配置写入边界内校验、持久化或采纳配置，并提交成员准入变更。`GroupRuntime` 独立提交各源操作，请求结束后仍持有回执。revision 包含服务实例标识，基于上次进程视图编辑前需重新读取组。
+
+| Operation / 操作 | Behavior / 行为 |
+|---|---|
+| Discover / 发现 | Invoke `capability_group` with the `list` action. Disabled groups remain visible to operators. / 调用 `capability_group` 的 `list` 动作，操作员可见已停用的组。 |
+| Enable / 启用 | Native flags still govern eligibility. Terminal waits for authorized Spawn. Memory starts the derived bundle when effectively enabled. / 原生开关继续约束准入。Terminal 等待授权 Spawn，Memory 在有效启用后启动派生运行时。 |
+| Stop and retry / 停止与重试 | Stop closes admission before the new config is exposed. Use `get` for individual receipts and `retry` for a failed or unsettled effect. A successful sibling keeps its state. / 停止先关闭准入，再发布新配置。用 `get` 查看单项回执，失败或未完成可用 `retry`，成功成员保持现有状态。 |
+| Move or detach / 迁移或移除 | Stop under the old assignment and wait for cleanup. `move` checks both group revisions. Detaching also requires the native flag to be off in the resulting config. / 先在旧归属下停止并等清理。`move` 核验双方 revision。移除要求结果配置中的原生开关为关闭。 |
+| Observe / 观测 | Attach the operator event subscription to `capability.group.changed` before `list` or `get`. Re-read current state after notification or lag. / 先订阅操作员事件 `capability.group.changed`，再 `list` 或 `get`。收到通知或 lag 后重读状态。 |
+
+Terminal’s companion can exit on stop. Memory retires the derived bundle in Core, with raw chat history, session search and Markdown archive on their existing paths. The group revision coordinates management edits and member generations fence native calls. [Design and source ownership](../superpowers/specs/2026-12-02-capability-group-design.md)
+
+Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生运行时，原始聊天记录、会话检索和 Markdown 归档沿用各自路径。组 revision 协调管理写入，成员代际约束原生调用。 [设计与事实源](../superpowers/specs/2026-12-02-capability-group-design.md)
+
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
 
 `ChannelRegistry` publishes the Channel descriptor, exact generation and lifecycle state. `ProjectionHost::mount_channels` follows the registry and shared `OwnershipTree`. An authorized Gateway read takes a fresh cut from the same registry and returns `channel_cursor` alongside the existing discovery cursor. Cold or disabled declarations remain visible within their authorized scope.

@@ -51,6 +51,9 @@ pub struct GatewayContext {
     /// Policy controlling agent-to-agent communication
     a2a_policy: Arc<AgentToAgentPolicy>,
 
+    subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+    fanout_teams: Arc<crate::teams::broadcast::FanoutTeams>,
+
     /// Optional ACP adapter pool — present when `acp.enabled = true` in
     /// app config. Lets the team dispatcher route tasks owned by an
     /// `AcpSession` team member (or legacy `agent_id="acp:<harness>"`
@@ -83,9 +86,28 @@ impl GatewayContext {
             agent_registry,
             execution_adapter,
             a2a_policy,
+            subagents: Arc::new(crate::gateway::subagents::SubagentsCapability::default()),
+            fanout_teams: Arc::default(),
             acp_manager: None,
             telecom_lifecycle: None,
         }
+    }
+
+    /// Attach the Core-owned Subagents Capability to this context.
+    pub fn with_subagents(
+        mut self,
+        subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+    ) -> Self {
+        self.subagents = subagents;
+        self
+    }
+
+    pub(crate) fn subagents(&self) -> &crate::gateway::subagents::SubagentsCapability {
+        &self.subagents
+    }
+
+    pub(crate) fn fanout_teams(&self) -> &crate::teams::broadcast::FanoutTeams {
+        &self.fanout_teams
     }
 
     /// Builder-style setter for the optional ACP adapter pool.

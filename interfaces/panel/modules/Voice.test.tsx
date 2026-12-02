@@ -20,18 +20,22 @@ const REPLY = "Fixture final answer never rendered";
 const SYNTHESIS = { audio_base64: "UklGRg==", mime_type: "audio/wav" };
 
 type Params = Record<string, unknown>;
-function fixture({ declared = true, available = true } = {}) {
+function fixture({ declared = true, available = true, deferSynthesis = false } = {}) {
+  let serviceEnabled = true;
+  let finishSynthesis: (() => void) | undefined;
   const captured: unknown[] = [];
   const transcribed: Params[] = [];
   const sent: Params[] = [];
   const activeRuns = new Set<unknown>();
   const synthesized: Params[] = [];
+  const aborted: unknown[] = [];
   const played: Params[] = [];
   const methods: Record<string, (params: Params) => unknown> = {
     health: () => ({ status: "healthy" }),
     "panel.capabilities.snapshot": () => ({
       revision: 1, declarations: declared ? [VOICE_TAB] : [], project_context: { project_id: null, generation: 0 },
     }),
+    "voice.status": () => ({ enabled: serviceEnabled, state: serviceEnabled ? "Cold" : "Disabled" }),
     "voice.turn.capture": ({ capture_id }) => {
       captured.push(capture_id);
       return { capture_id, limit_reached: false };
@@ -48,13 +52,16 @@ function fixture({ declared = true, available = true } = {}) {
       return { run_id, session_key: "voice-session" };
     },
     "chat.abort": ({ run_id, run_only, ...other }) => {
+      aborted.push(run_id);
       expect(run_only).toBe(true);
       expect(other).toEqual({});
       return { run_id, aborted: activeRuns.delete(run_id), dropped: 0 };
     },
     "voice.turn.synthesize": (params) => {
       synthesized.push(params);
-      return SYNTHESIS;
+      return deferSynthesis ? new Promise((resolve) => {
+        finishSynthesis = () => resolve(SYNTHESIS);
+      }) : SYNTHESIS;
     },
   };
   const handlers = {
@@ -74,7 +81,11 @@ function fixture({ declared = true, available = true } = {}) {
     },
   };
   const openPanel = () => open("../App.tsx", { platform: "macos", width: 1024, height: 768, host: { handlers } });
-  return { openPanel, captured, transcribed, sent, activeRuns, synthesized, played };
+  return {
+    openPanel, captured, transcribed, sent, activeRuns, synthesized, played, aborted,
+    setServiceEnabled(enabled: boolean) { serviceEnabled = enabled; },
+    finishSynthesis() { finishSynthesis?.(); },
+  };
 }
 
 async function openVoice(host: ReturnType<typeof fixture>) {
@@ -158,3 +169,54 @@ test("Voice hide and module removal stop their owned run, without auto-start on 
   expect(host.played).toEqual([]);
   expect(app.count(START)).toBe(0);
 });
+
+
+test("Voice disable drops stale synthesis and a later enable requires an explicit start", async () => {
+  const host = fixture({ deferSynthesis: true });
+  const app = await openVoice(host);
+  await app.waitFor(START);
+  await app.press(START);
+  await app.waitUntil(() => host.activeRuns.has("voice-run-1"));
+  const completion = app.host.send("aleph.event", terminal("voice-run-1"));
+  try {
+    await app.waitUntil(() => host.synthesized.length === 1);
+    host.setServiceEnabled(false);
+    const invalidation = app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+    await app.waitFor("Voice service is unavailable");
+    host.finishSynthesis();
+    await invalidation;
+  } finally {
+    host.finishSynthesis();
+    await completion;
+  }
+  host.setServiceEnabled(true);
+  await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.waitFor(START);
+  expect(host.played).toEqual([]);
+  expect(host.aborted).toEqual([]);
+  expect(host.captured.length).toBe(1);
+  app.dispose();
+});
+
+for (const change of ["disable", "restart"] as const) {
+  test(`Voice ${change} aborts only the active owned Chat run`, async () => {
+    const host = fixture();
+    const app = await openVoice(host);
+    await app.waitFor(START);
+    await app.press(START);
+    await app.waitUntil(() => host.activeRuns.has("voice-run-1"));
+    host.activeRuns.add("unrelated-chat-run");
+
+    host.setServiceEnabled(change === "restart");
+    await app.host.send("aleph.event", {
+      topic: "capabilities.changed", data: change === "restart" ? { voice_retired: true } : {},
+    });
+    await app.waitUntil(() => host.aborted.length === 1);
+    expect(host.aborted).toEqual(["voice-run-1"]);
+    expect(Array.from(host.activeRuns)).toEqual(["unrelated-chat-run"]);
+    if (change === "restart") await app.waitFor(START);
+    else await app.waitFor("Voice service is unavailable");
+    expect(host.captured.length).toBe(1);
+    app.dispose();
+  });
+}

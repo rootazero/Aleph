@@ -78,6 +78,8 @@ fn canonical_terminal_operation_is_not_a_three_stream_adapter() {
     assert_eq!(encoded, json!({"operation": "attach"}));
 }
 
+mod capability_group;
+
 struct AlwaysApprove;
 
 #[async_trait::async_trait]
@@ -180,7 +182,10 @@ fn terminal_rpc(method: &str, params: serde_json::Value) -> JsonRpcRequest {
 #[tokio::test]
 #[ignore = "set ALEPH_TASK4A_COMPANION to a built companion"]
 async fn terminal_mixed_first_spawns_share_one_provider() {
+    crate::session::in_process::install_test_session_service();
+    let _journal = crate::builtin_tools::process_journal::test_gate();
     let (installed, executable) = pty::provider_install::tests::install_companion();
+    crate::builtin_tools::process_journal::init_and_reconcile(installed.path().join("journal"));
     let mut initial = crate::Config::default();
     initial.policies.terminal.enabled = true;
     initial.agents.defaults.workspace_root = Some(installed.path().join("workspace"));
@@ -301,7 +306,10 @@ async fn as_terminal_owner<T>(owner: &str, future: impl std::future::Future<Outp
 #[tokio::test]
 #[ignore = "set ALEPH_TASK4A_COMPANION to a built companion"]
 async fn terminal_revocation_invalidates_only_the_owner_and_rejects_old_generation() {
+    crate::session::in_process::install_test_session_service();
+    let _journal = crate::builtin_tools::process_journal::test_gate();
     let (install, executable) = pty::provider_install::tests::install_companion();
+    crate::builtin_tools::process_journal::init_and_reconcile(install.path().join("journal"));
     let mut initial = crate::Config::default();
     initial.policies.terminal.enabled = true;
     initial.agents.defaults.workspace_root = Some(install.path().join("workspace"));

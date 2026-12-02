@@ -467,13 +467,19 @@ enum ShutdownState {
 pub(super) struct ShutdownRequest {
     state: Mutex<ShutdownState>,
     policy: Option<Arc<PolicyEngine>>,
+    sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
 }
 
 impl ShutdownRequest {
-    pub(super) fn new(shutdown: GatewayShutdown, policy: Option<Arc<PolicyEngine>>) -> Self {
+    pub(super) fn new(
+        shutdown: GatewayShutdown,
+        policy: Option<Arc<PolicyEngine>>,
+        sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
+    ) -> Self {
         Self {
             state: Mutex::new(ShutdownState::Listening(shutdown)),
             policy,
+            sandbox_provider,
         }
     }
 
@@ -492,6 +498,9 @@ impl ShutdownRequest {
         else {
             unreachable!("the shutdown handle is still owned under this lock");
         };
+        if let Some(provider) = &self.sandbox_provider {
+            provider.seal_admission();
+        }
         if source == ShutdownSource::DesktopHost {
             // Arbitrate with listener readiness before acquiring the policy gate.
             shutdown.cancel();
@@ -547,6 +556,9 @@ impl ShutdownRequest {
             return true;
         }
         *state = ShutdownState::Finished;
+        if let Some(provider) = &self.sandbox_provider {
+            provider.seal_admission();
+        }
         false
     }
 }
@@ -686,7 +698,7 @@ mod tests {
                 .into_owned();
             std::fs::write(&args.pid_file, std::process::id().to_string()).unwrap();
             let (shutdown, _control, _ready) = GatewayRunControl::channel();
-            let request = Arc::new(ShutdownRequest::new(shutdown, None));
+            let request = Arc::new(ShutdownRequest::new(shutdown, None, None));
             let (notify, mut received) = oneshot::channel();
             let read_desktop_request = |notify| {
                 ShutdownRequest::read_desktop_request(
@@ -754,13 +766,6 @@ mod tests {
             "production boundary must exclude tests"
         );
         let production = alephcore::utils::source_scan::code_text(&prefix);
-        for reaper in ["shutdown_background_jobs", "shutdown_browsers_global"] {
-            assert!(
-                production.contains(&format!("{reaper}(")),
-                "the common teardown must still call {reaper}()"
-            );
-        }
-        assert!(production.contains("shutdown_background_jobs().await"));
         assert!(production
             .contains("startup_resources.install_terminal_source(terminal_source.clone())"));
         assert!(production.contains("startup_resources.finish(result).await"));
@@ -776,6 +781,28 @@ mod tests {
         let owner_prefix = alephcore::utils::source_scan::production_prefix(&owner_src);
         assert!(owner_prefix.len() < owner_src.len());
         let owner = alephcore::utils::source_scan::code_text(&owner_prefix);
+        let (_, cleanup) = owner
+            .split_once("async fn cleanup_with_gateway_stop(")
+            .expect("owned cleanup must remain");
+        let seal_at = cleanup.find("provider.seal_admission()").unwrap();
+        let group_seal_at = cleanup.find("group.close_admission().await").unwrap();
+        let provider_stop_at = cleanup.find("provider.close().await").unwrap();
+        let projection_stop_at = cleanup
+            .find("host.clone().close_and_await().await")
+            .unwrap();
+        let browser_stop_at = cleanup.find("self.shutdown_browser().await").unwrap();
+        assert!(seal_at < group_seal_at && group_seal_at < browser_stop_at);
+        assert!(browser_stop_at < provider_stop_at);
+        let (_, browser_cleanup) = owner.split_once("async fn shutdown_browser(").unwrap();
+        let (browser_cleanup, _) = browser_cleanup
+            .split_once("fn install_sandbox_provider(")
+            .unwrap();
+        assert!(browser_cleanup.contains("shutdown_all_companions()"));
+        assert!(browser_cleanup
+            .contains(".shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)"));
+        let shell_stop_at = cleanup.find("shutdown_background_jobs().await").unwrap();
+        assert!(seal_at < shell_stop_at && shell_stop_at < provider_stop_at);
+        assert!(provider_stop_at < projection_stop_at);
         assert!(owner.contains("self.terminal_source = Some(source)"));
         assert!(owner.contains("self.cleanup().await"));
         assert!(owner.contains("if let Some(source) = &self.terminal_source"));

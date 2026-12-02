@@ -77,17 +77,20 @@ impl InstalledTerminalProvider {
     /// Refresh Feishu content immediately before launch to detect an in-place
     /// update since resolution in addition to the shared identity checks.
     pub(crate) fn revalidate_feishu(&self) -> Result<(), ProviderInstallError> {
+        self.revalidate_single_executable(aleph_feishu_provider_ipc::PROTOCOL_VERSION)
+    }
+
+    pub(crate) fn revalidate_single_executable(
+        &self,
+        protocol: u16,
+    ) -> Result<(), ProviderInstallError> {
         self.revalidate()?;
         let [.., manifest, executable] = self.entries.as_slice() else {
             return Err(ProviderInstallError::Metadata);
         };
         let manifest = manifest.reopen_same(&self.trust)?;
         let executable = executable.reopen_same(&self.trust)?;
-        let metadata = read_manifest(
-            &manifest,
-            &self.revision,
-            aleph_feishu_provider_ipc::PROTOCOL_VERSION,
-        )?;
+        let metadata = read_manifest(&manifest, &self.revision, protocol)?;
         if metadata.helper_sha256.is_some() {
             return Err(ProviderInstallError::Metadata);
         }
@@ -183,6 +186,24 @@ pub(crate) fn resolve_graph_provider(
     )
 }
 
+pub(crate) fn resolve_subagents_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-subagents-provider.exe"
+    } else {
+        "aleph-subagents-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "subagents",
+        executable,
+        aleph_protocol::subagents_provider::SUBAGENTS_PROVIDER_PROTOCOL,
+    )
+}
+
 pub(crate) fn resolve_browser_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -254,6 +275,41 @@ pub(crate) fn resolve_a2a_provider(
     )
 }
 
+pub(crate) fn resolve_voice_provider(
+    server_exe: &Path,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-voice-provider.exe"
+    } else {
+        "aleph-voice-provider"
+    };
+    resolve_provider(
+        server_exe,
+        None,
+        "voice",
+        executable,
+        aleph_voice_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
+
+pub(crate) fn resolve_sandbox_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-sandbox-provider.exe"
+    } else {
+        "aleph-sandbox-provider"
+    };
+    resolve_provider(
+        server_exe,
+        crate::sandbox::config::explicit_provider_revision(selected_revision),
+        "sandbox",
+        executable,
+        aleph_sandbox_provider_ipc::PROTOCOL_VERSION,
+    )
+}
 fn resolve_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -428,7 +484,7 @@ pub(super) fn platform_id() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn valid_revision(revision: &str) -> bool {
+pub(crate) fn valid_revision(revision: &str) -> bool {
     !revision.is_empty()
         && revision.len() <= REVISION_LIMIT
         && !revision.ends_with('.')

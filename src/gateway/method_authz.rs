@@ -126,6 +126,7 @@ const OPERATOR_TOOLS: &[&str] = &[
     // it — a read-only denylist entry without this operator entry would
     // reopen exactly that finding one surface over, so both halves
     // travel together.
+    crate::capability::group::TOOL_NAME,
     "capability_projection_diagnostics",
     // The tool face of the wholesale-gated `plugin.` / `plugins.` RPC family
     // (`method_admin::ADMIN_PREFIXES`), and exactly the same shape as the
@@ -166,6 +167,7 @@ mod tests {
     /// meant to pin did not pin. A curated tripwire catches a deletion without
     /// pretending to be a second source of truth.
     const MUST_STAY_GATED: &[&str] = &[
+        "capability_group",
         "self_config",
         "self_manage",
         "vault_store",

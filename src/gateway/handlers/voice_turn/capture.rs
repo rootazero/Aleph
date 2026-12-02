@@ -368,6 +368,10 @@ async fn supervise(
     tokio::pin!(recording);
     let result = tokio::select! {
         result = &mut recording => result,
+        () = context.provider_retired() => {
+            attempt.cancel.cancel();
+            recording.await
+        }
         () = tokio::time::sleep(CAPTURE_DEADLINE) => {
             attempt.cancel.cancel();
             recording.await
@@ -381,6 +385,7 @@ async fn supervise(
     if let Some(expires_at) = capture.complete(&attempt, result) {
         tokio::select! {
             () = context.cancellation.cancelled() => {},
+            () = context.provider_retired() => {},
             () = attempt.released.cancelled() => {},
             () = tokio::time::sleep_until(expires_at) => {},
         }

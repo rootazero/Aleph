@@ -61,7 +61,7 @@ async fn graph_recompute_config_patch_reconciles_mounted_owner() {
         ConfigBackup::new(root.path().join("backups"), 2),
     )
     .with_memory_runtime(runtime.clone());
-    patcher.record_mtime().await;
+    patcher.record_mtime();
     let target = "memory.dreaming.graph_recompute";
     let before = owner.status();
     for enabled in [false, true, false] {

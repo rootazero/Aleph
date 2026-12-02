@@ -73,13 +73,6 @@ pub struct DiscordChannel {
     http: Option<Arc<serenity::http::Http>>,
     /// Test mode: skip real gateway connection, return mock results
     test_mode: bool,
-    /// Voice wiring (T2.1): when set, audio attachments on inbound messages
-    /// are transcribed via `gateway/voice/inbound::process_inbound_voice` before
-    /// the agent loop sees them. `None` for channels that never opted in —
-    /// `start()` will leave the slot empty if `resolve_stt_source` returned
-    /// `None` (no enabled provider), and the inbound path then forwards audio
-    /// messages untouched so they remain visible to the user.
-    stt_source: Option<Arc<crate::gateway::voice::inbound::SttSource>>,
     /// Component dispatch table (R2 D1): owned by the channel and shared
     /// (via Arc) with the Handler so button clicks resolve to typed
     /// DispatchOutcome instead of becoming raw inbound text. Constructed
@@ -108,7 +101,6 @@ impl DiscordChannel {
             gateway_task: None,
             http: None,
             test_mode: false,
-            stt_source: None,
             registry: Arc::new(commands::CommandRegistry::with_defaults()),
         }
     }
@@ -117,30 +109,6 @@ impl DiscordChannel {
         let mut channel = Self::new(id, config);
         channel.test_mode = true;
         channel
-    }
-
-    /// Inject an STT source (T2.1 voice wiring). Callers that boot from a
-    /// generation config + vault (the gateway bootstrap) resolve the source
-    /// once via `gateway::voice::inbound::resolve_stt_source` and pass it in;
-    /// channels that don't expose voice leave the slot empty and audio
-    /// attachments pass through untouched. The setter is `&mut self` because
-    /// STT source lifetime is tied to the channel's start cycle — callers
-    /// wire it before `start()` so the inbound path can read it without
-    /// locking on the hot path.
-    pub fn with_stt_source(
-        &mut self,
-        source: Arc<crate::gateway::voice::inbound::SttSource>,
-    ) -> &mut Self {
-        self.stt_source = Some(source);
-        self
-    }
-
-    /// Read-only view of the configured STT source. Used by tests and by the
-    /// inbound router when it needs to introspect why a particular message
-    /// was or wasn't transcribed.
-    #[must_use]
-    pub fn stt_source(&self) -> Option<&Arc<crate::gateway::voice::inbound::SttSource>> {
-        self.stt_source.as_ref()
     }
 
     /// Get Discord-specific capabilities
@@ -284,7 +252,6 @@ struct Handler {
     /// whose STT source couldn't be resolved at boot (no enabled provider);
     /// the inbound path then forwards audio messages untouched so they remain
     /// visible to the user, and the agent sees the raw attachment metadata.
-    stt_source: Option<Arc<crate::gateway::voice::inbound::SttSource>>,
     /// Component dispatch table — Arc-shared from the parent
     /// `DiscordChannel`.
     registry: Arc<commands::CommandRegistry>,
@@ -534,47 +501,6 @@ impl EventHandler for Handler {
             metadata,
         };
 
-        // Voice wiring (T2.1): when an inbound Discord message carries at
-        // least one audio attachment AND an STT source was injected at boot,
-        // hand the whole `InboundMessage` to `gateway::voice::inbound::
-        // process_inbound_voice` for transcription. The audio branch spawns a
-        // tokio task because transcription is network-bound and would otherwise
-        // stall the event-handler dispatch loop; the text-only path keeps its
-        // synchronous forward so the agent loop sees non-voice messages
-        // without latency.
-        //
-        // If `stt_source` is `None` (no enabled provider at boot), audio
-        // attachments pass through untouched. The agent loop still sees the
-        // attachment metadata; only the transcribed text would have been
-        // missing, and that's the same shape it would have seen from a
-        // pre-voice-wiring build — silent skip, not a behavioural regression.
-        if crate::gateway::voice::inbound::has_audio_attachment(&inbound) {
-            if let Some(stt_source) = self.stt_source.clone() {
-                let inbound_tx = self.inbound_tx.clone();
-                tokio::spawn(async move {
-                    let result =
-                        crate::gateway::voice::inbound::process_inbound_voice(inbound, &stt_source)
-                            .await;
-                    if let Err(e) = inbound_tx.send(result.message) {
-                        tracing::error!(
-                            error = ?e,
-                            transcribed = result.transcribed,
-                            "Failed to send transcribed Discord voice message"
-                        );
-                    }
-                });
-                // Skip the synchronous forward — the spawned task owns the
-                // post-transcription delivery.
-                if self.config.send_typing {
-                    let _ = msg.channel_id.broadcast_typing(&ctx.http).await;
-                }
-                return;
-            }
-            tracing::debug!(
-                "Discord inbound had audio attachment but no STT source was configured; passing through untouched"
-            );
-        }
-
         // Send to channel
         if let Err(e) = self.inbound_tx.send(inbound) {
             tracing::error!(error = ?e, "Failed to send inbound Discord message");
@@ -820,7 +746,6 @@ impl Channel for DiscordChannel {
             status: self.channel_state.status_handle(),
             bot_user_id: Arc::new(RwLock::new(None)),
             ready_notify: ready_notify.clone(),
-            stt_source: self.stt_source.clone(),
             // R2 D1: share the parent's CommandRegistry so component
             // clicks (button / select-menu) resolve to typed
             // DispatchOutcome via `commands::dispatch_component_click`
