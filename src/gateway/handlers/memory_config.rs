@@ -19,11 +19,11 @@ use tokio::sync::RwLock;
 use crate::config::Config;
 use crate::error::AlephError;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
-use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
+use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::memory::EmbeddingProvider;
 use crate::memory::note_retrieval::NoteFactRetrieval;
 use crate::memory::notes::indexer::NoteIndexer;
 use crate::memory::store::MemoryBackend;
-use crate::memory::EmbeddingProvider;
 use crate::routing::DEFAULT_AGENT_ID;
 
 /// Handle `memory_config.get` request
@@ -48,8 +48,11 @@ pub async fn handle_get(request: JsonRpcRequest, config: Arc<RwLock<Config>>) ->
 }
 
 /// Project the memory controls used by the shared Panel.
-pub async fn handle_summary(request: JsonRpcRequest, config: Arc<RwLock<Config>>) -> JsonRpcResponse {
-    let enabled = config.read().await.memory.enabled;
+pub async fn handle_summary(
+    request: JsonRpcRequest,
+    config: Arc<RwLock<Config>>,
+) -> JsonRpcResponse {
+    let enabled = config.read().await.effective_memory_enabled();
     JsonRpcResponse::success(request.id, json!({ "enabled": enabled }))
 }
 
@@ -60,83 +63,44 @@ pub async fn handle_summary(request: JsonRpcRequest, config: Arc<RwLock<Config>>
 /// embedding, rerank, assembler).
 pub async fn handle_update(
     request: JsonRpcRequest,
-    config: Arc<RwLock<Config>>,
+    patcher: Arc<crate::ConfigPatcher>,
     event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
-    // Parse params as raw JSON value
     let mut incoming = match request.params {
-        Some(p) => p,
+        Some(params) => params,
         None => return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing params"),
     };
 
-    // Pull the bridged compression policy out before merging the remainder into
-    // `MemoryConfig` — it targets `policies.memory.compression`, not the memory
-    // section. Stripping keeps the memory merge clean.
+    // Compression fields live in the policy, but the Panel edits them here.
     let compression_update = incoming
         .as_object_mut()
-        .and_then(|m| m.remove("compression"));
-
-    // Merge: read existing config as JSON, overlay incoming fields, deserialize back
-    {
-        let mut cfg = config.write().await;
-
-        // Serialize existing memory config to JSON
-        let mut base = match serde_json::to_value(&cfg.memory) {
-            Ok(v) => v,
-            Err(e) => {
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!("Failed to serialize existing config: {e}"),
-                )
+        .and_then(|map| map.remove("compression"));
+    let mut sections = vec!["memory"];
+    if compression_update.is_some() {
+        sections.push("policies.memory.compression");
+    }
+    let result = patcher
+        .edit_memory_settings(&sections, |config| {
+            let mut base = serde_json::to_value(&config.memory).map_err(|error| {
+                AlephError::other(format!("Failed to serialize existing config: {error}"))
+            })?;
+            json_merge(&mut base, &incoming);
+            config.memory = serde_json::from_value(base).map_err(|error| {
+                AlephError::invalid_config(format!("Invalid memory config after merge: {error}"))
+            })?;
+            if let Some(update) = compression_update {
+                apply_compression_update(&mut config.policies.memory.compression, &update);
             }
+            Ok(())
+        })
+        .await;
+    if let Err(error) = result {
+        let code = if matches!(error, AlephError::InvalidConfig { .. }) {
+            INVALID_PARAMS
+        } else {
+            INTERNAL_ERROR
         };
-
-        // Merge incoming fields on top of existing (only overwrites keys present in incoming)
-        json_merge(&mut base, &incoming);
-
-        // Deserialize merged JSON back to MemoryConfig
-        let merged: crate::config::types::memory::MemoryConfig = match serde_json::from_value(base)
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return JsonRpcResponse::error(
-                    request.id,
-                    INVALID_PARAMS,
-                    format!("Invalid memory config after merge: {e}"),
-                )
-            }
-        };
-
-        // Snapshot current state before mutation
-        let old_memory = cfg.memory.clone();
-        let old_compression = compression_update
-            .as_ref()
-            .map(|_| cfg.policies.memory.compression.clone());
-
-        cfg.memory = merged;
-
-        // Apply the bridged compression policy (partial-update tolerant) and
-        // mark its section for persistence alongside memory.
-        let mut sections: Vec<&str> = vec!["memory"];
-        if let Some(comp) = compression_update {
-            apply_compression_update(&mut cfg.policies.memory.compression, &comp);
-            sections.push("policies.memory.compression");
-        }
-
-        // Save to file
-        if let Err(e) = cfg.save_incremental(&sections) {
-            // Rollback shared config on save failure
-            cfg.memory = old_memory;
-            if let Some(old_comp) = old_compression {
-                cfg.policies.memory.compression = old_comp;
-            }
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
-        }
+        return JsonRpcResponse::error(request.id, code, error.to_string());
     }
 
     // Broadcast event
@@ -231,7 +195,7 @@ pub async fn handle_retrieve_with_trace(
     let query = match normalized_query(params.query.as_deref()) {
         Some(q) => q,
         None => {
-            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing 'query' parameter")
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing 'query' parameter");
         }
     };
     let agent_id = params

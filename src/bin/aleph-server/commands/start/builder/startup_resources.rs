@@ -19,6 +19,7 @@ pub(in crate::commands::start) struct StartupResources {
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
     memory: Option<Arc<MemoryRuntime>>,
+    group_runtime: Option<Arc<alephcore::capability::group::GroupRuntime>>,
     skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
     projection_host: Option<Arc<ProjectionHost>>,
     ownership_tree: Option<Arc<alephcore::capability::ownership::OwnershipTree>>,
@@ -52,6 +53,7 @@ impl StartupResources {
             acp_persistence: None,
             acp_drain: None,
             memory: None,
+            group_runtime: None,
             skills: None,
             projection_host: None,
             ownership_tree: None,
@@ -98,6 +100,13 @@ impl StartupResources {
         projection: tokio::task::JoinHandle<()>,
     ) {
         self.acp_projection = Some(projection);
+    }
+
+    pub(in crate::commands::start) fn install_group_runtime(
+        &mut self,
+        runtime: Arc<alephcore::capability::group::GroupRuntime>,
+    ) {
+        self.group_runtime = Some(runtime);
     }
 
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
@@ -339,6 +348,9 @@ impl StartupResources {
         if let Some(provider) = &self.sandbox_provider {
             provider.seal_admission();
         }
+        if let Some(group) = &self.group_runtime {
+            group.close_admission().await;
+        }
         let mut observation_failure = None;
         if let Some(skills) = &self.skills {
             if let Err(error) = skills.stop().await {
@@ -454,13 +466,6 @@ impl StartupResources {
             if unconfirmed > 0 {
                 tracing::warn!(unconfirmed, "shell cleanup was not confirmed on shutdown");
             }
-            let browsers = alephcore::browser::manager::shutdown_browsers_global(
-                super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET,
-            )
-            .await;
-            if browsers > 0 {
-                tracing::info!(count = browsers, "stopped managed browsers on shutdown");
-            }
             if let Err(error) = provider.close().await {
                 tracing::warn!(%error, "sandbox provider cleanup was not confirmed on shutdown");
                 observation_failure.get_or_insert_with(|| {
@@ -474,6 +479,10 @@ impl StartupResources {
             Some(memory) => memory.stop().await.err(),
             None => None,
         };
+        if let Some(group) = &self.group_runtime {
+            group.wait_closed().await;
+            self.group_runtime = None;
+        }
         if let Some(policy) = &policy {
             policy.wait_for_idle().await;
         }
