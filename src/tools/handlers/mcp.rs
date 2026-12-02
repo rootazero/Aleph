@@ -279,6 +279,12 @@ impl ToolHandler for McpHandler {
 
 pub(crate) fn map_provider_error(name: String, error: WireFailure) -> ToolError {
     match error {
+        WireFailure::ToolError { diagnostic } if !diagnostic.as_str().is_empty() => {
+            ToolError::Execution {
+                name,
+                cause: crate::mcp::redact_mcp_error(diagnostic.as_str()),
+            }
+        }
         WireFailure::OutcomeUnknown { .. } => ToolError::OutcomeUnknown { name },
         WireFailure::NotDispatched {
             diagnosis: Diagnosis::ConnectionUnavailable,
@@ -504,6 +510,20 @@ mod tests {
             };
             assert_eq!(handler.concurrency_claim(&json!({})), expected);
         }
+    }
+
+    #[test]
+    fn terminal_provider_tool_diagnostic_keeps_its_text_without_allowing_retry() {
+        let failure = WireFailure::ToolError {
+            diagnostic: aleph_mcp_provider_ipc::ToolDiagnostic::from_text(
+                ["missing required document", "Authorization: a-secret"],
+                &[],
+            ),
+        };
+        let error = map_provider_error("docs__query".into(), failure);
+        assert!(!error.is_retryable());
+        assert!(error.to_string().contains("missing required document"));
+        assert!(!error.to_string().contains("a-secret"));
     }
 
     #[test]
