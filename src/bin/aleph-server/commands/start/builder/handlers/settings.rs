@@ -916,19 +916,28 @@ pub(in crate::commands::start) fn register_config_handlers(
     );
 
     // Execution config
+    let subagents = server.subagents();
     register_handler!(
         server,
         "execution_config.get",
         execution_config::handle_get,
         config
     );
-    register_handler!(
-        server,
-        "execution_config.update",
-        execution_config::handle_update,
-        config,
-        event_bus
-    );
+    server.handlers_mut().register("execution_config.update", {
+        let config = config.clone();
+        let event_bus = event_bus.clone();
+        move |request| {
+            let config = config.clone();
+            let event_bus = event_bus.clone();
+            let subagents = subagents.clone();
+            async move {
+                execution_config::handle_update_with_subagents(
+                    request, config, event_bus, subagents,
+                )
+                .await
+            }
+        }
+    });
 
     // ACP harness config. The manager-dependent verbs are registered even when
     // the manager is absent: with `[acp] enabled = false` this deployment must

@@ -3,7 +3,7 @@
 # aleph-server and its managed providers.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --voice-provider <path>] [--bridge <path>] [--native-panel]
+#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path>] [--bridge <path>] [--native-panel]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path>         --skills-provider <path> --voice-provider <path>] [--bridge <path>] [--native-panel]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path>] [--bridge <path>] [--native-panel]" >&2
     exit 2
 }
 
@@ -36,6 +36,8 @@ a2a_provider=""
 feishu_provider=""
 browser_provider=""
 skills_provider=""
+subagents_provider=""
+sandbox_provider=""
 voice_provider=""
 bridge=""
 native_panel=false
@@ -51,6 +53,8 @@ while [ $# -gt 0 ]; do
         --browser-provider) browser_provider="${2:-}"; shift 2 || usage ;;
         --voice-provider) voice_provider="${2:-}"; shift 2 || usage ;;
         --skills-provider) skills_provider="${2:-}"; shift 2 || usage ;;
+        --subagents-provider) subagents_provider="${2:-}"; shift 2 || usage ;;
+        --sandbox-provider) sandbox_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --computer-use-provider) computer_use_provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
@@ -63,8 +67,9 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" || -n "$provider" || -n "$computer_use_provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$a2a_provider" || -n "$feishu_provider" || -n "$browser_provider" || -n "$skills_provider" || -n "$voice_provider" ]]; then
-    [[ -n "$server" && -n "$provider" && -n "$computer_use_provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$a2a_provider" && -n "$feishu_provider" && -n "$browser_provider" && -n "$skills_provider" && -n "$voice_provider" ]] || usage
+if [[ -n "$server" || -n "$provider" || -n "$computer_use_provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$a2a_provider" || -n "$feishu_provider" || -n "$browser_provider" || -n "$skills_provider" || -n "$subagents_provider" || -n "$sandbox_provider" || -n "$voice_provider" ]]; then
+    [[ -n "$server" && -n "$provider" && -n "$computer_use_provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$a2a_provider" && -n "$feishu_provider" && -n "$browser_provider" && -n "$skills_provider" && -n "$subagents_provider" && -n "$voice_provider" ]] || usage
+    [ -n "$sandbox_provider" ] || fail 'aleph-sandbox-provider path is required with explicit artifacts'
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -98,6 +103,8 @@ a2a_protocol="$(sed -n 's/^pub const A2A_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\
 feishu_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-feishu-provider-ipc/src/lib.rs")"
 browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-browser-provider-ipc/src/lib.rs")"
 skills_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-skills-provider-ipc/src/lib.rs")"
+subagents_protocol="$(sed -n 's/^pub const SUBAGENTS_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/subagents_provider.rs")"
+sandbox_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-sandbox-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version" \
         build_release_binaries "$target" --manifest-path "$root/Cargo.toml"
@@ -114,6 +121,8 @@ if [ -z "$server" ]; then
     feishu_provider="$target_dir/release/aleph-feishu-provider$exe_suffix"
     browser_provider="$target_dir/release/aleph-browser-provider$exe_suffix"
     skills_provider="$target_dir/release/aleph-skills-provider$exe_suffix"
+    subagents_provider="$target_dir/release/aleph-subagents-provider$exe_suffix"
+    sandbox_provider="$target_dir/release/aleph-sandbox-provider$exe_suffix"
     voice_provider="$target_dir/release/aleph-voice-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
@@ -125,6 +134,8 @@ fi
 [ -f "$feishu_provider" ] || fail "aleph-feishu-provider not found at $feishu_provider"
 [ -f "$browser_provider" ] || fail "aleph-browser-provider not found at $browser_provider"
 [ -f "$skills_provider" ] || fail "aleph-skills-provider not found at $skills_provider"
+[ -f "$subagents_provider" ] || fail "aleph-subagents-provider not found at $subagents_provider"
+[ -f "$sandbox_provider" ] || fail "aleph-sandbox-provider not found at $sandbox_provider"
 [ -f "$voice_provider" ] || fail "aleph-voice-provider not found at $voice_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
@@ -201,8 +212,14 @@ if [ "$target" = macos ]; then
     browser_provider="$work/aleph-browser-provider"
     codesign --force --sign - --identifier ai.aleph.browser-provider "$browser_provider"
     install -m 755 "$skills_provider" "$work/aleph-skills-provider"
+    install -m 755 "$subagents_provider" "$work/aleph-subagents-provider"
     skills_provider="$work/aleph-skills-provider"
+    subagents_provider="$work/aleph-subagents-provider"
     codesign --force --sign - --identifier ai.aleph.skills-provider "$skills_provider"
+    codesign --force --sign - --identifier ai.aleph.subagents-provider "$subagents_provider"
+    install -m 755 "$sandbox_provider" "$work/aleph-sandbox-provider"
+    sandbox_provider="$work/aleph-sandbox-provider"
+    codesign --force --sign - --identifier ai.aleph.sandbox-provider "$sandbox_provider"
     install -m 755 "$voice_provider" "$work/aleph-voice-provider"
     voice_provider="$work/aleph-voice-provider"
     codesign --force --sign - --identifier ai.aleph.voice-provider "$voice_provider"
@@ -215,6 +232,8 @@ a2a_hash="$(sha256_file "$a2a_provider")"
 feishu_hash="$(sha256_file "$feishu_provider")"
 browser_hash="$(sha256_file "$browser_provider")"
 skills_hash="$(sha256_file "$skills_provider")"
+subagents_hash="$(sha256_file "$subagents_provider")"
+sandbox_hash="$(sha256_file "$sandbox_provider")"
 voice_hash="$(sha256_file "$voice_provider")"
 stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
 if [ "$target" = macos ]; then
@@ -230,6 +249,8 @@ stage_provider "$provider_dir" "$work" "$a2a_provider" "$target-$arch" "$version
 stage_provider "$provider_dir" "$work" "$feishu_provider" "$target-$arch" "$version" "$feishu_protocol" "$feishu_hash" feishu
 stage_provider "$provider_dir" "$work" "$browser_provider" "$target-$arch" "$version" "$browser_protocol" "$browser_hash" browser
 stage_provider "$provider_dir" "$work" "$skills_provider" "$target-$arch" "$version" "$skills_protocol" "$skills_hash" skills
+stage_provider "$provider_dir" "$work" "$subagents_provider" "$target-$arch" "$version" "$subagents_protocol" "$subagents_hash" subagents
+stage_provider "$provider_dir" "$work" "$sandbox_provider" "$target-$arch" "$version" "$sandbox_protocol" "$sandbox_hash" sandbox
 voice_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-voice-provider-ipc/src/lib.rs")"
 stage_provider "$provider_dir" "$work" "$voice_provider" "$target-$arch" "$version" "$voice_protocol" "$voice_hash" voice
 select_provider "$provider_dir" "$work" terminal
@@ -239,6 +260,8 @@ select_provider "$provider_dir" "$work" graph
 select_provider "$provider_dir" "$work" feishu
 select_provider "$provider_dir" "$work" browser
 select_provider "$provider_dir" "$work" skills
+select_provider "$provider_dir" "$work" subagents
+select_provider "$provider_dir" "$work" sandbox
 select_provider "$provider_dir" "$work" voice
 
 case "$target" in
@@ -247,7 +270,7 @@ case "$target" in
         install -m 755 "$bridge" "$server_dir/AlephBridge"
         codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
         codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
-        for kind in terminal computer-use webhook graph a2a feishu browser skills voice; do
+        for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice; do
             codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
         done
         codesign --verify --strict "$provider_dir/aleph-providers/computer-use/$version/AlephBridge"

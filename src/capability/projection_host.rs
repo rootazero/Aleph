@@ -645,6 +645,7 @@ impl ProjectionHost {
         policy: Arc<crate::capability::policy::PolicyEngine>,
         events: Arc<crate::capability::events::InMemoryEventStream>,
         diagnostics_enabled: bool,
+        sandbox: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     ) -> Arc<Self> {
         Self::mount_with_runtime_sources(
             registry,
@@ -656,6 +657,7 @@ impl ProjectionHost {
             diagnostics_enabled,
             None,
             None,
+            sandbox,
         )
     }
 
@@ -671,6 +673,7 @@ impl ProjectionHost {
         diagnostics_enabled: bool,
         browser: Option<&crate::capability::browser_source::BrowserCapabilitySource>,
         voice: Option<&Arc<crate::gateway::voice::provider::VoiceProviderSupervisor>>,
+        sandbox: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     ) -> Arc<Self> {
         let facade = ZahirFacade::new_with_runtime_sources(
             registry.clone(),
@@ -682,6 +685,9 @@ impl ProjectionHost {
             browser,
             voice,
         );
+        if let Some(sandbox) = sandbox {
+            facade.mount_sandbox(sandbox);
+        }
         Self::mount_sources(
             registry,
             tree,
@@ -1198,6 +1204,11 @@ impl ProjectionHost {
             applied_replacement_count,
             last_replacement_registry_cursor,
             last_replacement_tool_ids,
+            sandbox_provider: self
+                .inner
+                .facade
+                .describe_sandbox(&Scope::default())
+                .map(|(_, status)| status),
         }
     }
 

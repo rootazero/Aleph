@@ -9,6 +9,7 @@ import json
 import os
 import platform
 import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -55,7 +56,7 @@ class StandaloneStaging(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
             dest = Path(work) / "installed"
             dest.mkdir()
-            for kind in ("webhook", "graph", "feishu", "browser", "skills", "voice"):
+            for kind in ("webhook", "graph", "feishu", "browser", "skills", "subagents", "voice"):
                 downloaded = Path(work) / kind
                 downloaded.write_text(kind)
                 subprocess.run(
@@ -71,6 +72,145 @@ class StandaloneStaging(unittest.TestCase):
                 provider = dest / "aleph-providers" / kind
                 self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
                 self.assertEqual((provider / VERSION / f"aleph-{kind}-provider").read_text(), kind)
+
+    def test_installer_accepts_legacy_manifests_and_rejects_corrupt_sandbox(self):
+        triple = {
+            ("Darwin", "arm64"): "aarch64-apple-darwin",
+            ("Linux", "x86_64"): "x86_64-unknown-linux-gnu",
+        }.get((platform.system(), platform.machine()))
+        if triple is None:
+            self.skipTest("requires a supported Unix release platform")
+        with tempfile.TemporaryDirectory(prefix="aleph-standalone-") as directory:
+            root = Path(directory).resolve()
+            assets = root / "assets"
+            assets.mkdir()
+            kinds = ("terminal", "webhook", "graph", "sandbox")
+            for count in (2, 3, 4):
+                revision = f"26.9.{count}"
+                metadata = [revision + " 1" * count]
+                for name in ("aleph-server", *(f"aleph-{kind}-provider" for kind in kinds[:count])):
+                    asset = f"{name}-{triple}"
+                    content = f"{revision} {name}\n"
+                    (assets / asset).write_text(content)
+                    metadata.append(f"{hashlib.sha256(content.encode()).hexdigest()} {asset}")
+                (assets / f"aleph-checksums-{triple}.txt").write_text("\n".join(metadata) + "\n")
+                destination = root / f"install-{count}"
+                argv = ["bash", "-euo", "pipefail", "-c", '''
+                    source "$1"
+                    curl() { cp -- "$ALEPH_QA_ASSETS/${2##*/}" "$4"; }
+                    install_main
+                ''', "install-fixture", str(ROOT / "scripts" / "install.sh")]
+                env = {
+                    **os.environ,
+                    "ALEPH_QA_ASSETS": str(assets),
+                    "ALEPH_INSTALL_DIR": str(destination),
+                    "ALEPH_VERSION": f"v{revision}",
+                    "ALEPH_AUTOSTART": "0",
+                }
+                subprocess.run(argv, env=env, check=True, capture_output=True)
+                providers = destination / "aleph-providers"
+                self.assertEqual({p.name for p in providers.iterdir()}, set(kinds[:count]))
+                for kind in kinds[:count]:
+                    path = providers / kind
+                    self.assertEqual((path / "default-revision").read_text().strip(), revision)
+                    self.assertEqual((path / revision / f"aleph-{kind}-provider").read_text(),
+                                     f"{revision} aleph-{kind}-provider\n")
+                if count == len(kinds):
+                    (assets / f"aleph-sandbox-provider-{triple}").write_text("bad digest\n")
+                    result = subprocess.run(argv, env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("sandbox SHA-256 mismatch", result.stderr)
+                    self.assertEqual((providers / "sandbox" / "default-revision").read_text().strip(), revision)
+                    self.assertEqual((destination / "aleph-server").read_text(), f"{revision} aleph-server\n")
+
+
+@unittest.skipUnless(shutil.which("bash") and shutil.which("cargo") and shutil.which("node"),
+                     "requires Bash, Cargo metadata and Node")
+class SandboxStaging(unittest.TestCase):
+    def test_local_stage_selects_the_digest_and_preserves_the_previous_revision(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-sandbox-stage-") as work:
+            target = Path(work)
+            profile = target / "debug"
+            profile.mkdir()
+            suffix = ".exe" if sys.platform == "win32" else ""
+            executable = profile / f"aleph-sandbox-provider{suffix}"
+            install = profile / "aleph-providers" / "sandbox"
+            for payload in (b"first sandbox artifact", b"second sandbox artifact"):
+                executable.write_bytes(payload)
+                digest = hashlib.sha256(payload).hexdigest()
+                revision = f"dev-{digest}"
+                result = subprocess.run(
+                    ["bash", (ROOT / "scripts" / "stage_dev_provider.sh").as_posix(),
+                     "debug", "sandbox"],
+                    cwd=ROOT, env={**os.environ, "CARGO_TARGET_DIR": target.as_posix()},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((install / "default-revision").read_text().strip(), revision)
+                manifest = json.loads((install / revision / "manifest.json").read_text())
+                self.assertEqual(manifest["revision"], revision)
+                self.assertEqual(manifest["sha256"], digest)
+                self.assertEqual((install / revision / executable.name).read_bytes(), payload)
+            self.assertEqual(sum(path.is_dir() for path in install.iterdir()), 2)
+
+    def test_release_stage_rejects_invalid_revision_and_digest(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-sandbox-invalid-") as work:
+            root = Path(work)
+            install = root / "install"
+            install.mkdir()
+            artifact = root / "sandbox-provider"
+            payload = b"sandbox release fixture"
+            artifact.write_bytes(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            platform, suffix = ("windows-x86_64", ".exe") if sys.platform == "win32" else ("linux-x86_64", "")
+            script = '''
+                source "$1"
+                stage_provider "$2" "$3" "$4" "$7" "$5" 1 "$6" sandbox
+                select_provider "$2" "$3" sandbox
+            '''
+            stages = (
+                (VERSION, digest, None),
+                ("../untrusted", digest, "invalid release revision"),
+                ("99.0.0", "0" * 64, "provider SHA-256 mismatch"),
+            )
+            for index, (revision, checksum, error) in enumerate(stages):
+                with self.subTest(revision=revision, error=error):
+                    stage = root / f"stage-{index}"
+                    stage.mkdir()
+                    result = subprocess.run(
+                        ["bash", "-euo", "pipefail", "-c", script, "stage-sandbox-fixture",
+                         (ROOT / "scripts" / "install.sh").as_posix(), install.as_posix(),
+                         stage.as_posix(), artifact.as_posix(), revision, checksum, platform],
+                        capture_output=True, text=True, check=False,
+                    )
+                    if error is None:
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(error, result.stderr)
+                    sandbox = install / "aleph-providers" / "sandbox"
+                    self.assertEqual((sandbox / "default-revision").read_text().strip(), VERSION)
+                    installed = sandbox / VERSION / f"aleph-sandbox-provider{suffix}"
+                    self.assertEqual(installed.read_bytes(), payload)
+
+    def test_package_rejects_a_missing_sandbox_artifact_before_creating_output(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-sandbox-missing-") as work:
+            root = Path(work)
+            out = root / "output"
+            args = ["bash", SCRIPT.as_posix(), "--target", "linux", "--out", out.as_posix()]
+            for option in ("server", "provider", "computer-use-provider", "webhook-provider",
+                           "graph-provider", "a2a-provider", "feishu-provider", "browser-provider",
+                           "skills-provider", "subagents-provider", "voice-provider"):
+                artifact = root / option
+                artifact.write_bytes(b"fixture")
+                args.extend((f"--{option}", artifact.as_posix()))
+            result = subprocess.run(
+                [*args, "--sandbox-provider", (root / "missing-provider").as_posix()],
+                cwd=ROOT, capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("aleph-sandbox-provider not found", result.stderr)
+            self.assertFalse(out.exists())
 
 
     def test_declared_provider_metadata_is_required(self):
@@ -152,7 +292,7 @@ class WindowsInstaller(unittest.TestCase):
             out = root / "release output"
             server = root / "aleph-server.exe"
             server.write_text("server")
-            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "voice"):
+            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "subagents", "sandbox", "voice"):
                 (root / f"aleph-{kind}-provider.exe").write_text(kind)
             stubs = {
                 tools / "nsh": 'out=${@: -1}\nmkdir -p "$out/Aleph"\ntouch "$out/Aleph.iss"\necho stale > "$out/Aleph-setup.exe"',
@@ -180,6 +320,8 @@ class WindowsInstaller(unittest.TestCase):
                  "--feishu-provider", str(root / "aleph-feishu-provider.exe"),
                  "--browser-provider", str(root / "aleph-browser-provider.exe"),
                  "--skills-provider", str(root / "aleph-skills-provider.exe"),
+                 "--subagents-provider", str(root / "aleph-subagents-provider.exe"),
+                 "--sandbox-provider", str(root / "aleph-sandbox-provider.exe"),
                  "--voice-provider", str(root / "aleph-voice-provider.exe")],
                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
                      "SYSTEMROOT": str(root)},
@@ -189,10 +331,15 @@ class WindowsInstaller(unittest.TestCase):
             self.assertEqual((out / "Aleph-setup.exe").read_bytes(), server.read_bytes())
             bundled = out / "Aleph" / "aleph-providers" / "a2a" / VERSION
             self.assertEqual((bundled / "aleph-a2a-provider.exe").read_bytes(), b"a2a")
-            for kind in ("browser", "skills", "voice"):
+            for kind in ("browser", "skills", "subagents", "voice"):
                 provider = out / "Aleph" / "aleph-providers" / kind
                 self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
                 self.assertEqual((provider / VERSION / f"aleph-{kind}-provider.exe").read_text(), kind)
+            sandbox = out / "Aleph" / "aleph-providers" / "sandbox"
+            self.assertEqual((sandbox / "default-revision").read_text().strip(), VERSION)
+            executable = sandbox / VERSION / "aleph-sandbox-provider.exe"
+            manifest = json.loads((executable.parent / "manifest.json").read_text())
+            self.assertEqual(manifest["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the macOS package is checked on macOS")
@@ -206,7 +353,7 @@ class MacosPackage(unittest.TestCase):
         bridge = work / "AlephBridge"
         tiny_executable(server)
         tiny_executable(bridge)
-        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "voice"):
+        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "subagents", "sandbox", "voice"):
             tiny_executable(work / f"aleph-{kind}-provider")
         cls.result = subprocess.run(
             [
@@ -220,6 +367,8 @@ class MacosPackage(unittest.TestCase):
                 "--feishu-provider", str(work / "aleph-feishu-provider"),
                 "--browser-provider", str(work / "aleph-browser-provider"),
                 "--skills-provider", str(work / "aleph-skills-provider"),
+                "--subagents-provider", str(work / "aleph-subagents-provider"),
+                "--sandbox-provider", str(work / "aleph-sandbox-provider"),
                 "--voice-provider", str(work / "aleph-voice-provider"),
             ],
             cwd=ROOT,
@@ -244,7 +393,7 @@ class MacosPackage(unittest.TestCase):
 
     def test_bundle_carries_the_signed_companions(self):
         with tarfile.open(self.archive()) as archive:
-            for kind in ("graph", "browser", "skills", "voice"):
+            for kind in ("graph", "browser", "skills", "subagents", "sandbox", "voice"):
                 root = self.app / "Contents" / "Resources" / "aleph-providers" / kind
                 self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
                 executable = root / VERSION / f"aleph-{kind}-provider"
@@ -267,8 +416,22 @@ class MacosPackage(unittest.TestCase):
         self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
         executable = root / VERSION / "aleph-feishu-provider"
         subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+
         with tarfile.open(self.archive()) as archive:
             self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
+
+    def test_bundle_carries_signed_graph_and_sandbox_companions(self):
+        with tarfile.open(self.archive()) as archive:
+            entries = set(archive.getnames())
+        for kind in ("graph", "sandbox"):
+            with self.subTest(kind=kind):
+                root = self.app / "Contents/Resources/aleph-providers" / kind
+                self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
+                executable = root / VERSION / f"aleph-{kind}-provider"
+                subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+                manifest = json.loads((executable.parent / "manifest.json").read_text())
+                self.assertEqual(manifest["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
+                self.assertIn(executable.relative_to(self.app.parent).as_posix(), entries)
 
     def test_bundle_carries_the_app_and_tray_icons(self):
         contents = self.app / "Contents"

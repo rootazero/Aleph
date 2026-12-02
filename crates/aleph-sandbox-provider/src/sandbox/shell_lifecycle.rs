@@ -1,0 +1,230 @@
+use std::sync::{
+    atomic::{AtomicU8, Ordering},
+    Mutex,
+};
+
+use aleph_sandbox_provider_ipc::{queue::Outbound, ExecutionId, SandboxEvent};
+use tokio_util::sync::CancellationToken;
+
+use super::SandboxError;
+
+const PREPARING: u8 = 0;
+const SPAWNED: u8 = 1;
+const RUNNING: u8 = 2;
+const REAPED: u8 = 3;
+const CANCELLED: u8 = 4;
+const CANCELLED_BEFORE_SPAWN: u8 = 5;
+
+pub struct Reports {
+    pub id: ExecutionId,
+    pub deadline: tokio::time::Instant,
+    pub out: Outbound<SandboxEvent>,
+    pub disconnected: CancellationToken,
+    #[cfg(target_os = "linux")]
+    pub descriptors: std::sync::Arc<
+        tokio::sync::Mutex<
+            std::sync::Arc<aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket>,
+        >,
+    >,
+}
+
+#[derive(Default)]
+pub struct ShellLifecycle {
+    cancel: CancellationToken,
+    spawn_fence: Mutex<()>,
+    phase: AtomicU8,
+    reports: Option<Reports>,
+    #[cfg(target_os = "linux")]
+    input_closed: CancellationToken,
+}
+
+impl ShellLifecycle {
+    pub fn reporting(reports: Reports) -> Self {
+        Self {
+            reports: Some(reports),
+            ..Self::default()
+        }
+    }
+
+    pub fn request_cancel(&self) {
+        let _fence = self
+            .spawn_fence
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        self.cancel.cancel();
+    }
+
+    pub fn cancellation_requested(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    pub async fn cancelled(&self) {
+        self.cancel.cancelled().await;
+    }
+
+    pub fn spawn<T>(
+        &self,
+        spawn: impl FnOnce() -> Result<T, SandboxError>,
+    ) -> Result<T, SandboxError> {
+        let _fence = self
+            .spawn_fence
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if self.cancellation_requested() {
+            return Err(self.cancel_before_spawn());
+        }
+        if self
+            .reports
+            .as_ref()
+            .is_some_and(|reports| reports.deadline <= tokio::time::Instant::now())
+        {
+            return Err(SandboxError::Timeout {
+                elapsed_ms: 0,
+                partial_stdout: Vec::new(),
+                partial_stderr: Vec::new(),
+                drain_incomplete: false,
+            });
+        }
+        let child = spawn()?;
+        self.phase.store(SPAWNED, Ordering::Release);
+        Ok(child)
+    }
+
+    pub fn remaining(&self, timeout: std::time::Duration) -> std::time::Duration {
+        self.reports.as_ref().map_or(timeout, |reports| {
+            timeout.min(
+                reports
+                    .deadline
+                    .saturating_duration_since(tokio::time::Instant::now()),
+            )
+        })
+    }
+
+    pub fn cancel_before_spawn(&self) -> SandboxError {
+        self.phase.store(CANCELLED_BEFORE_SPAWN, Ordering::Release);
+        SandboxError::ExecutionFailed("shell launch cancelled".into())
+    }
+
+    pub async fn ready(&self) {
+        self.phase.store(RUNNING, Ordering::Release);
+        if let Some(reports) = &self.reports {
+            tokio::select! {
+                _ = self.cancelled() => {},
+                _ = reports.disconnected.cancelled() => {},
+                _ = tokio::time::sleep_until(reports.deadline) => {},
+                _ = reports.out.control.send(SandboxEvent::Ready { id: reports.id, service_pid: None }) => {},
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn ready_with_input(&self, writer: std::fs::File) -> std::io::Result<()> {
+        use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
+        let interrupted =
+            || std::io::Error::new(std::io::ErrorKind::Interrupted, "shell not starting");
+        let reports = self
+            .reports
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("missing fixed stdin descriptor route"))?;
+        let send = async {
+            let descriptors = reports.descriptors.lock().await;
+            let permit = reports
+                .out
+                .control
+                .reserve()
+                .await
+                .map_err(std::io::Error::other)?;
+            let _fence = self
+                .spawn_fence
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if self.cancellation_requested() || self.phase.load(Ordering::Acquire) != SPAWNED {
+                return Err(interrupted());
+            }
+            descriptors.send(RecordKind::FixedStdin, reports.id, &writer)?;
+            drop(writer);
+            self.phase.store(RUNNING, Ordering::Release);
+            permit.send(SandboxEvent::Ready {
+                id: reports.id,
+                service_pid: None,
+            });
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => Err(interrupted()),
+            _ = reports.disconnected.cancelled() => Err(interrupted()),
+            _ = tokio::time::sleep_until(reports.deadline) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fixed stdin readiness deadline elapsed")),
+            result = send => result,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn acknowledge_input_closed(&self) {
+        self.input_closed.cancel();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub async fn retire_input(&self) {
+        let Some(reports) = &self.reports else {
+            return;
+        };
+        let retirement = async {
+            reports
+                .out
+                .control
+                .send(SandboxEvent::InputRetired { id: reports.id })
+                .await
+                .map_err(std::io::Error::other)?;
+            tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                self.input_closed.cancelled(),
+            )
+            .await
+            .map_err(std::io::Error::other)
+        };
+        tokio::select! {
+            _ = reports.disconnected.cancelled() => {},
+            receipt = retirement => {
+                if receipt.is_err() { reports.disconnected.cancel(); }
+            }
+        }
+    }
+
+    pub fn reaped(&self, cancelled: bool) {
+        self.phase.store(
+            if cancelled { CANCELLED } else { REAPED },
+            Ordering::Release,
+        );
+    }
+
+    #[cfg(test)]
+    pub fn started(&self) -> bool {
+        matches!(self.phase.load(Ordering::Acquire), RUNNING | REAPED)
+    }
+
+    pub fn settled(&self) -> bool {
+        matches!(
+            self.phase.load(Ordering::Acquire),
+            PREPARING | REAPED | CANCELLED | CANCELLED_BEFORE_SPAWN
+        )
+    }
+
+    pub fn was_spawned(&self) -> bool {
+        matches!(
+            self.phase.load(Ordering::Acquire),
+            SPAWNED | RUNNING | REAPED | CANCELLED
+        )
+    }
+
+    pub fn was_reaped(&self) -> bool {
+        matches!(self.phase.load(Ordering::Acquire), REAPED | CANCELLED)
+    }
+
+    pub fn stopped(&self) -> bool {
+        matches!(
+            self.phase.load(Ordering::Acquire),
+            CANCELLED | CANCELLED_BEFORE_SPAWN
+        )
+    }
+}

@@ -1,8 +1,8 @@
 //! Subagent tree handler — read-only snapshot of the background sub-agent tree.
 //!
-//! `subagent.tree` returns the **flat** background sub-agent nodes from the
-//! process-global `BackgroundAgentTracker`, optionally filtered to one root
-//! session. The panel rebuilds the hierarchy with `aleph_protocol::build_tree`
+//! `subagent.tree` returns the **flat** background sub-agent nodes for this
+//! Core, optionally filtered to one root session. The panel rebuilds the
+//! hierarchy with `aleph_protocol::build_tree`
 //! — the same shared reconstruction it runs on each live `run.subagent_tree`
 //! delta, so cold-start and live paths are byte-identical (one Rust tree
 //! builder, compiled to WASM; no Python+TS-style double implementation).
@@ -10,7 +10,7 @@
 //!
 //! ## Request
 //! ```json
-//! { "root_session": "agent:session-key" }   // optional; omitted = whole process
+//! { "root_session": "agent:session-key" }   // optional; omitted = whole Core
 //! ```
 //!
 //! ## Response (success)
@@ -24,8 +24,8 @@ use serde_json::json;
 
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::super::router::SessionKey;
-use crate::agents::background_tracker::BackgroundAgentTracker;
 use crate::gateway::session_store::SessionStore;
+use crate::gateway::subagents::SubagentRunView;
 use crate::gateway::visibility;
 use crate::sync_primitives::Arc;
 
@@ -34,14 +34,12 @@ use crate::sync_primitives::Arc;
 /// P1 (spec §11-1c): `sessions` backs two visibility checks.
 /// - `root_session` given → the Task-6 addressed-key pattern: resolve it and
 ///   deny with `visibility::not_found_response` unless visible.
-/// - `root_session` omitted → an unrestricted caller keeps the pre-P1
-///   whole-process view unchanged; a scoped caller gets the SAME flat list
-///   filtered to nodes whose `root_session` is visible (never an error — an
-///   empty tree, same as an unrestricted caller with no subagents running,
-///   is a valid answer).
+/// - `root_session` omitted → an unrestricted caller sees this Core's full
+///   tree. A scoped caller sees only nodes whose `root_session` is visible.
 pub async fn handle_tree(
     request: JsonRpcRequest,
     sessions: Arc<dyn SessionStore>,
+    view: &SubagentRunView,
 ) -> JsonRpcResponse {
     let root_session = request
         .params
@@ -66,12 +64,12 @@ pub async fn handle_tree(
                 Ok(Some(meta)) if visibility::session_visible(&meta) => {}
                 _ => return visibility::not_found_response(request.id),
             }
-            BackgroundAgentTracker::global().flat_nodes(Some(&key.to_key_string()))
+            view.flat_nodes(Some(&key.to_key_string()))
         }
         None => {
-            let all = BackgroundAgentTracker::global().flat_nodes(None);
+            let all = view.flat_nodes(None);
             if visibility::visible_owner_filter().is_none() {
-                all // Unrestricted caller: whole-process view, unchanged.
+                all
             } else {
                 // Memoize per distinct root_session so a tree with many nodes
                 // under the same root pays one SessionStore lookup, not N.
@@ -117,9 +115,10 @@ pub async fn handle_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::background_tracker::{CompletedOutcome, SpawnMeta};
+    use crate::agents::background_tracker::SpawnMeta;
     use crate::gateway::caller_identity::CALLER_USER;
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+    use crate::gateway::subagents::SubagentsCapability;
     use tempfile::TempDir;
     use tokio_util::sync::CancellationToken;
 
@@ -147,32 +146,12 @@ mod tests {
             .expect("get_or_create");
     }
 
-    /// A session_key unique to this test call, so an assertion on
-    /// `flat_nodes(Some(root))`'s exact node count (or on the *entire*
-    /// `flat_nodes(None)` snapshot) cannot pick up leftover completed
-    /// entries `mark_completed` leaves queryable (non-destructively, until
-    /// TTL prune — see that method's doc) from OTHER tests sharing the same
-    /// process-global `BackgroundAgentTracker` singleton.
     fn unique_session_key() -> String {
         format!("agent:main:t-{}", uuid::Uuid::new_v4().simple())
     }
 
-    /// Register a background agent under `root_session` on the process-global
-    /// tracker, unregistering it again on drop so tests don't leak state into
-    /// each other (the tracker is a `OnceLock` singleton, shared process-wide).
-    struct RegisteredAgent {
-        request_id: String,
-    }
-
-    impl Drop for RegisteredAgent {
-        fn drop(&mut self) {
-            BackgroundAgentTracker::global()
-                .mark_completed(&self.request_id, CompletedOutcome::ok_text("test cleanup"));
-        }
-    }
-
-    fn register(request_id: &str, root_session: &str) -> RegisteredAgent {
-        BackgroundAgentTracker::global().register_with_meta(
+    fn register(capability: &SubagentsCapability, request_id: &str, root_session: &str) {
+        capability.tracker().register_with_meta(
             request_id.to_string(),
             CancellationToken::new(),
             "a task".to_string(),
@@ -184,9 +163,6 @@ mod tests {
                 child_session: None,
             },
         );
-        RegisteredAgent {
-            request_id: request_id.to_string(),
-        }
     }
 
     fn tree_request(root_session: Option<&str>) -> JsonRpcRequest {
@@ -198,18 +174,64 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn two_core_instances_do_not_share_subagent_rows() {
+        use crate::gateway::handlers::gateway_metrics::handle_gateway_metrics_subagent_concurrency;
+
+        let root = unique_session_key();
+        let (_first_dir, first_sessions) = sessions();
+        let (_second_dir, second_sessions) = sessions();
+        let first = SubagentsCapability::default();
+        let second = SubagentsCapability::default();
+        create_session(&first_sessions, &root, Some("u-alice")).await;
+        create_session(&second_sessions, &root, Some("u-alice")).await;
+        register(&first, &format!("req-{root}"), &root);
+
+        let (first_tree, second_tree) = CALLER_USER
+            .scope(Some("u-alice".to_string()), async {
+                (
+                    handle_tree(tree_request(Some(&root)), first_sessions, first.view()).await,
+                    handle_tree(tree_request(Some(&root)), second_sessions, second.view()).await,
+                )
+            })
+            .await;
+        let metrics_request = || {
+            JsonRpcRequest::with_id(
+                "gateway.metrics.subagent_concurrency",
+                Some(json!({ "scope": root })),
+                json!(1),
+            )
+        };
+        let first_metrics =
+            handle_gateway_metrics_subagent_concurrency(metrics_request(), first.view()).await;
+        let second_metrics =
+            handle_gateway_metrics_subagent_concurrency(metrics_request(), second.view()).await;
+
+        assert_eq!(first_tree.result.unwrap()["count"], 1);
+        assert_eq!(second_tree.result.unwrap()["count"], 0);
+        assert_eq!(
+            first_metrics.result.unwrap()["subagent_concurrency"]["running_total"],
+            1
+        );
+        assert_eq!(
+            second_metrics.result.unwrap()["subagent_concurrency"]["running_total"],
+            0
+        );
+    }
+
     /// `root_session` given, visible: the addressed-key pattern lets it
     /// through unchanged (pre-P1 behaviour for a session the caller owns).
     #[tokio::test]
     async fn addressed_root_session_visible_returns_its_nodes() {
         let root = unique_session_key();
         let (_tmp, sess) = sessions();
+        let capability = SubagentsCapability::default();
         create_session(&sess, &root, Some("u-alice")).await;
-        let _agent = register(&format!("req-{root}"), &root);
+        register(&capability, &format!("req-{root}"), &root);
 
         let resp = CALLER_USER
             .scope(Some("u-alice".to_string()), async {
-                handle_tree(tree_request(Some(&root)), sess).await
+                handle_tree(tree_request(Some(&root)), sess, capability.view()).await
             })
             .await;
         let result = resp.result.expect("success");
@@ -222,12 +244,13 @@ mod tests {
     async fn addressed_root_session_denies_a_foreign_owner() {
         let root = unique_session_key();
         let (_tmp, sess) = sessions();
+        let capability = SubagentsCapability::default();
         create_session(&sess, &root, Some("u-alice")).await;
-        let _agent = register(&format!("req-{root}"), &root);
+        register(&capability, &format!("req-{root}"), &root);
 
         let resp = CALLER_USER
             .scope(Some("u-bob".to_string()), async {
-                handle_tree(tree_request(Some(&root)), sess).await
+                handle_tree(tree_request(Some(&root)), sess, capability.view()).await
             })
             .await;
         assert_eq!(
@@ -249,10 +272,11 @@ mod tests {
         let (_tmp, sess) = sessions();
         create_session(&sess, &root_a, Some("u-alice")).await;
         create_session(&sess, &root_b, Some("u-bob")).await;
-        let _a = register(&format!("req-{root_a}"), &root_a);
-        let _b = register(&format!("req-{root_b}"), &root_b);
+        let capability = SubagentsCapability::default();
+        register(&capability, &format!("req-{root_a}"), &root_a);
+        register(&capability, &format!("req-{root_b}"), &root_b);
 
-        let resp = handle_tree(tree_request(None), sess).await;
+        let resp = handle_tree(tree_request(None), sess, capability.view()).await;
         let result = resp.result.expect("success");
         let nodes = result["nodes"].as_array().expect("nodes array");
         let roots: std::collections::HashSet<&str> = nodes
@@ -275,12 +299,13 @@ mod tests {
         let (_tmp, sess) = sessions();
         create_session(&sess, &alice_root, Some("u-alice")).await;
         create_session(&sess, &bob_root, Some("u-bob")).await;
-        let _alice = register(&format!("req-{alice_root}"), &alice_root);
-        let _bob = register(&format!("req-{bob_root}"), &bob_root);
+        let capability = SubagentsCapability::default();
+        register(&capability, &format!("req-{alice_root}"), &alice_root);
+        register(&capability, &format!("req-{bob_root}"), &bob_root);
 
         let resp = CALLER_USER
             .scope(Some("u-bob".to_string()), async {
-                handle_tree(tree_request(None), sess).await
+                handle_tree(tree_request(None), sess, capability.view()).await
             })
             .await;
         let result = resp.result.expect("success, not an error");
