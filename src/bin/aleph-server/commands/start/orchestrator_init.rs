@@ -616,11 +616,10 @@ mod tests {
     use alephcore::{GuardrailsToml, StabilityToml};
     use std::time::Duration;
 
-    fn cfg_with_guardrails(g: Option<GuardrailsToml>) -> Config {
-        Config {
-            guardrails: g,
-            ..Config::default()
-        }
+    fn cfg_with_guardrails(guardrails: Option<GuardrailsToml>) -> Config {
+        let mut config = Config::default();
+        config.guardrails = guardrails;
+        config
     }
 
     fn test_security_store() -> Arc<alephcore::gateway::security::SecurityStore> {
@@ -696,11 +695,10 @@ mod tests {
     // `orchestrator::deps_builder` unit tests (`build_failover_chain`); the
     // forwarding wrapper this module used to host was removed with Stage 5b.
 
-    fn cfg_with_stability(s: Option<StabilityToml>) -> Config {
-        Config {
-            stability: s,
-            ..Config::default()
-        }
+    fn cfg_with_stability(stability: Option<StabilityToml>) -> Config {
+        let mut config = Config::default();
+        config.stability = stability;
+        config
     }
 
     #[test]

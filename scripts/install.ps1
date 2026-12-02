@@ -94,16 +94,21 @@ try {
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -notin @(5, 6) -or
-        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?\z") {
+    if ($entries.Length -notin @(5, 6, 7, 8) -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?)?)?\z") {
         throw "Invalid release metadata for $tag"
     }
     $terminalProtocol = [int]$Matches[1]
     $computerUseProtocol = [int]$Matches[2]
     $webhookProtocol = [int]$Matches[3]
     $graphProtocol = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
-    if ($terminalProtocol -gt 65535 -or $computerUseProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or $graphProtocol -gt 65535 -or
-        (($graphProtocol -gt 0) -ne ($entries.Length -eq 6))) { throw "Invalid release metadata for $tag" }
+    $a2aProtocol = if ($Matches[5]) { [int]$Matches[5] } else { 0 }
+    $feishuProtocol = if ($Matches[6]) { [int]$Matches[6] } else { 0 }
+    if ($terminalProtocol -gt 65535 -or $computerUseProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or
+        $graphProtocol -gt 65535 -or $a2aProtocol -gt 65535 -or $feishuProtocol -gt 65535 -or
+        $entries.Length -ne (5 + [int]($graphProtocol -gt 0) + [int]($a2aProtocol -gt 0) + [int]($feishuProtocol -gt 0))) {
+        throw "Invalid release metadata for $tag"
+    }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
@@ -117,6 +122,12 @@ try {
     )
     if ($graphProtocol -gt 0) {
         $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[5] }
+    }
+    if ($a2aProtocol -gt 0) {
+        $companions += @{ Kind = 'a2a'; Protocol = $a2aProtocol; Entry = $entries[6] }
+    }
+    if ($feishuProtocol -gt 0) {
+        $companions += @{ Kind = 'feishu'; Protocol = $feishuProtocol; Entry = $entries[7] }
     }
     foreach ($companion in $companions) {
         $kind = $companion.Kind
@@ -145,7 +156,7 @@ try {
             if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-InstallEntry $directory $true
         }
-        if (Test-Path -LiteralPath $companion.Selector) {
+        if ($companion.Kind -ne 'a2a' -and (Test-Path -LiteralPath $companion.Selector)) {
             Assert-InstallEntry $companion.Selector $false
             $incumbent = [IO.File]::ReadAllText($companion.Selector).TrimEnd("`r", "`n")
             if ($incumbent -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or $incumbent.Length -gt 128) { throw 'Invalid incumbent revision' }
@@ -179,7 +190,10 @@ try {
     }
     Set-InstallFile $stageServer $destExe
     Assert-Digest $destExe $serverHash
-    foreach ($companion in $companions) { Set-InstallFile $companion.StageSelector $companion.Selector }
+    foreach ($companion in $companions) {
+        # A2A resolves the release revision from the server build.
+        if ($companion.Kind -ne 'a2a') { Set-InstallFile $companion.StageSelector $companion.Selector }
+    }
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
     Remove-Item -LiteralPath $stage.FullName -Recurse -Force

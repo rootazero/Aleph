@@ -25,11 +25,8 @@ pub struct Mention {
 
 // ── Events ──
 
-/// Feishu event types parsed from WebSocket frames.
-///
-/// These cover every event Aleph routes to the agent; see
-/// [`crate::gateway::interfaces::feishu::feishu_inbound::events`] for the
-/// event types that are deliberately not parsed.
+/// Feishu events routed by the companion after WebSocket or Webhook decoding.
+/// The companion runtime applies the transport and routing policy before admission.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FeishuEvent {
     /// Incoming message in a chat

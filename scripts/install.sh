@@ -94,7 +94,7 @@ stage_provider() {
   local staging_dir="$work/stage-$kind" installed="$provider_dir/$revision"
   local staged="$staging_dir/$revision"
   [[ $platform =~ ^(macos|linux|windows)-(aarch64|x86_64)$ ]] || install_fail "invalid provider platform"
-  if [[ ${9:-} == development && $kind == graph ]]; then
+  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu ) ]]; then
     [[ $revision == "dev-$checksum" ]] || install_fail "invalid development revision"
   else
     [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid release revision"
@@ -162,7 +162,7 @@ install_main() {
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
   local platform triple base resolved dest work server companion revision protocol webhook_protocol
   local manifest_revision server_hash provider_hash webhook_hash webhook file extra os arch ancestor
-  local a2a a2a_protocol a2a_hash graph graph_protocol graph_hash computer_use computer_use_protocol computer_use_hash helper helper_hash
+  local a2a a2a_protocol a2a_hash feishu feishu_protocol feishu_hash graph graph_protocol graph_hash computer_use computer_use_protocol computer_use_hash helper helper_hash
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -188,6 +188,7 @@ install_main() {
   webhook="aleph-webhook-provider-$triple"
   graph="aleph-graph-provider-$triple"
   a2a="aleph-a2a-provider-$triple"
+  feishu="aleph-feishu-provider-$triple"
 
   dest="${ALEPH_INSTALL_DIR:-/usr/local/bin}"
   if [ -z "${ALEPH_INSTALL_DIR:-}" ] && [ ! -w "$dest" ]; then
@@ -210,8 +211,13 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r manifest_revision protocol computer_use_protocol webhook_protocol graph_protocol a2a_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
+    read -r manifest_revision protocol computer_use_protocol webhook_protocol graph_protocol a2a_protocol feishu_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
       install_fail "release metadata does not match $tag"
+    local declared_protocol
+    for declared_protocol in "$protocol" "$computer_use_protocol" "$webhook_protocol" ${graph_protocol:+"$graph_protocol"} ${a2a_protocol:+"$a2a_protocol"} ${feishu_protocol:+"$feishu_protocol"}; do
+      [[ $declared_protocol =~ ^[1-9][0-9]{0,4}$ ]] && (( declared_protocol <= 65535 )) ||
+        install_fail "invalid provider protocol"
+    done
     read -r server_hash file extra && [ "$file" = "$server" ] && [ -z "$extra" ] || install_fail "invalid server checksum entry"
     read -r provider_hash file extra && [ "$file" = "$companion" ] && [ -z "$extra" ] || install_fail "invalid provider checksum entry"
     read -r computer_use_hash file extra && [ "$file" = "$computer_use" ] && [ -z "$extra" ] || install_fail "invalid computer-use checksum entry"
@@ -223,6 +229,10 @@ install_main() {
     if [ -n "$a2a_protocol" ]; then
       read -r a2a_hash file extra && [ "$file" = "$a2a" ] && [ -z "$extra" ] || install_fail "invalid A2A checksum entry"
       [[ $a2a_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid A2A SHA-256"
+    fi
+    if [ -n "$feishu_protocol" ]; then
+      read -r feishu_hash file extra && [ "$file" = "$feishu" ] && [ -z "$extra" ] || install_fail "invalid Feishu checksum entry"
+      [[ $feishu_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid Feishu SHA-256"
     fi
     if [ "$platform" = macos-aarch64 ]; then
       read -r helper_hash file extra && [ "$file" = "$helper" ] && [ -z "$extra" ] || install_fail "invalid bridge checksum entry"
@@ -252,6 +262,10 @@ install_main() {
     curl -fsSL "$base/$a2a" -o "$work/a2a"
     [ "$(sha256_file "$work/a2a")" = "$a2a_hash" ] || install_fail "A2A SHA-256 mismatch"
   fi
+  if [ -n "$feishu_protocol" ]; then
+    curl -fsSL "$base/$feishu" -o "$work/feishu"
+    [ "$(sha256_file "$work/feishu")" = "$feishu_hash" ] || install_fail "Feishu SHA-256 mismatch"
+  fi
   chmod 755 "$work/aleph-server"
   lock_install "$dest"
   check_incumbent_provider "$dest" "$platform" "$computer_use_protocol" computer-use
@@ -270,6 +284,10 @@ install_main() {
   if [ -n "$a2a_protocol" ]; then
     stage_provider "$dest" "$work" "$work/a2a" "$platform" "$revision" "$a2a_protocol" "$a2a_hash" a2a
   fi
+  if [ -n "$feishu_protocol" ]; then
+    check_incumbent_provider "$dest" "$platform" "$feishu_protocol" feishu
+    stage_provider "$dest" "$work" "$work/feishu" "$platform" "$revision" "$feishu_protocol" "$feishu_hash" feishu
+  fi
   if [ -e "$dest/aleph-server" ] || [ -L "$dest/aleph-server" ]; then
     check_install_entry "$dest/aleph-server" file
   fi
@@ -280,6 +298,7 @@ install_main() {
   select_provider "$dest" "$work" terminal
   select_provider "$dest" "$work" webhook
   if [ -n "$graph_protocol" ]; then select_provider "$dest" "$work" graph; fi
+  if [ -n "$feishu_protocol" ]; then select_provider "$dest" "$work" feishu; fi
   exec 9>&-
 
   echo "Installed Aleph $revision in $dest."

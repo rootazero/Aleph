@@ -57,16 +57,18 @@ swift-bridge:
 
 # Build the server and companions (release)
 build: wasm swift-bridge
-    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider
+    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider
     bash scripts/stage_dev_provider.sh release graph
     bash scripts/stage_dev_provider.sh release a2a
+    bash scripts/stage_feishu_provider.sh release
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
 # Build the server and companions (debug)
 build-debug: wasm
-    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-a2a-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-a2a-provider
+    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider
     bash scripts/stage_dev_provider.sh debug graph
     bash scripts/stage_dev_provider.sh debug a2a
+    bash scripts/stage_feishu_provider.sh debug
     @echo "✓ Server (debug): {{debug_dir}}/{{server_bin}}"
 
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───
@@ -89,12 +91,12 @@ nsh-dev: build-debug
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
 # Build the server and package the desktop app
-shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="" a2a_provider="":
+shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="" a2a_provider="" feishu_provider="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{computer_use_provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{a2a_provider}}" ]]; then
+    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{computer_use_provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{a2a_provider}}" || -n "{{feishu_provider}}" ]]; then
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" \
-            --computer-use-provider "{{computer_use_provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --a2a-provider "{{a2a_provider}}" --native-panel
+            --computer-use-provider "{{computer_use_provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --a2a-provider "{{a2a_provider}}" --feishu-provider "{{feishu_provider}}" --native-panel
     else
         just wasm swift-bridge
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --native-panel
