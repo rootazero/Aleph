@@ -123,6 +123,13 @@ try {
     }
     if ($companions[-1].Kind -cne 'mcp') {
         if (-not $explicitTag) { throw 'Latest release metadata is missing the MCP checksum entry' }
+        $tagRefUri = "https://api.github.com/repos/$repo/git/ref/tags/$tag"
+        try {
+            $tagRef = Invoke-RestMethod -Uri $tagRefUri -Headers @{ Accept = 'application/vnd.github+json' } -ErrorAction Stop
+        } catch {
+            throw "Could not verify exact GitHub tag ${tag}: $($_.Exception.Message)"
+        }
+        if ($tagRef.ref -cne "refs/tags/$tag") { throw "GitHub did not confirm exact tag refs/tags/$tag" }
         $sourceUri = "https://raw.githubusercontent.com/$repo/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
         try {
             $sourceText = (Invoke-WebRequest -UseBasicParsing -Uri $sourceUri).Content

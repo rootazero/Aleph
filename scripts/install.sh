@@ -234,7 +234,14 @@ install_main() {
     [[ ${kinds[1]} == terminal && $webhook == 1 ]] || install_fail "missing terminal or webhook checksum entry"
     if [[ $mcp != 1 ]]; then
       if (( explicit_tag )); then
-        local source_status source_url
+        local source_status source_url tag_ref_status tag_ref_url
+        tag_ref_url="https://api.github.com/repos/$repo/git/ref/tags/$tag"
+        if ! tag_ref_status="$(curl -sS -o "$work/tag-ref.json" -w '%{http_code}' "$tag_ref_url")"; then
+          install_fail "could not verify exact GitHub tag $tag"
+        fi
+        [[ $tag_ref_status == 200 ]] || install_fail "could not verify exact GitHub tag $tag (HTTP $tag_ref_status)"
+        grep -Fq "\"ref\": \"refs/tags/$tag\"" "$work/tag-ref.json" ||
+          install_fail "GitHub did not confirm exact tag refs/tags/$tag"
         source_url="https://raw.githubusercontent.com/$repo/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
         if ! source_status="$(curl -sS -o "$work/mcp-provider-ipc.rs" -w '%{http_code}' "$source_url")"; then
           install_fail "could not inspect MCP IPC source at pinned release $tag"
