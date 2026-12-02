@@ -32,14 +32,14 @@
 //! produced the bug.
 
 use super::reload_impact::{
-    LIVE_SECTIONS, LIVE_SUBSECTIONS, ReloadImpact, dotted_prefix_matches, live_target_for,
+    dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
 };
 use super::{Config, TerminalConfig};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::pty::TerminalResidual;
 use crate::gateway::pty::provider::TerminalConfigReceipt;
+use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
 pub(crate) const COMPUTER_USE_TARGET: &str = "policies.computer_use";
@@ -646,11 +646,9 @@ mod tests {
     async fn policies_spend_arm_fires_from_the_coarse_top_level_name() {
         crate::spend::install_policy(crate::config::types::policies::SpendPolicy::default());
         let cfg = Config::default();
-        assert!(
-            apply_live_sections(&cfg, &["policies"], None, None)
-                .await
-                .contains(&"policies.spend")
-        );
+        assert!(apply_live_sections(&cfg, &["policies"], None, None)
+            .await
+            .contains(&"policies.spend"));
     }
 
     /// A sibling subsection under the same top-level parent (e.g. a patch to
@@ -1007,16 +1005,14 @@ mod computer_use_live_apply_tests {
                 .await
                 .unwrap()
         );
-        assert!(
-            provider
-                .clone()
-                .acquire(
-                    CancellationToken::new(),
-                    Instant::now() + Duration::from_secs(1)
-                )
-                .await
-                .is_err()
-        );
+        assert!(provider
+            .clone()
+            .acquire(
+                CancellationToken::new(),
+                Instant::now() + Duration::from_secs(1)
+            )
+            .await
+            .is_err());
         assert_eq!(driver.starts.load(Ordering::SeqCst), 0);
         config.enabled = true;
         assert!(
@@ -1068,17 +1064,15 @@ mod computer_use_live_apply_tests {
     #[tokio::test]
     async fn computer_use_live_apply_missing_handle_never_claims_applied() {
         for enabled in [true, false] {
-            assert!(
-                !reconcile_computer_use_with_provider(
-                    &ComputerUseConfig {
-                        enabled,
-                        provider_revision: None
-                    },
-                    None
-                )
-                .await
-                .unwrap()
-            );
+            assert!(!reconcile_computer_use_with_provider(
+                &ComputerUseConfig {
+                    enabled,
+                    provider_revision: None
+                },
+                None
+            )
+            .await
+            .unwrap());
         }
         assert_eq!(
             ReloadImpact::classify("policies.computer_use.provider_revision"),

@@ -819,7 +819,7 @@ mod tests {
     /// room's creator whose row owns the session.
     #[test]
     fn a_queued_room_message_is_judged_by_its_author_not_the_room_creator() {
-        use crate::gateway::fire_gate::{FireVerdict, authorize_session_run};
+        use crate::gateway::fire_gate::{authorize_session_run, FireVerdict};
         use crate::gateway::security::store::{SecurityStore, UserRole, UserStatus};
         use crate::scope::authority::resolve_with;
 

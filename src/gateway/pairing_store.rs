@@ -7,7 +7,7 @@ use crate::gateway::security::store::OWNER_USER_ID;
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -732,13 +732,11 @@ mod tests {
         assert_eq!(request.sender_id, "+15551234567");
 
         // Should be approved now
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_some());
 
         // Pairing request should be deleted
         let pending = store.list_pending(Some("imessage")).await.unwrap();
@@ -760,13 +758,11 @@ mod tests {
         assert!(pending.is_empty());
 
         // Should NOT be approved
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -803,23 +799,19 @@ mod tests {
             .unwrap();
         store.approve("imessage", &code, None).await.unwrap();
 
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_some());
 
         store.revoke("imessage", "+15551234567").await.unwrap();
 
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -855,13 +847,11 @@ mod tests {
             .unwrap()
             .is_empty());
         // ...and the sender was NOT approved.
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -884,13 +874,11 @@ mod tests {
         }
 
         assert!(store.approve("imessage", &code, None).await.is_ok());
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_some());
     }
 
     /// Upserts a pairing request then approves it, optionally linking an
@@ -978,12 +966,10 @@ mod tests {
     #[tokio::test]
     async fn sender_user_returns_none_for_unknown_pair() {
         let store = SqlitePairingStore::in_memory().unwrap();
-        assert!(
-            store
-                .approved_sender("telegram", "never-approved")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(store
+            .approved_sender("telegram", "never-approved")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

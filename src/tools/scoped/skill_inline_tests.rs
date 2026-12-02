@@ -7,13 +7,13 @@
 use super::*;
 use crate::builtin_tools::skill_reader::ReadSkillTool;
 use crate::config::types::policies::ToolPermissionsConfig;
-use crate::extension::PermissionAction;
-use crate::extension::hooks::{ConsentEntry, ConsentStatus, SKILL_INLINE_EVENT, ShellHookConsent};
+use crate::extension::hooks::{ConsentEntry, ConsentStatus, ShellHookConsent, SKILL_INLINE_EVENT};
 use crate::extension::visibility::ScopeKey;
-use crate::tools::AlephTool;
+use crate::extension::PermissionAction;
 use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolResult};
-use crate::utils::paths::{IsolatedAlephHome, PublishedPluginSkillDir, publish_plugin_skill_dirs};
-use serde_json::{Value, json};
+use crate::tools::AlephTool;
+use crate::utils::paths::{publish_plugin_skill_dirs, IsolatedAlephHome, PublishedPluginSkillDir};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// `skill_read` as the builtin registry dispatches it — the production tool,

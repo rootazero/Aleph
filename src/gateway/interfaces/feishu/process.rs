@@ -5,28 +5,27 @@ use std::{
     path::Path,
     process::Stdio,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
+        Arc,
     },
 };
 
 use aleph_feishu_provider_ipc::{
-    BindingId, CONTROL_TIMEOUT, Compatibility, CoreRequest, Duplex, Frame, FrameBody,
-    HANDSHAKE_LIMIT, Incoming, ProviderReply, RequestId, Role,
     config::{FeishuActivation, FeishuConfigShape},
-    read_frame, write_frame,
+    read_frame, write_frame, BindingId, Compatibility, CoreRequest, Duplex, Frame, FrameBody,
+    Incoming, ProviderReply, RequestId, Role, CONTROL_TIMEOUT, HANDSHAKE_LIMIT,
 };
 use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
     task::JoinHandle,
-    time::{Instant, timeout, timeout_at},
+    time::{timeout, timeout_at, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::gateway::channel::{ChannelError, ChannelResult};
 #[cfg(windows)]
 use crate::gateway::pty::provider::windows_job::ManagedJob;
-use crate::gateway::pty::provider_install::{InstalledTerminalProvider, resolve_feishu_provider};
+use crate::gateway::pty::provider_install::{resolve_feishu_provider, InstalledTerminalProvider};
 
 pub(crate) struct FeishuArtifact(InstalledTerminalProvider);
 

@@ -185,7 +185,7 @@ async fn a_bang_before_a_double_backtick_span_is_prose_on_both_faces() {
 #[tokio::test]
 async fn published_skill_shell_uses_each_exact_owners_data_directory() {
     use crate::utils::paths::{
-        IsolatedAlephHome, PublishedPluginSkillDir, publish_plugin_skill_dirs,
+        publish_plugin_skill_dirs, IsolatedAlephHome, PublishedPluginSkillDir,
     };
 
     let _home = IsolatedAlephHome::new();
@@ -249,12 +249,10 @@ async fn published_skill_shell_uses_each_exact_owners_data_directory() {
         };
         consent.record_pending(&owner, &scope, command, SKILL_INLINE_EVENT, skill_dir);
         let fingerprint = ShellHookConsent::fingerprint(&owner, project_root, command);
-        assert!(
-            consent
-                .approve(&fingerprint, Some(skill_dir))
-                .unwrap()
-                .is_some()
-        );
+        assert!(consent
+            .approve(&fingerprint, Some(skill_dir))
+            .unwrap()
+            .is_some());
         let output = crate::projects::with_project_root(
             project_root.map(Path::to_path_buf),
             crate::sandbox::context::with_exec_workspace(Some(workspace.clone()), async {

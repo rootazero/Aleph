@@ -6,8 +6,8 @@
 mod artifact_route;
 mod attachment_route;
 mod browser_live_runtime;
-mod browser_viewer_route;
 mod browser_provider_viewer;
+mod browser_viewer_route;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;
@@ -2024,7 +2024,11 @@ mod tests {
             .handlers()
             .handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1))))
             .await;
-        assert!(result.error.is_none(), "registered list: {:?}", result.error);
+        assert!(
+            result.error.is_none(),
+            "registered list: {:?}",
+            result.error
+        );
         assert_eq!(result.result.unwrap()["sessions"], json!([]));
         let result = server
             .handlers()

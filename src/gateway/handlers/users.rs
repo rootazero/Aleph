@@ -2883,7 +2883,12 @@ mod tests {
             Some(u) => goal.with_owner_scope(Some(&crate::scope::ScopeAttribution::personal(u))),
             None => goal,
         };
-        handles.goals.as_ref().unwrap().put_without_origin(&goal).unwrap();
+        handles
+            .goals
+            .as_ref()
+            .unwrap()
+            .put_without_origin(&goal)
+            .unwrap();
     }
 
     fn seed_loop(handles: &BackgroundWorkHandles, session: &str, owner: Option<&str>) {

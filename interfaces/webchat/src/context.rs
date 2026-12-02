@@ -2046,13 +2046,19 @@ impl DashboardState {
                 if !mounted.load(Ordering::Acquire) {
                     break;
                 }
-                let Some((epoch, generation)) = state.panel_discovery.try_with_untracked(|discovery| {
-                    (discovery.connection_epoch(), discovery.request_generation())
-                }) else {
+                let Some((epoch, generation)) =
+                    state.panel_discovery.try_with_untracked(|discovery| {
+                        (discovery.connection_epoch(), discovery.request_generation())
+                    })
+                else {
                     break;
                 };
                 let result = state
-                    .rpc_call_at_epoch(epoch, aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, Value::Null)
+                    .rpc_call_at_epoch(
+                        epoch,
+                        aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
+                        Value::Null,
+                    )
                     .await;
                 if !mounted.load(Ordering::Acquire) {
                     break;
@@ -2062,14 +2068,19 @@ impl DashboardState {
                         .map_err(|error| error.to_string())
                 });
                 state.panel_discovery.try_maybe_update(|discovery| {
-                    if discovery.connection_epoch() != epoch || discovery.request_generation() != generation {
+                    if discovery.connection_epoch() != epoch
+                        || discovery.request_generation() != generation
+                    {
                         return (false, ());
                     }
                     match snapshot {
                         Ok(next) => {
-                            let changed = discovery.snapshot().is_none_or(|current| current.declarations != next.snapshot.declarations)
-                                || discovery.project_context() != &next.project_context;
-                            let accepted = discovery.accept_context_snapshot_for_request(epoch, generation, next);
+                            let changed = discovery.snapshot().is_none_or(|current| {
+                                current.declarations != next.snapshot.declarations
+                            }) || discovery.project_context()
+                                != &next.project_context;
+                            let accepted = discovery
+                                .accept_context_snapshot_for_request(epoch, generation, next);
                             (changed && accepted == SnapshotUpdate::Accepted, ())
                         }
                         Err(message) => {
@@ -4400,7 +4411,9 @@ pub(crate) mod tests {
     fn reattach_recovers_replaced_run_with_or_without_live_admission() {
         use crate::api::native_credentials::AttemptClock;
         use crate::state::{canvas::CanvasState, layout::WorkspaceState};
-        use crate::views::chat::{events::subscribe_run_events, state::PendingAttachment, ChatState};
+        use crate::views::chat::{
+            events::subscribe_run_events, state::PendingAttachment, ChatState,
+        };
         use futures::{pin_mut, poll};
         use serde_json::json;
         use std::sync::Arc;

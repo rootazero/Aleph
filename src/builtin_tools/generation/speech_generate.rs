@@ -175,9 +175,9 @@ impl SpeechGenerateTool {
             let reg = self.registry.read().unwrap_or_else(|e| e.into_inner());
 
             let (name, provider) = if let Some(name) = &args.provider {
-                let provider = reg.get(name).ok_or_else(|| {
-                    AlephError::tool(format!("Provider '{name}' not found"))
-                })?;
+                let provider = reg
+                    .get(name)
+                    .ok_or_else(|| AlephError::tool(format!("Provider '{name}' not found")))?;
 
                 // Check if provider supports speech generation
                 if !provider.supports(GenerationType::Speech) {

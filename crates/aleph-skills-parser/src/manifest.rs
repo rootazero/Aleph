@@ -10,7 +10,7 @@ use crate::domain::{
 use crate::frontmatter::normalize_allowed_tools;
 #[cfg(feature = "guard")]
 use crate::guard::{
-    Finding, MAX_SCAN_BYTES, ScanVerdict, ThreatLevel, TrustLevel, install_allowed, scan_content,
+    install_allowed, scan_content, Finding, ScanVerdict, ThreatLevel, TrustLevel, MAX_SCAN_BYTES,
 };
 
 // ---------------------------------------------------------------------------

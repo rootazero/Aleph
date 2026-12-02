@@ -24,25 +24,25 @@ pub mod usage;
 
 pub use compat::SkillInfo;
 pub use config::{InstallPreferences, SkillConfigUpdate, SkillEntryConfig, SkillsConfig};
-pub use cooccurrence::{CoOccurrenceLog, RecentUse, cluster_chains};
+pub use cooccurrence::{cluster_chains, CoOccurrenceLog, RecentUse};
 pub use eligibility::{EligibilityResult, EligibilityService, IneligibilityReason};
-pub use frontmatter::{ALLOWED_TOOLS_KEY, normalize_allowed_tools};
+pub use frontmatter::{normalize_allowed_tools, ALLOWED_TOOLS_KEY};
 pub use guard::{
-    ScanVerdict, ThreatLevel, TrustLevel, install_allowed, merge_verdicts, scan_content,
-    scan_skill_directory,
+    install_allowed, merge_verdicts, scan_content, scan_skill_directory, ScanVerdict, ThreatLevel,
+    TrustLevel,
 };
 pub use installer::{
-    InstallExecutor, InstallResult, InstallSuccess, SkillInstallError, build_install_command,
-    filter_install_specs_for_current_os, select_best_install,
+    build_install_command, filter_install_specs_for_current_os, select_best_install,
+    InstallExecutor, InstallResult, InstallSuccess, SkillInstallError,
 };
-pub use manifest::{SkillParseError, automation_notice, parse_skill_content, parse_skill_file};
-pub use preprocess::{PreprocessError, SkillPreprocessContext, preprocess_skill_content};
-pub use prompt::{SkillPromptBudget, build_skills_prompt_xml};
+pub use manifest::{automation_notice, parse_skill_content, parse_skill_file, SkillParseError};
+pub use preprocess::{preprocess_skill_content, PreprocessError, SkillPreprocessContext};
+pub use prompt::{build_skills_prompt_xml, SkillPromptBudget};
 pub use registry::SkillRegistry;
 pub use shared::{ensure_shared_skill_system_initialized, shared_skill_system};
 pub use snapshot::SkillSnapshot;
 pub use status::{InstallOption, MissingRequirements, SkillStatusEntry, SkillStatusFilter};
-pub use usage::{SkillState, UsageStats, UsageStore, record_use_in_dir};
+pub use usage::{record_use_in_dir, SkillState, UsageStats, UsageStore};
 
 use crate::sync_primitives::{Arc, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};

@@ -183,8 +183,10 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/skills", "/v1/panel/#/settings/skills"),
             ("/settings/memory", "/v1/panel/#/settings/memory"),
         ] {
-            bookmarks =
-                bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
+            bookmarks = bookmarks.route(
+                path,
+                get(move |query| redirect_panel_entry(query, destination)),
+            );
         }
         router.merge(bookmarks.route_layer(crate::gateway::middleware::RedactQueryLayer::new()))
     } else {
@@ -248,7 +250,10 @@ const PANEL_CSP: &str =
 struct BundledWebPanel;
 
 #[cfg(feature = "bundled-web-panel")]
-const _: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/target/nsh-web-panel/index.html"));
+const _: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/target/nsh-web-panel/index.html"
+));
 
 pub(in crate::gateway::server) fn panel_assets_available(dir: Option<&Path>) -> bool {
     match dir {
@@ -281,26 +286,28 @@ fn panel_routes(dir: Option<&Path>) -> Router {
             .route("/v1/panel/", get(|| bundled_panel_file("index.html")))
             .route(
                 "/v1/panel/{*path}",
-                get(|axum::extract::Path(path): axum::extract::Path<String>| async move {
-                    bundled_panel_file(&path).await
-                }),
+                get(
+                    |axum::extract::Path(path): axum::extract::Path<String>| async move {
+                        bundled_panel_file(&path).await
+                    },
+                ),
             );
         router
     };
     router.layer(axum::middleware::map_response(
-            |mut response: Response| async move {
-                let headers = response.headers_mut();
-                headers.insert(
-                    header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(PANEL_CSP),
-                );
-                headers.insert(
-                    header::X_CONTENT_TYPE_OPTIONS,
-                    HeaderValue::from_static("nosniff"),
-                );
-                response
-            },
-        ))
+        |mut response: Response| async move {
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(PANEL_CSP),
+            );
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            response
+        },
+    ))
 }
 
 fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {

@@ -1,6 +1,6 @@
 use crate::components::mode_sidebar::PanelMode;
 use crate::context::DashboardState;
-use aleph_protocol::panel_shell::{PanelReply, ShellRequest, valid_document, valid_notification};
+use aleph_protocol::panel_shell::{valid_document, valid_notification, PanelReply, ShellRequest};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::{use_location, use_navigate};

@@ -245,7 +245,7 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
 #[cfg(unix)]
 #[test]
 fn terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     let (_root, server, directory) = install_metadata();
     let installed = resolve_terminal_provider(&server, None).unwrap();

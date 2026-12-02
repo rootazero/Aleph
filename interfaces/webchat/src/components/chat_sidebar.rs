@@ -1294,14 +1294,14 @@ async fn hydrate_session_history(
                     chat.messages.update(|messages| {
                         // A queued run admitted during the history request can
                         // already have assistant output in the preserved tail.
-                        let before_assistant = if live_admitted && live.as_ref() == Some(&run.run_id)
-                        {
-                            messages
-                                .iter()
-                                .position(|message| is_live_assistant_row(&message.id))
-                        } else {
-                            None
-                        };
+                        let before_assistant =
+                            if live_admitted && live.as_ref() == Some(&run.run_id) {
+                                messages
+                                    .iter()
+                                    .position(|message| is_live_assistant_row(&message.id))
+                            } else {
+                                None
+                            };
                         messages.insert(before_assistant.unwrap_or(messages.len()), row);
                     });
                 }

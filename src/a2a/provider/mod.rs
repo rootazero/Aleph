@@ -11,7 +11,7 @@ use aleph_protocol::a2a_provider::{
     ProviderErrorKind, RequestId,
 };
 use serde::Serialize;
-use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 

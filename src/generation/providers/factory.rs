@@ -288,22 +288,14 @@ pub fn create_provider(
             .with_timeout(config.request_timeout_secs())?,
         ),
         "deepgram_stt" => Arc::new(
-            DeepgramSttProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            DeepgramSttProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "deepgram_tts" => Arc::new(
-            DeepgramTtsProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            DeepgramTtsProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "azure_speech" => Arc::new(
             AzureSpeechProvider::new(
@@ -319,22 +311,14 @@ pub fn create_provider(
             .with_timeout(config.request_timeout_secs())?,
         ),
         "suno" => Arc::new(
-            SunoProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            SunoProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "bfl" => Arc::new(
-            BflProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            BflProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "cartesia" => Arc::new(
             CartesiaProvider::new(
@@ -397,31 +381,19 @@ pub fn create_provider(
             Arc::new(builder.build()?)
         }
         "stability" => Arc::new(
-            StabilityImageProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            StabilityImageProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "google" => Arc::new(
-            GoogleImagenProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            GoogleImagenProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "google_veo" => Arc::new(
-            GoogleVeoProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            GoogleVeoProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "replicate" => {
             let mut builder = ReplicateProvider::builder(&api_key);
@@ -621,9 +593,7 @@ impl GenerationProvider for DefaultsOverlay {
         &self,
         mut request: GenerationRequest,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = GenerationResult<GenerationOutput>> + Send + '_,
-        >,
+        Box<dyn std::future::Future<Output = GenerationResult<GenerationOutput>> + Send + '_>,
     > {
         request.params = self.defaults.merged_with(request.params);
         if let Some(model) = request.params.model.as_deref() {
@@ -662,9 +632,8 @@ impl GenerationProvider for DefaultsOverlay {
     fn cancel(
         &self,
         job_id: &str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = GenerationResult<()>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = GenerationResult<()>> + Send + '_>>
+    {
         self.inner.cancel(job_id)
     }
 
@@ -763,7 +732,10 @@ mod tests {
     /// the table exists to remove.
     #[test]
     fn the_alias_table_has_no_duplicate_spelling() {
-        let mut seen: Vec<&str> = PROVIDER_TYPE_ALIASES.iter().map(|(alias, _)| *alias).collect();
+        let mut seen: Vec<&str> = PROVIDER_TYPE_ALIASES
+            .iter()
+            .map(|(alias, _)| *alias)
+            .collect();
         seen.sort_unstable();
         let before = seen.len();
         seen.dedup();
@@ -786,7 +758,10 @@ mod tests {
         assert_eq!(canonical_provider_type("veo"), "google_veo");
         // An unknown spelling is passed through, lower-cased, so the
         // catch-all arm can name it.
-        assert_eq!(canonical_provider_type("Some_New_Provider"), "some_new_provider");
+        assert_eq!(
+            canonical_provider_type("Some_New_Provider"),
+            "some_new_provider"
+        );
     }
 
     /// EVERY arm of `create_provider`'s match applies `timeout_seconds`.

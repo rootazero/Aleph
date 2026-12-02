@@ -6,8 +6,8 @@ use tracing::{info, warn};
 use crate::gateway::channel::OutboundMessage;
 use crate::gateway::inbound_context::InboundContext;
 
-use super::InboundMessageRouter;
 use super::types::{ChannelConfig, DmPolicy, GroupPolicy, RoutingError};
+use super::InboundMessageRouter;
 
 #[cfg(target_os = "macos")]
 use crate::gateway::interfaces::imessage::normalize_phone;
@@ -113,8 +113,8 @@ impl InboundMessageRouter {
                         ctx.message.conversation_id.as_str(),
                     )
                     .map_err(|error| RoutingError::PermissionDenied(error.to_string()))?
-                     .0
                     .0
+                     .0
                     .to_string(),
                 );
             }

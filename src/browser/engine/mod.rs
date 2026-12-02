@@ -25,9 +25,9 @@ pub mod readiness;
 #[cfg(test)]
 pub mod registry;
 
-use std::path::{Path, PathBuf};
 use super::error::BrowserError;
 use super::profile::ObscuraRuntimeConfig;
+use std::path::{Path, PathBuf};
 
 pub use aleph_slot_api::browser::engine::Engine;
 pub use capability::{

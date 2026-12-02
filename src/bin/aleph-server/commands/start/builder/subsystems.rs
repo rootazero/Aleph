@@ -14,22 +14,22 @@
 use alephcore::memory::notes::watcher::NoteVaultWatcher;
 use alephcore::sync_primitives::{Arc, RwLock};
 
-use alephcore::ChannelInstanceConfig;
-use alephcore::gateway::GatewayServer;
 use alephcore::gateway::channel_policy::{
-    ChannelPolicyProjection, install_channel_policy_projection,
+    install_channel_policy_projection, ChannelPolicyProjection,
 };
 use alephcore::gateway::handlers::auth as auth_handlers;
+use alephcore::gateway::interfaces::telegram::offset::OffsetTracker;
+use alephcore::gateway::interfaces::telegram::parse_telegram_channel_config;
 #[cfg(target_os = "macos")]
 use alephcore::gateway::interfaces::IMessageChannel;
 use alephcore::gateway::interfaces::IMessageConfig;
 use alephcore::gateway::interfaces::TelegramChannel;
-use alephcore::gateway::interfaces::telegram::offset::OffsetTracker;
-use alephcore::gateway::interfaces::telegram::parse_telegram_channel_config;
 use alephcore::gateway::telecom::operator_control::OperatorControl;
+use alephcore::gateway::GatewayServer;
 use alephcore::gateway::{AgentRegistry, ChannelRegistry, InboundMessageRouter, RoutingConfig};
+use alephcore::ChannelInstanceConfig;
 
-use super::{StartupResources, register_channel_handlers};
+use super::{register_channel_handlers, StartupResources};
 
 // Test-only wrappers for note lifecycle behavior. Production task ownership lives in MemoryBundle.
 
@@ -481,8 +481,11 @@ pub(in crate::commands::start) async fn initialize_channels(
         );
     }
 
-    let feishu_ids: Vec<_> = instances.iter().filter(|inst| inst.channel_type == "feishu")
-        .map(|inst| alephcore::gateway::channel::ChannelId::new(&inst.id)).collect();
+    let feishu_ids: Vec<_> = instances
+        .iter()
+        .filter(|inst| inst.channel_type == "feishu")
+        .map(|inst| alephcore::gateway::channel::ChannelId::new(&inst.id))
+        .collect();
     let feishu_outbox = channel_registry.prepare_feishu_outbox(&feishu_ids);
     if let Err(error) = &feishu_outbox {
         tracing::error!(%error, "Could not install Feishu outbox policy");
@@ -494,7 +497,10 @@ pub(in crate::commands::start) async fn initialize_channels(
                 let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
                 let mut config = inst.config.clone();
                 inject_channel_secrets(&inst.id, &mut config, &vault);
-                if let Err(error) = channel_registry.register_feishu(&id, config, !disabled).await {
+                if let Err(error) = channel_registry
+                    .register_feishu(&id, config, !disabled)
+                    .await
+                {
                     tracing::warn!(channel = %id, %error, "Could not publish configured Feishu");
                 }
             }
@@ -1360,12 +1366,12 @@ async fn runtime_channel_id(
 #[cfg(test)]
 mod tests {
     use super::{
-        NoteMaintenanceOwner, drain_note_maintenance, drain_note_vault_watcher,
-        spawn_note_index_rebuild, spawn_note_orientation_bootstrap,
+        drain_note_maintenance, drain_note_vault_watcher, spawn_note_index_rebuild,
+        spawn_note_orientation_bootstrap, NoteMaintenanceOwner,
     };
-    use alephcore::memory::notes::NoteIndexer;
     use alephcore::memory::notes::store::NoteStore;
     use alephcore::memory::notes::watcher::spawn_note_vault_watcher;
+    use alephcore::memory::notes::NoteIndexer;
     use alephcore::memory::store::SqliteMemoryBackend;
     use alephcore::sync_primitives::{Arc, Mutex};
     use std::future::Future;

@@ -5,7 +5,7 @@
 
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::executor::ToolRegistry;
@@ -868,12 +868,10 @@ mod tests {
             "Grant a context capability",
         )];
         let context_registry = build_registry_from_tools(tool_registry.clone(), &context_tools);
-        assert!(
-            context_registry
-                .get("context_plugin")
-                .unwrap()
-                .requires_confirmation()
-        );
+        assert!(context_registry
+            .get("context_plugin")
+            .unwrap()
+            .requires_confirmation());
 
         // A plain read-only tool does not.
         let plain_tools = vec![make_unified_tool("search", "Search")];
@@ -930,7 +928,7 @@ mod tests {
 
     #[tokio::test]
     async fn node_invoke_claim_folds_spelling_variants_onto_one_scope() {
-        use crate::tools::concurrency::{ConcurrencyClaim, claims_conflict};
+        use crate::tools::concurrency::{claims_conflict, ConcurrencyClaim};
 
         let tool_registry = Arc::new(MockRegistry {
             results: HashMap::new(),

@@ -64,17 +64,17 @@ mod user_settings;
 
 pub(crate) use cc_tool_aliases::{cc_spellings, normalize_cc_tool_entry, scoped_tool_head};
 pub use consent::{
-    ConsentEntry, ConsentStatus, INLINE_COMMAND_EVENT, SKILL_INLINE_EVENT, ShellHookConsent,
-    Superseded, USER_SKILL_OWNER,
+    ConsentEntry, ConsentStatus, ShellHookConsent, Superseded, INLINE_COMMAND_EVENT,
+    SKILL_INLINE_EVENT, USER_SKILL_OWNER,
 };
+pub(crate) use executor::{bounded_env_value, read_capped, MAX_HOOK_OUTPUT_BYTES};
 pub use executor::{
-    CommandHookInvocation, HookExecutor, HookMemoSink, SessionHookMemoSink, command_hook_invocation,
+    command_hook_invocation, CommandHookInvocation, HookExecutor, HookMemoSink, SessionHookMemoSink,
 };
-pub(crate) use executor::{MAX_HOOK_OUTPUT_BYTES, bounded_env_value, read_capped};
 pub(crate) use matcher::{matcher_notice, warn_on_matcher};
 pub use output_budget::{budget_hook_contexts, join_messages};
 pub(crate) use registry::{HookInput, HookRegistry};
-pub use session_facts::{TranscriptSource, current_transcript_source, with_transcript_source};
+pub use session_facts::{current_transcript_source, with_transcript_source, TranscriptSource};
 pub use user_settings::load_user_hooks;
 pub(crate) use user_settings::{default_kind_for_event, load_registered_user_hooks, parse_event};
 
@@ -766,9 +766,9 @@ pub async fn fire_global_observer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extension::HookPriority;
     use crate::extension::types::{HookAction, HookConfig, HookEvent, HookKind};
     use crate::extension::visibility::ScopeKey;
+    use crate::extension::HookPriority;
 
     #[test]
     fn test_substitute_variables() {
@@ -1218,13 +1218,11 @@ mod tests {
         assert_eq!(result.hooks_executed, 1);
         assert_eq!(result.action_results.len(), 1);
         assert!(result.action_results[0].success);
-        assert!(
-            result.action_results[0]
-                .output
-                .as_ref()
-                .unwrap()
-                .contains("test output")
-        );
+        assert!(result.action_results[0]
+            .output
+            .as_ref()
+            .unwrap()
+            .contains("test output"));
     }
 
     #[test]
@@ -1401,13 +1399,11 @@ mod tests {
 
         assert_eq!(result.hooks_executed, 1);
         assert!(result.action_results[0].success);
-        assert!(
-            result.action_results[0]
-                .output
-                .as_deref()
-                .unwrap_or_default()
-                .contains("approved_output")
-        );
+        assert!(result.action_results[0]
+            .output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("approved_output"));
     }
 
     #[tokio::test]
@@ -1421,13 +1417,11 @@ mod tests {
             .await
             .unwrap();
         assert!(result.action_results[0].success);
-        assert!(
-            result.action_results[0]
-                .output
-                .as_deref()
-                .unwrap_or_default()
-                .contains("ungated")
-        );
+        assert!(result.action_results[0]
+            .output
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ungated"));
     }
 
     #[cfg(unix)]

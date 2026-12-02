@@ -1039,7 +1039,11 @@ pub(crate) fn rust_sources_under(root: &std::path::Path) -> Vec<(String, String)
     walk(root, &mut files);
     let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace = manifest.join("../..");
-    let project = if root.starts_with(&workspace) { workspace.as_path() } else { manifest };
+    let project = if root.starts_with(&workspace) {
+        workspace.as_path()
+    } else {
+        manifest
+    };
     files
         .into_iter()
         .filter_map(|file| {
@@ -2377,9 +2381,7 @@ pub fn after() {}
                 "{rel} is a production file whose stem also appears NESTED in its parent's \
                  inline test block; it must not read as a test module"
             );
-            let text =
-                std::fs::read_to_string(repository().join(rel))
-                    .expect(rel);
+            let text = std::fs::read_to_string(repository().join(rel)).expect(rel);
             assert!(
                 production_text(path, &text).contains("pub fn ")
                     || production_text(path, &text).contains("pub(crate) fn "),

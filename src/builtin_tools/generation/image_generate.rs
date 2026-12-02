@@ -126,9 +126,9 @@ impl ImageGenerateTool {
             let registry = self.registry.read().unwrap_or_else(|e| e.into_inner());
 
             if let Some(name) = &args.provider {
-                let provider = registry.get(name).ok_or_else(|| {
-                    AlephError::tool(format!("Provider '{name}' not found"))
-                })?;
+                let provider = registry
+                    .get(name)
+                    .ok_or_else(|| AlephError::tool(format!("Provider '{name}' not found")))?;
 
                 if !provider.supports(GenerationType::Image) {
                     return Err(AlephError::tool(format!(
@@ -171,7 +171,11 @@ impl ImageGenerateTool {
 
         let duration_ms = start.elapsed().as_millis() as u64;
 
-        let content_type = output.metadata.content_type.as_deref().unwrap_or("image/png");
+        let content_type = output
+            .metadata
+            .content_type
+            .as_deref()
+            .unwrap_or("image/png");
         let (image_location, location_type) = location_and_kind(&output.data, content_type);
 
         info!(

@@ -59,7 +59,9 @@ async fn describe_mounted(
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
-                schema: json!(schemars::schema_for!(crate::gateway::browser_provider::BrowserProviderSnapshot)),
+                schema: json!(schemars::schema_for!(
+                    crate::gateway::browser_provider::BrowserProviderSnapshot
+                )),
             });
         }
         host.describe_channels(&scope).await.map(|(cursor, rows)| {

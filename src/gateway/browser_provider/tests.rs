@@ -288,24 +288,44 @@ async fn live_policy_acknowledgement_fences_mismatches() {
 #[tokio::test]
 async fn viewer_cleanup_can_reach_the_current_generation_while_admission_is_paused() {
     use aleph_browser_provider_ipc::ViewerAttachment;
-    use aleph_protocol::browser_live::{BrowserTargetBinding, ConversationBinding, IssuerIdentity, ViewerBinding};
+    use aleph_protocol::browser_live::{
+        BrowserTargetBinding, ConversationBinding, IssuerIdentity, ViewerBinding,
+    };
 
     let fixture = Fixture::new("normal");
     let runtime = &fixture.runtime;
     let lease = runtime.ensure_ready().await.unwrap();
     runtime.0.lock().accepting = false;
-    assert!(matches!(runtime.hold(&lease), Err(BrowserProviderError::StaleLease)));
+    assert!(matches!(
+        runtime.hold(&lease),
+        Err(BrowserProviderError::StaleLease)
+    ));
     let attachment = ViewerAttachment {
         id: std::num::NonZeroU64::MIN,
         generation: lease.generation(),
         document_epoch: 0,
         binding: ViewerBinding {
-            principal: IssuerIdentity::User { user_id: "owner".into() },
-            task: ConversationBinding { session_key: "session".into(), run_id: "run".into() },
-            target: BrowserTargetBinding { profile: "default".into(), browser_session_id: "browser".into(), target_id: "tab".into() },
+            principal: IssuerIdentity::User {
+                user_id: "owner".into(),
+            },
+            task: ConversationBinding {
+                session_key: "session".into(),
+                run_id: "run".into(),
+            },
+            target: BrowserTargetBinding {
+                profile: "default".into(),
+                browser_session_id: "browser".into(),
+                target_id: "tab".into(),
+            },
         },
     };
-    assert!(matches!(runtime.execute(&lease, Request::ReleaseViewer { attachment }).await.unwrap(), Reply::Acknowledged));
+    assert!(matches!(
+        runtime
+            .execute(&lease, Request::ReleaseViewer { attachment })
+            .await
+            .unwrap(),
+        Reply::Acknowledged
+    ));
     runtime.fence(&lease);
     assert_eq!(runtime.snapshot().state, ProviderState::Stopping);
     fixture.stopped().await;
