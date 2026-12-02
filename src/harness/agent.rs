@@ -11,7 +11,7 @@
 //!
 //! Task 10 (Phase 6b) additionally consumes the optional triad on
 //! `HarnessDeps`:
-//!   * `context_budget.before_turn(...)` — drives compaction / `hit_limit`.
+//!   * `context_budget.before_turn(...)` — drives compaction / session split.
 //!   * `context_compactor.compact(...)` — fires when budget directs warning.
 //!   * `verifier_chain` — consulted between Think and Act every turn;
 //!     a blocking verdict forces one more `Continue` so the model reacts.
