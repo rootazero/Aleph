@@ -5,6 +5,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
@@ -19,6 +20,7 @@ class WakeupModel(Model):
     def __init__(self):
         super().__init__()
         self.requests = []
+        self.adaptive_updated = False
 
     async def respond_model(self, writer, request, text):
         messages = request["messages"]
@@ -39,6 +41,13 @@ class WakeupModel(Model):
                 self.requests.append(messages)
                 self.respond(writer, self.tool_use(request, "bash", arguments), "text/event-stream")
                 return
+        if (prompt.startswith("Scheduled session wakeup (") and prompt.endswith("QA adaptive budget wake")
+                and "loop" in tools and not self.adaptive_updated):
+            self.adaptive_updated = True
+            self.requests.append(messages)
+            self.respond(writer, self.tool_use(request, "loop", {"action": "update", "next_wake": "6s"}),
+                         "text/event-stream")
+            return
         await super().respond_model(writer, request, text)
 
     def sse(self, request, text):
@@ -96,7 +105,7 @@ async def wait_until(read, condition, label, timeout=25):
         await asyncio.sleep(0.2)
 
 
-async def scenario(server, root):
+async def scenario(server, root, *, extended=False):
     model = WakeupModel()
     async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
         port = socket_port()
@@ -269,7 +278,47 @@ async def scenario(server, root):
                 "QA aggregated batch wake" in json.dumps(messages) for messages in requests
             ), "Native children or the aggregated parent wake did not reach the provider")
             receipt["batch_wake"] = batch["key"]
+            if extended:
+                await extended_scenario(rpc, model, root, session, team["id"], recovered, receipt)
     return receipt
+
+
+async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
+    async def manage(action, **fields):
+        result = await rpc.result("loop.wakeup.manage", {"action": action, "session": session, **fields})
+        assert result["success"], result
+        return result["row"]
+
+    await manage("stop")
+    await wait_until(row, lambda current: not current["cleanup_pending"], "Batch cleanup remained pending")
+    task = (await rpc.result("teams.create_task", {"team_id": team_id, "subject": "QA retained settlement"}))["task"]
+    watched = await manage("start", prompt="QA reopened task wake", max_iterations=1,
+                           trigger={"kind": "event", "source": "task_settlement", "id": task["id"]})
+    database, = root.rglob("coord.db")
+    with sqlite3.connect(database) as store:
+        store.execute("UPDATE coord_tasks SET status = 'completed' WHERE id = ?", (task["id"],))
+        store.execute("UPDATE coord_tasks SET status = 'pending' WHERE id = ?", (task["id"],))
+    wake = await wait_until(row, lambda current: current["status"] == "stopped" and current["iterations_used"] == 1,
+                            "A committed terminal transition was lost after the task reopened")
+    assert wake["key"] == watched["key"] and wake["observed_status"] == "completed", wake
+    receipt["retained_task_wake"] = wake["key"]
+
+    await manage("start", prompt="QA adaptive budget wake", trigger={"kind": "adaptive"},
+                 next_wake="2s", token_budget=210)
+    first = await wait_until(row, lambda current: (
+        model.adaptive_updated and current["iterations_used"] == 1 and not current["cleanup_pending"]
+        and current.get("next_wake_ms") is not None
+    ), "The admitted wake did not schedule its model-selected delay")
+    assert 0 < first["next_wake_ms"] - int(time.time() * 1000) < 6500, first
+    for message in ("QA unrelated usage A", "QA unrelated usage B"):
+        await rpc.result("chat.send", {"message": message, "session_key": session})
+        await wait_until(read_model(model), lambda requests: any(
+            message in json.dumps(messages) for messages in requests
+        ), f"Manual input did not reach the model ({message})")
+    spent = await wait_until(row, lambda current: current["status"] == "stopped" and not current["cleanup_pending"],
+                             "Measured wake usage did not stop the token-bounded loop")
+    assert spent["iterations_used"] == 2 and "token budget" in spent["stop_reason"], spent
+    receipt["adaptive_budget"] = spent
 
 
 def read_model(model):
@@ -283,12 +332,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--extended", action="store_true")
     args = parser.parse_args()
     evidence = args.out.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="aleph-wakeups-qa-", dir=evidence))
     print(f"Isolated wakeup evidence: {root}", flush=True)
-    receipt = asyncio.run(scenario(args.server.resolve(), root))
+    receipt = asyncio.run(scenario(args.server.resolve(), root, extended=args.extended))
     (root / "report.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print("PASS real Gateway slash, same-session wake, scope, Cron and restart")
 

@@ -230,24 +230,6 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::get_task(self, id).await
     }
 
-    async fn read_task_with_cut(
-        &self,
-        id: &str,
-    ) -> crate::error::Result<Option<(CoordTask, Option<TaskObservationCut>)>> {
-        let mut conn = self.conn.lock().await;
-        let tx = conn.transaction().map_err(helpers::db_err)?;
-        let Some(task) = row_decode::load_task(&tx, id).map_err(helpers::db_err)? else {
-            return Ok(None);
-        };
-        let cut = task
-            .team_id
-            .as_deref()
-            .map(|team| observation::cut(&tx, team))
-            .transpose()?;
-        tx.commit().map_err(helpers::db_err)?;
-        Ok(Some((task, cut)))
-    }
-
     async fn read_task_settlement(
         &self,
         id: &str,
