@@ -57,7 +57,7 @@ pub async fn handle_list_db(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let owner = if owned_only {
-        let Some(owner) = crate::gateway::caller_identity::current_caller_verified_user() else {
+        let Some(owner) = crate::gateway::caller_identity::current_session_control_user() else {
             return JsonRpcResponse::success(request.id, json!({ "sessions": [], "count": 0 }));
         };
         Some(owner)

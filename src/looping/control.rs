@@ -21,7 +21,7 @@ use crate::capability::special::{
 };
 use crate::capability::special_dispatch::CapabilityInvocationOrigin;
 use crate::gateway::caller_identity::{
-    current_caller_conn_id, current_caller_role, current_caller_verified_user,
+    current_caller_conn_id, current_caller_role, current_session_control_user,
 };
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_manager::{SessionMetadata, SessionState};
@@ -140,7 +140,7 @@ pub(crate) async fn invoke_tool(operation: LoopOperation) -> Result<LoopOperatio
 pub(crate) async fn invoke_rpc(operation: LoopOperation) -> Result<LoopOperationResult, String> {
     let context = CapabilityCallContext::from_trusted_parts(
         OwnerRef::Runtime,
-        current_caller_verified_user(),
+        current_session_control_user(),
         None,
         None,
         current_caller_conn_id(),

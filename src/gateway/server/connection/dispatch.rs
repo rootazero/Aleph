@@ -800,7 +800,7 @@ async fn dispatch_ordinary(
                         | BoundAuthority::Desktop(_)
                 )
             );
-            dispatch_snapshot(
+            let request = dispatch_snapshot(
                 text,
                 mc,
                 live,
@@ -808,8 +808,15 @@ async fn dispatch_ordinary(
                 Some(peer.conn_id.to_owned()),
                 voice_context,
                 local_panel,
-            )
-            .await
+            );
+            #[cfg(any(unix, windows))]
+            if matches!(
+                peer.bound.map(|bound| &bound.authority),
+                Some(BoundAuthority::Desktop(_))
+            ) {
+                return crate::gateway::caller_identity::with_local_desktop_owner(request).await;
+            }
+            request.await
         }
         Err(denial) => denial,
     }
