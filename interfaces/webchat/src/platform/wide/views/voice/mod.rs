@@ -11,7 +11,8 @@ mod turn;
 pub(crate) mod vad;
 pub(crate) mod wav;
 
-use leptos::prelude::*;
+use leptos::{prelude::*, task::spawn_local};
+use serde_json::{json, Value};
 
 use crate::context::DashboardState;
 use crate::i18n::{t, t_string, use_i18n};
@@ -27,6 +28,7 @@ use session::VoiceUi;
 #[derive(Clone, Copy)]
 pub(crate) struct VoiceMode {
     pub open: RwSignal<bool>,
+    available_epoch: RwSignal<Option<u64>>,
     shutdown: StoredValue<Option<Box<dyn FnOnce()>>, LocalStorage>,
 }
 
@@ -34,11 +36,15 @@ impl VoiceMode {
     pub(crate) fn new() -> Self {
         Self {
             open: RwSignal::new(false),
+            available_epoch: RwSignal::new(None),
             shutdown: StoredValue::new_local(None),
         }
     }
 
     pub(crate) fn set_open(self, open: bool) {
+        if open && !self.available() {
+            return;
+        }
         if !open {
             if let Some(shutdown) = self.shutdown.try_update_value(Option::take).flatten() {
                 shutdown();
@@ -47,9 +53,86 @@ impl VoiceMode {
         self.open.set(open);
     }
 
+    pub(crate) fn available(self) -> bool {
+        self.available_epoch.try_get_untracked().flatten().is_some()
+    }
+
     fn on_close(self, shutdown: impl FnOnce() + 'static) {
         self.shutdown.set_value(Some(Box::new(shutdown)));
     }
+}
+
+const CAPABILITIES_CHANGED: &str = "capabilities.changed";
+
+fn voice_service_available(status: &Value) -> bool {
+    status["enabled"].as_bool() == Some(true)
+        && matches!(
+            status["state"].as_str(),
+            Some("Cold" | "Starting" | "Ready")
+        )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VoiceStatusRequest {
+    epoch: u64,
+    revision: u64,
+}
+
+impl VoiceStatusRequest {
+    fn is_current(self, epoch: Option<u64>, revision: Option<u64>) -> bool {
+        epoch == Some(self.epoch) && revision == Some(self.revision)
+    }
+}
+
+fn observe_availability(dash: DashboardState, mode: VoiceMode) {
+    let invalidation = RwSignal::new((0_u64, 0_u64));
+    let subscription = dash.subscribe_events(move |event| {
+        if event.topic == CAPABILITIES_CHANGED {
+            invalidation.try_update(|(revision, retirement)| {
+                *revision += 1;
+                if event.data["voice_retired"].as_bool() == Some(true) {
+                    *retirement += 1;
+                }
+            });
+        }
+    });
+    on_cleanup(move || dash.unsubscribe_events(subscription));
+    Effect::new(move |previous: Option<(Option<u64>, u64)>| {
+        dash.is_connected.track();
+        dash.connection_epoch.track();
+        let (revision, retirement) = invalidation.get();
+        let epoch = dash.current_connection_epoch();
+        if previous != Some((epoch, retirement)) {
+            mode.available_epoch.set(None);
+            mode.set_open(false);
+        }
+        let Some(epoch) = epoch else {
+            return (None, retirement);
+        };
+        let request = VoiceStatusRequest { epoch, revision };
+        spawn_local(async move {
+            // Attach coverage before reading the state. A racing invalidation
+            // replaces this request, even when it came from the same socket.
+            let _ = dash
+                .subscribe_topic_at_epoch(epoch, CAPABILITIES_CHANGED)
+                .await;
+            let available = dash
+                .rpc_call_at_epoch(epoch, "voice.status", json!({}))
+                .await
+                .is_ok_and(|status| voice_service_available(&status));
+            if !request.is_current(
+                dash.current_connection_epoch(),
+                invalidation.try_with_untracked(|(revision, _)| *revision),
+            ) {
+                return;
+            }
+            mode.available_epoch.set(available.then_some(epoch));
+            if !available {
+                mode.set_open(false);
+            }
+        });
+        (Some(epoch), retirement)
+    });
 }
 
 /// Who the caption is quoting.
@@ -73,6 +156,7 @@ enum Caption {
 #[component]
 pub(crate) fn ImmersiveVoiceView() -> impl IntoView {
     let voice_mode = expect_context::<VoiceMode>();
+    observe_availability(expect_context::<DashboardState>(), voice_mode);
     view! {
         <Show when=move || voice_mode.open.get()>
             <VoiceSession />
@@ -239,5 +323,41 @@ mod drive_tests {
             vec!["你好！我能听到你说话。", "有什么我可以帮你的吗？"]
         );
         assert!(fin);
+    }
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_and_invalidation_discard_stale_voice_status() {
+        let request = VoiceStatusRequest {
+            epoch: 1,
+            revision: 0,
+        };
+        assert!(request.is_current(Some(1), Some(0)));
+        assert!(!request.is_current(None, Some(0)));
+        assert!(!request.is_current(Some(2), Some(0)));
+        assert!(!request.is_current(Some(1), Some(1)));
+        assert!(!request.is_current(Some(1), None));
+    }
+
+    #[test]
+    fn enabled_cold_voice_is_available_without_starting_the_provider() {
+        for state in ["Cold", "Starting", "Ready"] {
+            assert!(voice_service_available(
+                &json!({"enabled": true, "state": state})
+            ));
+            assert!(!voice_service_available(
+                &json!({"enabled": false, "state": state})
+            ));
+        }
+        for state in ["Disabled", "Stopping", "Stopped", "Failed"] {
+            assert!(!voice_service_available(
+                &json!({"enabled": true, "state": state})
+            ));
+        }
+        assert!(!voice_service_available(&json!({"enabled": true})));
     }
 }
