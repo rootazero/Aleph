@@ -14,8 +14,8 @@ use crate::providers::message::UnifiedMessage;
 use crate::providers::AiProvider;
 use crate::providers::DefaultProviderHandle;
 use crate::resilience::database::StateDatabase;
-use crate::ProviderRegistry;
 use crate::sync_primitives::Arc;
+use crate::ProviderRegistry;
 
 use super::coordinator::{
     build_coordinator_prompt, build_fallback_plan, build_persona_prompt, parse_coordinator_plan,
@@ -766,7 +766,8 @@ mod tests {
     #[tokio::test]
     async fn test_execute_round_single_persona() {
         // Coordinator selects only one persona
-        let coordinator_response = r#"{"respondents":[{"persona_id":"pm","order":0,"guidance":"Be concise"}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"pm","order":0,"guidance":"Be concise"}]}"#;
 
         let provider = Arc::new(SequentialMockProvider::new(vec![
             coordinator_response.to_string(),
@@ -861,7 +862,8 @@ mod tests {
     #[tokio::test]
     async fn test_execute_round_persona_invocation_failure() {
         // Coordinator succeeds, but persona call fails
-        let coordinator_response = r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":"go"}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":"go"}]}"#;
 
         struct CoordinatorOnlyProvider {
             coordinator_response: String,
@@ -914,7 +916,8 @@ mod tests {
     #[tokio::test]
     async fn test_execute_round_persona_not_found() {
         // Coordinator references a persona not in the session
-        let coordinator_response = r#"{"respondents":[{"persona_id":"ghost","order":0,"guidance":"boo"}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"ghost","order":0,"guidance":"boo"}]}"#;
 
         let provider = Arc::new(SequentialMockProvider::new(vec![
             coordinator_response.to_string()
@@ -940,7 +943,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_execute_round_increments_round_number() {
-        let coordinator_response = r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""}]}"#;
 
         let provider = Arc::new(SequentialMockProvider::new(vec![
             coordinator_response.to_string(),
@@ -1033,7 +1037,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_coordinator_visible() {
-        let coordinator_response = r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":"go"}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":"go"}]}"#;
 
         let provider = Arc::new(SequentialMockProvider::new(vec![
             coordinator_response.to_string(),
@@ -1074,7 +1079,8 @@ mod tests {
         registry.register("special", special_provider);
 
         // Coordinator returns plan selecting the persona with provider override
-        let coordinator_response = r#"{"respondents":[{"persona_id":"custom","order":0,"guidance":""}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"custom","order":0,"guidance":""}]}"#;
 
         let default_provider: Arc<dyn AiProvider> = Arc::new(SequentialMockProvider::new(vec![
             coordinator_response.to_string(),
@@ -1216,7 +1222,8 @@ mod tests {
         // Coordinator returns a single-persona plan; the persona references a
         // provider name that does not exist in the registry, so the executor
         // must fall back to the default AND emit the warn only on first miss.
-        let coordinator_response = r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""}]}"#;
 
         struct TwoCallProvider {
             coordinator_response: String,
@@ -1342,7 +1349,8 @@ mod tests {
     #[tokio::test]
     async fn test_successful_commit_resets_no_commit_counter() {
         // Three calls: empty plan → empty plan → real plan with a respondent.
-        let coordinator_response = r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""}]}"#;
+        let coordinator_response =
+            r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""}]}"#;
         let provider = Arc::new(SequentialMockProvider::new(vec![
             r#"{"respondents":[]}"#.to_string(),
             r#"{"respondents":[]}"#.to_string(),

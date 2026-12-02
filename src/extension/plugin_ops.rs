@@ -5,10 +5,10 @@ use crate::extension::registry::PluginRegistry;
 use crate::extension::types::{PluginInfo, PluginRecord};
 use crate::sync_primitives::Arc;
 
-use super::ExtensionManager;
 use super::plugin_state::{PluginControlError, PluginControlOutcome};
 use super::plugin_target::{PluginAccess, PluginTarget, PluginTargetError};
 use super::visibility::{PluginInstanceKey, ScopeKey};
+use super::ExtensionManager;
 
 impl ExtensionManager {
     /// Execute a plugin tool after an exact canonical dispatch admission.
@@ -769,7 +769,7 @@ impl ExtensionManager {
         plugin_id: &str,
         form: crate::extension::plugin_secrets::SettingsForm,
     ) -> Vec<(String, String)> {
-        use crate::extension::plugin_secrets::{SettingsForm, without_secret_references};
+        use crate::extension::plugin_secrets::{without_secret_references, SettingsForm};
         let Some(instance) = self
             .plugin_registry
             .read()
@@ -859,9 +859,9 @@ impl ExtensionManager {
                 move || adapters.parse_dir_fresh(&root_dir),
             )
             .await
-            .ok_or_else(|| {
-                vec!["Cannot validate configuration: plugin parse cancelled".to_owned()]
-            })?
+            .ok_or_else(
+                || vec!["Cannot validate configuration: plugin parse cancelled".to_owned()],
+            )?
             .map_err(|e| {
                 vec![format!(
                     "Cannot validate configuration: plugin manifest parse failed: {e}"

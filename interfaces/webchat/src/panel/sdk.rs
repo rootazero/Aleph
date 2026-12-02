@@ -10,11 +10,13 @@ use futures::future::LocalBoxFuture;
 use futures::FutureExt;
 #[cfg(any(target_arch = "wasm32", test))]
 use leptos::prelude::Update;
-use leptos::prelude::{on_cleanup, use_context, Effect, Get, GetUntracked, Set, WithUntracked, WithValue};
+use leptos::prelude::{
+    on_cleanup, use_context, Effect, Get, GetUntracked, Set, WithUntracked, WithValue,
+};
 use leptos::task::spawn_local;
 use serde_json::Value;
-use std::collections::VecDeque;
 use shared_ui_logic::terminal_mutation::{TerminalMutationCoordinator, TerminalMutationScope};
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -187,14 +189,16 @@ impl PanelSdk {
         // The built-in terminal does not require community discovery to be
         // ready. Reuse its identity counters without using discovery as an
         // authorization check or resetting the scope on a transport refresh.
-        self.state.panel_discovery.try_with_untracked(|state| {
-            (state.context_epoch(), state.project_context().generation)
-        })
+        self.state
+            .panel_discovery
+            .try_with_untracked(|state| (state.context_epoch(), state.project_context().generation))
     }
 
     pub(super) fn terminal_mutations(&self) -> Result<PanelTerminalMutations, PanelSdkError> {
         self.authorize_terminal_mutations()?;
-        let context = self.terminal_project_context().ok_or(PanelSdkError::Disposed)?;
+        let context = self
+            .terminal_project_context()
+            .ok_or(PanelSdkError::Disposed)?;
         let coordinator = self
             .state
             .terminal_mutations
@@ -264,7 +268,10 @@ impl PanelSdk {
         authorize()?;
         let params = serde_json::to_value(request)
             .map_err(|error| crate::context::RpcFailure::local(error.to_string()))?;
-        let result = self.state.rpc_call_at_epoch_with_code(epoch, "pty.history", params).await;
+        let result = self
+            .state
+            .rpc_call_at_epoch_with_code(epoch, "pty.history", params)
+            .await;
         authorize()?;
         serde_json::from_value(result?)
             .map_err(|error| crate::context::RpcFailure::local(error.to_string()))
@@ -592,16 +599,23 @@ fn reestablish_pty_subscription(
     topic: String,
 ) -> LocalBoxFuture<'static, ()> {
     async move {
-        if !subscription.authorize() { return; }
+        if !subscription.authorize() {
+            return;
+        }
         let permission = subscription.permission.clone();
-        let result = subscription.sdk.establish_pty_coverage(&topic, &permission).await;
+        let result = subscription
+            .sdk
+            .establish_pty_coverage(&topic, &permission)
+            .await;
         if let Ok(coverage) = result {
             let still_current = state.is_connected.try_get_untracked() == Some(true)
                 && state.connection_epoch.try_get_untracked() == Some(coverage.epoch());
             if still_current && subscription.authorize() {
                 let previous = {
                     let mut resources = subscription.resources.lock().unwrap();
-                    if resources.cleanup.is_none() { return; }
+                    if resources.cleanup.is_none() {
+                        return;
+                    }
                     resources.pty_coverage.replace(coverage)
                 };
                 drop(previous);
@@ -616,7 +630,9 @@ fn install_pty_reconnect_observer(subscription: &Arc<SubscriptionState>, topic: 
     let weak = Arc::downgrade(subscription);
     Effect::new(move |_| {
         let epoch = state.connection_epoch.get();
-        let Some(subscription) = weak.upgrade() else { return; };
+        let Some(subscription) = weak.upgrade() else {
+            return;
+        };
         if !state.is_connected.get()
             || subscription.is_disposed()
             || subscription.pty_epoch() == Some(epoch)
@@ -986,7 +1002,10 @@ mod tests {
             let next = replacement.terminal_mutations().unwrap();
             assert!(next.pending());
             next.settle(ticket);
-            assert!(next.pending(), "replacement cannot release another SDK's ticket");
+            assert!(
+                next.pending(),
+                "replacement cannot release another SDK's ticket"
+            );
             assert!(next.reserve().is_none());
             assert!(scope.reserve().is_none());
             settle
@@ -1370,7 +1389,14 @@ mod tests {
                 .unwrap();
             sdk.state.is_connected.set(true);
             let transport = crate::context::tests::PtyHarness::with_rpc(sdk.state, |method, _| {
-                async move { if method == "events.subscribe" { Err("Not connected".into()) } else { Ok(Value::Null) } }.boxed_local()
+                async move {
+                    if method == "events.subscribe" {
+                        Err("Not connected".into())
+                    } else {
+                        Ok(Value::Null)
+                    }
+                }
+                .boxed_local()
             });
             wire_pty(&mut sdk, &transport);
             assert!(matches!(
@@ -1412,17 +1438,31 @@ mod tests {
                 });
                 let observed = Arc::new(Mutex::new(Vec::new()));
                 let scheduled = observed.clone();
-                let mut pending = sdk.subscribe_with_observer("pty.screen", move |subscription, topic| {
-                    scheduled.lock().unwrap().push((Arc::downgrade(subscription), topic));
-                });
+                let mut pending =
+                    sdk.subscribe_with_observer("pty.screen", move |subscription, topic| {
+                        scheduled
+                            .lock()
+                            .unwrap()
+                            .push((Arc::downgrade(subscription), topic));
+                    });
                 assert!(pending.as_mut().now_or_never().is_none());
                 assert_eq!(transport.flush(), [Ok(())]);
                 let subscription = block_on(pending).unwrap();
                 assert_eq!(observed.lock().unwrap()[0].1, "pty.screen");
                 if disposal == 1 {
-                    let mut row = host.registry.lock().unwrap().get(&key("home")).unwrap().clone();
+                    let mut row = host
+                        .registry
+                        .lock()
+                        .unwrap()
+                        .get(&key("home"))
+                        .unwrap()
+                        .clone();
                     row.permissions.clear();
-                    host.registry.lock().unwrap().insert_or_replace(row).unwrap();
+                    host.registry
+                        .lock()
+                        .unwrap()
+                        .insert_or_replace(row)
+                        .unwrap();
                     assert!(subscription.drain().is_empty());
                 } else if disposal == 0 {
                     subscription.clone().dispose();
@@ -1437,7 +1477,10 @@ mod tests {
                 drop(subscription);
                 assert!(observed.lock().unwrap()[0].0.upgrade().is_none());
                 assert_eq!(transport.flush(), [Ok(())]);
-                assert_eq!(transport.methods(), ["events.subscribe", "events.unsubscribe"]);
+                assert_eq!(
+                    transport.methods(),
+                    ["events.subscribe", "events.unsubscribe"]
+                );
             });
         }
     }
@@ -1494,9 +1537,14 @@ mod tests {
     ) -> T {
         let mut future = Box::pin(future);
         loop {
-            if let Some(result) = future.as_mut().now_or_never() { return result; }
+            if let Some(result) = future.as_mut().now_or_never() {
+                return result;
+            }
             let results = transport.flush();
-            assert!(!results.is_empty(), "pending coverage has owned executor work");
+            assert!(
+                !results.is_empty(),
+                "pending coverage has owned executor work"
+            );
             assert!(results.iter().all(Result::is_ok));
         }
     }
@@ -1631,8 +1679,9 @@ mod tests {
                 sdk.state.connection_epoch.set(1);
                 let (reply, waiting) = futures::channel::oneshot::channel::<()>();
                 let waiting = Arc::new(Mutex::new(Some(waiting)));
-                let transport =
-                    crate::context::tests::PtyHarness::with_rpc(sdk.state, move |method, params| {
+                let transport = crate::context::tests::PtyHarness::with_rpc(
+                    sdk.state,
+                    move |method, params| {
                         let waiting =
                             if method == "events.subscribe" && params["topics"][0] == "pty.exit" {
                                 waiting.lock().unwrap().take()
@@ -1660,7 +1709,8 @@ mod tests {
                 let mut replacement_sdk = PanelSdk::new(sdk.state, key("home"));
                 wire_pty(&mut replacement_sdk, &transport);
                 let replacement_screen =
-                    drive_pty(&transport, replacement_sdk.subscribe_terminal("pty.screen")).unwrap();
+                    drive_pty(&transport, replacement_sdk.subscribe_terminal("pty.screen"))
+                        .unwrap();
                 let replacement_exit =
                     drive_pty(&transport, replacement_sdk.subscribe_terminal("pty.exit")).unwrap();
                 if dispose_during_acquire {
@@ -1739,7 +1789,8 @@ mod tests {
             let transport = crate::context::tests::PtyHarness::new(sdk.state);
             wire_pty(&mut sdk, &transport);
             for byte_bound in [false, true] {
-                let subscription = drive_pty(&transport, sdk.subscribe_terminal("pty.screen")).unwrap();
+                let subscription =
+                    drive_pty(&transport, sdk.subscribe_terminal("pty.screen")).unwrap();
                 let event = |data| GatewayEvent {
                     topic: "pty.screen".into(),
                     data,
@@ -1915,10 +1966,19 @@ mod tests {
             sdk.state.is_connected.set(true);
             let calls = Arc::new(AtomicUsize::new(0));
             let recorded = calls.clone();
-            let transport = crate::context::tests::PtyHarness::with_rpc(sdk.state, move |method, _| {
-                let fail = method == "events.subscribe" && recorded.fetch_add(1, Ordering::SeqCst) == 0;
-                async move { if fail { Err("temporary coverage failure".into()) } else { Ok(Value::Null) } }.boxed_local()
-            });
+            let transport =
+                crate::context::tests::PtyHarness::with_rpc(sdk.state, move |method, _| {
+                    let fail = method == "events.subscribe"
+                        && recorded.fetch_add(1, Ordering::SeqCst) == 0;
+                    async move {
+                        if fail {
+                            Err("temporary coverage failure".into())
+                        } else {
+                            Ok(Value::Null)
+                        }
+                    }
+                    .boxed_local()
+                });
             wire_pty(&mut sdk, &transport);
             let subscription = pty_subscription_state(&sdk);
             sdk.state.connection_epoch.set(1);

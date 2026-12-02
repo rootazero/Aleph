@@ -13,15 +13,15 @@ mod secret_resolver;
 
 pub use allowlist::{AllowlistError, AllowlistValidator};
 pub use capabilities::{
-    CredentialBinding, CredentialInject, EndpointPattern, HttpCapability, RateLimit,
-    SecretsCapability, WasmCapabilities, WorkspaceCapability, host_matches_pattern,
+    host_matches_pattern, CredentialBinding, CredentialInject, EndpointPattern, HttpCapability,
+    RateLimit, SecretsCapability, WasmCapabilities, WorkspaceCapability,
 };
 pub use capability_kernel::{CapabilityError, WasmCapabilityKernel};
-pub use credential_injector::{CredentialError, inject_credential};
+pub use credential_injector::{inject_credential, CredentialError};
 pub use limits::WasmResourceLimits;
 pub use secret_resolver::{
-    DenyAllSecretResolver, InMemorySecretResolver, SecretResolver, VaultBackedSecretResolver,
-    shared_resolver,
+    shared_resolver, DenyAllSecretResolver, InMemorySecretResolver, SecretResolver,
+    VaultBackedSecretResolver,
 };
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ use crate::extension::manifest::PluginManifest;
 
 use crate::sync_primitives::{Arc, Mutex};
 
-use extism::{Manifest as ExtismManifest, PTR, PluginBuilder, UserData, Wasm};
+use extism::{Manifest as ExtismManifest, PluginBuilder, UserData, Wasm, PTR};
 
 /// Input for WASM tool calls
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -809,7 +809,7 @@ pub(crate) mod tests {
     #[test]
     fn ordinary_plugin_vm_enforces_the_mounted_memory_limit() {
         use self::guest_fixture::{
-            PAYLOAD_A, call_guest_raw, manifest_with_guest, write_memory_probe_guest,
+            call_guest_raw, manifest_with_guest, write_memory_probe_guest, PAYLOAD_A,
         };
 
         let directory = tempfile::tempdir().unwrap();

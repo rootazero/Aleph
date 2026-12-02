@@ -508,7 +508,7 @@ mod wire_tests {
 
     use crate::command::CommandParser;
     use crate::executor::ToolRegistry;
-    use crate::gateway::inbound_router::{SLASH_COMMAND_MODE_KEY, serialize_parsed_command};
+    use crate::gateway::inbound_router::{serialize_parsed_command, SLASH_COMMAND_MODE_KEY};
     use crate::skill::SkillInfo;
     use crate::tool_metadata::{ToolCatalog, ToolSource, UnifiedTool};
 

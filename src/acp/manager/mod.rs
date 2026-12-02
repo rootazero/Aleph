@@ -115,7 +115,8 @@ struct ManagerState {
 
 impl ManagerState {
     fn publish_registrations(&self) {
-        self.registration_changes.send_modify(|revision| *revision += 1);
+        self.registration_changes
+            .send_modify(|revision| *revision += 1);
     }
 
     // These hooks only enqueue a persistence event and invalidate a projection.

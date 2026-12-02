@@ -564,10 +564,13 @@ impl BuiltinToolRegistry {
         crate::strategy::init_global(strategy_store.clone());
         let strategy_tool = crate::builtin_tools::StrategyTool::new(strategy_store);
 
-        let browser_profile_manager = Arc::new(crate::browser::remote_manager::ProfileManager::with_runtime(
-            config.browser_provider.clone(),
-        ));
-        let pdf_generate_tool = pdf_generate_tool.with_browser_provider(config.browser_provider.clone());
+        let browser_profile_manager = Arc::new(
+            crate::browser::remote_manager::ProfileManager::with_runtime(
+                config.browser_provider.clone(),
+            ),
+        );
+        let pdf_generate_tool =
+            pdf_generate_tool.with_browser_provider(config.browser_provider.clone());
         // The registry's own producer (shared resource/grant stores + event bus),
         // or None: boot leaves it unset, so tools publish nothing by default.
         let browser_live_producer = config.browser_live_producer().ok();

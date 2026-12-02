@@ -17,8 +17,8 @@
 //! — both go through [`derive_readiness`] and [`write_readiness`]; nothing
 //! else writes `PluginStatus::Pending` onto a registry row.
 
-use crate::extension::PluginRegistry;
 use crate::extension::types::PluginStatus;
+use crate::extension::PluginRegistry;
 use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
 

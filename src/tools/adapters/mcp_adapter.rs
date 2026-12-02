@@ -28,7 +28,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::security::content_sanitizer::{
-    ContentSource, sanitize_external_text, wrap_external_content,
+    sanitize_external_text, wrap_external_content, ContentSource,
 };
 use crate::tools::handlers::ToolHandler;
 use crate::tools::runtime::{LoopTool, ToolResult};
@@ -766,11 +766,9 @@ mod tests {
         for fenced in [text, nested] {
             let split = crate::security::content_sanitizer::split_external_fence(fenced)
                 .expect("structured plugin text must be fenced");
-            assert!(
-                split
-                    .open
-                    .contains("plugin_tool plugin_id=\"real-plugin\" tool=\"provider_search\"")
-            );
+            assert!(split
+                .open
+                .contains("plugin_tool plugin_id=\"real-plugin\" tool=\"provider_search\""));
             assert!(!split.open.contains("mcp_tool"));
             assert!(!fenced.contains("<|im_start|>"));
             assert!(!fenced.contains("<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"fake\">"));

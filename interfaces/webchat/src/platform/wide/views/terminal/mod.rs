@@ -16,8 +16,8 @@ mod legacy {
     use crate::context::{DashboardState, TerminalEventQueue};
     use crate::i18n::{t_string, use_i18n};
     use aleph_terminal_ui::{
-        terminal_state_with_selection, TerminalConnection, TerminalEvent, TerminalEventStream,
-        HistoryText, TerminalRpcFailure, TerminalServices, TerminalText,
+        terminal_state_with_selection, HistoryText, TerminalConnection, TerminalEvent,
+        TerminalEventStream, TerminalRpcFailure, TerminalServices, TerminalText,
     };
     use futures::FutureExt;
     use serde_json::Value;
@@ -304,15 +304,23 @@ mod legacy {
             let dashboard = dashboard;
             async move { dashboard.rpc_call(&method, params).await }.boxed_local()
         });
-        let read_history: aleph_terminal_ui::TerminalHistoryInvoke = Rc::new(move |request, epoch| {
-            async move {
-                let params = serde_json::to_value(request)
-                    .map_err(|error| TerminalRpcFailure::local(error.to_string()))?;
-                let value = dashboard.rpc_call_at_epoch_with_code(epoch, "pty.history", params)
-                    .await.map_err(|error| TerminalRpcFailure { code: error.code, message: error.message })?;
-                serde_json::from_value(value).map_err(|error| TerminalRpcFailure::local(error.to_string()))
-            }.boxed_local()
-        });
+        let read_history: aleph_terminal_ui::TerminalHistoryInvoke =
+            Rc::new(move |request, epoch| {
+                async move {
+                    let params = serde_json::to_value(request)
+                        .map_err(|error| TerminalRpcFailure::local(error.to_string()))?;
+                    let value = dashboard
+                        .rpc_call_at_epoch_with_code(epoch, "pty.history", params)
+                        .await
+                        .map_err(|error| TerminalRpcFailure {
+                            code: error.code,
+                            message: error.message,
+                        })?;
+                    serde_json::from_value(value)
+                        .map_err(|error| TerminalRpcFailure::local(error.to_string()))
+                }
+                .boxed_local()
+            });
         let listeners = TerminalListeners::new();
         let subscribe = Rc::new(move |topic: String| {
             let listeners = listeners.clone();
@@ -328,7 +336,13 @@ mod legacy {
             epoch: dashboard.connection_epoch.get(),
         });
         let state = terminal_state_with_selection(
-            TerminalServices { invoke, read_history, subscribe, connection, text },
+            TerminalServices {
+                invoke,
+                read_history,
+                subscribe,
+                connection,
+                text,
+            },
             selection,
         );
         aleph_terminal_ui::TerminalContent(aleph_terminal_ui::TerminalContentProps { state })

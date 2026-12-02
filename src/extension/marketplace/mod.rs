@@ -16,11 +16,12 @@ use github_source::sync_github_marketplace;
 use local_source::resolve_local_marketplace;
 use manifest::parse_marketplace_manifest;
 pub use names::reject_unsafe_segment;
-pub use source_spec::{MarketplaceSpec, classify};
+pub use source_spec::{classify, MarketplaceSpec};
 pub use types::{
-    BUILTIN_MARKETPLACE_NAME, BUILTIN_MARKETPLACE_SOURCE, MarketplaceConfig, MarketplaceListing,
-    MarketplaceManifest, MarketplacePluginEntry, MarketplaceProblem, MarketplaceSourceType,
-    PluginSearchResult, configs_from_entries, default_install_dir, marketplace_cache_dir,
+    configs_from_entries, default_install_dir, marketplace_cache_dir, MarketplaceConfig,
+    MarketplaceListing, MarketplaceManifest, MarketplacePluginEntry, MarketplaceProblem,
+    MarketplaceSourceType, PluginSearchResult, BUILTIN_MARKETPLACE_NAME,
+    BUILTIN_MARKETPLACE_SOURCE,
 };
 
 // =============================================================================
@@ -1241,11 +1242,10 @@ mod tests {
         assert_eq!(by_desc.entries.len(), 1);
         assert_eq!(by_desc.entries[0].plugin.name, "alpha");
 
-        assert!(
-            mgr.browse(None, Some("nothing-matches-this"))
-                .entries
-                .is_empty()
-        );
+        assert!(mgr
+            .browse(None, Some("nothing-matches-this"))
+            .entries
+            .is_empty());
         // A blank query is "everything", not "match the empty string".
         assert_eq!(mgr.browse(None, Some("   ")).entries.len(), 3);
     }

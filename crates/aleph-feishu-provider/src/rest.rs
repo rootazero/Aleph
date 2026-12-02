@@ -1,11 +1,11 @@
 use std::{collections::VecDeque, path::Path, time::Duration};
 
 use aleph_feishu_provider_ipc::{
-    BoundReplyTargetWire, Effect, FeishuSend, StagedAttachment,
     config::{FeishuActivation, FeishuConfigShape, RenderMode},
+    BoundReplyTargetWire, Effect, FeishuSend, StagedAttachment,
 };
-use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, multipart};
-use serde_json::{Value, json};
+use reqwest::{multipart, Client, Method, RequestBuilder, StatusCode, Url};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, sync::Mutex, time::Instant};
 

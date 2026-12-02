@@ -609,8 +609,8 @@ pub fn register_synthesis(
                 .data
                 .filter(|bytes| !bytes.is_empty())
                 .ok_or(VoiceErrorKind::UnsupportedOutput)?;
-            let mime = turn_audio_mime(&attachment.mime_type)
-                .ok_or(VoiceErrorKind::UnsupportedOutput)?;
+            let mime =
+                turn_audio_mime(&attachment.mime_type).ok_or(VoiceErrorKind::UnsupportedOutput)?;
             let base64_size =
                 base64::encoded_len(bytes.len(), true).ok_or(VoiceErrorKind::TooLarge)?;
             let mut response = JsonRpcResponse::success(

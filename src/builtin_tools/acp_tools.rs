@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use super::{notify_tool_result, notify_tool_start};
-pub use crate::acp::capability::{AcpDelegateArgs, AcpDelegateOutput};
 use crate::acp::capability::{delegate, resolve_cwd};
+pub use crate::acp::capability::{AcpDelegateArgs, AcpDelegateOutput};
 use crate::acp::manager::AcpAdapterManager;
 use crate::acp::session::CancelDispatch;
 #[cfg(test)]
@@ -239,7 +239,8 @@ impl AcpSessionControlTool {
 #[async_trait]
 impl AlephTool for AcpSessionControlTool {
     const NAME: &'static str = "acp_session_control";
-    const DESCRIPTION: &'static str = "Control an existing ACP session: set_mode, set_model, set_config_option, \
+    const DESCRIPTION: &'static str =
+        "Control an existing ACP session: set_mode, set_model, set_config_option, \
          authenticate, or cancel. Requires that the session has already been \
          created (use acp_delegate first to create one).";
 
@@ -420,7 +421,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod registered_tool_tests {
     use super::*;
-    use crate::approval::tool_call::{CallIdentity, with_call_identity};
+    use crate::approval::tool_call::{with_call_identity, CallIdentity};
     use crate::capability::facade::{Scope, Zahir};
     use crate::capability::ownership::OwnershipTree;
     use crate::capability::zahir_facade::ZahirFacade;
@@ -428,15 +429,15 @@ mod registered_tool_tests {
         acp::{AcpAdapterEntry, TrustLevel},
         policies::ExecTier,
     };
-    use crate::executor::ToolRegistry;
     use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
-    use crate::tools::ToolHandlerRegistry;
+    use crate::executor::ToolRegistry;
     use crate::tools::adapters::McpRegistryTool;
     use crate::tools::handlers::builtin::register_builtin_routers;
     use crate::tools::runtime::LoopToolRegistry;
     use crate::tools::scoped::ScopedToolService;
     use crate::tools::service::ToolService;
     use crate::tools::turn_context::TurnContext;
+    use crate::tools::ToolHandlerRegistry;
     use serde_json::json;
     use std::time::Duration;
 
@@ -509,12 +510,10 @@ mod registered_tool_tests {
         );
         let snapshot = facade.describe(Scope::default());
         for name in names {
-            assert!(
-                snapshot
-                    .capabilities
-                    .iter()
-                    .any(|descriptor| descriptor.id.name == name)
-            );
+            assert!(snapshot
+                .capabilities
+                .iter()
+                .any(|descriptor| descriptor.id.name == name));
         }
         let mut inner = LoopToolRegistry::new();
         inner.bind_canonical_registry(Arc::clone(&registry), Arc::new(|_| true));

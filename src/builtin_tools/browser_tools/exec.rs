@@ -871,9 +871,7 @@ async fn eval_condition_once(
     if out.contains(crate::browser::wait_probe::WAIT_PROBE_FOUND) {
         Ok(true)
     } else if out.contains(crate::browser::wait_probe::WAIT_PROBE_ERROR) {
-        Err(format!(
-            "invalid CSS selector in {condition:?} — the page rejected it"
-        ).into())
+        Err(format!("invalid CSS selector in {condition:?} — the page rejected it").into())
     } else {
         Ok(false)
     }
@@ -903,7 +901,8 @@ async fn read_guard(
         Some(violation) => Err(format!(
             "current page blocked by SSRF policy ({violation}); \
              navigate to an allowed URL before reading page content"
-        ).into()),
+        )
+        .into()),
         None => Ok(()),
     }
 }
@@ -1139,14 +1138,19 @@ impl ExecRunner<'_> {
         &'a mut self,
         action: &'a PlannedAction,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = std::result::Result<StepResult, StepFailure>> + Send + 'a>,
+        Box<
+            dyn std::future::Future<Output = std::result::Result<StepResult, StepFailure>>
+                + Send
+                + 'a,
+        >,
     > {
         Box::pin(async move {
             if self.started.elapsed().as_millis() as u64 >= MAX_EXEC_BUDGET_MS {
                 return Err(format!(
                     "wall-clock budget of {MAX_EXEC_BUDGET_MS}ms exhausted after {} actions",
                     self.steps_run
-                ).into());
+                )
+                .into());
             }
             if self.refs_stale && carries_ref(action) {
                 // The message ENDS with the resnapshot hint — pinned by test.
@@ -1154,7 +1158,8 @@ impl ExecRunner<'_> {
                     "{} targets a snapshot ref, but an earlier step in this procedure \
                  navigated; refs may be stale; take a fresh snapshot",
                     action_label(action)
-                ).into());
+                )
+                .into());
             }
             if let Some((action_type, verb, target)) = approval_surface(action) {
                 if let Some(message) =
@@ -1242,20 +1247,24 @@ impl ExecRunner<'_> {
                         }
                         Ok(false) => {}
                         Err(error) => {
-                            return Err(error.with_context(|reason| format!(
-                                "the repeat's until-condition could not be evaluated \
+                            return Err(error.with_context(|reason| {
+                                format!(
+                                    "the repeat's until-condition could not be evaluated \
                                  ({reason}); the procedure is aborted, because a condition \
                                  that cannot be read is neither true nor false"
-                            )));
+                                )
+                            }));
                         }
                     }
                     for inner in actions {
                         let mut result = self.run_step(inner).await.map_err(|error| {
-                            error.with_context(|reason| format!(
-                                "repeat iteration {}, inner step '{}': {reason}",
-                                iterations + 1,
-                                action_label(inner)
-                            ))
+                            error.with_context(|reason| {
+                                format!(
+                                    "repeat iteration {}, inner step '{}': {reason}",
+                                    iterations + 1,
+                                    action_label(inner)
+                                )
+                            })
                         })?;
                         result.action = format!("iter {}: {}", iterations + 1, result.action);
                         nested.push(result);
@@ -1283,11 +1292,15 @@ impl ExecRunner<'_> {
             } => {
                 let held = eval_condition_once(self.manager, self.backend, self.tab_id, condition)
                     .await
-                    .map_err(|error| error.with_context(|reason| format!(
-                        "the if-condition could not be evaluated ({reason}); the \
+                    .map_err(|error| {
+                        error.with_context(|reason| {
+                            format!(
+                                "the if-condition could not be evaluated ({reason}); the \
                          procedure is aborted, because a condition that cannot be \
                          read is neither true nor false"
-                    )))?;
+                            )
+                        })
+                    })?;
                 let arm = if held { Some(then) } else { otherwise.as_ref() };
                 let mut nested = Vec::new();
                 if let Some(steps) = arm {
@@ -1495,9 +1508,11 @@ async fn run_one(
         ),
         // Compound steps never arrive here — `dispatch` intercepts them and
         // recurses through `run_step`. An internal error, not a panic path.
-        PlannedAction::Repeat { .. } | PlannedAction::If { .. } => {
-            Err("internal: repeat/if steps are executed by ExecRunner::dispatch".to_owned().into())
-        }
+        PlannedAction::Repeat { .. } | PlannedAction::If { .. } => Err(
+            "internal: repeat/if steps are executed by ExecRunner::dispatch"
+                .to_owned()
+                .into(),
+        ),
     }
 }
 
@@ -1569,9 +1584,11 @@ impl AlephTool for BrowserExecTool {
                             args.profile
                         )),
                     }),
-                    Some((_, StepFailure::OutcomeUnknown)) => Err(
-                        crate::error::AlephError::ToolOutcomeUnknown { name: Self::NAME.into() },
-                    ),
+                    Some((_, StepFailure::OutcomeUnknown)) => {
+                        Err(crate::error::AlephError::ToolOutcomeUnknown {
+                            name: Self::NAME.into(),
+                        })
+                    }
                     Some((ordinal, StepFailure::Rejected(err))) => {
                         let completed = ordinal - 1;
                         Ok(BrowserExecOutput {
@@ -1589,7 +1606,11 @@ impl AlephTool for BrowserExecTool {
                     }
                 }
             }
-            Err(e) => Ok(refuse(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
+            Err(e) => Ok(refuse(super::operation_error_text(
+                &self.manager,
+                Self::NAME,
+                &e,
+            )?)),
         }
     }
 }
@@ -1825,7 +1846,10 @@ mod tests {
         planned: &[PlannedAction],
     ) -> (Vec<StepResult>, Option<(usize, String)>) {
         let (steps, failure) = execute_actions(manager, None, backend, "1", planned).await;
-        (steps, failure.map(|(ordinal, error)| (ordinal, error.to_string())))
+        (
+            steps,
+            failure.map(|(ordinal, error)| (ordinal, error.to_string())),
+        )
     }
 
     #[test]

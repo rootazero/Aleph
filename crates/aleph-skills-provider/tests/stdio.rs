@@ -5,8 +5,8 @@ use std::{
 };
 
 use aleph_skills_provider_ipc::{
-    ObservationKey, PROTOCOL_VERSION, PROVIDER_ID, ProviderReply, ProviderRequest, RootLayout,
-    RootSpec, domain::SkillSource, read_frame, write_frame,
+    domain::SkillSource, read_frame, write_frame, ObservationKey, ProviderReply, ProviderRequest,
+    RootLayout, RootSpec, PROTOCOL_VERSION, PROVIDER_ID,
 };
 
 fn spawn() -> std::process::Child {

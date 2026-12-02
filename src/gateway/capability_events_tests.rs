@@ -445,7 +445,9 @@ async fn domain_adapter_cannot_skip_final_policy() {
     source.bind_handler().unwrap();
     register_canonical_adapters_with_tools_and_source(&specials, Some(&tools), Some(&source))
         .unwrap();
-    source.boot_terminal(Arc::new(GatewayEventBus::new())).unwrap();
+    source
+        .boot_terminal(Arc::new(GatewayEventBus::new()))
+        .unwrap();
     let initial = source.native_lifecycle_snapshot().unwrap();
     let reference = Reference {
         id: CapabilityId {

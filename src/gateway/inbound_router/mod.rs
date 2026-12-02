@@ -30,8 +30,8 @@ use tracing::{error, info, warn};
 use super::agent_instance::AgentRegistry;
 use super::channel::{InboundMessage, OutboundMessage, CB_MESSAGE_ID_PREFIX};
 use super::channel_policy::ChannelPolicyProjection;
-use super::channel_registry::ChannelRegistry;
 use super::channel_registry::binding::ingress::{AcceptedBoundIngress, IngressReceipt};
+use super::channel_registry::ChannelRegistry;
 
 #[derive(Clone)]
 pub(crate) enum BoundRoute {
@@ -981,10 +981,10 @@ impl InboundMessageRouter {
                 }
             }
 
-        // Build context with resolved agent
-        let ctx = self
-            .build_context_with_agent(&msg, &agent_id, resolved_route.as_ref())
-            .await;
+            // Build context with resolved agent
+            let ctx = self
+                .build_context_with_agent(&msg, &agent_id, resolved_route.as_ref())
+                .await;
 
             // Check permissions
             match self.check_permission(ctx).await {

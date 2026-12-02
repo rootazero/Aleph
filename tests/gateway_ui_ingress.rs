@@ -189,11 +189,17 @@ impl Fixture {
         let facade = host.facade();
         let mut config = alephcore::Config::default();
         config.agents.defaults.workspace_root = Some(scratch.path().to_owned());
-        let terminal = Arc::new(alephcore::capability::tool_adapters::TerminalCapabilitySource::new(
-            host.specials(), facade.policy(), Arc::downgrade(&facade),
-            Arc::new(tokio::sync::RwLock::new(config)),
-        ));
-        facade.bind_terminal_source(Arc::downgrade(&terminal)).unwrap();
+        let terminal = Arc::new(
+            alephcore::capability::tool_adapters::TerminalCapabilitySource::new(
+                host.specials(),
+                facade.policy(),
+                Arc::downgrade(&facade),
+                Arc::new(tokio::sync::RwLock::new(config)),
+            ),
+        );
+        facade
+            .bind_terminal_source(Arc::downgrade(&terminal))
+            .unwrap();
         terminal.bind_handler().unwrap();
         set_projection_host(host.clone());
         let security = Arc::new(SecurityStore::in_memory().unwrap());
@@ -284,7 +290,10 @@ impl Fixture {
             .await
             .expect("fixture server must join")
             .unwrap();
-        self.terminal.shutdown_terminal().await.expect("owned terminal companion must settle");
+        self.terminal
+            .shutdown_terminal()
+            .await
+            .expect("owned terminal companion must settle");
         self.host.close_and_await().await;
     }
 }
@@ -373,7 +382,9 @@ async fn attach(peer: &mut Peer, session: &str) -> Value {
 }
 
 async fn pty_survives(f: &mut Fixture, marker: &str) {
-    let Some(id) = &f.pty else { return; };
+    let Some(id) = &f.pty else {
+        return;
+    };
     let input = if cfg!(windows) {
         // cmd.exe executes on CR. Escape the first underscore so terminal
         // input echo cannot itself satisfy the assertion on command output.
@@ -381,13 +392,19 @@ async fn pty_survives(f: &mut Fixture, marker: &str) {
     } else {
         format!("{marker}\n")
     };
-    let input = f.a.rpc("pty.input", json!({"session_id": id, "data": input})).await;
-    assert!(input.get("error").is_none(), "UI teardown closed terminal input: {input}");
+    let input =
+        f.a.rpc("pty.input", json!({"session_id": id, "data": input}))
+            .await;
+    assert!(
+        input.get("error").is_none(),
+        "UI teardown closed terminal input: {input}"
+    );
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let reply = f.a.rpc("pty.attach", json!({"session_id": id})).await;
-            let screen: aleph_protocol::pty::PtyAttachResponse = serde_json::from_value(reply["result"].clone())
-                .unwrap_or_else(|error| panic!("owned terminal snapshot: {error}: {reply}"));
+            let screen: aleph_protocol::pty::PtyAttachResponse =
+                serde_json::from_value(reply["result"].clone())
+                    .unwrap_or_else(|error| panic!("owned terminal snapshot: {error}: {reply}"));
             if screen
                 .patch
                 .rows

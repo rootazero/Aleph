@@ -13,8 +13,8 @@
 //!
 //! See `docs/superpowers/specs/2026-12-02-capability-group-design.md`.
 
-use crate::config::Config;
 use crate::config::types::policies::TerminalConfig;
+use crate::config::Config;
 use crate::error::{AlephError, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};

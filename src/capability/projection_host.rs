@@ -647,7 +647,14 @@ impl ProjectionHost {
         diagnostics_enabled: bool,
     ) -> Arc<Self> {
         Self::mount_with_runtime_sources(
-            registry, tree, memory, specials, policy, events, diagnostics_enabled, None,
+            registry,
+            tree,
+            memory,
+            specials,
+            policy,
+            events,
+            diagnostics_enabled,
+            None,
         )
     }
 

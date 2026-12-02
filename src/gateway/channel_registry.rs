@@ -554,9 +554,7 @@ impl ChannelRegistry {
         // latches observation failures fail closed; returning here therefore
         // retains the incumbent's live state while preserving that durable
         // safety fence.
-        if let Err(error) =
-            self.observe_delivery_policy(&channel_id, &*channel, false)
-        {
+        if let Err(error) = self.observe_delivery_policy(&channel_id, &*channel, false) {
             warn!(
                 channel = %channel_id,
                 phase = "replacement_policy_observation",
@@ -679,9 +677,7 @@ impl ChannelRegistry {
         // latches observation failures fail closed; returning here therefore
         // retains the incumbent's live state while preserving that durable
         // safety fence.
-        if let Err(error) =
-            self.observe_delivery_policy(&channel_id, &*channel, false)
-        {
+        if let Err(error) = self.observe_delivery_policy(&channel_id, &*channel, false) {
             warn!(
                 channel = %channel_id,
                 phase = "replacement_policy_observation",
@@ -1215,10 +1211,15 @@ impl ChannelRegistry {
             ChannelError::Internal("Gateway channel ownership source unavailable".into())
         })?;
         let contract = ChannelLifecycleContract::new(
-            OwnerRef::Runtime, LifetimeScope::Runtime, VisibilityScope::default(),
-            binding::ChannelLifecycleDeclarationV1::bridge_schema(), ProjectionMetadata::default(),
-        ).map_err(|error| ChannelError::Internal(error.to_string()))?;
-        let adapter = Box::new(super::interfaces::feishu::bound::DisabledFeishu::new(id.clone()).await);
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+            binding::ChannelLifecycleDeclarationV1::bridge_schema(),
+            ProjectionMetadata::default(),
+        )
+        .map_err(|error| ChannelError::Internal(error.to_string()))?;
+        let adapter =
+            Box::new(super::interfaces::feishu::bound::DisabledFeishu::new(id.clone()).await);
         if self.contains(id).await {
             self.replace_bound_channel_at_intent(
                 id,
@@ -1310,7 +1311,8 @@ impl ChannelRegistry {
     ) -> Option<(serde_json::Value, serde_json::Value, u64)> {
         let mut declared = config.channels.get(id.as_str())?.clone();
         if crate::ChannelInstanceConfig::declared_type(id.as_str(), &declared) != Some("feishu")
-            || crate::ChannelInstanceConfig::is_explicitly_disabled(&declared) {
+            || crate::ChannelInstanceConfig::is_explicitly_disabled(&declared)
+        {
             return None;
         }
         declared.as_object_mut()?.remove("type");
@@ -1906,7 +1908,9 @@ impl ChannelRegistry {
         let registry = self.clone();
         let id = id.clone();
         tokio::spawn(async move {
-            registry.apply_webhook_config(&id, config, install_policy).await
+            registry
+                .apply_webhook_config(&id, config, install_policy)
+                .await
         })
         .await
         .map_err(|error| ChannelError::Internal(error.to_string()))?
@@ -2479,7 +2483,10 @@ impl ChannelRegistry {
     }
 
     fn ensure_channel_admission_open(&self) -> Result<(), ChannelBindingError> {
-        if self.channel_admission_closed.load(std::sync::atomic::Ordering::Relaxed) {
+        if self
+            .channel_admission_closed
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Err(ChannelBindingError::Retiring);
         }
         Ok(())
@@ -2487,14 +2494,19 @@ impl ChannelRegistry {
 
     pub async fn close_channel_admission(&self) {
         let _source = self.lifecycle_sync.lock().await;
-        self.channel_admission_closed.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.channel_admission_closed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Drain lifecycle drivers already admitted, then retire every channel.
     pub async fn shutdown_channels(self: &Arc<Self>) -> Vec<(ChannelId, ChannelResult<()>)> {
         self.close_channel_admission().await;
         let _publication = self.source_publication_sync.lock().await;
-        let drivers: Vec<_> = self.channels.read().await.values()
+        let drivers: Vec<_> = self
+            .channels
+            .read()
+            .await
+            .values()
             .filter_map(|entry| entry.runtime.lock().unwrap().driver.clone())
             .collect();
         for driver in drivers {
@@ -3798,10 +3810,13 @@ impl ChannelRegistry {
             store
                 .observe_channel_policy(channel_id.as_str(), channel.outbound_delivery_policy())
                 .map_err(|_| ChannelError::Internal("delivery policy persistence failed".into()))?;
-            if has_delivery_authority || channel.info().channel_type.eq_ignore_ascii_case("feishu") {
-                store.retire_unproved_feishu(channel_id.as_str()).map_err(|_| {
-                    ChannelError::Internal("delivery destination retirement failed".into())
-                })?;
+            if has_delivery_authority || channel.info().channel_type.eq_ignore_ascii_case("feishu")
+            {
+                store
+                    .retire_unproved_feishu(channel_id.as_str())
+                    .map_err(|_| {
+                        ChannelError::Internal("delivery destination retirement failed".into())
+                    })?;
             }
         }
         Ok(())
@@ -4372,14 +4387,19 @@ mod tests {
                 .with_webhook_ownership(Arc::new(OwnershipTree::new())),
         );
         assert!(!registry.contains(&id).await);
-        registry.prepare_feishu_outbox(std::slice::from_ref(&id)).unwrap();
+        registry
+            .prepare_feishu_outbox(std::slice::from_ref(&id))
+            .unwrap();
         assert!(store.claim_due(100, 10).unwrap().is_empty());
         let dead = store.recent_dead_letters(10).unwrap();
         assert_eq!(dead.len(), 1);
         assert_eq!(dead[0].reason, DeadLetterReason::UnprovedDestination);
         store.redrive_dead_letters(100, Some(id.as_str())).unwrap();
         assert!(store.claim_due(100, 10).unwrap().is_empty());
-        registry.register_feishu(&id, serde_json::json!({}), false).await.unwrap();
+        registry
+            .register_feishu(&id, serde_json::json!({}), false)
+            .await
+            .unwrap();
         assert!(registry.capture_bound_channel(&id).await.is_ok());
         assert_eq!(registry.list().await[0].status, ChannelStatus::Disabled);
         assert!(registry.start_channel(&id).await.is_err());
@@ -4404,11 +4424,21 @@ mod tests {
             "domain": "http://127.0.0.1:8080", "connection_mode": "websocket", "streaming": true,
         }), true).await.unwrap();
         assert!(registry.capture_bound_channel(&historical).await.is_ok());
-        assert!(registry.get_capabilities(&historical).await.unwrap().editing);
+        assert!(
+            registry
+                .get_capabilities(&historical)
+                .await
+                .unwrap()
+                .editing
+        );
         let dead = store.recent_dead_letters(10).unwrap();
         assert_eq!(dead.len(), 2);
-        assert!(dead.iter().all(|row| row.reason == DeadLetterReason::UnprovedDestination));
-        store.redrive_dead_letters(2000, Some(historical.as_str())).unwrap();
+        assert!(dead
+            .iter()
+            .all(|row| row.reason == DeadLetterReason::UnprovedDestination));
+        store
+            .redrive_dead_letters(2000, Some(historical.as_str()))
+            .unwrap();
         assert!(store.claim_due(2000, 10).unwrap().is_empty());
     }
 

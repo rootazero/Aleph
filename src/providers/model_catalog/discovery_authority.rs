@@ -111,7 +111,7 @@ pub(crate) fn replace_config(live: &mut Config, mut next: Config) {
 mod tests {
     use super::*;
     use crate::config::ProviderConfig;
-    use crate::gateway::security::{SharedTokenManager, store::SecurityStore};
+    use crate::gateway::security::{store::SecurityStore, SharedTokenManager};
     use std::sync::Arc;
     use tokio::sync::RwLock;
 

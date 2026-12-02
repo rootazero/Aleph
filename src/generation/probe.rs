@@ -107,9 +107,7 @@ fn probe_url(base_url: Option<&str>, provider_type: &str) -> Option<String> {
             let canonical = canonical_provider_type(provider_type);
             get_preset_by_type(canonical.as_ref())
                 .and_then(|p| p.base_url)
-                .or_else(|| {
-                    default_endpoint_for(canonical.as_ref())
-                })
+                .or_else(|| default_endpoint_for(canonical.as_ref()))
         })?;
 
     match resolve_base_url(raw) {
@@ -371,7 +369,9 @@ mod tests {
 
         // …and the aliases whose canonical preset carries a base URL must
         // find it, instead of answering "no base_url".
-        for alias in ["dalle", "tts", "whisper", "deepgram", "bfl_flux", "flux", "sdxl"] {
+        for alias in [
+            "dalle", "tts", "whisper", "deepgram", "bfl_flux", "flux", "sdxl",
+        ] {
             assert!(
                 probe_url(None, alias).is_some(),
                 "alias '{alias}' has no preset to fall back on"

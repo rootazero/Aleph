@@ -5,18 +5,18 @@
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
-use crate::config::{Config, ConfigUiHints, generate_config_schema_json};
+use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::hot_reload::ConfigWatcher;
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 
 #[cfg(test)]
 mod terminal_tests;
@@ -146,12 +146,12 @@ pub(crate) async fn reload_with_sources(
             let has_providers = !new_app_config.generation.providers.is_empty();
 
             let (mut live_applied, terminal, browser) = {
-                use crate::capability::group::{TerminalRefresh, assignment};
-                use crate::config::GroupMember;
+                use crate::capability::group::{assignment, TerminalRefresh};
                 use crate::config::live_apply::{
-                    BROWSER_POLICY_TARGET, apply_live_sections_without_terminal,
-                    submit_terminal_live,
+                    apply_live_sections_without_terminal, submit_terminal_live,
+                    BROWSER_POLICY_TARGET,
                 };
+                use crate::config::GroupMember;
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
                 if let Some(patcher) = &patcher {
@@ -263,7 +263,7 @@ pub(crate) async fn reload_with_sources(
             }
             {
                 use crate::config::live_apply::{
-                    SKILLS_PROVIDER_TARGET, reconcile_skills_provider,
+                    reconcile_skills_provider, SKILLS_PROVIDER_TARGET,
                 };
                 let config = app_config.read().await;
                 match reconcile_skills_provider(&config).await {
@@ -753,12 +753,10 @@ pub async fn handle_patch_config(
     match serde_json::to_value(&result) {
         Ok(mut v) => {
             if !feishu_failures.is_empty() {
-                v["feishu_reconcile_failures"] = json!(
-                    feishu_failures
-                        .iter()
-                        .map(|(id, error)| (id.as_str(), error))
-                        .collect::<Vec<_>>()
-                );
+                v["feishu_reconcile_failures"] = json!(feishu_failures
+                    .iter()
+                    .map(|(id, error)| (id.as_str(), error))
+                    .collect::<Vec<_>>());
             }
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`
@@ -1382,8 +1380,8 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_get_full_config() {
-        use crate::gateway::security::SharedTokenManager;
         use crate::gateway::security::store::SecurityStore;
+        use crate::gateway::security::SharedTokenManager;
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(SecurityStore::in_memory().unwrap());
@@ -1631,7 +1629,7 @@ model = "claude-opus-4-5"
     /// `interfaces/webchat/src/api/tool_permissions.rs`.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
-        use aleph_protocol::tool_permissions::{MEMBER_VISIBLE_KEYS, all_keys};
+        use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};
 
         let member: Vec<String> = tool_permissions_as(Some("member"))
             .await

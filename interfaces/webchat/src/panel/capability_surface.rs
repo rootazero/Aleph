@@ -30,17 +30,26 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
     let attaching = RwSignal::new(false);
     let root = NodeRef::<html::Div>::new();
     let lifecycle = Arc::new(Mutex::new(SurfaceLifecycle {
-        mounted: true, epoch: 0, attaching: false, attachment: None,
+        mounted: true,
+        epoch: 0,
+        attaching: false,
+        attachment: None,
     }));
     let frame = StoredValue::new_local(None::<(i32, Closure<dyn FnMut(f64)>)>);
 
     let event_subscription = state.subscribe_events({
         let lifecycle = lifecycle.clone();
         move |event: GatewayEvent| {
-            if event.topic != DISPLAY_TOPIC { return; }
+            if event.topic != DISPLAY_TOPIC {
+                return;
+            }
             let life = lifecycle.lock().unwrap();
-            if !life.mounted { return; }
-            let Some(current) = life.attachment.as_ref() else { return; };
+            if !life.mounted {
+                return;
+            }
+            let Some(current) = life.attachment.as_ref() else {
+                return;
+            };
             // Event transport adds connection_id. Consume the Task3 wire shape
             // explicitly rather than defining another surface/event wire type.
             let (Some(surface_id), Some(generation), Some(request_id), Some(text)) = (
@@ -48,10 +57,16 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
                 event.data.get("mount_generation").and_then(|v| v.as_u64()),
                 event.data.get("request_id").and_then(|v| v.as_str()),
                 event.data.get("text").and_then(|v| v.as_str()),
-            ) else { return; };
+            ) else {
+                return;
+            };
             if current.surface_id == surface_id && current.mount_generation == generation {
-                pending.set(Some(UiDisplayMessage { surface_id: surface_id.into(), mount_generation: generation,
-                    request_id: request_id.into(), text: text.into() }));
+                pending.set(Some(UiDisplayMessage {
+                    surface_id: surface_id.into(),
+                    mount_generation: generation,
+                    request_id: request_id.into(),
+                    text: text.into(),
+                }));
             }
         }
     });
@@ -60,7 +75,9 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
         let lifecycle = lifecycle.clone();
         async move {
             if let Err(error) = state.subscribe_topic_ephemeral(DISPLAY_TOPIC).await {
-                if lifecycle.lock().unwrap().mounted { status.set(error); }
+                if lifecycle.lock().unwrap().mounted {
+                    status.set(error);
+                }
             }
         }
     });
@@ -68,34 +85,53 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
     Effect::new({
         let lifecycle = lifecycle.clone();
         move |_| {
-            let Some(message) = pending.get() else { return; };
+            let Some(message) = pending.get() else {
+                return;
+            };
             let epoch = {
                 let life = lifecycle.lock().unwrap();
-                if !life.mounted || !life.attachment.as_ref().is_some_and(|current|
-                    current.surface_id == message.surface_id && current.mount_generation == message.mount_generation) { return; }
+                if !life.mounted
+                    || !life.attachment.as_ref().is_some_and(|current| {
+                        current.surface_id == message.surface_id
+                            && current.mount_generation == message.mount_generation
+                    })
+                {
+                    return;
+                }
                 life.epoch
             };
             rendered_text.set(message.text.clone());
             pending.set(None);
             frame.update_value(|previous| {
                 if let Some((id, _callback)) = previous.take() {
-                    if let Some(window) = web_sys::window() { let _ = window.cancel_animation_frame(id); }
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.cancel_animation_frame(id);
+                    }
                 }
             });
-            let ack = serde_json::to_value(UiRenderAck { surface_id: message.surface_id,
-                mount_generation: message.mount_generation, request_id: message.request_id, rendered: true }).unwrap();
+            let ack = serde_json::to_value(UiRenderAck {
+                surface_id: message.surface_id,
+                mount_generation: message.mount_generation,
+                request_id: message.request_id,
+                rendered: true,
+            })
+            .unwrap();
             let callback_lifecycle = lifecycle.clone();
             let callback = Closure::wrap(Box::new(move |_timestamp: f64| {
                 {
                     let life = callback_lifecycle.lock().unwrap();
-                    if !life.mounted || life.epoch != epoch { return; }
+                    if !life.mounted || life.epoch != epoch {
+                        return;
+                    }
                 }
                 let lifecycle = callback_lifecycle.clone();
                 let ack = ack.clone();
                 spawn_local(async move {
                     if let Err(error) = state.rpc_call("capabilities.ui.ack", ack).await {
                         let life = lifecycle.lock().unwrap();
-                        if life.mounted && life.epoch == epoch { status.set(error); }
+                        if life.mounted && life.epoch == epoch {
+                            status.set(error);
+                        }
                     }
                 });
             }) as Box<dyn FnMut(f64)>);
@@ -120,7 +156,9 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
             };
             frame.update_value(|previous| {
                 if let Some((id, _callback)) = previous.take() {
-                    if let Some(window) = web_sys::window() { let _ = window.cancel_animation_frame(id); }
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.cancel_animation_frame(id);
+                    }
                 }
             });
             state.unsubscribe_events(event_subscription);
@@ -130,7 +168,12 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
             if let Some(current) = current {
                 spawn_local(async move {
                     // Disconnect owns server-side close even if transport is gone.
-                    let _ = state.rpc_call("capabilities.ui.detach", serde_json::to_value(current).unwrap()).await;
+                    let _ = state
+                        .rpc_call(
+                            "capabilities.ui.detach",
+                            serde_json::to_value(current).unwrap(),
+                        )
+                        .await;
                 });
             }
         }
@@ -142,7 +185,9 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
             if !state.is_connected.get() {
                 {
                     let mut life = lifecycle.lock().unwrap();
-                    if !life.mounted { return; }
+                    if !life.mounted {
+                        return;
+                    }
                     life.epoch += 1;
                     life.attaching = false;
                     life.attachment.take();
@@ -163,8 +208,12 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
                 let mut life = lifecycle.lock().unwrap();
                 // The handler guard also covers synthetic events and a click
                 // before the disabled presentation has rendered.
-                if !life.mounted || life.attaching || life.attachment.is_some() { return; }
-                if !state.is_connected.get_untracked() { return; }
+                if !life.mounted || life.attaching || life.attachment.is_some() {
+                    return;
+                }
+                if !state.is_connected.get_untracked() {
+                    return;
+                }
                 life.epoch += 1;
                 life.attaching = true;
                 life.epoch
@@ -173,14 +222,21 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
             let key = session_key.get_untracked();
             let lifecycle = lifecycle.clone();
             spawn_local(async move {
-                let result = state.rpc_call("capabilities.ui.attach", json!({ "session_key": key })).await
-                    .and_then(|value| serde_json::from_value::<UiAttachment>(value).map_err(|error| error.to_string()));
+                let result = state
+                    .rpc_call("capabilities.ui.attach", json!({ "session_key": key }))
+                    .await
+                    .and_then(|value| {
+                        serde_json::from_value::<UiAttachment>(value)
+                            .map_err(|error| error.to_string())
+                    });
                 let current = {
                     let mut life = lifecycle.lock().unwrap();
                     let current = life.mounted && life.epoch == epoch;
                     if current {
                         life.attaching = false;
-                        if let Ok(value) = &result { life.attachment = Some(value.clone()); }
+                        if let Ok(value) = &result {
+                            life.attachment = Some(value.clone());
+                        }
                     }
                     current
                 };
@@ -188,7 +244,12 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
                     if let Ok(value) = result {
                         // No arena/signal access here. Unmount/disconnect may have
                         // disposed this component before attach returned its handle.
-                        let _ = state.rpc_call("capabilities.ui.detach", serde_json::to_value(value).unwrap()).await;
+                        let _ = state
+                            .rpc_call(
+                                "capabilities.ui.detach",
+                                serde_json::to_value(value).unwrap(),
+                            )
+                            .await;
                     }
                     return;
                 }
@@ -209,8 +270,13 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
         move |event: ev::KeyboardEvent| {
             let current = {
                 let life = lifecycle.lock().unwrap();
-                if !life.mounted || !focused.get_untracked() { return; }
-                let Some(current) = life.attachment.clone() else { return; }; current
+                if !life.mounted || !focused.get_untracked() {
+                    return;
+                }
+                let Some(current) = life.attachment.clone() else {
+                    return;
+                };
+                current
             };
             spawn_local(async move {
                 let _ = state.rpc_call("capabilities.ui.submit_input", json!({
@@ -225,8 +291,13 @@ pub fn CapabilitySurface(state: DashboardState) -> impl IntoView {
         move |event: ev::MouseEvent| {
             let current = {
                 let life = lifecycle.lock().unwrap();
-                if !life.mounted || !focused.get_untracked() { return; }
-                let Some(current) = life.attachment.clone() else { return; }; current
+                if !life.mounted || !focused.get_untracked() {
+                    return;
+                }
+                let Some(current) = life.attachment.clone() else {
+                    return;
+                };
+                current
             };
             let button = u8::try_from(event.button()).unwrap_or(u8::MAX);
             spawn_local(async move {

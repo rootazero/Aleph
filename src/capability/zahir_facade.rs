@@ -1902,11 +1902,16 @@ impl ZahirFacade {
     pub(crate) fn describe_browser_provider(
         &self,
         scope: &Scope,
-    ) -> Option<(CapabilityDescriptor, crate::gateway::browser_provider::BrowserProviderSnapshot)> {
+    ) -> Option<(
+        CapabilityDescriptor,
+        crate::gateway::browser_provider::BrowserProviderSnapshot,
+    )> {
         if self.adapter.registry.is_closed() {
             return None;
         }
-        let entry = self.provider_adapter.entry(&crate::capability::browser_source::browser_provider_id())?;
+        let entry = self
+            .provider_adapter
+            .entry(&crate::capability::browser_source::browser_provider_id())?;
         let source = self.browser.as_ref()?;
         ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
             .then(|| (entry.descriptor, source.snapshot()))

@@ -16,13 +16,13 @@ use tokio::sync::{mpsc, watch};
 
 use crate::browser::cdp_backend::BrowserOperationRecord;
 use crate::browser::error::BrowserError;
-use crate::browser::live::AttachmentLease;
 use crate::browser::live::control::{TargetControl, ViewerLease};
 use crate::browser::live::navigation_gate::{
     BoundaryScope, DocumentBoundary, DocumentBoundarySink, OwnerTerminalSink,
 };
 use crate::browser::live::owner_registry::{LiveOwnerRegistry, OwnerRouteLease};
 use crate::browser::live::stream_hub::LatestFrameReceiver;
+use crate::browser::live::AttachmentLease;
 use crate::browser::manager::ProfileManager;
 use crate::dispatch::DispatchError;
 

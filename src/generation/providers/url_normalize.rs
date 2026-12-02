@@ -34,7 +34,6 @@ impl ResolvedUrl {
             }
         }
     }
-
 }
 
 /// Resolve a user-configured URL into a `ResolvedUrl`.
