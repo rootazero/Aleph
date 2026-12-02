@@ -398,10 +398,7 @@ impl SandboxProvider {
                     if let Some(control) = lifecycle {
                         control.retire_input();
                     }
-                    job.connection
-                        .out
-                        .control
-                        .send(SandboxRequest::InputClosed { id: job.id })
+                    job.acknowledge(SandboxRequest::InputClosed { id: job.id })
                         .await
                         .map_err(execution_error)?;
                 }
@@ -409,7 +406,9 @@ impl SandboxProvider {
                     if let Some(tail) = &tail {
                         tail.push(live_stream(stream), &chunk.into_bytes());
                     }
-                    credit(&job, stream).await.map_err(execution_error)?;
+                    job.acknowledge(SandboxRequest::OutputCredit { id: job.id, stream })
+                        .await
+                        .map_err(execution_error)?;
                 }
                 SandboxEvent::Output { stream, chunk, .. } => {
                     let i = stream_index(stream);
@@ -420,7 +419,9 @@ impl SandboxProvider {
                         ));
                     }
                     captured[i].extend_from_slice(&chunk);
-                    credit(&job, stream).await.map_err(execution_error)?;
+                    job.acknowledge(SandboxRequest::OutputCredit { id: job.id, stream })
+                        .await
+                        .map_err(execution_error)?;
                 }
                 SandboxEvent::OutputEof { stream, .. } if !eof[stream_index(stream)] => {
                     eof[stream_index(stream)] = true
@@ -843,15 +844,6 @@ fn live_stream(stream: OutputStream) -> super::LiveStream {
         OutputStream::Stdout => super::LiveStream::Stdout,
         OutputStream::Stderr => super::LiveStream::Stderr,
     }
-}
-
-async fn credit(job: &Job, stream: OutputStream) -> io::Result<()> {
-    job.connection
-        .out
-        .control
-        .send(SandboxRequest::OutputCredit { id: job.id, stream })
-        .await
-        .map_err(io::Error::other)
 }
 
 async fn wait_value<T: Clone>(rx: &mut watch::Receiver<Option<T>>) -> Result<T, String> {

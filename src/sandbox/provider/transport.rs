@@ -88,10 +88,26 @@ pub(super) struct Job {
     pub id: ExecutionId,
     pub events: mpsc::Receiver<JobEvent>,
     pub connection: Arc<Connection>,
+    pending_ack: Option<SandboxRequest>,
     finished: bool,
 }
 
 impl Job {
+    pub async fn acknowledge(&mut self, request: SandboxRequest) -> io::Result<()> {
+        // The job owns acknowledgements for consumed events, including while
+        // waiting for room in the control queue.
+        self.pending_ack = Some(request);
+        let slot = self
+            .connection
+            .out
+            .control
+            .reserve()
+            .await
+            .map_err(|_| closed())?;
+        slot.send(self.pending_ack.take().expect("acknowledgement reserved"));
+        Ok(())
+    }
+
     pub fn finish(&mut self) {
         self.finished = true;
     }
@@ -113,12 +129,19 @@ impl Drop for Job {
         let id = self.id;
         let connection = self.connection.clone();
         let mut events = std::mem::replace(&mut self.events, mpsc::channel(1).1);
+        let pending_ack = self.pending_ack.take();
         // Keep the admitted route until terminal evidence. Drain its stream
         // credits and any attached descriptor even after the caller leaves.
         tokio::spawn(async move {
             tokio::select! {
                 _ = connection.closed.cancelled() => return,
                 _ = connection.out.control.send(SandboxRequest::Cancel { id }) => {},
+            }
+            if let Some(ack) = pending_ack {
+                tokio::select! {
+                    _ = connection.closed.cancelled() => return,
+                    _ = connection.out.control.send(ack) => {},
+                }
             }
             loop {
                 let event = tokio::select! {
@@ -166,6 +189,7 @@ impl Connection {
         #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
         admit: impl FnOnce(&ExecutionPlan) -> Result<A, SandboxError>,
     ) -> Result<Job, SandboxError> {
+        let admission_started = Instant::now();
         // Admission can wait for capacity without holding the sequence lock or
         // reserving transport queue space needed by Cancel and Stop.
         let reserve = async {
@@ -183,7 +207,7 @@ impl Connection {
             biased;
             _ = self.closed.cancelled() => return Err(execution_error(closed())),
             result = time::timeout_at(deadline, reserve) => result
-                .map_err(|_| execution_error(deadline_elapsed()))?
+                .map_err(|_| admission_timeout(admission_started))?
                 .map_err(execution_error)?,
         };
         // No transport wait may intervene between Core path revalidation and dispatch.
@@ -202,7 +226,7 @@ impl Connection {
         }
         plan.timeout = deadline.saturating_duration_since(Instant::now());
         if plan.timeout.is_zero() {
-            return Err(execution_error(deadline_elapsed()));
+            return Err(admission_timeout(admission_started));
         }
         plan.expires_at = std::time::SystemTime::now()
             .checked_add(plan.timeout)
@@ -233,6 +257,7 @@ impl Connection {
             id,
             events: events_rx,
             connection: self.clone(),
+            pending_ack: None,
             finished: false,
         })
     }
@@ -574,11 +599,13 @@ fn closed() -> io::Error {
     )
 }
 
-fn deadline_elapsed() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::TimedOut,
-        "sandbox execution deadline elapsed",
-    )
+fn admission_timeout(started: Instant) -> SandboxError {
+    SandboxError::Timeout {
+        elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+        partial_stdout: Vec::new(),
+        partial_stderr: Vec::new(),
+        drain_incomplete: false,
+    }
 }
 
 #[cfg(test)]
@@ -631,6 +658,7 @@ pub(super) async fn connected_test_job() -> (
             id,
             connection,
             events: receiver,
+            pending_ack: None,
             finished: false,
         },
         frames,
@@ -739,6 +767,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_acknowledgement_is_flushed_by_job_cleanup() {
+        use aleph_sandbox_provider_ipc::OutputStream;
+
+        let (mut job, frames) = connected_test_job().await;
+        let id = job.id;
+        let connection = job.connection.clone();
+        for _ in 0..QUEUE_FRAMES {
+            connection
+                .out
+                .control
+                .try_send(SandboxRequest::Cancel { id })
+                .unwrap();
+        }
+        let mut ack = Box::pin(job.acknowledge(SandboxRequest::OutputCredit {
+            id,
+            stream: OutputStream::Stdout,
+        }));
+        assert_pending(ack.as_mut()).await;
+        drop(ack);
+        drop(job);
+
+        let (writer, mut peer) = tokio::io::duplex(1024);
+        let writer_task = tokio::spawn(frames.write_to(writer));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for _ in 0..=QUEUE_FRAMES {
+            let event: Option<SandboxRequest> = time::timeout_at(deadline, read_frame(&mut peer))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(event, Some(SandboxRequest::Cancel { id: got }) if got == id));
+        }
+        let event: Option<SandboxRequest> = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(event, Some(SandboxRequest::OutputCredit { id: got, stream: OutputStream::Stdout }) if got == id)
+        );
+        connection.retire();
+        writer_task.abort();
+    }
+
+    #[tokio::test]
     async fn full_generation_waits_cancels_and_reuses_only_after_transport_terminal() {
         let (connection, mut jobs, mut peer) = full_generation(7).await;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -757,10 +828,15 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert_eq!(
-            elapsed.to_string(),
-            execution_error(deadline_elapsed()).to_string()
-        );
+        assert!(matches!(
+            elapsed,
+            SandboxError::Timeout {
+                partial_stdout,
+                partial_stderr,
+                drain_incomplete: false,
+                ..
+            } if partial_stdout.is_empty() && partial_stderr.is_empty()
+        ));
         assert!(connection.sequence.try_lock().is_ok());
 
         let abandoned = jobs.remove(0);
