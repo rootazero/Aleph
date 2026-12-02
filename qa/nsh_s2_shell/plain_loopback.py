@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing
 import hashlib
 import http.client
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -31,14 +32,78 @@ def check_local_policy(port):
             assert response.status == 403, (tuple(headers), response.status)
 
 
+def check_entry_options(args):
+    results = []
+    for root_enabled, bookmarks_enabled in product((False, True), repeat=2):
+        with tempfile.TemporaryDirectory(prefix='aleph-nsh-entry-') as tmp:
+            root = Path(tmp)
+            home, aleph = root / 'home', root / 'aleph'
+            for directory in (home, aleph):
+                directory.mkdir(mode=0o700)
+            env = dict(os.environ, HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='127.0.0.1')
+            port = fixture_port()
+            write_config(aleph, port, args.web.resolve(), preview_bookmarks=bookmarks_enabled)
+            config = aleph / 'config.toml'
+            source = config.read_text()
+            if args.bundled:
+                source = ''.join(line for line in source.splitlines(keepends=True)
+                                 if not line.startswith('panel_web_dir = '))
+            config.write_text(source.replace('[gateway.tls]\nenabled = true',
+                                             '[gateway.tls]\nenabled = false', 1)
+                                    .replace('[gateway]\n', '[gateway]\n' +
+                                             f'panel_web_root = {str(root_enabled).lower()}\n', 1))
+            with (args.out / f'options-{int(root_enabled)}-{int(bookmarks_enabled)}.log').open('w') as log:
+                gateway = Gateway(args.server.resolve(), root, env, port, log)
+                try:
+                    gateway.start()
+                    responses = {}
+                    for path, enabled, target in (
+                        ('/', root_enabled, '/v1/panel/'),
+                        ('/chat/history', bookmarks_enabled, '/v1/panel/#/chat/history'),
+                    ):
+                        with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as local:
+                            local.request('GET', path)
+                            response = local.getresponse()
+                            payload = response.read()
+                            expected = 307 if enabled else (404 if args.entry_options == 'retired' else 200)
+                            assert response.status == expected, (root_enabled, bookmarks_enabled, path, response.status)
+                            assert response.getheader('Location') == (target if enabled else None)
+                            if expected == 200:
+                                assert b'aleph_panel' in payload, path
+                            responses[path] = response.status
+                    with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as local:
+                        local.request('GET', '/v1/panel/')
+                        canonical = local.getresponse()
+                        assert canonical.status == 200 and b'nsh-start' in canonical.read()
+                    if args.entry_options == 'retired':
+                        for path in ('/aleph_panel_bg.wasm', '/panel_loader.js'):
+                            with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=5)) as local:
+                                local.request('GET', path)
+                                retired = local.getresponse()
+                                assert retired.status == 404, (path, retired.status)
+                                retired.read()
+                finally:
+                    code = gateway.stop() if gateway.child is not None else None
+                    print(f'Core fixture exit: {code}', flush=True)
+            assert code == 0, code
+            results.append({'rootEnabled': root_enabled, 'bookmarksEnabled': bookmarks_enabled,
+                            'responses': responses, 'canonical': 200, 'coreExit': code})
+    (args.out / 'entry-options.json').write_text(json.dumps(results, indent=2) + '\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('server', type=Path)
     parser.add_argument('web', type=Path, help='Web assets matching the Core build')
     parser.add_argument('out', type=Path)
     parser.add_argument('--bundled', action='store_true', help='Serve the Core embedded archive')
+    parser.add_argument('--entry-options', choices=('coexisting', 'retired'),
+                        help='Check all four independent root and bookmark opt-out combinations')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.entry_options:
+        check_entry_options(args)
+        return
     wasm, = args.web.resolve().glob('nsh.*.wasm')
     with wasm.open('rb') as payload:
         digest = hashlib.file_digest(payload, 'sha256').hexdigest()
