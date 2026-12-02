@@ -18,4 +18,12 @@ The four `inventory.json` files share SHA-256 `29c1a56fd77d5226f462e1f5e9b529872
 
 使用 `python3 qa/nsh_s2_shell/tls_query_handoff.py <core> <web-assets> <fresh-output> <native|proxy> <390|1100> --external-assets <scenario>` 重跑。独立运行使用独立 SQLite、浏览器配置与监听地址。精确书签清单由 `qa/nsh_s2_shell/bookmark_inventory.json` 提供。频道场景用本地 webhook 配置测试 Core 写入，Discord 上游集成和最终整包复验各有独立门禁。
 
-Reproduce with `python3 qa/nsh_s2_shell/tls_query_handoff.py <core> <web-assets> <fresh-output> <native|proxy> <390|1100> --external-assets <scenario>`. Each run uses isolated SQLite, browser state and a listener. The exact routes are in `qa/nsh_s2_shell/bookmark_inventory.json`. The channel scenario exercises Core writes with local webhook settings. Discord upstream integration and the final package matrix have their own gates.
+Reproduce with `python3 qa/nsh_s2_shell/tls_query_handoff.py <core> <web-assets> <fresh-output> <native|proxy> <390|1100> --external-assets <scenario>`. Each run uses isolated SQLite, browser state and a listener. The exact routes are in `qa/nsh_s2_shell/bookmark_inventory.json`.
+
+## Discord 管理检查 / Discord administration checks
+
+候选 Core SHA-256 `385271c5e4b8720e551d481fc91290b954869e15536663af965658b145388227`。`--discord-settings` 的四次真实浏览器运行均通过。NSH 提交短令牌与未配置频道的请求，显示 Core 拒绝结果，且未加载旧 Panel 资产。无外部 Discord 凭据参与。公会和频道 ID 的十进制文本字段保留完整 64 位值，供使用 JavaScript 的 Panel 发回 Core。
+
+Candidate Core SHA-256 `385271c5e4b8720e551d481fc91290b954869e15536663af965658b145388227`. All four real browser runs of `--discord-settings` passed. NSH sent the short-token and unconfigured-channel requests, displayed Core's denials and loaded zero legacy Panel assets. The scenarios used no upstream Discord credentials. Decimal text fields preserve full 64-bit guild and channel IDs across the JavaScript UI.
+
+本地 `discord-canvas-live.G9F8f2/discord-*/report.json` 记录运行结果。 / The local `discord-canvas-live.G9F8f2/discord-*/report.json` files record the runs.

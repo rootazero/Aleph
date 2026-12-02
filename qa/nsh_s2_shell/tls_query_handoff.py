@@ -74,6 +74,7 @@ def main():
     scenarios.add_argument('--policies', action='store_true')
     scenarios.add_argument('--security-settings', action='store_true')
     scenarios.add_argument('--channels-settings', action='store_true')
+    scenarios.add_argument('--discord-settings', action='store_true')
     scenarios.add_argument('--bookmark-inventory', action='store_true')
     scenarios.add_argument('--primary-bookmark',
                            choices=('/agents/', '/chat/', '/dashboard/', '/projects/', '/settings/', '/teams/'))
@@ -98,7 +99,7 @@ def main():
                                             or args.workspace_settings or args.mcp_settings
                                             or args.acp_settings or args.search_settings
                                             or args.reranking_settings or args.generation_settings or args.policies
-                                            or args.security_settings or args.channels_settings
+                                            or args.security_settings or args.channels_settings or args.discord_settings
                                             or args.bookmark_inventory))
         config = aleph / 'config.toml'
         if not args.external_assets:
@@ -154,6 +155,7 @@ def main():
                     'policies': args.policies,
                     'security': args.security_settings,
                     'channels': args.channels_settings,
+                    'discord': args.discord_settings,
                     'bookmarkInventory': args.bookmark_inventory,
                     'primaryBookmark': args.primary_bookmark,
                 }
