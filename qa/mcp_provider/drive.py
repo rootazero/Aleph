@@ -604,11 +604,16 @@ async def verify_live_expose(owner, mcp, root):
         await asyncio.to_thread(wait_list_changed, events)
     await deny_dispatch(mcp, root, 'live-expose')
     with mcp.events() as events:
-        result = await owner.result('config.patch', {'path': 'mcp_server', 'patch': {'expose': EXPOSE}})
+        exposed = [*EXPOSE, 'agent_delete']
+        result = await owner.result('config.patch', {'path': 'mcp_server', 'patch': {'expose': exposed}})
         check('mcp_server.expose' in result['live_applied'], ('live whitelist restoration', result))
         await asyncio.to_thread(wait_list_changed, events)
     await verify_echo(mcp, 'live-expose-restored')
+    check('agent_delete' in await mcp.tools(), 'approval fixture tool is missing from the live whitelist')
+    denied = await mcp.invoke('agent_delete', {'agent_id': 'qa-no-such-agent'})
+    check(denied.get('isError') and '(Unavailable)' in tool_text(denied), ('approval availability', denied))
     report('live_expose', denied_without_dispatch=True, restored=True, sse_list_changed=True)
+    report('approval_unavailable', rejected=True)
 
 
 async def deny_controls(owner, port):

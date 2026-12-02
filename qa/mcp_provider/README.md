@@ -24,7 +24,7 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 
 - Boot a separate HOME with a real MCP plugin. Require passive mount and remount, discovery through the operator RPC, withdrawal on disable, one stdio initialization per mount, and complete process cleanup at Gateway shutdown. / 使用独立 HOME 启动真实 MCP 插件，验证挂载和重新挂载保持冷态、经管理 RPC 发起发现、禁用时撤回目录、每次挂载只完成一次 stdio 初始化，以及 Gateway 退出时完整回收进程。
 
-- Patch the live inbound whitelist, then restore it. Require an authorized SSE notification for each change and zero stdio dispatches while the tool is hidden. / 在线修改并恢复入站白名单。验证两次变更都通知授权 SSE 订阅者，隐藏期间没有 stdio 派发。
+- Patch the live inbound whitelist, then restore it. Require an authorized SSE notification for each change and zero stdio dispatches while the tool is hidden. Exercise the existing confirmation gate with no approval surface connected. / 在线修改并恢复入站白名单。验证两次变更都通知授权 SSE 订阅者，隐藏期间没有 stdio 派发。另验证未连接审批界面时的现有确认闸。
 
 - With Memory enabled in another isolated HOME, send a normal Gateway turn and require `memory.on_retrieve` to arrive exactly once at the owning plugin's stdio process. Verify that process and its Provider are reaped on shutdown. / 在另一个隔离 HOME 中启用 Memory，通过正常 Gateway 回合触发检索，确认所属插件的 stdio 进程恰好收到一次 `memory.on_retrieve`，并在 Gateway 退出时回收该进程及其 Provider。
 
