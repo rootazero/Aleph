@@ -152,7 +152,10 @@ impl ToolRegistrar {
             "Manage scheduled tasks",
             ToolSource::Builtin,
         )
-        .with_usage("/cron manage list | /cron manage create <task>")
+        .with_usage(
+            "/cron manage list | /cron manage run <job_id> | \
+             /cron manage create --name <name> --prompt <instruction> --schedule '<JSON>'",
+        )
         .with_sort_order(83);
 
         conflict_resolver
