@@ -13,6 +13,9 @@ The packages use the pinned commit, tree and gitlinks above. NSH `0.7.2` and was
 | `Aleph-26.9.1-macos-aarch64.tar.gz` | `2cb1ede79f1598d168936025b22af61a1b8668b6f6e5041499a8e3ece22074d2` |
 | macOS Core | `a24420518eeb98b7559abf58f220e6e970c0605f5b74419a0919d694275c5438` |
 | macOS Shell | `aa0fb2a4cdd03edc3f596f6aef6f376e56e40988226361912141665a41af9a30` |
+| `Aleph-26.9.1-linux-x86_64.tar.gz` | `7bd989381816e19d6106227aaeb91577e6ec95a65d6f52da8e0974a5c8f79636` |
+| Linux Core | `2ad0310c99806b77d2542ec13e6b446c4ed61f6fdb7458a00e7ffa958522c7e3` |
+| Linux Shell | `5909890e37b68f7b8d1d82aad43e54f8c90fe514784ca8f3cb273d2a6564f809` |
 
 ## 内嵌 Web 验收 / Shipped Web acceptance
 
@@ -87,6 +90,18 @@ Local WebView2 从 NSH 打开原生另存为对话框。第一次取消后无输
 
 同一 ZIP 的原生 Remote 使用已保存的 literal loopback HTTP 目标。通过实际原生控件打开会话并看到 Core 已归档的附件。SSH 在回传输出时断开。重新用固定主机密钥读取报告，核对脚本与报告摘要，确认交互工作进程退出 0、计划任务已移除、监听已关闭。The same ZIP connected from the native Remote view using a saved literal loopback HTTP target. UI Automation opened the conversation and confirmed that its Core-archived attachment was available. The SSH connection dropped during output collection. A second pinned readback verified both digests, worker exit 0, task removal and listener closure.
 
+## Debian GTK 原生 / Debian GTK desktop
+
+Ubuntu 24.04 amd64 构建镜像 digest 为 `sha256:bd3b1d444edb73ca9cd64dffff71a2c41337e9bda92826a4d0f3e0b02733b1f9`。Debian-test 校验源码、gitlink 和发行归档，构建退出 0，并复核本次的 12 GiB 临时 swap 已移除。GTK 在 Debian 13 未提权 UID、隔离网络与 Xvfb、D-Bus、Openbox 中运行。首次夹具把发行启动器当成诊断 CLI，真实 GUI 重跑从已校验归档启动。
+
+The build used the pinned Ubuntu 24.04 amd64 image. Debian-test verified the Git revision, gitlinks and package, recorded build exit 0 and confirmed removal of the fixture's 12 GiB swap. The real GTK window ran on Debian 13 under the normal UID with an isolated network, Xvfb, D-Bus and Openbox. The retry launched the verified packaged entry after the first fixture invoked it as a diagnostic CLI.
+
+| 实机检查 / Installed check | 结果和报告 SHA-256 / Result and report SHA-256 |
+| --- | --- |
+| Local、IBus 与 Core 回收 / Local, IBus and Core shutdown | 退出 / Exit `0`，选字提交后从 SQLite 读回一次，隐藏时 Core 保持健康，停止后回收进程及监听。/ Selected Pinyin committed once to SQLite. Closing the window left Core healthy until shutdown reclaimed the process and listener. `4185747c2cb4f321e924e354321ea10a9bd3532728d168fa74f5bc052b2704d0` |
+| GTK Save As | 退出 / Exit `0`，取消无输出，保存内容 SHA-256 `063f36dc757821978b4fe896ec965cb74d9a02316ced716badd1835ad601e973`。/ Cancel produced no file and the saved bytes matched. `d921c346abd86c54c954e7922f06aa1669773f4a74a2cfa7810f9de123488259` |
+| Native Remote TLS | 退出 / Exit `0`，仅给隔离夹具进程配置 CA，真实连接、配对、Chat 和重启重连通过。/ Process-local fixture CA, real pairing and Chat, saved target reconnect after restart, Core exit 0. `83f2b952e089d012ccc8f08d7ee2c9950dc3073bb334e8c66ecd417c43ff2f71` |
+
 ## macOS 开发签名预演 / macOS development-signing rehearsal
 
 用隔离开发密钥签名 macOS 预演清单。真实 NSH updater 校验清单签名与归档内容，执行 `Installation::stage` 与 `finish`，之后用上版已验签的完整应用目录恢复。两包的 Core 都实际报告 `26.9.1`。预演信任元数据使用 `26.9.0`，用于触发 updater 的版本选择，应用二进制和发行版本不改动。继续用替换后及恢复后的实际 Core 重启验证对话、配对身份、原位回退与停机 SQLite 快照恢复。
@@ -99,6 +114,26 @@ The isolated development manifest authenticated the macOS archive through the re
 | macOS 预演清单及签名 / Preflight manifest and signature | `63e64d9c5c4c05dacb30106304b8894b78a6724f521cd7f64e73c2b15ccf3308` / `f9add6422b3c08b5be47923b6fc497bef8014e54f4b39b3d8b0dbc0c3a743bc7` |
 | 对话与停机快照 / Conversation and stopped snapshot | `47250f1612a6a2a65d8d0427ac1328b3320c5dcd75e7f2e9728da00026d37287` |
 | 已有配对凭据 / Pre-existing paired credential | `6cef37ee0afb98f6c577cfa59b16eacc4ae4c398af57007560b2c7b8f052351d` |
+
+## 三平台开发签名与回退 / Three-platform development signing and rollback
+
+三台机器使用同一份隔离开发清单。`latest.json` SHA-256 为 `85c6b4e248b24b061d0b12bfba171d799969d51abc3e19011a55ec2c48d43fba`，`latest.json.sig` 为 `814b1a591ad4f0f1a80f8bd5744cbe2566fadad2bac58800ab80ee4a9650aaae`。三端实际 NSH updater 认证清单和各自下载包，完成 `stage`、`finish`、整目录替换及旧 S6 整目录恢复。旧 Core 和新 Core 实读版本都为 `26.9.1`。隔离夹具的当前版本元数据设为 `26.9.0`，用于触发版本选择。Windows 实装和回退对象为 ZIP，这次仅构建了 ZIP 和 Inno 脚本。
+
+All three platforms used the same isolated development manifest and verified its signature and the archive digest. The real NSH updater staged and finished the full application replacement, then the fixture restored the complete S6 directory. The old and candidate binaries each reported `26.9.1`. The fixture's installed-version metadata used `26.9.0` to exercise version selection. The Windows build produced the ZIP and an Inno script, and the ZIP was the installed and rolled-back asset.
+
+候选 Core 和恢复后的 S6 Core 实际启动并退出 0。三端都从同一批真实 RPC 验证旧对话、升级后的续聊、旧版读取升级数据、候选重启、已有配对成员和恢复停机快照后的读回。用各自兼容的 SQLite 检查 `quick_check` 和版本，快照是在 Core 停止后复制。PVE 首轮重放的测试夹具仍从打包提交导入已退役的 QA 帮助文件。重跑时单独部署经过摘要校验的现行 QA 文件，Windows 重放也改用实际已验签包的预期摘要，三个发行包保持原字节。
+
+The old and candidate Core processes actually booted and exited 0. Each platform read the original conversation, continued it on the candidate, read the upgraded state with the old Core, reopened the candidate, reauthenticated the existing paired member, and verified the stopped snapshot after restore. Compatible SQLite checks recorded `quick_check` and schema versions. The PVE retries separately transferred the verified current QA helpers. The Windows replay also replaced stale fixture digest literals with the measured, signed package hashes.
+
+| 平台 / Platform | 对话恢复报告 / Conversation recovery SHA-256 | 既有配对恢复报告 / Paired device recovery SHA-256 |
+| --- | --- | --- |
+| macOS arm64 | `47250f1612a6a2a65d8d0427ac1328b3320c5dcd75e7f2e9728da00026d37287` | `6cef37ee0afb98f6c577cfa59b16eacc4ae4c398af57007560b2c7b8f052351d` |
+| Debian x86_64 | `5a343be8276a7ea84257d0f61e822b4ec5ab0370e0852891742a9e12a8f37cd3` | `07c655098516d237bbe3c4debc8493ed2d84ccf811cdda2094dcc92b93cbf32c` |
+| Windows x64 MSVC | `a3cc6423959c90f4ac7d6c991f722b343b349f7efd1b8f6b4b459092f3f9e0bb` | `8174f7e0b0d3ef3bca833465440308d956944cb70f8c2a863d4d147f67d54e73` |
+
+本机验证目录入口为实施 worktree 的 `.superpowers/sdd/2026-12-01-nsh-leptos-retirement/final-release-r2.stage`。其中 `signing/checksums.sha256`、`signing/result.log` 与两端 `updater.log` 包含摘要校验和整包替换记录。Debian 桌面验收在 `linux/{native-installed,save-as-final,native-remote-r5}.log`，真实状态重放在 `linux/*-r3.log` 与 `windows/*-r4.log`。macOS 状态报告通过 `macos/common-signed.stage` 定位。发行签名与回退为本地隔离演练。
+
+The implementation worktree's `final-release-r2.stage` file points to the verification directory. Its common manifest checksums and updater logs record the successful directory replacements. The Debian desktop logs and the platform state logs retain the actual exit codes and replay evidence. This was a local development-signing rehearsal.
 
 ## Gateway 回归对照 / Gateway regression comparison
 
@@ -113,3 +148,5 @@ The same Gateway command used for the baseline recorded 5,204 passes, seven fail
 主要删除切片归档了 556 个删除文件和 48 个修改前原件，共 604 个文件、87,502,293 字节。两次生成一致，临时解包并逐项核验 Git 对象，四组小型补充归档也已单独验证。23 个 Cargo workspace 成员和 1,301 个锁定包中没有旧 Leptos Panel 及旧 Terminal UI crates。`interfaces/webchat` 与 `src/gateway/control_plane` 已从活动树删除。184 项 NSH headless 测试通过，四份 wire 审计通过。
 
 The primary pre-removal archive contains 556 deleted files and 48 modified-file originals, totaling 604 files and 87,502,293 bytes. Two reproductions matched, temporary extraction verified every Git object, and the four smaller supplements were checked independently. Locked metadata reported 23 workspace members and 1,301 packages after removal. The 184 NSH headless tests and four wire audits passed. [Archive and reproduction commands](../../../archive/removed-leptos-panel/README.md)
+
+从发行包解出的 Core 执行 `start --help`，结果 SHA-256 为 `e066329bb4b1d00f494a1841da68a37858b823109d2153e9facfcf0e29540195`，其中已无 `--webchat-dir` 和 `--webchat-port`。实际传入 `--webchat-dir` 返回退出码 2 和 `unexpected argument`。/ The shipped Core's `start --help` omits both standalone WebChat flags. Running it with `--webchat-dir` returned exit 2 and `unexpected argument`.
