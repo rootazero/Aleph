@@ -121,6 +121,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "memory.search",
     "runtimes.list",
     "runtimes.refresh",
+    "runtimes.install",
     "cron.list",
     "cron.runs",
     "cron.toggle",
@@ -158,6 +159,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "skills.status",
     "skills.update",
     "teams.list",
+    "teams.usage",
     "teams.get",
     "teams.rename",
     "teams.list_tasks",
@@ -172,6 +174,21 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.task.journal.get",
     "goal.list",
     "loop.list",
+    "heartbeat.list",
+    "heartbeat.get",
+    "heartbeat.runs",
+    "heartbeat.create",
+    "heartbeat.update",
+    "heartbeat.toggle",
+    "heartbeat.wake",
+    "heartbeat.delete",
+    "trace.get",
+    "extensions.catalog",
+    "extensions.installed",
+    "extensions.disclosure",
+    "extensions.install",
+    "extensions.toggle",
+    "extensions.uninstall",
     "projects.list",
     "projects.get",
     "projects.rename",
@@ -194,6 +211,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
+    "canvas.list",
+    "canvas.create",
+    "canvas.apply",
     "chat.models.list",
     "config.get_tool_permissions",
     "sessions.patch",
@@ -203,9 +223,13 @@ pub(super) const V1_METHODS: &[&str] = &[
     "clarification.resolve",
     "exec.approvals.pending",
     "exec.approval.resolve",
+    "telecom.approval.pending",
+    "telecom.approval.review",
+    "telecom.approval.resolve",
     "artifacts.summary",
     "artifacts.read_text",
     "artifacts.read_image",
+    aleph_protocol::artifact::READ_CHUNK_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_TRANSCRIBE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,
@@ -248,10 +272,20 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "approval.resolved",
     "approval.expired",
     aleph_protocol::artifact::TOPIC,
+    crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
+    "cron.job.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     "connection.warning",
 ];
+
+fn visibility_payload<'a>(
+    frame: &'a serde_json::Value,
+    data: Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    // Bare stream notifications put run_id and session_key directly in params.
+    data.or_else(|| frame.get("params"))
+}
 
 /// Whether an already-admitted wire frame (the exact bytes [`admit_event`]
 /// returned) names a v1 topic. Reads the topic from the frame as sent, with
@@ -261,11 +295,22 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
 /// nothing it cannot name.
 ///
 /// [`admit_event`]: event_admission::admit_event
-pub(super) fn v1_event_admitted(wire: &str) -> bool {
+pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
     serde_json::from_str::<serde_json::Value>(wire)
         .ok()
         .is_some_and(|frame| {
-            let (topic, _) = extract_topic_and_data(&frame);
+            let (topic, data) = extract_topic_and_data(&frame);
+            if topic == "stream.agent_trace" {
+                return has_session_store
+                    && matches!(
+                        crate::gateway::event_visibility::session_identity_of(
+                            topic,
+                            visibility_payload(&frame, data),
+                        ),
+                        crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
+                            if !id.is_empty()
+                    );
+            }
             V1_EVENT_TOPICS.contains(&topic)
                 || aleph_protocol::team_topic::team_topic_id(topic).is_some_and(|team_id| {
                     topic["team.".len() + team_id.len()..]

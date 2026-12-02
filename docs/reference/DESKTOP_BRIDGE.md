@@ -10,49 +10,33 @@
 > / Swift 原生能力桥与 NSH Panel 文档消息桥不同；本期未迁移相机、语音或截图。
 
 
-> Long-lived `AlephBridge` Swift subprocess that proxies macOS native APIs
-> (AVFoundation, Vision, Accessibility, IOKit) over JSON-RPC 2.0 stdio.
+`AlephBridge` is the macOS Swift subprocess for AppKit, Vision, AVFoundation and Accessibility operations. It communicates with its Rust owner over JSON-RPC 2.0 stdio. / `AlephBridge` 是 macOS 上承载 AppKit、Vision、AVFoundation 和辅助功能调用的 Swift 子进程，通过 JSON-RPC 2.0 stdio 与 Rust 所有者通信。
 
 ## 1. Overview
 
-Aleph uses a three-tier process model to keep the Rust core free of framework
-linkage while still giving the LLM access to rich native macOS capabilities.
+### Computer Use Provider / Computer Use 提供器
 
-1. **aleph-server (Rust)** — owns the agent loop, vault, sessions, and all
-   business logic. It knows nothing about `AVCaptureSession` or
-   `VNRecognizeTextRequest`. It communicates with the helper by writing
-   JSON-RPC requests to the child's stdin and reading responses from stdout.
-2. **AlephBridge (Swift)** — a long-lived child process spawned by aleph-server
-   on the first desktop capability call. It owns the `*.framework` linkage
-   (AVFoundation, Vision, Speech, Accessibility) and executes native API calls
-   on behalf of the Rust core. It never touches the vault or session storage.
-3. **Caller (LLM)** — invokes `desktop.*` tools through the normal tool-use
-   loop. The tool handlers in alephcore are thin wrappers that forward each
-   call to the `SwiftBridge` client, await the response, and surface errors as
-   structured `DesktopError` variants.
+Production Desktop tools and paired Desktop RPC resolve through the same Core `ToolHandlerRegistry`. Core owns policy, approvals, sessions, and submission evidence. An authorized native read may start the verified `aleph-computer-use-provider` child. Target-dependent writes need a ready generation for preflight. The provider runs the platform adapter and, on macOS, owns its adjacent `AlephBridge`. Voice, media, and attachment OCR continue through their separate entry points. / 生产桌面工具和配对 RPC 共用 Core 的工具注册表。Core 持有策略、审批、会话和提交证据。获准的原生读取可启动经校验的伴随进程，依赖目标预检的写入需要已有就绪代际。伴随进程持有平台适配器和其 macOS Swift helper。语音、媒体和附件 OCR 走独立入口。
+
+The Core-to-provider pipe uses bounded typed frames and a handshake covering protocol, revision, and generation. A mutation requires a single-use Core commitment after provider preflight. A timeout or disconnect after commitment can leave the outcome unknown. Held input is released through the originating rail during retirement, before the owner verifies process exit. If cleanup cannot be verified, status reports the residual and successor admission stays blocked. An unsettled AX write fences that process identity across generations. On a later snapshot, Core checks whether the original process has exited before publishing fresh references for that PID. / Core 与 provider 使用有界类型化帧，握手校验协议、版本和代际。写操作在原生预检后取得一次性提交许可，已提交后的超时或断连可能导致结果未知。退出时从原轨道释放按住的输入，再确认进程退出。未能验证清理时，状态报告残留并阻挡后续代际接纳。未结算的 AX 写入会跨代际隔离原进程身份，后续快照确认原进程已经退出后，才能为该 PID 发布新的引用。
+
+The provider starts cold. Set `[policies.computer_use] enabled = false` to retire it, or select a trusted installed revision with `provider_revision` (`bundled` selects the package default). A cold provider stays cold after changing selection. An active replacement probes the candidate before retiring the incumbent. The default idle timeout is five minutes after calls and live native snapshot pins release. On installed macOS packages, verify the designated requirement and TCC attribution of `ai.aleph.bridge`. A first migration or revision switch can require a new permission grant. / provider 初始为冷态，可通过 `[policies.computer_use]` 停用或选择已安装版本，`bundled` 对应包的默认版本。冷态更改版本只更新选择，运行中替换先探测候选，再回收旧代际。调用和有效快照凭据释放五分钟后进入空闲回收。macOS 安装包应验证 `ai.aleph.bridge` 的签名要求与 TCC 归属，首次迁移或切换版本可能需要重新授权。
 
 ### Process topology
 
+```text
+aleph-server  ── bounded private IPC ──>  aleph-computer-use-provider
+                                              ├─ Linux / Windows desktop adapter
+                                              └─ macOS adapter → AlephBridge (Swift)
 ```
-aleph-server (Rust)
-  │
-  │  spawn (tokio::process::Command)
-  ▼
-AlephBridge (Swift)          ← long-lived child process
-  │  stdin  ← JSON-RPC requests  (line-delimited)
-  │  stdout → JSON-RPC responses (line-delimited)
-  │  stderr → tracing logs (forwarded to Rust tracing subscriber)
-  │
-  ├── AVFoundation  (camera, audio, speech)
-  ├── Vision        (OCR)
-  ├── Accessibility (AX tree queries)
-  └── IOKit         (sleep assertions — owned by Rust via FFI, NOT Swift)
-```
+
+macOS voice, media and attachment consumers can use a distinct lazily started shared `AlephBridge`. The sections below describe the Swift-level protocol seen by both Rust bridge clients. / macOS 语音、媒体和附件消费者可使用另一份按需启动的共享 `AlephBridge`。下文描述两种 Rust 客户端使用的 Swift 层协议。
 
 ### Spawn lifecycle
 
-The `SwiftBridge` client (`desktop/shared/src/bridge/client.rs`) spawns the
-helper lazily on the first call. A `Supervisor` (`desktop/shared/src/bridge/supervisor.rs`)
+`SwiftBridge` (`desktop/shared/src/bridge/client.rs`) starts its helper on the first bridge call. The independent shared client uses the `Supervisor` respawn policy below. The Computer Use client owns its helper lifecycle, refuses automatic retry of a possibly delivered mutation, and waits for the helper when its generation retires. / 共享客户端按下文的监督策略重启。Computer Use 客户端独占 Swift helper，可能已送达的写入不会自动重试，代际回收等待 helper 退出。
+
+The shared `Supervisor` (`desktop/shared/src/bridge/supervisor.rs`)
 monitors the child process and respawns it with exponential backoff (1 s, 2 s,
 4 s, 8 s, 16 s, capped at 30 s) when it exits unexpectedly. After five
 restarts within a ten-minute window the bridge enters **disabled mode**: all

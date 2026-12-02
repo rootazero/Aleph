@@ -41,6 +41,8 @@ Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable car
 
 ## macOS native attachment / macOS 原生附件
 
+使用 `--attachment png` 或 `--attachment jpeg` 验证系统选取框、归档和预览像素。这两种模式需要 Pillow，可用 `uv run --with Pillow` 运行。 / The PNG and JPEG modes compare the archived file and both color bands in the native preview. Run these modes with Pillow installed.
+
 `--attachment` 运行独立的原生夹具。通过系统 Open 面板选择临时文件，提交后检查 Core 恰好归档一次，并比较原始字节。沿用上面的 `--server`、`--shell`、`--web`、`--winlist` 和 `--out` 参数，运行时保持桌面会话和屏幕可用。/ `--attachment` runs a native-only fixture. It selects a temporary file in the system Open panel, submits it, and verifies a single Core archive with byte-for-byte equality. Supply `--server`, `--shell`, `--web`, `--winlist` and `--out` as above, and keep the desktop session and display active.
 
 ## macOS native Remote TokenWall / macOS 原生远程授权

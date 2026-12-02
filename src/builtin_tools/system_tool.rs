@@ -18,6 +18,7 @@ use crate::tools::AlephTool;
 #[derive(Clone)]
 pub struct SystemTool {
     platform: Arc<dyn aleph_desktop::DesktopPlatform>,
+    computer_use: Option<Arc<dyn aleph_desktop::DesktopPlatform>>,
     approval_policy: Option<Arc<dyn ApprovalPolicy>>,
     clipboard_enabled: bool,
 }
@@ -26,6 +27,7 @@ impl SystemTool {
     pub fn new(platform: Arc<dyn aleph_desktop::DesktopPlatform>) -> Self {
         Self {
             platform,
+            computer_use: None,
             approval_policy: None,
             clipboard_enabled: true,
         }
@@ -41,6 +43,28 @@ impl SystemTool {
     pub fn with_approval_policy(mut self, policy: Arc<dyn ApprovalPolicy>) -> Self {
         self.approval_policy = Some(policy);
         self
+    }
+
+    pub(crate) fn with_computer_use(
+        mut self,
+        platform: Arc<dyn aleph_desktop::DesktopPlatform>,
+    ) -> Self {
+        self.computer_use = Some(platform);
+        self
+    }
+
+    async fn app_system(&self) -> Result<&dyn aleph_desktop::traits::SystemCapability> {
+        let platform = if let Some(platform) = &self.computer_use {
+            crate::capability::computer_use::ensure_current_call(false)
+                .await
+                .map_err(|error| crate::error::AlephError::tool(error.to_string()))?;
+            platform
+        } else {
+            &self.platform
+        };
+        platform
+            .system()
+            .ok_or_else(|| crate::error::AlephError::tool("Application capability is unavailable"))
     }
 
     pub fn with_clipboard_enabled(mut self, enabled: bool) -> Self {
@@ -261,7 +285,7 @@ Examples:
                         });
                     }
                 };
-                match sys.launch_app(app_name).await {
+                match self.app_system().await?.launch_app(app_name).await {
                     Ok(()) => Ok(SystemOutput {
                         success: true,
                         data: None,
@@ -286,7 +310,7 @@ Examples:
                         });
                     }
                 };
-                match sys.quit_app(app_name).await {
+                match self.app_system().await?.quit_app(app_name).await {
                     Ok(()) => Ok(SystemOutput {
                         success: true,
                         data: None,
@@ -311,7 +335,7 @@ Examples:
                         });
                     }
                 };
-                match sys.restart_app(app_name).await {
+                match self.app_system().await?.restart_app(app_name).await {
                     Ok(()) => Ok(SystemOutput {
                         success: true,
                         data: None,
@@ -340,7 +364,7 @@ Examples:
                         });
                     }
                 };
-                match sys.open_path(target).await {
+                match self.app_system().await?.open_path(target).await {
                     Ok(()) => Ok(SystemOutput {
                         success: true,
                         data: None,
@@ -370,7 +394,7 @@ Examples:
                 }),
             },
 
-            "list_running_apps" => match sys.list_running_apps().await {
+            "list_running_apps" => match self.app_system().await?.list_running_apps().await {
                 Ok(apps) => Ok(SystemOutput {
                     success: true,
                     data: Some(serde_json::to_value(apps).unwrap_or_default()),
@@ -774,6 +798,76 @@ mod tests {
             tool = tool.with_clipboard_enabled(false);
         }
         (tool, reads, writes)
+    }
+
+    #[tokio::test]
+    async fn computer_use_refusal_blocks_app_aliases_and_leaves_system_clipboard_available() {
+        use crate::capability::computer_use::{
+            scope_invocation, ComputerUseAdmission, ComputerUseCall, ComputerUseError,
+            ComputerUseInvocation,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::time::{Duration, Instant};
+        use tokio_util::sync::CancellationToken;
+
+        #[derive(Default)]
+        struct Disabled(AtomicUsize);
+
+        #[async_trait]
+        impl ComputerUseAdmission for Disabled {
+            async fn acquire(
+                self: Arc<Self>,
+                _: CancellationToken,
+                _: Instant,
+            ) -> std::result::Result<ComputerUseCall, ComputerUseError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(ComputerUseError::Disabled)
+            }
+        }
+
+        let (tool, reads, _) = build_system_tool(true);
+        let tool = tool.with_computer_use(Arc::new(
+            crate::gateway::desktop_capability::provider::ComputerUsePlatform,
+        ));
+        let disabled = Arc::new(Disabled::default());
+        for action in [
+            "launch_app",
+            "quit_app",
+            "restart_app",
+            "open_path",
+            "open",
+            "list_running_apps",
+            "clipboard_read",
+        ] {
+            let invocation = ComputerUseInvocation::new(
+                SystemTool::NAME.into(),
+                disabled.clone(),
+                CancellationToken::new(),
+                Instant::now() + Duration::from_secs(1),
+                || Ok(()),
+            );
+            let result = scope_invocation(
+                Some(Arc::new(invocation)),
+                tool.call(SystemArgs {
+                    action: action.into(),
+                    app_name: Some("example".into()),
+                    path: Some("/example".into()),
+                    title: None,
+                    body: None,
+                }),
+            )
+            .await;
+            if action == "clipboard_read" {
+                assert!(result.unwrap().success);
+            } else {
+                assert!(
+                    result.unwrap_err().to_string().contains("disabled"),
+                    "{action}"
+                );
+            }
+        }
+        assert_eq!(disabled.0.load(Ordering::Relaxed), 6);
+        assert_eq!(*reads.lock().unwrap(), 1);
     }
 
     #[tokio::test]

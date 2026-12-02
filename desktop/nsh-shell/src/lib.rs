@@ -66,3 +66,21 @@ fn native(registry: &mut nsh_core::prelude::Registry) {
     registry.assets(nsh_core::prelude::assets!());
     registry.register::<App>();
 }
+
+#[cfg(all(feature = "packaged-tsx-panel", target_os = "linux"))]
+#[nsh_core::prelude::native_components(linux)]
+fn packaged_panel_components(components: &nsh_platform_linux::Components) {
+    panel_surface::register_packaged_components(components);
+}
+
+#[cfg(all(feature = "packaged-tsx-panel", target_os = "macos"))]
+#[nsh_core::prelude::native_components(macos)]
+fn packaged_panel_components(components: &nsh_platform_macos::Components) {
+    panel_surface::register_packaged_components(components);
+}
+
+#[cfg(all(feature = "packaged-tsx-panel", target_os = "windows"))]
+#[nsh_core::prelude::native_components(windows)]
+fn packaged_panel_components(components: &nsh_platform_windows::Components) {
+    panel_surface::register_packaged_components(components);
+}

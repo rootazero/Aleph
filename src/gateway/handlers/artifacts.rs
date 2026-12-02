@@ -286,6 +286,61 @@ pub async fn handle_read_image(
     }
 }
 
+/// Read one bounded portion of an artifact on the authenticated connection.
+pub async fn handle_read_chunk(
+    request: JsonRpcRequest,
+    store: Arc<ArtifactStore>,
+    sessions: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    use crate::artifacts::ArtifactError;
+    use aleph_protocol::artifact::{ReadChunkParams, ReadChunkResult, DOWNLOAD_CHUNK_BYTES};
+
+    let params: ReadChunkParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    let key = match resolve_session(&request, &params.session_key) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    if let Some(response) = deny_unless_visible(&request, &*sessions, &key).await {
+        return response;
+    }
+
+    match store
+        .read_chunk(
+            &key.to_key_string(),
+            &params.id,
+            params.offset,
+            DOWNLOAD_CHUNK_BYTES,
+        )
+        .await
+    {
+        Ok((record, bytes)) => JsonRpcResponse::success(
+            request.id,
+            json!(ReadChunkResult {
+                filename: record.filename,
+                size: record.size,
+                offset: params.offset,
+                data: STANDARD.encode(bytes),
+            }),
+        ),
+        Err(ArtifactError::InvalidOffset) => JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Artifact offset is outside the file",
+        ),
+        Err(ArtifactError::NotFound(_) | ArtifactError::InvalidId(_)) => {
+            JsonRpcResponse::error(request.id, RESOURCE_NOT_FOUND, "Artifact not found")
+        }
+        Err(error) => JsonRpcResponse::error(
+            request.id,
+            INTERNAL_ERROR,
+            format!("Failed to read artifact: {error}"),
+        ),
+    }
+}
+
 /// `artifacts.read_text { session_key, id }` → a bounded UTF-8 preview.
 ///
 /// # Why this exists rather than a `fetch` from the Panel
@@ -763,7 +818,10 @@ mod tests {
                 assert_eq!(result["items"][0]["image_preview"], true);
                 assert!(result["items"][0].get("url").is_none());
             } else {
-                assert_eq!(response.error.expect("foreign owner").code, RESOURCE_NOT_FOUND);
+                assert_eq!(
+                    response.error.expect("foreign owner").code,
+                    RESOURCE_NOT_FOUND
+                );
             }
         }
     }
@@ -784,6 +842,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn download_reads_bounded_chunks_after_session_authorization() {
+        use aleph_protocol::artifact::{ReadChunkResult, DOWNLOAD_CHUNK_BYTES, READ_CHUNK_METHOD};
+
+        let session_key = "agent:main:main";
+        let chunk = DOWNLOAD_CHUNK_BYTES as usize;
+        let mut bytes = vec![7; chunk];
+        bytes.extend_from_slice(b"tail");
+        let (_tmp, store, id) = store_with_text(
+            session_key,
+            "deliverable.dat",
+            "application/octet-stream",
+            &bytes,
+        )
+        .await;
+        let session_tmp = TempDir::new().expect("tempdir");
+        let sessions = session_store(&session_tmp);
+        create_session(&sessions, session_key, Some("u-alice")).await;
+        let read = |caller: &str, offset: u64| {
+            CALLER_USER.scope(
+                Some(caller.to_owned()),
+                handle_read_chunk(
+                    req(
+                        READ_CHUNK_METHOD,
+                        json!({"session_key": session_key, "id": id, "offset": offset}),
+                    ),
+                    store.clone(),
+                    sessions.clone(),
+                ),
+            )
+        };
+
+        let first = read("u-alice", 0).await.result.unwrap();
+        assert!(serde_json::to_vec(&first).unwrap().len() < 1024 * 1024);
+        let first: ReadChunkResult = serde_json::from_value(first).unwrap();
+        assert_eq!(first.filename, "deliverable.dat");
+        assert_eq!(first.size, bytes.len() as u64);
+        assert_eq!(first.offset, 0);
+        assert_eq!(STANDARD.decode(first.data).unwrap(), bytes[..chunk]);
+        let tail = read("u-alice", DOWNLOAD_CHUNK_BYTES).await.result.unwrap();
+        let tail: ReadChunkResult = serde_json::from_value(tail).unwrap();
+        assert_eq!(tail.offset, DOWNLOAD_CHUNK_BYTES);
+        assert_eq!(STANDARD.decode(tail.data).unwrap(), b"tail");
+        assert_eq!(
+            read("u-bob", DOWNLOAD_CHUNK_BYTES)
+                .await
+                .error
+                .unwrap()
+                .code,
+            RESOURCE_NOT_FOUND
+        );
+        assert_eq!(
+            read("u-alice", bytes.len() as u64 + 1)
+                .await
+                .error
+                .unwrap()
+                .code,
+            INVALID_PARAMS
+        );
+    }
+
+    #[tokio::test]
     async fn image_preview_checks_format_size_and_session() {
         let session_key = "agent:main:main";
         let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQbN0NAAIsAWIjQg4GAAAAAElFTkSuQmCC").unwrap();
@@ -795,7 +914,10 @@ mod tests {
             CALLER_USER.scope(
                 Some(caller.to_owned()),
                 handle_read_image(
-                    req("artifacts.read_image", json!({ "session_key": key, "id": id })),
+                    req(
+                        "artifacts.read_image",
+                        json!({ "session_key": key, "id": id }),
+                    ),
                     store.clone(),
                     sessions.clone(),
                 ),

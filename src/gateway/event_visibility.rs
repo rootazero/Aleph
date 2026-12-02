@@ -721,7 +721,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "acp.sessions.changed"
         | "gateway.token.rotated"
         | "gateway.device.revoked"
-        | "cron.job.changed"
         | "heartbeat.task.changed"
         // The 2-segment team-LIST invalidation (`GatewayEventFrame::TeamChanged`,
         // carrying only a team id + change kind): it names no team the grammar
@@ -764,7 +763,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "extension.reloaded"
         | "memory.reembed.progress"
         | "memory.reembed.completed"
-        | crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC
         | "agent.lifecycle.registered"
         | "agent.lifecycle.deleted"
         | "agent.lifecycle.bound"
@@ -781,6 +779,11 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // not a session key.
         crate::gateway::handlers::embedding_providers::EMBEDDING_PROVIDERS_CHANGED_TOPIC
         | crate::gateway::handlers::generation_providers::GENERATION_PROVIDERS_CHANGED_TOPIC => {
+            SessionIdentity::OperatorOnly
+        }
+
+        // These notifications carry data from operator-only RPC families.
+        crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC | "cron.job.changed" => {
             SessionIdentity::OperatorOnly
         }
 
@@ -2876,6 +2879,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn runtime_install_progress_is_operator_only() {
+        let topic = crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC;
+        assert_eq!(session_identity_of(topic, None), SessionIdentity::OperatorOnly);
+    }
+
     /// The unregistered names below matter more than any real topic would:
     /// they are what an author who has never read this file will invent.
     #[test]
@@ -3446,10 +3455,10 @@ mod tests {
                 // withholds from a member, so the event plane must not
                 // volunteer them. See the frame's own doc.
                 GatewayEventFrame::WorkspaceChanged { .. } => SessionIdentity::OperatorOnly,
+                GatewayEventFrame::CronJobChanged { .. } => SessionIdentity::OperatorOnly,
                 GatewayEventFrame::AcpSessionsChanged
                 | GatewayEventFrame::TokenRotated
                 | GatewayEventFrame::DeviceRevoked { .. }
-                | GatewayEventFrame::CronJobChanged { .. }
                 | GatewayEventFrame::HeartbeatTaskChanged { .. }
                 | GatewayEventFrame::TeamChanged { .. }
                 | GatewayEventFrame::SurfaceNotify { .. } => SessionIdentity::Global,

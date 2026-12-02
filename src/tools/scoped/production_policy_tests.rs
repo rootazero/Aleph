@@ -713,12 +713,16 @@ async fn exercise_desktop_approval_capture() {
 }
 
 #[tokio::test]
-async fn late_desktop_registration_reaches_scoped_handler_once() {
+async fn computer_use_live_canonical_admission() {
+    use crate::capability::computer_use::{
+        current_call, ComputerUseAdmission, ComputerUseCall, ComputerUseError, ComputerUseResidual,
+        ComputerUseRuntime,
+    };
     use crate::capability::descriptor::CapabilityKind;
     use crate::capability::facade::{ResolveError, Scope};
     use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
     use crate::executor::ToolRegistry;
-    use crate::tools::handlers::builtin::register_builtin_routers;
+    use crate::tools::handlers::builtin::register_builtin_routers_with_computer_use;
     use aleph_desktop::traits::{
         AutomationCapability, MediaCapability, PermissionCapability, PimCapability,
         PowerCapability, ScreenCapability, SystemCapability,
@@ -726,6 +730,41 @@ async fn late_desktop_registration_reaches_scoped_handler_once() {
     use aleph_desktop::{
         DesktopError, DesktopPlatform, OcrResult, ScreenRegion, Screenshot, WindowInfo,
     };
+
+    struct FakeRuntime;
+
+    #[async_trait::async_trait]
+    impl ComputerUseRuntime for FakeRuntime {
+        fn revision(&self) -> &str {
+            "fixture"
+        }
+
+        async fn retire(&self, _: tokio::time::Instant) -> Result<(), ComputerUseResidual> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeAdmission {
+        attempts: AtomicUsize,
+        second_entered: Notify,
+        unblock: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl ComputerUseAdmission for FakeAdmission {
+        async fn acquire(
+            self: Arc<Self>,
+            _: tokio_util::sync::CancellationToken,
+            _: tokio::time::Instant,
+        ) -> Result<ComputerUseCall, ComputerUseError> {
+            if self.attempts.fetch_add(1, Ordering::SeqCst) == 1 {
+                self.second_entered.notify_one();
+                self.unblock.notified().await;
+            }
+            Ok(ComputerUseCall::new(7, Arc::new(FakeRuntime)))
+        }
+    }
 
     struct CountingScreen {
         captures: Arc<AtomicUsize>,
@@ -765,6 +804,7 @@ async fn late_desktop_registration_reaches_scoped_handler_once() {
             Err(DesktopError::NotImplemented("launch_app".into()))
         }
         async fn cursor_position(&self) -> aleph_desktop::Result<(f64, f64)> {
+            assert_eq!(current_call().map(|call| call.generation()), Some(7));
             self.captures.fetch_add(1, Ordering::SeqCst);
             Ok((12.0, 34.0))
         }
@@ -845,9 +885,15 @@ async fn late_desktop_registration_reaches_scoped_handler_once() {
         .map(|tool| tool.name.clone())
         .collect();
     let tool_registry: Arc<dyn ToolRegistry> = builtins.clone();
-    let registration = register_builtin_routers(registry.as_ref(), tool_registry, names)
-        .await
-        .unwrap();
+    let admission = Arc::new(FakeAdmission::default());
+    let registration = register_builtin_routers_with_computer_use(
+        registry.as_ref(),
+        tool_registry,
+        names,
+        Some(admission.clone()),
+    )
+    .await
+    .unwrap();
 
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
@@ -924,21 +970,13 @@ async fn late_desktop_registration_reaches_scoped_handler_once() {
         Arc::new(DeferredTools::default()),
         None,
     );
-    let output = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        with_call_identity(
-            Some(CallIdentity {
-                turn_id: crate::session::events::TurnId::nil(),
-                call_id: "desktop-production-read".into(),
-            }),
-            service.execute("desktop", json!({"action":"cursor_position"})),
-        )
+    assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
+    assert!(service
+        .list()
         .await
-    })
-    .await
-    .expect("bounded scoped desktop read")
-    .unwrap();
-    let _ = output;
-    assert_eq!(captures.load(Ordering::SeqCst), 1);
+        .iter()
+        .any(|entry| entry.name == "desktop"));
+    assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
 
     let denied = build_request_tool_service(
         inner,
@@ -959,9 +997,70 @@ async fn late_desktop_registration_reaches_scoped_handler_once() {
         .execute("desktop", json!({"action":"cursor_position"}))
         .await;
     assert!(matches!(denied, Err(ToolError::NotFound { .. })));
+    assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
+
+    let cold_action = with_call_identity(
+        Some(CallIdentity {
+            turn_id: crate::session::events::TurnId::nil(),
+            call_id: "desktop-production-cold-mutation".into(),
+        }),
+        service.execute("desktop", json!({"action":"click", "x":10, "y":20})),
+    )
+    .await
+    .unwrap();
+    assert!(
+        cold_action
+            .value
+            .to_string()
+            .contains("Observe the desktop before requesting an action"),
+        "unexpected cold mutation result: {}",
+        cold_action.value,
+    );
+    assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
+    assert_eq!(captures.load(Ordering::SeqCst), 0);
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        with_call_identity(
+            Some(CallIdentity {
+                turn_id: crate::session::events::TurnId::nil(),
+                call_id: "desktop-production-read".into(),
+            }),
+            service.execute("desktop", json!({"action":"cursor_position"})),
+        )
+        .await
+    })
+    .await
+    .expect("bounded scoped desktop read")
+    .unwrap();
+    assert_eq!(admission.attempts.load(Ordering::SeqCst), 1);
     assert_eq!(captures.load(Ordering::SeqCst), 1);
 
+    let pending = tokio::spawn(async move {
+        with_call_identity(
+            Some(CallIdentity {
+                turn_id: crate::session::events::TurnId::nil(),
+                call_id: "desktop-production-withdrawal".into(),
+            }),
+            service.execute("desktop", json!({"action":"cursor_position"})),
+        )
+        .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        admission.second_entered.notified(),
+    )
+    .await
+    .expect("the second call reached the fake provider");
     let disposed = registration.dispose().await;
+    admission.unblock.notify_one();
+    let withdrawn = tokio::time::timeout(std::time::Duration::from_secs(3), pending)
+        .await
+        .expect("withdrawn call settles")
+        .unwrap();
+    assert!(
+        matches!(withdrawn, Err(ToolError::PermissionDenied { .. })),
+        "{withdrawn:?}"
+    );
     assert!(
         disposed.all_ok(),
         "{:?}",

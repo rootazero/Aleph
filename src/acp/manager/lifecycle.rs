@@ -36,18 +36,18 @@ impl AcpAdapterManager {
         Ok(())
     }
 
-    pub(super) async fn acquire_owner(
+    async fn acquire_owner(
         &self,
         key: SessionKey,
         adapter: Arc<dyn AcpAdapter>,
         establish_id: bool,
         replace: bool,
-        restore_epoch: Option<&Arc<CancellationToken>>,
+        saved_epoch: Option<&Arc<CancellationToken>>,
     ) -> Result<Arc<SessionEntry>> {
         let reservation = {
             let mut state = self.state();
             Self::check_registration(&state, &key.harness_id, &adapter)?;
-            if restore_epoch.is_some_and(|expected| {
+            if saved_epoch.is_some_and(|expected| {
                 !state
                     .slots
                     .get(&key)
@@ -254,6 +254,21 @@ impl AcpAdapterManager {
         on_chunk: Option<AcpChunkCallback>,
     ) -> Result<String> {
         let adapter = self.admitted_adapter(harness_id).await?;
+        self.prompt_registered(adapter, prompt_text, cwd, session_name, mode, reuse_session, on_chunk).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn prompt_registered(
+        &self,
+        adapter: Arc<dyn AcpAdapter>,
+        prompt_text: &str,
+        cwd: &str,
+        session_name: Option<&str>,
+        mode: Option<AdapterMode>,
+        reuse_session: bool,
+        on_chunk: Option<AcpChunkCallback>,
+    ) -> Result<String> {
+        let harness_id = adapter.id();
         let mode = mode.unwrap_or_else(|| adapter.mode());
         require_mode(&*adapter, harness_id, mode)?;
         match mode {
@@ -270,7 +285,10 @@ impl AcpAdapterManager {
                         result.map(|(text, _)| text),
                 }
             }
-            AdapterMode::Oneshot => adapter.execute_oneshot(prompt_text, cwd).await,
+            AdapterMode::Oneshot => {
+                Self::check_registration(&self.state(), harness_id, &adapter)?;
+                adapter.execute_oneshot(prompt_text, cwd).await
+            }
         }
     }
 
@@ -300,7 +318,9 @@ impl AcpAdapterManager {
         session_name: Option<&str>,
         mode_id: &str,
     ) -> Result<()> {
-        let entry = self.current_owner(harness_id, cwd, session_name)?;
+        let entry = self
+            .owner_for_session_operation(harness_id, cwd, session_name)
+            .await?;
         let mut session = entry.lock_for_operation().await?;
         tokio::select! {
             biased;
@@ -316,7 +336,9 @@ impl AcpAdapterManager {
         session_name: Option<&str>,
         model_id: &str,
     ) -> Result<()> {
-        let entry = self.current_owner(harness_id, cwd, session_name)?;
+        let entry = self
+            .owner_for_session_operation(harness_id, cwd, session_name)
+            .await?;
         let mut session = entry.lock_for_operation().await?;
         tokio::select! {
             biased;
@@ -333,7 +355,9 @@ impl AcpAdapterManager {
         key: &str,
         value: serde_json::Value,
     ) -> Result<()> {
-        let entry = self.current_owner(harness_id, cwd, session_name)?;
+        let entry = self
+            .owner_for_session_operation(harness_id, cwd, session_name)
+            .await?;
         let mut session = entry.lock_for_operation().await?;
         tokio::select! {
             biased;
@@ -357,6 +381,35 @@ impl AcpAdapterManager {
             () = entry.abort.cancelled() => Err(session_closed()),
             result = session.authenticate(method_id, credential, entry.timeout) => result,
         }
+    }
+
+    async fn owner_for_session_operation(
+        &self,
+        harness_id: &str,
+        cwd: &str,
+        session_name: Option<&str>,
+    ) -> Result<Arc<SessionEntry>> {
+        let key = SessionKey::with_name(harness_id, cwd, session_name);
+        let epoch = {
+            let state = self.state();
+            let slot = state.slots.get(&key).ok_or_else(session_closed)?;
+            if slot.retiring {
+                return Err(session_closed());
+            }
+            if let Some(owner) = &slot.live {
+                if owner.healthy() || slot.saved_id.is_none() {
+                    return Ok(Arc::clone(owner));
+                }
+            }
+            if slot.saved_id.is_none() {
+                return Err(session_closed());
+            }
+            Arc::clone(&slot.epoch)
+        };
+        let adapter = self.admitted_adapter(harness_id).await?;
+        require_mode(&*adapter, harness_id, AdapterMode::NativeAcp)?;
+        self.acquire_owner(key, adapter, false, false, Some(&epoch))
+            .await
     }
 
     fn current_owner(
@@ -401,7 +454,10 @@ impl AcpAdapterManager {
     pub async fn shutdown_all(&self) {
         let reservations = {
             let mut state = self.state();
-            state.stopped = true;
+            if !state.stopped {
+                state.stopped = true;
+                state.publish_registrations();
+            }
             self.withdraw_slots(&mut state, None, false)
         };
         if let Err(error) = self.finish_retirements(reservations).await {

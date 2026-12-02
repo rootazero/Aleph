@@ -2,14 +2,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use url::Url;
 
-use crate::a2a::domain::{
+use crate::domain::{
     A2AError, A2AMessage, A2ARole, A2ATask, AgentCard, AgentInterface, Artifact,
     TaskArtifactUpdateEvent, TaskStatus, TaskStatusUpdateEvent, TransportProtocol, UpdateEvent,
 };
-use crate::a2a::port::{append_path, http_url, A2AResult, ResolvedEndpoint, RpcProtocol};
+use crate::{append_path, http_url, A2AResult, ResolvedEndpoint, RpcProtocol};
 
 impl ResolvedEndpoint {
-    pub(crate) fn method(&self) -> &'static str {
+    pub fn method(&self) -> &'static str {
         match (self.protocol(), self.streaming()) {
             (RpcProtocol::Legacy | RpcProtocol::V03, false) => "message/send",
             (RpcProtocol::Legacy | RpcProtocol::V03, true) => "message/stream",
@@ -18,12 +18,7 @@ impl ResolvedEndpoint {
         }
     }
 
-    pub(crate) fn params(
-        &self,
-        task_id: &str,
-        message: &A2AMessage,
-        session_id: Option<&str>,
-    ) -> Value {
+    pub fn params(&self, task_id: &str, message: &A2AMessage, session_id: Option<&str>) -> Value {
         match self.protocol() {
             RpcProtocol::Legacy => {
                 let mut params = json!({"taskId": task_id, "message": message});
@@ -50,7 +45,7 @@ impl ResolvedEndpoint {
     }
 }
 
-pub(crate) fn discover_urls(base: &Url) -> Vec<Url> {
+pub fn discover_urls(base: &Url) -> Vec<Url> {
     const WELL_KNOWN: &str = ".well-known/agent-card.json";
     let path = base.path();
     if path.contains("/.well-known/") || path.ends_with(".json") || base.query().is_some() {
@@ -70,17 +65,17 @@ struct StandardCard {
     name: String,
     version: String,
     description: Option<String>,
-    provider: Option<crate::a2a::domain::AgentProvider>,
+    provider: Option<crate::domain::AgentProvider>,
     documentation_url: Option<String>,
     #[serde(default)]
-    skills: Vec<crate::a2a::domain::AgentSkill>,
+    skills: Vec<crate::domain::AgentSkill>,
     #[serde(default)]
     default_input_modes: Vec<String>,
     #[serde(default)]
     default_output_modes: Vec<String>,
 }
 
-pub(crate) fn resolve_card(
+pub fn resolve_card(
     value: Value,
     agent_id: &str,
     discovery: &Url,
@@ -271,7 +266,7 @@ fn task_status(value: &Value) -> A2AResult<TaskStatus> {
     })
 }
 
-pub(crate) fn decode_task(protocol: RpcProtocol, result: Value) -> A2AResult<A2ATask> {
+pub fn decode_task(protocol: RpcProtocol, result: Value) -> A2AResult<A2ATask> {
     if protocol == RpcProtocol::Legacy {
         return serde_json::from_value(result).map_err(parse_error);
     }
@@ -296,7 +291,7 @@ pub(crate) fn decode_task(protocol: RpcProtocol, result: Value) -> A2AResult<A2A
                 .and_then(Value::as_str)
                 .unwrap_or_default(),
         );
-        task.status.state = crate::a2a::domain::TaskState::Completed;
+        task.status.state = crate::domain::TaskState::Completed;
         task.status.message = Some(text_message(value));
         return Ok(task);
     }
@@ -328,10 +323,7 @@ pub(crate) fn decode_task(protocol: RpcProtocol, result: Value) -> A2AResult<A2A
     Ok(task)
 }
 
-pub(crate) fn decode_stream_result(
-    protocol: RpcProtocol,
-    result: Value,
-) -> A2AResult<Vec<UpdateEvent>> {
+pub fn decode_stream_result(protocol: RpcProtocol, result: Value) -> A2AResult<Vec<UpdateEvent>> {
     let (kind, event) = if protocol == RpcProtocol::V1 {
         if let Some(event) = result.get("statusUpdate") {
             ("status-update", event)

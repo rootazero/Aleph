@@ -10,6 +10,11 @@ members = [
     "desktop/linux",
     "desktop/windows",
     "desktop/nsh-shell",
+    "crates/aleph-a2a-outbound",
+    "crates/aleph-a2a-provider",
+    "crates/aleph-a2a-wire",
+    "crates/aleph-computer-use-provider",
+    "crates/aleph-ssrf-connect",
     "shared/logging",
     "shared/protocol",
     "shared/ui_logic",
@@ -165,6 +170,8 @@ bench = false
 
 [features]
 default = []
+# Release Core binaries embed the staged NSH Web package under /v1/panel/.
+bundled-web-panel = []
 # Loom concurrency testing (replaces std sync primitives)
 loom = ["dep:loom"]
 # Test helpers for integration tests.
@@ -203,6 +210,8 @@ serde_ignored = "0.1"
 similar = { version = "3", default-features = false, features = ["std", "text"] }
 thiserror = "2.0"
 aleph-protocol = { path = "shared/protocol" }
+aleph-a2a-wire = { path = "crates/aleph-a2a-wire" }
+aleph-ssrf-connect = { path = "crates/aleph-ssrf-connect" }
 # Reuse the shared voice sample-clock controller and transcript presentation logic.
 # Disable the default WASM dependencies in Core.
 shared-ui-logic = { path = "shared/ui_logic", default-features = false }
@@ -438,6 +447,9 @@ tempfile = "3.8"
 filetime = "0.2"
 serial_test = "4"
 aleph-protocol = { path = "shared/protocol" }
+aleph-a2a-outbound = { path = "crates/aleph-a2a-outbound" }
+aleph-a2a-wire = { path = "crates/aleph-a2a-wire" }
+aleph-ssrf-connect = { path = "crates/aleph-ssrf-connect", features = ["test-support"] }
 # Enable the Panel projection only in tests, for the Nebula declaration census.
 shared-ui-logic = { path = "shared/ui_logic", default-features = false, features = ["panel"] }
 proptest = "1.12"
@@ -746,6 +758,7 @@ codegen-units = 1
 whatsapp-rust-sqlite-storage = { path = "vendor/whatsapp-rust-sqlite-storage" }
 proc-macro-error2 = { path = "vendor/proc-macro-error2" }
 # Keep NSH 0.7.2 while backporting the embedded AppView inline root fixes.
+# Keep the generated runner's patches in desktop/nsh-shell/.cargo/config.toml in sync.
 nsh-platform-macos = { path = "vendor/nsh-platform-macos" }
 nsh-platform-linux = { path = "vendor/nsh-platform-linux" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }

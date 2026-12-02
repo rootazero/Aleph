@@ -3515,6 +3515,33 @@ pub(super) mod post_observation {
         state
             .native_action_unsettled
             .store(false, Ordering::Release);
+        // Model the Core-only fence left by a retired companion. Both implicit
+        // selectors must recover from PID reuse without an explicit PID retry.
+        TURN_CONTEXT
+            .scope(turn.clone(), async {
+                use super::super::element_ref::{resolve, PendingAction};
+                for input in [serde_json::json!({}), serde_json::json!({"window_id": 17})] {
+                    let session = super::super::held_inputs::current_session_id();
+                    let token = read().await;
+                    let record = resolve(&session, &token).unwrap();
+                    let identity = platform
+                        .desktop_process_identity(PID)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    PendingAction::admit(&session, &token, &record)
+                        .unwrap()
+                        .retain_until_process_exits(identity);
+                    let args = serde_json::from_value(input.clone()).unwrap();
+                    let blocked = AlephTool::call(&snapshot, args).await.unwrap();
+                    assert_eq!(blocked.data.unwrap()["code"], "action_pending");
+                    state.launch_stamp.fetch_add(1, Ordering::Release);
+                    let args = serde_json::from_value(input).unwrap();
+                    let recovered = AlephTool::call(&snapshot, args).await.unwrap();
+                    assert!(recovered.success, "{recovered:?}");
+                }
+            })
+            .await;
         platform.calls.lock().unwrap().clear();
         let token = TURN_CONTEXT.scope(turn.clone(), read()).await;
         policy.1.store(true, Ordering::Release);

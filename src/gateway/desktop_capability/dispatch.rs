@@ -3,29 +3,29 @@ use std::time::Duration;
 
 use aleph_protocol::desktop_bridge::methods::ax::AxMutation;
 use aleph_protocol::desktop_capability::{self as wire, *};
-use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::approval::{with_call_identity, CallIdentity, OperatorApprovalRequester};
+use crate::approval::{CallIdentity, OperatorApprovalRequester, with_call_identity};
 use crate::builtin_tools::desktop::DesktopOutput;
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::config::types::policies::ExecTier;
 use crate::gateway::handlers::HandlerRegistry;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
+use crate::tools::ToolHandlerRegistry;
 use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::runtime::LoopToolRegistry;
 use crate::tools::scoped::ScopedToolService;
 use crate::tools::service::{ToolError, ToolService, ToolSource};
-use crate::tools::ToolHandlerRegistry;
 
 use super::session::{
     DesktopActionAdmission, DesktopActionTicket, DesktopSession, DesktopSessions,
 };
 use super::{
-    current_paired_desktop_principal, session_namespace, DesktopInvocation, PairedDesktopPrincipal,
+    DesktopInvocation, PairedDesktopPrincipal, current_paired_desktop_principal, session_namespace,
 };
 
 const TOOLS: [&str; 3] = [
@@ -50,19 +50,6 @@ pub fn register_handlers(
     let mut tools = LoopToolRegistry::new();
     tools.bind_canonical_registry(canonical.clone(), Arc::new(|_| false));
     tools.bind_canonical_facade(facade);
-    for name in TOOLS {
-        if let Some(lease) = canonical.capture_entry(name) {
-            let entry = lease.entry();
-            if matches!(entry.descriptor.source, ToolSource::Builtin) {
-                tools.register(Box::new(
-                    crate::tools::adapters::McpRegistryTool::from_registry_entry(
-                        Arc::clone(&entry.handler),
-                        &entry.descriptor,
-                    ),
-                ));
-            }
-        }
-    }
     let capability = Arc::new(DesktopCapability {
         sessions: DesktopSessions::default(),
         tools: Arc::new(tools),
@@ -256,13 +243,12 @@ impl DesktopCapability {
     }
 
     fn available(&self, tool: &str) -> bool {
-        self.tools.canonical_facade().is_some()
-            && self.tools.canonical_registry().is_some_and(|registry| {
-                registry
-                    .canonical_publication()
-                    .entry(tool)
-                    .is_some_and(|entry| matches!(entry.descriptor.source, ToolSource::Builtin))
-            })
+        self.tools.canonical_registry().is_some_and(|registry| {
+            registry
+                .canonical_publication()
+                .capture_entry(tool)
+                .is_some_and(|lease| matches!(lease.entry().descriptor.source, ToolSource::Builtin))
+        })
     }
 
     async fn observe(
@@ -311,6 +297,7 @@ impl DesktopCapability {
             self.tools.clone(),
             TOOLS.into_iter().map(str::to_owned).collect(),
         )
+        .with_live_builtin_allowlist(&TOOLS)
         .with_exec_tier(ExecTier::Auto)
         .with_structured_rpc_transport()
         .with_desktop_invocation(invocation);
@@ -574,5 +561,144 @@ pub(super) fn command_error(code: DesktopErrorCode) -> DesktopCommandError {
         code,
         message: message.into(),
         recovery,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::computer_use::{
+        current_call, ComputerUseAdmission, ComputerUseCall, ComputerUseError, ComputerUseResidual,
+        ComputerUseRuntime,
+    };
+    use crate::capability::ownership::OwnershipTree;
+    use crate::gateway::security::{store::UserRole, DeviceTokenManager, SecurityStore};
+    use crate::tools::handlers::{builtin::BuiltinHandler, ToolHandler};
+    use crate::tools::registry::ToolHandlerRegistry;
+    use crate::tools::service::{ToolDefinition, ToolOutput};
+
+    struct FakeProvider;
+
+    #[async_trait::async_trait]
+    impl ComputerUseAdmission for FakeProvider {
+        async fn acquire(
+            self: Arc<Self>,
+            _: CancellationToken,
+            _: Instant,
+        ) -> Result<ComputerUseCall, ComputerUseError> {
+            Ok(ComputerUseCall::new(7, self))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ComputerUseRuntime for FakeProvider {
+        fn revision(&self) -> &str {
+            "paired-test"
+        }
+
+        async fn retire(&self, _: Instant) -> Result<(), ComputerUseResidual> {
+            Ok(())
+        }
+    }
+
+    struct WindowListHandler(ToolDefinition);
+
+    #[async_trait::async_trait]
+    impl ToolHandler for WindowListHandler {
+        fn definition(&self) -> ToolDefinition {
+            self.0.clone()
+        }
+
+        async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
+            assert_eq!(input["action"], "window_list");
+            crate::capability::computer_use::ensure_current_call(false).await?;
+            assert_eq!(current_call().map(|call| call.generation()), Some(7));
+            Ok(ToolOutput {
+                value: json!(DesktopOutput {
+                    success: true,
+                    data: Some(json!({ "windows": [] })),
+                    message: None,
+                }),
+                metadata: Default::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn paired_builtin_availability_tracks_late_canonical_publication_and_withdrawal() {
+        let canonical = Arc::new(ToolHandlerRegistry::new());
+        let facade = ZahirFacade::new(canonical.as_ref().clone(), Arc::new(OwnershipTree::new()));
+        let mut handlers = HandlerRegistry::new();
+        register_handlers(&mut handlers, canonical.clone(), facade, None);
+        let definition = BuiltinHandler::new(
+            TOOLS[0].to_owned(),
+            Arc::new(crate::builtin_tools::desktop::DesktopTool::new()),
+        )
+        .definition();
+        canonical
+            .register_computer_use(
+                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(&definition, 0),
+                Arc::new(WindowListHandler(definition)),
+                Some(1200),
+                Arc::new(FakeProvider),
+            )
+            .unwrap();
+        let store = Arc::new(SecurityStore::in_memory().unwrap());
+        store
+            .create_user("operator", "Operator", UserRole::Admin)
+            .unwrap();
+        let tokens = DeviceTokenManager::new(store.clone());
+        let ticket = tokens
+            .create_bootstrap_ticket(None, Some("operator"))
+            .unwrap();
+        let token = tokens
+            .exchange_bootstrap_ticket(&ticket, None, None, None)
+            .unwrap();
+        let row = tokens
+            .validate_device_token(&token.device_token)
+            .unwrap()
+            .unwrap();
+        let principal = PairedDesktopPrincipal {
+            store,
+            token_id: row.token_id,
+            device_id: row.device_id,
+            user_id: "operator".into(),
+            connection_id: "paired-test".into(),
+        };
+        crate::gateway::caller_identity::with_verified_caller_identity(
+            Some("operator".into()),
+            Some("operator".into()),
+            false,
+            Some("paired-test".into()),
+            Some("operator".into()),
+            super::super::PAIRED_DESKTOP_PRINCIPAL.scope(Some(principal), async {
+                let request =
+                    JsonRpcRequest::new(wire::SESSION_OPEN, Some(json!({})), Some(json!(1)));
+                let opened: DesktopResponse =
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap())
+                        .unwrap();
+                let session_id = &opened.data.unwrap()["session_id"];
+                let request = JsonRpcRequest::new(
+                    wire::WINDOWS,
+                    Some(json!({ "session_id": session_id })),
+                    Some(json!(2)),
+                );
+                let result: DesktopResponse =
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap())
+                        .unwrap();
+                assert!(result.error.is_none(), "{:?}", result.error);
+                assert_eq!(result.data, Some(json!({ "windows": [] })));
+
+                assert!(canonical.unregister(TOOLS[0]).is_some());
+                let result: DesktopResponse =
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap())
+                        .unwrap();
+                assert_eq!(
+                    result.error.unwrap().code,
+                    DesktopErrorCode::CapabilityUnavailable
+                );
+            }),
+        )
+        .await;
     }
 }
