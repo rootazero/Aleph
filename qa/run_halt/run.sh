@@ -8,6 +8,7 @@
 #   ./qa/run_halt/run.sh truncated # calls of an unfinished response never run
 #   ./qa/run_halt/run.sh stop     # an abort answers the calls it did not start
 #   ./qa/run_halt/run.sh steer    # a message sent mid-call reaches the next turn
+#   ./qa/run_halt/run.sh overlap  # two read-only calls of one turn run at the same time
 #   ./qa/run_halt/run.sh panel    # boot + hold, for the browser half (checklist)
 #   KEEP=1 ./qa/run_halt/run.sh crash   # keep the scratch dir for post-mortem
 #
@@ -151,8 +152,8 @@ MAX_ITERATIONS="${MAX_ITERATIONS:-3}"
 BURN_TURNS="${BURN_TURNS:-2}"
 
 case "$SCENARIO" in
-  crash|cap|receipt|truncated|stop|steer|panel) ;;
-  *) echo "unknown scenario: $SCENARIO (crash|cap|receipt|truncated|stop|steer|panel)" >&2; exit 64 ;;
+  crash|cap|receipt|truncated|stop|steer|overlap|panel) ;;
+  *) echo "unknown scenario: $SCENARIO (crash|cap|receipt|truncated|stop|steer|overlap|panel)" >&2; exit 64 ;;
 esac
 
 . "$HERE/../lib/scratch_home.sh"
@@ -249,7 +250,7 @@ python3 "$PLANH/add_overrides.py" "$CONFIG" bash=allow || exit 1
 MOCK_PLAN="crash"
 case "$SCENARIO" in
   cap|receipt) MOCK_PLAN="cap" ;;
-  truncated|stop|steer) MOCK_PLAN="$SCENARIO" ;;
+  truncated|stop|steer|overlap) MOCK_PLAN="$SCENARIO" ;;
 esac
 # `panel` needs both plans and holds the server, so it cannot just tell the
 # operator to "run the cap scenario next" — that one exits as soon as its
@@ -295,7 +296,7 @@ case "$SCENARIO" in
     python3 "$HERE/drive_halt.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$SCENARIO" || RC=$?
     ;;
 
-  truncated|stop|steer)
+  truncated|stop|steer|overlap)
     say "drive: $SCENARIO"
     python3 "$HERE/drive_calls.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$SCENARIO" \
       "$ALEPH_HOME/data/sessions.db" "$OBS" "$QA_ROOT" || RC=$?

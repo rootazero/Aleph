@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-machine QA: every tool call a turn requested gets exactly one outcome.
 
-Three scenarios, one scripted turn each (`mock_halt.py` SCRIPTED):
+Four scenarios, one scripted turn each (`mock_halt.py` SCRIPTED):
 
   truncated  the response ends in `max_tokens` with two complete calls. Neither
              may run, both must be answered, and the run must go on.
@@ -9,6 +9,8 @@ Three scenarios, one scripted turn each (`mock_halt.py` SCRIPTED):
              other two must never be requested, and both must be answered.
   steer      a message arrives during the first of two serial calls. It must
              reach the model in the same run, after both calls are answered.
+  overlap    two read-only `file_read` calls. Both must be admitted before
+             either settles: the session log shows they ran at the same time.
 
 Three independent oracles, because each can be green for a wrong reason alone:
 the session log (what Core recorded), the provider's request log (what the model
@@ -144,6 +146,7 @@ async def main():
         "truncated": ["toolu_qa_a", "toolu_qa_b", "toolu_qa_control"],
         "stop": ["toolu_qa_a", "toolu_qa_b", "toolu_qa_c"],
         "steer": ["toolu_qa_a", "toolu_qa_b"],
+        "overlap": ["toolu_qa_a", "toolu_qa_b"],
     }[SCENARIO]
     counts = {call_id: len(answered.get(call_id, [])) for call_id in expected_calls}
     check(all(n == 1 for n in counts.values()), "every call has exactly one answer", str(counts))
@@ -174,6 +177,22 @@ async def main():
             str(texts),
         )
         check(len(turns) == 1, "the provider is not asked again", f"{len(turns)} turns")
+    elif SCENARIO == "overlap":
+        def seqs(event_type):
+            return {call_id_of(payload): seq for (seq, _), payload
+                    in zip(slog.rows(event_type), slog.payloads(event_type))}
+        admitted, settled = seqs("tool_execution_admitted"), seqs("tool_execution_settled")
+        both = set(expected_calls)
+        check(both <= set(admitted) and both <= set(settled),
+              "both calls are admitted and settled", f"{admitted} {settled}")
+        if both <= set(admitted) and both <= set(settled):
+            check(max(admitted[c] for c in both) < min(settled[c] for c in both),
+                  "both calls are admitted before either settles", f"{admitted} {settled}")
+        results = {call_id_of(p): json.dumps(p) for p in slog.payloads("tool_result")}
+        check(all(f"marker qa-read-{c[-1]}.txt" in results.get(c, "") for c in both),
+              "each call returns its own file", str(answered))
+        check([t["stop_reason"] for t in turns] == ["tool_use", "end_turn"],
+              "the run goes on to the next turn", str([t["stop_reason"] for t in turns]))
     else:
         # A parked `bash` may return early on a steer, so the two calls are only
         # held to "answered"; the message itself is the claim.

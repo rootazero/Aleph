@@ -33,6 +33,8 @@ what became of every call.
              normal call as the control, then the end.
   stop       one turn of three calls; the driver aborts during the first.
   steer      one turn of two calls; the driver sends a message during the first.
+  overlap    one turn of two `file_read` calls, which are read-only and may run
+             at the same time.
 
 Turn counting follows `mock_plan.py`'s rule and for the same reason: only
 requests carrying a tool surface are turns. Titling and compaction fire with no
@@ -41,6 +43,7 @@ tools, and a plan indexed by "nth HTTP request" desyncs the moment one does.
 Usage:  mock_halt.py PORT PLAN_NAME OBSERVATIONS_PATH [TURNS_BEFORE_CRASH]
 """
 import json
+import os
 import sys
 import threading
 import time
@@ -58,7 +61,14 @@ BURN_TURNS = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 # idempotent, so `run.sh` grants it explicitly the way an operator would.
 IDLE_TOOL = ("bash", {"cmd": "true"})
 
-# Per plan and turn: (stop_reason, [(call id, bash command)]). A turn past the end
+# `overlap` reads two files the mock writes next to the observations log, so
+# their paths are known before the server starts.
+QA_ROOT = os.path.dirname(os.path.abspath(OBS_PATH))
+READ_A = os.path.join(QA_ROOT, "qa-read-a.txt")
+READ_B = os.path.join(QA_ROOT, "qa-read-b.txt")
+
+# Per plan and turn: (stop_reason, [(call id, bash command)]). A call may also be
+# (call id, tool name, input) for a tool other than `bash`. A turn past the end
 # of the script answers with text and ends the run. Every command leaves a file
 # named after its call, so "did not run" is checked on disk too.
 SCRIPTED = {
@@ -77,6 +87,13 @@ SCRIPTED = {
         ("tool_use", [
             ("toolu_qa_a", "touch qa-ran-a; sleep 8"),
             ("toolu_qa_b", "touch qa-ran-b"),
+        ]),
+    ],
+    # Two read-only calls of a production tool in one turn.
+    "overlap": [
+        ("tool_use", [
+            ("toolu_qa_a", "file_read", {"path": READ_A}),
+            ("toolu_qa_b", "file_read", {"path": READ_B}),
         ]),
     ],
 }
@@ -139,8 +156,10 @@ class H(BaseHTTPRequestHandler):
             # The messages are the only proof of what the model was shown.
             observe({"kind": "turn", "turn": turn, "stop_reason": stop_reason,
                      "messages": body.get("messages", [])})
-            log(f"turn #{turn} -> {stop_reason} {[call_id for call_id, _ in calls]}")
-            self._answer(body, turn, [(i, "bash", {"cmd": cmd}) for i, cmd in calls], stop_reason)
+            log(f"turn #{turn} -> {stop_reason} {[call[0] for call in calls]}")
+            calls = [(call[0], "bash", {"cmd": call[1]}) if len(call) == 2 else call
+                     for call in calls]
+            self._answer(body, turn, calls, stop_reason)
             return
         kind, tool = action_for(turn)
         observe({"kind": "turn", "turn": turn, "action": kind,
@@ -240,5 +259,8 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     open(OBS_PATH, "w").close()
+    for path in (READ_A, READ_B):
+        with open(path, "w") as fh:
+            fh.write(f"marker {os.path.basename(path)}\n")
     log(f"plan={PLAN_NAME} burn_turns={BURN_TURNS} obs={OBS_PATH}")
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
