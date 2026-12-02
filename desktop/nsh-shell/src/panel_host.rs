@@ -59,7 +59,7 @@ const FUNCTIONS: [&str; 6] = [
 ];
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-// Includes the active ordinary call and callers queued behind the turn lock.
+// Counts active ordinary calls and callers queued behind the turn lock.
 const ORDINARY_RPC_SLOTS: usize = 4;
 // The Core capture may run for 45 seconds plus bounded teardown.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(52);
@@ -582,7 +582,16 @@ impl Shared {
             AdmittedRpc::Ordinary { permit, attempt } => (permit, attempt),
         };
         let _permit = permit;
-        let _turn = self.turn.lock().await;
+        // Only these two audited Panel reads may overlap ordinary calls and
+        // each other. They still use the same queue budget and connection fence.
+        let _turn = if matches!(
+            method,
+            "extensions.installed" | "mcp_config.provider_status"
+        ) {
+            None
+        } else {
+            Some(self.turn.lock().await)
+        };
         let client = {
             let link = self.link();
             if link.closed || link.state != "connected" || link.attempt != attempt {
@@ -846,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_ordinary_rpc_is_rejected_after_gateway_generation_changes() {
+    fn ordinary_calls_are_rejected_after_gateway_generation_changes() {
         let handle = Handle::start(
             HostChannel::default(),
             Target::Unavailable("test transport is disabled"),
@@ -857,22 +866,26 @@ mod tests {
         )
         .unwrap();
         let host = &handle.shared;
-        let admission = host
-            .admit_rpc(&json!({ "method": "config.patch" }))
-            .unwrap();
-        {
-            let mut link = host.link();
-            link.attempt += 1;
-            link.state = "connected";
+        for method in [
+            "config.patch",
+            "extensions.installed",
+            "mcp_config.provider_status",
+        ] {
+            let admission = host.admit_rpc(&json!({ "method": method })).unwrap();
+            {
+                let mut link = host.link();
+                link.attempt += 1;
+                link.state = "connected";
+            }
+            let reply = host
+                .runtime
+                .block_on(host.dispatch_rpc(method, None, admission));
+            assert_eq!(reply["error"]["code"], json!(PANEL_HOST_UNAVAILABLE));
+            assert_eq!(
+                reply["error"]["message"],
+                json!("the Gateway connection changed before dispatch")
+            );
         }
-        let reply = host
-            .runtime
-            .block_on(host.dispatch_rpc("config.patch", None, admission));
-        assert_eq!(reply["error"]["code"], json!(PANEL_HOST_UNAVAILABLE));
-        assert_eq!(
-            reply["error"]["message"],
-            json!("the Gateway connection changed before dispatch")
-        );
     }
 
     #[test]
