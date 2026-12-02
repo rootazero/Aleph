@@ -1,7 +1,7 @@
 # Aleph `/loop` 会话唤醒与编排设计 / Session Wakeups and Coordination Design
 
 - 日期 / Date — 2026-12-03
-- 状态 / Status — 待批准 / Proposed
+- 状态 / Status — 已确认 / Approved
 - 基线 / Baseline — `cce18bfd2`，隔离分支 / isolated branch `refactor/loop-capability`
 
 ## 1. 目标 / Intent
