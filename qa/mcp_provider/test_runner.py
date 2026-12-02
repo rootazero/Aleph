@@ -48,6 +48,9 @@ from fixture import (
     SAMPLING_MARKER,
     mock,
 )
+from remote import SERVER as REMOTE_SERVER
+from remote import TOOL as REMOTE_TOOL
+from remote import plant as plant_remote
 
 
 def request(method, params=None):
@@ -93,6 +96,20 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'invalid staged Provider or manifest'):
             stage_provider(source, self.root / 'other')
         self.assertFalse((self.root / 'other').exists())
+
+    def test_remote_fixture_separates_connection_and_oauth_store(self):
+        credentials = plant_remote(self.root, 12345, True, 'http://127.0.0.1:12346')
+        home = self.root / 'home/.aleph'
+        config = tomllib.loads((home / 'config.toml').read_text())
+        definitions = json.loads((home / 'mcp_config.json').read_text())
+        row = definitions['servers'][REMOTE_SERVER]
+        self.assertEqual(config['mcp_server']['expose'], [REMOTE_TOOL])
+        self.assertNotIn('unified_tools', config)
+        self.assertEqual(row['transport'], 'http')
+        self.assertEqual(row['url'], 'http://127.0.0.1:12346/mcp')
+        self.assertNotIn('tokens', row)
+        self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
+        self.assertIn('refresh_token', json.loads(credentials.read_text())['entries'][REMOTE_SERVER]['tokens'])
 
     def test_feature_config_has_separate_inbound_and_policy_sections(self):
         configure(self.root, 12345, True, model_port=12346)

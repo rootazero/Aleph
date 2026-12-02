@@ -110,7 +110,7 @@ def fixture_config(root):
             'timeout_seconds': 12}
 
 
-def configure(root, port, provider, *, model_port=1, outbound_fixture=None, memory=False):
+def configure(root, port, provider, *, model_port=1, outbound_fixture=None, memory=False, expose=EXPOSE):
     if outbound_fixture is None:
         outbound_fixture = bool(provider)
     home = root / 'home'
@@ -140,7 +140,7 @@ model = "qa-model"
 provider = "qa-local"
 [mcp_server]
 enabled = true
-expose = {json.dumps(EXPOSE)}
+expose = {json.dumps(expose)}
 [policies.terminal]
 enabled = false
 [policies.browser]
