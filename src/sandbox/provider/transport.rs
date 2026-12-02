@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 
+use super::{execution_error, SandboxError};
 use crate::gateway::pty::provider_install::{resolve_sandbox_provider, InstalledTerminalProvider};
 
 const HELLO_WAIT: Duration = Duration::from_secs(3);
@@ -163,8 +164,8 @@ impl Connection {
         mut plan: ExecutionPlan,
         deadline: Instant,
         #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
-        admit: impl FnOnce() -> io::Result<A>,
-    ) -> io::Result<Job> {
+        admit: impl FnOnce(&ExecutionPlan) -> Result<A, SandboxError>,
+    ) -> Result<Job, SandboxError> {
         // Admission can wait for capacity without holding the sequence lock or
         // reserving transport queue space needed by Cancel and Stop.
         let reserve = async {
@@ -180,13 +181,16 @@ impl Connection {
         };
         let (capacity, mut sequence, send) = tokio::select! {
             biased;
-            _ = self.closed.cancelled() => return Err(closed()),
-            result = time::timeout_at(deadline, reserve) => result.map_err(|_| deadline_elapsed())??,
+            _ = self.closed.cancelled() => return Err(execution_error(closed())),
+            result = time::timeout_at(deadline, reserve) => result
+                .map_err(|_| execution_error(deadline_elapsed()))?
+                .map_err(execution_error)?,
         };
-        let _admission = admit()?;
+        // No transport wait may intervene between Core path revalidation and dispatch.
+        let _admission = admit(&plan)?;
         let next = sequence
             .checked_add(1)
-            .ok_or_else(|| io::Error::other("sandbox execution sequence exhausted"))?;
+            .ok_or_else(|| execution_error("sandbox execution sequence exhausted"))?;
         let id = ExecutionId {
             generation: self.generation,
             sequence: next,
@@ -194,20 +198,21 @@ impl Connection {
         let (events, events_rx) = mpsc::channel(8);
         let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
         if self.closed.is_cancelled() {
-            return Err(closed());
+            return Err(execution_error(closed()));
         }
         plan.timeout = deadline.saturating_duration_since(Instant::now());
         if plan.timeout.is_zero() {
-            return Err(deadline_elapsed());
+            return Err(execution_error(deadline_elapsed()));
         }
         plan.expires_at = std::time::SystemTime::now()
             .checked_add(plan.timeout)
-            .ok_or_else(|| io::Error::other("sandbox execution deadline is out of range"))?;
+            .ok_or_else(|| execution_error("sandbox execution deadline is out of range"))?;
         #[cfg(target_os = "linux")]
         if let Some(workspace) = workspace {
             use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
             self.descriptors
-                .send(RecordKind::Workspace, id, workspace)?;
+                .send(RecordKind::Workspace, id, workspace)
+                .map_err(execution_error)?;
         }
         jobs.insert(
             id,
@@ -679,15 +684,15 @@ mod tests {
     async fn submit(
         connection: &Arc<Connection>,
         deadline: Instant,
-        admit: impl FnOnce() -> io::Result<()>,
-    ) -> io::Result<Job> {
+        admit: impl FnOnce() -> Result<(), SandboxError>,
+    ) -> Result<Job, SandboxError> {
         connection
             .execute(
                 fixed_plan(ExecutionMode::ControlledShell),
                 deadline,
                 #[cfg(target_os = "linux")]
                 None,
-                admit,
+                |_| admit(),
             )
             .await
     }
@@ -752,7 +757,10 @@ mod tests {
         .await
         .err()
         .unwrap();
-        assert_eq!(elapsed.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            elapsed.to_string(),
+            execution_error(deadline_elapsed()).to_string()
+        );
         assert!(connection.sequence.try_lock().is_ok());
 
         let abandoned = jobs.remove(0);
@@ -798,10 +806,15 @@ mod tests {
     async fn full_generation_rechecks_admission_and_retires_on_incomplete_terminal() {
         let (connection, jobs, mut peer) = full_generation(11).await;
         let deadline = Instant::now() + Duration::from_secs(5);
+        let validated = std::cell::Cell::new(false);
         let mut stale = Box::pin(submit(&connection, deadline, || {
-            Err(io::Error::other("stale admission"))
+            validated.set(true);
+            Err(SandboxError::CapabilityDenied {
+                reason: "admission revalidation denied execution".into(),
+            })
         }));
         assert_pending(stale.as_mut()).await;
+        assert!(!validated.get());
         let id = jobs[0].id;
         for stream in [OutputStream::Stdout, OutputStream::Stderr] {
             connection
@@ -819,7 +832,12 @@ mod tests {
             .unwrap()
             .err()
             .unwrap();
-        assert_eq!(error.to_string(), "stale admission");
+        assert!(validated.get());
+        assert!(matches!(
+            error,
+            SandboxError::CapabilityDenied { reason }
+                if reason == "admission revalidation denied execution"
+        ));
         let replacement = submit(&connection, deadline, || Ok(())).await.unwrap();
         assert_eq!(replacement.id.sequence, MAX_IN_FLIGHT_JOBS as u64 + 1);
         let request = time::timeout_at(deadline, read_frame(&mut peer))
@@ -852,6 +870,6 @@ mod tests {
             .unwrap()
             .err()
             .unwrap();
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(error.to_string(), execution_error(closed()).to_string());
     }
 }

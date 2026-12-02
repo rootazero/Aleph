@@ -248,6 +248,7 @@ impl SandboxProvider {
     async fn start_job(
         &self,
         plan: ExecutionPlan,
+        policy: &ExecutionPolicy,
         #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
         lifecycle: Option<&ShellLifecycle>,
     ) -> Result<Job, SandboxError> {
@@ -274,7 +275,24 @@ impl SandboxProvider {
                     deadline,
                     #[cfg(target_os = "linux")]
                     workspace,
-                    || {
+                    |plan| {
+                        #[cfg(not(target_os = "linux"))]
+                        let _ = plan;
+                        if let Some(paths) = &policy.dispatch_paths {
+                            paths.revalidate()?;
+                        }
+                        #[cfg(target_os = "linux")]
+                        if let Some(workspace) = workspace {
+                            plan.root
+                                .fixed_identity
+                                .ok_or_else(|| {
+                                    execution_error("missing pinned sandbox workspace identity")
+                                })?
+                                .verify(workspace, Path::new(&plan.root.cwd))
+                                .map_err(|error| SandboxError::CapabilityDenied {
+                                    reason: format!("pinned sandbox workspace changed: {error}"),
+                                })?;
+                        }
                         let launch = self
                             .owner
                             .launch
@@ -282,12 +300,16 @@ impl SandboxProvider {
                             .unwrap_or_else(|error| error.into_inner());
                         self.handle()
                             .acquire_call(connection.generation)
-                            .map_err(io::Error::other)?;
+                            .map_err(execution_error)?;
+                        if let Some(control) = lifecycle {
+                            if control.cancellation_requested() {
+                                return Err(control.cancel_before_spawn());
+                            }
+                        }
                         Ok(launch)
                     },
                 )
                 .await
-                .map_err(execution_error)
         };
         if let Some(control) = lifecycle {
             tokio::select! {
@@ -303,6 +325,7 @@ impl SandboxProvider {
     async fn run_job(
         &self,
         plan: ExecutionPlan,
+        policy: &ExecutionPolicy,
         input: Option<&[u8]>,
         #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
         lifecycle: Option<&ShellLifecycle>,
@@ -311,6 +334,7 @@ impl SandboxProvider {
         let mut job = self
             .start_job(
                 plan,
+                policy,
                 #[cfg(target_os = "linux")]
                 workspace,
                 lifecycle,
@@ -512,6 +536,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
         }
         self.run_job(
             plan,
+            policy,
             stdin,
             #[cfg(target_os = "linux")]
             None,
@@ -541,7 +566,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
             timeout,
             max_output_bytes,
         );
-        self.run_job(plan, None, Some(workspace), Some(lifecycle))
+        self.run_job(plan, policy, None, Some(workspace), Some(lifecycle))
             .await
     }
 
@@ -572,6 +597,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
         let mut job = self
             .start_job(
                 plan,
+                policy,
                 #[cfg(target_os = "linux")]
                 None,
                 None,
@@ -1084,6 +1110,54 @@ mod tests {
         assert_eq!(provider.handle().state(), ProviderState::Stopped);
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER"]
+    async fn real_provider_returns_output_and_terminal_result_to_core() {
+        let provider = SandboxProvider::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::Test(Arc::new(|_| test_provider_path())),
+        );
+        provider.ensure_ready().await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let policy = ExecutionPolicy {
+            capabilities: super::super::SandboxCapabilities {
+                network: super::super::NetworkPolicy::AllowAll,
+                spawn_subprocess: true,
+                ..super::super::SandboxCapabilities::strict()
+            },
+            root: root.path().to_owned(),
+            dispatch_paths: None,
+        };
+        let output = provider
+            .run_job(
+                plan(
+                    ExecutionMode::ControlledShell,
+                    &std::env::var("COMSPEC").expect("Windows command interpreter"),
+                    &["/D".into(), "/C".into(), "echo sandbox-completed".into()],
+                    &HashMap::new(),
+                    root.path(),
+                    &policy,
+                    Duration::from_secs(10),
+                    4096,
+                ),
+                &policy,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, Some(0));
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            "sandbox-completed"
+        );
+        assert!(output.stderr.is_empty());
+        assert_eq!(provider.handle().state(), ProviderState::Ready);
+        provider.close().await.unwrap();
+        assert_eq!(provider.handle().state(), ProviderState::Stopped);
+    }
+
     #[tokio::test]
     #[ignore = "requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER"]
     async fn confirmed_startup_failure_retries_but_serving_disconnect_seals_admission() {
@@ -1116,6 +1190,7 @@ mod tests {
                     ..super::super::SandboxCapabilities::strict()
                 },
                 root: root.path().to_owned(),
+                dispatch_paths: None,
             };
             let mut job = provider
                 .start_job(
@@ -1133,6 +1208,7 @@ mod tests {
                         Duration::from_secs(10),
                         4096,
                     ),
+                    &policy,
                     None,
                 )
                 .await
