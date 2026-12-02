@@ -11,7 +11,11 @@ use crate::gateway::pty::provider::windows_job::ManagedJob;
 use {std::time::Duration, tokio::time::sleep};
 
 #[cfg(target_os = "linux")]
+mod guardian_linux;
+#[cfg(target_os = "linux")]
 mod ownership_linux;
+#[cfg(target_os = "linux")]
+use guardian_linux::GuardianReceipts;
 #[cfg(target_os = "linux")]
 use ownership_linux::{Evidence, StateLock};
 
@@ -21,18 +25,27 @@ pub(super) struct OwnerIdentity {
     name: &'static str,
     #[cfg(target_os = "linux")]
     token_env: &'static str,
+    #[cfg(target_os = "linux")]
+    uses_guardians: bool,
 }
 
 pub(super) const BROWSER_OWNER: OwnerIdentity =
-    owner("browser", "ALEPH_BROWSER_PROVIDER_OWNER_TOKEN");
-pub(super) const MCP_OWNER: OwnerIdentity = owner("MCP provider", "ALEPH_MCP_PROVIDER_OWNER_TOKEN");
+    owner("browser", "ALEPH_BROWSER_PROVIDER_OWNER_TOKEN", false);
+pub(super) const MCP_OWNER: OwnerIdentity =
+    owner("MCP provider", "ALEPH_MCP_PROVIDER_OWNER_TOKEN", true);
 
-const fn owner(_name: &'static str, _token_env: &'static str) -> OwnerIdentity {
+const fn owner(
+    _name: &'static str,
+    _token_env: &'static str,
+    _uses_guardians: bool,
+) -> OwnerIdentity {
     OwnerIdentity {
         #[cfg(target_os = "linux")]
         name: _name,
         #[cfg(target_os = "linux")]
         token_env: _token_env,
+        #[cfg(target_os = "linux")]
+        uses_guardians: _uses_guardians,
     }
 }
 
@@ -47,6 +60,8 @@ pub(super) struct ManagedProviderProcess {
     evidence: Evidence,
     #[cfg(target_os = "linux")]
     _state_lock: StateLock,
+    #[cfg(target_os = "linux")]
+    guardian_receipts: Option<GuardianReceipts>,
     #[cfg(unix)]
     process_group: u32,
     #[cfg(windows)]
@@ -75,6 +90,12 @@ impl ManagedProviderProcess {
         #[cfg(windows)]
         let job = ManagedJob::new().map_err(ProcessError::Spawn)?;
         #[cfg(target_os = "linux")]
+        let guardian_input = if _owner.uses_guardians {
+            Some(GuardianReceipts::attach(&mut command).map_err(ProcessError::Spawn)?)
+        } else {
+            None
+        };
+        #[cfg(target_os = "linux")]
         let (state_lock, evidence) = {
             let lock = StateLock::acquire(_state_dir, _owner).map_err(ProcessError::Ownership)?;
             lock.recover(_deadline.into_std())
@@ -91,6 +112,10 @@ impl ManagedProviderProcess {
                 return Err(ProcessError::Spawn(error));
             }
         };
+        #[cfg(target_os = "linux")]
+        let guardian_receipts = guardian_input.map(|input| {
+            GuardianReceipts::start(input, child.id().expect("spawned child has a process ID"))
+        });
         Ok(Self {
             #[cfg(unix)]
             process_group: child.id().expect("spawned child has a process ID"),
@@ -99,6 +124,8 @@ impl ManagedProviderProcess {
             evidence,
             #[cfg(target_os = "linux")]
             _state_lock: state_lock,
+            #[cfg(target_os = "linux")]
+            guardian_receipts,
             #[cfg(windows)]
             job,
         })
@@ -112,6 +139,14 @@ impl ManagedProviderProcess {
                 .raw_handle()
                 .ok_or_else(|| io::Error::other("browser provider process is missing"))?;
             self.job.assign(handle)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn wait_guardian_ready(&mut self, _deadline: Instant) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(receipts) = &mut self.guardian_receipts {
+            receipts.wait_ready(_deadline).await?;
         }
         Ok(())
     }
@@ -167,6 +202,14 @@ impl ManagedProviderProcess {
 
         #[cfg(target_os = "linux")]
         {
+            if let Some(receipts) = &mut self.guardian_receipts {
+                if let Err(error) = receipts.settle(deadline).await {
+                    if receipts.failed_permanently() {
+                        self.evidence.record_unconfirmed()?;
+                    }
+                    return Err(error);
+                }
+            }
             let evidence = self.evidence.clone();
             tokio::task::spawn_blocking(move || evidence.settle(deadline.into_std())).await??;
         }

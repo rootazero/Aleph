@@ -83,6 +83,10 @@ pub(super) async fn handshake(
     .await
     .map_err(|_| ProviderError::Startup("provider handshake timed out".into()))?
     .map_err(|error| ProviderError::Startup(error.to_string()))?;
+    worker
+        .wait_guardian_ready(deadline)
+        .await
+        .map_err(|error| ProviderError::Startup(error.to_string()))?;
     Ok((input, output))
 }
 
