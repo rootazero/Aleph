@@ -374,6 +374,10 @@ def providers(table, paths, gateway_pid=None):
                                    and Path(row[2]).name == 'aleph-mcp-provider')}
 
 
+def is_stdio_guardian(row):
+    return row[3].split('\0')[1:2] == ['--internal-stdio-supervisor']
+
+
 def fixture_processes(table, root):
     args = tuple(fixture_config(root)['args'])
     return {pid: row for pid, row in table.items() if tuple(row[3].split('\0')[1:-1]) == args}
@@ -399,17 +403,20 @@ class Tree:
 
     def owned(self, expected):
         table, sidecars, fixtures = self.snapshot()
-        if len(fixtures) != 1 or len(sidecars) != bool(expected):
+        leaders = {pid: row for pid, row in sidecars.items() if not is_stdio_guardian(row)}
+        guardians = set(sidecars) - set(leaders)
+        if len(fixtures) != 1 or len(leaders) != bool(expected) or len(guardians) != bool(expected):
             return None
         fixture_pid = next(iter(fixtures))
         parent = self.gateway_pid
-        identities = fixtures.copy()
+        identities = fixtures | sidecars
         if expected:
-            pid, identity = next(iter(sidecars.items()))
-            if identity[2] != str(expected) or pid not in descendants(table, parent):
+            pid, identity = next(iter(leaders.items()))
+            guardian, = guardians
+            if (identity[2] != str(expected) or sidecars[guardian][2] != str(expected)
+                    or pid not in descendants(table, parent) or guardian not in descendants(table, pid)):
                 return None
-            parent = pid
-            identities[pid] = identity
+            parent = guardian
         if fixture_pid not in descendants(table, parent):
             return None
         return identities
@@ -445,7 +452,9 @@ async def sample(tree, owned=None):
               and all(pid in after and after[pid][1] == start for pid, start in identities.items()),
               'Gateway process tree changed during PSS sampling')
         values.append({'gateway_kib': gateway_pss, 'managed_tree_kib': tree_pss,
-                       'descendant_pids': sorted(children), 'provider_pids': sorted(sidecars),
+                       'descendant_pids': sorted(children),
+                       'provider_pids': sorted(pid for pid, row in sidecars.items() if not is_stdio_guardian(row)),
+                       'guardian_pids': sorted(pid for pid, row in sidecars.items() if is_stdio_guardian(row)),
                        'stdio_pids': sorted(fixtures)})
         await asyncio.sleep(0.5)
     return {'samples': values, 'median': {key: statistics.median(entry[key] for entry in values)
@@ -530,7 +539,8 @@ async def deny_controls(owner, port):
 
 
 async def crash_while_inflight(tree, client, identities):
-    provider_pid, identity = next((pid, row) for pid, row in identities.items() if row[2] in tree.paths)
+    provider_pid, identity = next((pid, row) for pid, row in identities.items()
+                                  if row[2] in tree.paths and not is_stdio_guardian(row))
     hold = tree.root / 'hold'
     hold.touch()
     call = asyncio.create_task(client.invoke(ECHO, {'marker': 'hold-for-provider-exit'}))
@@ -538,7 +548,9 @@ async def crash_while_inflight(tree, client, identities):
         dispatches = await eventually(lambda: tool_dispatches(tree.root, 'hold-for-provider-exit'),
                                       'fixture did not receive the held call', 8)
         check(len(dispatches) == 1 and not call.done(), ('held call state', dispatches, call.done()))
-        kill_execution(provider_pid, identity)
+        check(process_table().get(provider_pid) == identity and os.getpgid(provider_pid) == provider_pid,
+              ('Provider lost its exact process group', provider_pid))
+        os.killpg(provider_pid, signal.SIGKILL)
         result = await call
         check(result.get('isError') and 'outcome unknown' in tool_text(result).lower(),
               ('post-dispatch outcome', result))
