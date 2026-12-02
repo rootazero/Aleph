@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
 from graph_provider_lifecycle import (  # noqa: E402
@@ -75,11 +76,13 @@ class WakeupModel(Model):
 
 
 @asynccontextmanager
-async def gateway(server, root, env, port, label):
+async def gateway(server, root, env, port, label, *, desktop_endpoint=None):
     with (root / f"{label}.log").open("wb") as log:
+        args = [str(server), "--port", str(port)]
+        if desktop_endpoint is not None:
+            args.extend(["--desktop-ipc", str(desktop_endpoint)])
         process = await asyncio.create_subprocess_exec(
-            str(server), "--port", str(port), "start", cwd=root, env=env,
-            stdout=log, stderr=log,
+            *args, "start", cwd=root, env=env, stdout=log, stderr=log,
         )
         try:
             async with await connect(process, port) as socket:
@@ -105,8 +108,47 @@ async def wait_until(read, condition, label, timeout=25):
         await asyncio.sleep(0.2)
 
 
+async def desktop_pause(endpoint, session, key):
+    reader, writer = await asyncio.open_unix_connection(endpoint)
+
+    async def call(method, params):
+        request_id = str(uuid.uuid4())
+        body = json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}).encode()
+        writer.write(len(body).to_bytes(4, "big") + body)
+        await writer.drain()
+        async with asyncio.timeout(10):
+            while True:
+                size = int.from_bytes(await reader.readexactly(4), "big")
+                assert 0 < size <= 8 * 1024 * 1024, size
+                reply = json.loads(await reader.readexactly(size))
+                if reply.get("id") == request_id:
+                    assert "result" in reply, (method, reply)
+                    return reply["result"]
+
+    try:
+        await call("system.hello", {
+            "protocol": {"major": 1, "minor": 0},
+            "client": {"name": "loop-qa", "version": "1", "platform": "desktop", "ui_runtime": "test"},
+            "features": [],
+        })
+        params = {"action": "pause", "session": session, "idempotency_key": str(uuid.uuid4())}
+        paused = await call("loop.wakeup.manage", params)
+        assert paused["success"] and paused["row"]["key"] == key, paused
+        replay = await call("loop.wakeup.manage", params)
+        assert replay == paused, (paused, replay)
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
 async def scenario(server, root, *, extended=False):
     model = WakeupModel()
+    with tempfile.TemporaryDirectory(prefix="aleph-wakeup-socket-") as socket_dir:
+        endpoint = Path(socket_dir) / "panel.sock" if extended else None
+        return await gateway_scenario(server, root, model, extended=extended, endpoint=endpoint)
+
+
+async def gateway_scenario(server, root, model, *, extended, endpoint):
     async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
         port = socket_port()
         config, env = configure(root, port, model_server.sockets[0].getsockname()[1])
@@ -118,7 +160,7 @@ async def scenario(server, root, *, extended=False):
             encoding="utf-8",
         )
 
-        async with gateway(server, root, env, port, "gateway-first") as rpc:
+        async with gateway(server, root, env, port, "gateway-first", desktop_endpoint=endpoint) as rpc:
             identity = await rpc.result("users.me")
             seeded = await rpc.result("chat.send", {"message": "QA original context", "channel": "gui:loop-qa"})
             session = seeded["session_key"]
@@ -153,7 +195,10 @@ async def scenario(server, root, *, extended=False):
                 denied = await member.call("loop.wakeup.manage", {"action": "stop", "session": session})
                 assert "error" in denied, denied
 
-            await rpc.result("loop.wakeup.manage", {"action": "pause", "session": session})
+            if endpoint is None:
+                await rpc.result("loop.wakeup.manage", {"action": "pause", "session": session})
+            else:
+                await desktop_pause(endpoint, session, first["key"])
             paused = await wait_until(row, lambda current: current["status"] == "paused" and not current["cleanup_pending"],
                                       "The fixed loop never finished pausing")
             await chat('/cron manage create --name "QA independent Cron" --prompt "QA cron tick" '

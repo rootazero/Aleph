@@ -8,6 +8,7 @@ import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { SessionWakeupEditor } from "./SessionWakeupEditor";
+import { newIdempotencyKey } from "./chatIdempotency";
 import {
   allowedAction,
   cadenceLabel,
@@ -85,7 +86,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
     if (Array.isArray(projection?.rows)) return projection.rows;
     // A Gateway that has not published the typed projection yet still exposes
     // the rows through the manage action.
-    const managed = await sdk.invoke("loop.wakeup.manage", { action: "list" }) as ManageReply | null;
+    const managed = await sdk.invoke("loop.wakeup.manage", { action: "list", idempotency_key: newIdempotencyKey() }) as ManageReply | null;
     if (managed?.type === "rows" && Array.isArray(managed.rows)) return managed.rows;
     throw new Error("Missing session wakeup inventory");
   }
@@ -142,7 +143,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
     error.set(null);
     notice.set(null);
     try {
-      const result = await sdk.invoke("loop.wakeup.manage", { action, session }) as ManageReply | null;
+      const result = await sdk.invoke("loop.wakeup.manage", { action, session, idempotency_key: newIdempotencyKey() }) as ManageReply | null;
       if (!current()) return;
       if (result?.success !== true) {
         error.set(result?.message || "The request was refused.");
