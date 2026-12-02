@@ -955,6 +955,35 @@ impl ScopedToolService {
             .await?;
         }
 
+        // A pending hook or approval may outlive the Skill lease. A call whose
+        // original gates used that grant must re-enter the baseline policy.
+        if self.skill_pregrant.as_ref().is_some_and(|policy| {
+            self.pregranted.contains(name)
+                && super::SKILL_PREGRANT_VALIDATION
+                    .try_with(|(grant, verified)| *verified && Arc::ptr_eq(grant, &policy.grant))
+                    .unwrap_or(false)
+                && !policy.grant.is_current()
+        }) {
+            if let Some(rule) = self.deny_rule_for_descriptor(name, descriptor) {
+                self.refuse_denied_call(
+                    name,
+                    &effective_input,
+                    captured.as_ref(),
+                    descriptor,
+                    ledger.as_ref(),
+                    rule,
+                )
+                .await?;
+            }
+            self.check_confirmation_gate(
+                name,
+                &effective_input,
+                approved_by_operator_gate,
+                descriptor,
+            )
+            .await?;
+        }
+
         // Cat-guard: when a raw `file_read` / shell read targets a file inside
         // an installed (or plugin-shipped) skill, append a non-blocking
         // `<system-reminder>` steering the model to `skill_read` — which

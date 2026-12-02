@@ -89,11 +89,7 @@ pub const OBSCURA_RUNTIME: &str = aleph_protocol::browser::OBSCURA_RUNTIME_WIRE;
 /// `the_obscura_tag_has_one_author` would still have passed, because the URL
 /// spells it without the surrounding quotes the first draft of that test
 /// looked for (判据 §3: a guard's green only covers the shape it recognises).
-macro_rules! obscura_tag {
-    () => {
-        "v0.2.7"
-    };
-}
+include!("obscura_tag.rs");
 
 /// The pinned obscura release. Bump this — and only this — to adopt a new
 /// upstream release; everything else follows. A bump is not finished until

@@ -399,6 +399,17 @@ impl ChromeMcpDriver {
             .clone()
     }
 
+    // The legacy test fixture selects the target under the backend's profile lock.
+    pub(super) async fn call_tool_on_page(
+        &self,
+        profile_name: &str,
+        tool_name: &str,
+        args: serde_json::Value,
+        _page_id: Option<u32>,
+    ) -> Result<serde_json::Value, BrowserError> {
+        self.call_tool(profile_name, tool_name, args).await
+    }
+
     /// Call a tool on the Chrome `DevTools` MCP server for the given profile.
     /// Creates the session lazily if it doesn't exist.
     pub(crate) async fn call_tool(

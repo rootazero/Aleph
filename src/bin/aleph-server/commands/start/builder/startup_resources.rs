@@ -8,16 +8,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
-use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+use super::super::helpers::{ShutdownRequest, wait_for_graceful_shutdown};
 use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
 pub(in crate::commands::start) struct StartupResources {
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
+    acp_projection: Option<tokio::task::JoinHandle<()>>,
     acp_persistence: Option<alephcore::acp::manager::AcpPersistence>,
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
     memory: Option<Arc<MemoryRuntime>>,
+    skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
     projection_host: Option<Arc<ProjectionHost>>,
     ownership_tree: Option<Arc<alephcore::capability::ownership::OwnershipTree>>,
     runtime_withdrawn: bool,
@@ -27,7 +29,10 @@ pub(in crate::commands::start) struct StartupResources {
     computer_use:
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
+    browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
+    a2a_outbound: Option<Arc<alephcore::a2a::provider::A2AProviderRuntime>>,
+    a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
     channel_health: Option<alephcore::gateway::channel_health_monitor::ChannelHealthMonitor>,
@@ -41,9 +46,11 @@ impl StartupResources {
     pub(in crate::commands::start) fn new() -> Self {
         Self {
             acp_manager: None,
+            acp_projection: None,
             acp_persistence: None,
             acp_drain: None,
             memory: None,
+            skills: None,
             projection_host: None,
             ownership_tree: None,
             runtime_withdrawn: false,
@@ -52,7 +59,10 @@ impl StartupResources {
             bridge: None,
             computer_use: None,
             terminal_source: None,
+            browser_provider: None,
             a2a_registry: None,
+            a2a_outbound: None,
+            a2a_bridge: None,
             a2a_workers: Vec::new(),
             channels: None,
             channel_health: None,
@@ -79,8 +89,22 @@ impl StartupResources {
         self.acp_persistence = Some(persistence);
     }
 
+    pub(in crate::commands::start) fn install_acp_projection(
+        &mut self,
+        projection: tokio::task::JoinHandle<()>,
+    ) {
+        self.acp_projection = Some(projection);
+    }
+
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
         self.memory = Some(runtime);
+    }
+
+    pub(in crate::commands::start) fn install_skills(
+        &mut self,
+        provider: Arc<alephcore::skill::provider::SkillsProvider>,
+    ) {
+        self.skills = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_ownership_tree(
@@ -113,6 +137,38 @@ impl StartupResources {
         source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     ) {
         self.terminal_source = Some(source);
+    }
+
+    pub(in crate::commands::start) fn install_browser_provider(
+        &mut self,
+        provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
+    ) {
+        self.browser_provider = Some(provider);
+    }
+
+    async fn shutdown_browser(&mut self) -> Result<(), AlephError> {
+        let Some(provider) = &self.browser_provider else {
+            return Ok(());
+        };
+        let companion_cleanup = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            alephcore::builtin_tools::browser_tools::companion::shutdown_all_companions(),
+        )
+        .await;
+        let receipt = provider
+            .shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)
+            .await;
+        if let Some(error) = receipt.error {
+            return Err(AlephError::other(format!("browser provider cleanup failed: {error}")));
+        }
+        self.browser_provider = None;
+        match companion_cleanup {
+            Ok(0) => Ok(()),
+            Ok(unconfirmed) => Err(AlephError::other(format!(
+                "{unconfirmed} managed companion exits were unconfirmed"
+            ))),
+            Err(_) => Err(AlephError::other("managed companion shutdown timed out")),
+        }
     }
 
     fn policy(&self) -> Option<Arc<alephcore::capability::policy::PolicyEngine>> {
@@ -169,6 +225,20 @@ impl StartupResources {
             tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
         result
+    }
+
+    pub(in crate::commands::start) fn install_a2a_outbound(
+        &mut self,
+        outbound: Arc<alephcore::a2a::provider::A2AProviderRuntime>,
+    ) {
+        self.a2a_outbound = Some(outbound);
+    }
+
+    pub(in crate::commands::start) fn install_a2a_bridge(
+        &mut self,
+        bridge: Arc<alephcore::a2a::adapter::server::AgentLoopBridge>,
+    ) {
+        self.a2a_bridge = Some(bridge);
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
@@ -245,6 +315,14 @@ impl StartupResources {
             policy.stop_admission();
         }
         let mut observation_failure = None;
+        if let Some(skills) = &self.skills {
+            if let Err(error) = skills.stop().await {
+                observation_failure =
+                    Some(AlephError::other(format!("Skills cleanup failed: {error}")));
+            } else {
+                self.skills = None;
+            }
+        }
         if let Some(channels) = &self.channels {
             channels.close_channel_admission().await;
         }
@@ -280,8 +358,16 @@ impl StartupResources {
                 *worker = None;
             }
         }
-        if let Some(registry) = &self.a2a_registry {
+        if let Some(registry) = self.a2a_registry.take() {
             registry.close().await;
+        }
+        if let Some(outbound) = &self.a2a_outbound {
+            outbound.close().await;
+            self.a2a_outbound = None;
+        }
+        if let Some(bridge) = &self.a2a_bridge {
+            bridge.close_and_await().await;
+            self.a2a_bridge = None;
         }
         for worker in &self.a2a_workers {
             worker.abort();
@@ -297,6 +383,12 @@ impl StartupResources {
         }
         if let Some(manager) = &self.acp_manager {
             manager.shutdown_all().await;
+        }
+        if let Some(projection) = self.acp_projection.as_mut() {
+            if let Err(error) = projection.await {
+                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+            }
+            self.acp_projection = None;
         }
         if self.acp_drain.is_none() {
             if let Some(writer) = self.acp_persistence.take() {
@@ -325,6 +417,8 @@ impl StartupResources {
         }
         let terminal_failure = self.shutdown_terminal().await.err();
         observation_failure = observation_failure.or(terminal_failure);
+        let browser_failure = self.shutdown_browser().await.err();
+        observation_failure = observation_failure.or(browser_failure);
         // Join the timers while Memory is available to their dispatch paths.
         quiesce_producers.await;
         let failure = match &self.memory {
@@ -397,7 +491,10 @@ impl StartupResources {
                 } else {
                     Some(AlephError::other(format!(
                         "projection host did not quiesce: source_joined={}, applier_joined={}, source_failed={}, applier_failed={}",
-                        outcome.source_joined, outcome.applier_joined, outcome.source_failed, outcome.applier_failed
+                        outcome.source_joined,
+                        outcome.applier_joined,
+                        outcome.source_failed,
+                        outcome.applier_failed
                     )))
                 }
             }
@@ -584,9 +681,9 @@ mod tests {
         use alephcore::capability::facade::Zahir;
         use alephcore::capability::ownership::LifetimeScope;
         use alephcore::capability::projection_host::ProjectionHost;
-        use alephcore::tools::ToolRegistrationScope;
         use alephcore::tools::descriptor::ToolCapabilityDescriptor;
         use alephcore::tools::registry::ToolHandlerRegistry;
+        use alephcore::tools::ToolRegistrationScope;
 
         tokio::time::timeout(Duration::from_secs(10), async {
             for close_after_mutation in [false, true] {
@@ -775,10 +872,12 @@ mod tests {
             let result = owner
                 .finish(Err::<(), _>(AlephError::other("registration rejected")))
                 .await;
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("registration rejected"));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("registration rejected")
+            );
             assert_eq!(runtime.status().state, MemoryState::Off);
             let status = host.diagnostic_status();
             assert_eq!(
@@ -808,10 +907,12 @@ mod tests {
         let result = owner
             .finish(Err::<(), _>(AlephError::other("original startup failure")))
             .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("original startup failure"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("original startup failure")
+        );
         assert_eq!(
             runtime.status().state,
             MemoryState::Off,

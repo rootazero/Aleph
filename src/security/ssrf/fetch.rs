@@ -11,10 +11,6 @@ use reqwest::header::{HeaderMap, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, TRANSFE
 use reqwest::{Method, StatusCode};
 use url::Url;
 
-use super::dns::resolve_and_validate;
-use super::hostname::{
-    has_url_credentials, is_allowlisted, is_blocked_hostname, is_blocklisted, is_legacy_ip_literal,
-};
 use super::policy::SsrfPolicy;
 use super::{validate_scheme, SsrfError};
 
@@ -127,61 +123,17 @@ async fn validate_url_full_inner(
     url_str: &str,
     policy: &SsrfPolicy,
 ) -> Result<(Url, std::net::SocketAddr), SsrfError> {
-    let url = Url::parse(url_str).map_err(|e| SsrfError::InvalidUrl(e.to_string()))?;
-
-    validate_scheme(&url)?;
-
-    let raw_host = url.host_str().ok_or(SsrfError::NoHost)?;
-    // IPv6 literals keep their brackets in `host_str()`; strip one matching
-    // pair so the literal is classified as an IP rather than a hostname.
-    let host = raw_host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(raw_host);
-
-    // Legacy IP literal detection (hex, octal, decimal, short-form)
-    if is_legacy_ip_literal(host) {
-        return Err(SsrfError::BlockedAddress(format!(
-            "legacy IP literal: {host}"
-        )));
-    }
-
-    // URL credentials detection
-    if has_url_credentials(url_str) {
-        return Err(SsrfError::InvalidUrl(
-            "URL contains embedded credentials".to_string(),
-        ));
-    }
-
-    // Allowlist check — bypass the hostname blocklists, but still classify the
-    // resolved IP. An allowlist entry trusts the *name*, not "any address that
-    // name happens to resolve to": loopback and cloud metadata remain blocked so
-    // a rebinding attacker controlling the allowlisted name cannot reach
-    // 127.0.0.1 / 169.254.169.254. (Previously this used `SsrfPolicy::disabled()`,
-    // which waived all IP checks and was a DNS-rebinding SSRF bypass.)
-    if is_allowlisted(host, &policy.allowed_hosts) {
-        let port = url.port_or_known_default().ok_or(SsrfError::NoHost)?;
-        let pinned = resolve_and_validate(host, port, &SsrfPolicy::for_allowlisted_host()).await?;
-        return Ok((url, pinned));
-    }
-
-    // Hostname blocklist (hardcoded names)
-    if is_blocked_hostname(host) {
-        return Err(SsrfError::BlockedAddress(host.to_string()));
-    }
-
-    // User-configured blocklist
-    if is_blocklisted(host, &policy.blocked_hosts) {
-        return Err(SsrfError::BlockedAddress(format!(
-            "host in blocklist: {host}"
-        )));
-    }
-
-    // DNS resolution + IP validation
-    let port = url.port_or_known_default().ok_or(SsrfError::NoHost)?;
-    let pinned = resolve_and_validate(host, port, policy).await?;
-
-    Ok((url, pinned))
+    let (url, pinned) = aleph_ssrf_connect::validate_url_with_pinned(url_str, policy).await?;
+    let address = match pinned {
+        Some(address) => address,
+        None => {
+            let host = url.host_str().ok_or(SsrfError::NoHost)?;
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            let ip = host.parse().map_err(|_| SsrfError::NoHost)?;
+            std::net::SocketAddr::new(ip, url.port_or_known_default().ok_or(SsrfError::NoHost)?)
+        }
+    };
+    Ok((url, address))
 }
 
 /// Authentication/credential request headers stripped on cross-origin redirects.

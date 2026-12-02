@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::builtin_tools::file_ops::{check_and_resolve_path, get_denied_paths};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -97,14 +97,14 @@ impl AlephTool for BrowserPdfTool {
                     output_path: None,
                     message: Some(format!(
                         "PDF export failed: {}",
-                        super::backend_error_text(&self.manager, &e)
+                        super::operation_error_text(&self.manager, Self::NAME, &e)?
                     )),
                 }),
             },
             Err(e) => Ok(BrowserPdfOutput {
                 success: false,
                 output_path: None,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }

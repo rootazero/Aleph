@@ -33,6 +33,8 @@ import json
 import sys
 import time
 import urllib.request
+
+from feishu_fixture import signed_callback
 from pathlib import Path
 
 import websockets
@@ -95,12 +97,7 @@ def feishu_message(text, message_id):
             },
         },
     }
-    req = urllib.request.Request(
-        HOOK,
-        data=json.dumps(event).encode(),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
+    req = signed_callback(HOOK, event)
     with urllib.request.urlopen(req, timeout=10) as r:
         return r.status
 

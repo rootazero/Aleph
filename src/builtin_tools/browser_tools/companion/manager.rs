@@ -33,6 +33,7 @@ use tokio::sync::Notify;
 
 use super::protocol::{CanonicalEndpoint, EndpointProver, LaunchCredentials, ProtocolError};
 use super::record::ManagedLaunchRecord;
+#[cfg(test)]
 use crate::browser::cdp_backend::BrowserOperationRecord;
 use crate::builtin_tools::bash_exec::session_label;
 use crate::builtin_tools::browser_tools::present::{
@@ -114,11 +115,42 @@ pub(crate) trait CompanionLauncher: Send + Sync {
     ) -> Result<Arc<dyn CompanionProcess>, LaunchError>;
 }
 
+pub(crate) enum CompanionTabReceipt {
+    Provider {
+        lease: crate::gateway::browser_provider::BrowserProviderLease,
+        receipt: aleph_browser_provider_ipc::BrowserReceipt,
+    },
+    #[cfg(test)]
+    Native(BrowserOperationRecord),
+}
+
+impl CompanionTabReceipt {
+    fn publish(
+        self,
+        producer: &BrowserLiveProducer,
+        launch: &ManagedLaunchRecord,
+        presentation: BrowserPresentation,
+    ) -> Result<PublishedPreview, PresentError> {
+        match self {
+            Self::Provider { lease, receipt } => {
+                let operation =
+                    BrowserPresentOperation::from_managed_target(receipt.target.clone(), launch)?;
+                producer.present_provider_receipt(&lease, &receipt, presentation, Some(operation))
+            }
+            #[cfg(test)]
+            Self::Native(record) => {
+                let operation = BrowserPresentOperation::from_managed_operation(&record, launch)?;
+                producer.browser_present(Some(operation), presentation)
+            }
+        }
+    }
+}
+
 /// The browser tab a companion page is shown in.
 #[async_trait]
 pub(crate) trait CompanionTabs: Send + Sync {
     /// Real `open_tab_with_record`: the receipt names the created target.
-    async fn open_tab(&self, url: &str) -> Result<(String, BrowserOperationRecord), String>;
+    async fn open_tab(&self, url: &str) -> Result<(String, CompanionTabReceipt), StartError>;
     async fn close_tab(&self, tab_id: &str) -> Result<(), String>;
 }
 
@@ -195,10 +227,15 @@ pub(crate) enum StartError {
     Proof(ProtocolError),
     #[error("could not open the page: {0}")]
     OpenTab(String),
+    #[error("browser tab open outcome is unknown")]
+    OpenTabOutcomeUnknown,
     #[error("could not publish the page: {0}")]
     Publish(String),
     #[error("{cause}; rollback incomplete, closure NOT confirmed: {reap}")]
-    RollbackIncomplete { cause: String, reap: String },
+    RollbackIncomplete {
+        cause: Box<StartError>,
+        reap: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -620,7 +657,7 @@ impl CompanionManager {
                 cause
             }
             Err(reap) => StartError::RollbackIncomplete {
-                cause: cause.to_string(),
+                cause: Box::new(cause),
                 reap,
             },
         }
@@ -695,9 +732,7 @@ impl CompanionManager {
         let (tab_id, record) = match tabs.open_tab(&endpoint).await {
             Ok(opened) => opened,
             Err(error) => {
-                return Err(self
-                    .abort_start(&id, &companion, StartError::OpenTab(error))
-                    .await);
+                return Err(self.abort_start(&id, &companion, error).await);
             }
         };
         if companion.attach_tab(tab_id.clone()).is_err() {
@@ -728,14 +763,6 @@ impl CompanionManager {
             service_pid = launch.service_pid(),
             "browser_companion endpoint proven; publishing"
         );
-        let operation = match BrowserPresentOperation::from_managed_operation(&record, &launch) {
-            Ok(operation) => operation,
-            Err(error) => {
-                return Err(self
-                    .abort_start(&id, &companion, StartError::Publish(error.to_string()))
-                    .await);
-            }
-        };
         let presentation = BrowserPresentation {
             kind: PreviewKind::DesignCompanion,
             display: DisplayPolicy::ExplicitOnly,
@@ -744,7 +771,7 @@ impl CompanionManager {
             ttl: req.lifetime,
             companion_candidates: Vec::new(),
         };
-        match companion.attach_preview(|| producer.browser_present(Some(operation), presentation)) {
+        match companion.attach_preview(|| record.publish(producer, &launch, presentation)) {
             Ok(()) => {}
             Err(AttachError::Closed) => {
                 return Err(self
@@ -1029,9 +1056,9 @@ mod tests {
 
     #[async_trait]
     impl CompanionTabs for FakeTabs {
-        async fn open_tab(&self, url: &str) -> Result<(String, BrowserOperationRecord), String> {
+        async fn open_tab(&self, url: &str) -> Result<(String, CompanionTabReceipt), StartError> {
             if self.fail_open {
-                return Err("open refused".into());
+                return Err(StartError::OpenTab("open refused".into()));
             }
             let server = Arc::clone(&self.server);
             let emitter = tokio::spawn(async move {
@@ -1049,9 +1076,9 @@ mod tests {
                 .backend
                 .open_tab_with_record(url)
                 .await
-                .map_err(|e| e.to_string());
+                .map_err(|e| StartError::OpenTab(e.to_string()));
             let _ = emitter.await;
-            opened
+            opened.map(|(tab, record)| (tab, CompanionTabReceipt::Native(record)))
         }
         async fn close_tab(&self, _tab_id: &str) -> Result<(), String> {
             self.steps.push("tab_close_called");
@@ -1463,7 +1490,7 @@ mod tests {
 
     #[async_trait]
     impl CompanionTabs for GatedTabs {
-        async fn open_tab(&self, url: &str) -> Result<(String, BrowserOperationRecord), String> {
+        async fn open_tab(&self, url: &str) -> Result<(String, CompanionTabReceipt), StartError> {
             self.entered.notify_one();
             self.gate.notified().await;
             self.inner.open_tab(url).await

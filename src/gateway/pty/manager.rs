@@ -13,8 +13,8 @@ use tokio::sync::{oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::provider::{
-    CleanupEvidence, TerminalProviderError, TerminalProviderNotification, TerminalProviderRuntime,
-    TerminalRequestTicket,
+    CleanupEvidence, GenerationWork, TerminalProviderError, TerminalProviderNotification,
+    TerminalProviderRuntime, TerminalRequestTicket,
 };
 use super::{owner_admits, SessionOwner, TerminalResidual};
 use crate::builtin_tools::process_journal::{self, Verdict};
@@ -28,7 +28,7 @@ use crate::sync_primitives::Arc;
 const RETAINED_EXITS: usize = 4096;
 
 struct Session {
-    generation: u64,
+    work: GenerationWork,
     owner: Option<String>,
     info: Option<PtySessionInfo>,
     cwd: String,
@@ -113,7 +113,7 @@ struct Sessions {
 impl Sessions {
     fn viewport(&mut self, id: &str, generation: u64) -> Option<&mut Viewport> {
         let session = self.active.get_mut(id)?;
-        (session.generation == generation && session.info.is_some() && !session.revoked)
+        (session.work.generation() == generation && session.info.is_some() && !session.revoked)
             .then_some(&mut session.viewport)
     }
 }
@@ -174,6 +174,10 @@ impl PtyManager {
         self.runtime.snapshot()
     }
 
+    pub(crate) fn update_idle_timeout(&self, seconds: u32) {
+        self.runtime.update_idle_timeout(seconds);
+    }
+
     pub(crate) fn config_pending(&self, terminal: &crate::config::TerminalConfig) -> bool {
         self.runtime.config_pending(terminal)
     }
@@ -209,8 +213,9 @@ impl PtyManager {
         {
             return None;
         }
-        self.provider.acquire_call(session.generation).ok()?;
-        Some(session.generation)
+        let generation = session.work.generation();
+        self.provider.acquire_call(generation).ok()?;
+        Some(generation)
     }
 
     pub(crate) fn list(&self, actor: Option<&str>) -> Vec<PtySessionInfo> {
@@ -223,7 +228,7 @@ impl PtyManager {
                 if session.revoked || !owner_admits(session.owner.as_deref(), actor) {
                     return None;
                 }
-                self.provider.acquire_call(session.generation).ok()?;
+                self.provider.acquire_call(session.work.generation()).ok()?;
                 session.info.clone()
             })
             .collect()
@@ -267,7 +272,7 @@ impl PtyManager {
                 .any(|(exited, stamp, _)| exited == id && *stamp == generation);
         }
         sessions.active.get(id).is_some_and(|session| {
-            session.generation == generation
+            session.work.generation() == generation
                 && !session.revoked
                 && session.info.is_some()
                 && self.provider.acquire_call(generation).is_ok()
@@ -282,11 +287,12 @@ impl PtyManager {
         cancel: CancellationToken,
         call: Arc<crate::capability::special::CapabilityHandlerCall>,
     ) -> Result<PtySpawnResponse, TerminalProviderError> {
-        let generation = tokio::select! {
+        let work = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(TerminalProviderError::Cancelled),
-            ready = self.runtime.ensure_ready() => ready?,
+            ready = self.runtime.ensure_spawn_ready() => ready?,
         };
+        let generation = work.generation();
         let slot = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err(TerminalProviderError::Cancelled),
@@ -316,7 +322,7 @@ impl PtyManager {
         self.sessions().active.insert(
             id.clone(),
             Session {
-                generation,
+                work: work.clone(),
                 owner,
                 info: None,
                 cwd,
@@ -345,8 +351,9 @@ impl PtyManager {
         };
         let manager = self.clone();
         let (complete, result) = oneshot::channel();
+        let settlement_work = work.clone();
         tokio::spawn(async move {
-            let _slot = slot;
+            let (_slot, _work) = (slot, settlement_work);
             let outcome = ticket.wait().await;
             let settled = manager.settle_spawn(generation, id, outcome, call).await;
             let _ = complete.send(settled);
@@ -522,6 +529,10 @@ impl PtyManager {
         id: String,
         cancel: CancellationToken,
     ) -> Result<String, TerminalProviderError> {
+        if cancel.is_cancelled() {
+            return Err(TerminalProviderError::Cancelled);
+        }
+        let work = self.runtime.reserve_work(generation)?;
         let ticket = self.runtime.submit(
             generation,
             ProviderRequest::Close {
@@ -531,7 +542,9 @@ impl PtyManager {
         )?;
         let manager = self.clone();
         let (complete, result) = oneshot::channel();
+        let settlement_work = work.clone();
         tokio::spawn(async move {
+            let _work = settlement_work;
             let outcome = manager.settle_close(generation, &id, ticket).await;
             let _ = complete.send(outcome);
         });
@@ -574,9 +587,7 @@ impl PtyManager {
         let cancel = cancel.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
         let unavailable = || TerminalProviderError::Unavailable(generation);
-        self.provider
-            .acquire_call(generation)
-            .map_err(|_| unavailable())?;
+        let work = self.runtime.reserve_work(generation)?;
         let slot = self
             .resize_slots
             .clone()
@@ -618,8 +629,9 @@ impl PtyManager {
         };
         let (complete, result) = oneshot::channel();
         let manager = self.clone();
+        let settlement_work = work.clone();
         tokio::spawn(async move {
-            let (_ordered, _slot) = (ordered, slot);
+            let (_ordered, _slot, _work) = (ordered, slot, settlement_work);
             let outcome = ticket.wait().await;
             if let (Ok(ProviderReply::Resize), Some((connection, marker))) = (&outcome, connection)
             {
@@ -648,15 +660,17 @@ impl PtyManager {
                 (!session.revoked && session.viewport.disconnect(connection)).then(|| {
                     (
                         id.clone(),
-                        session.generation,
+                        session.work.generation(),
                         session.viewport.gate.clone(),
+                        session.work.clone(),
                     )
                 })
             })
             .collect::<Vec<_>>();
-        for (id, generation, gate) in work {
+        for (id, generation, gate, work) in work {
             let manager = self.clone();
             tokio::spawn(async move {
+                let _work = work;
                 let _ordered = gate.lock_owned().await;
                 manager.resize_after_disconnect(generation, &id).await;
             });
@@ -731,7 +745,7 @@ impl PtyManager {
                         .active
                         .iter_mut()
                         .filter_map(|(id, session)| {
-                            if session.generation != generation || session.revoked {
+                            if session.work.generation() != generation || session.revoked {
                                 return None;
                             }
                             session.revoked = true;
@@ -763,7 +777,7 @@ impl PtyManager {
                     .active
                     .iter_mut()
                     .filter_map(|(id, session)| {
-                        if session.generation != generation {
+                        if session.work.generation() != generation {
                             return None;
                         }
                         if session.spawn_pending {
@@ -786,7 +800,9 @@ impl PtyManager {
             let Some(session) = sessions.active.get_mut(id) else {
                 return;
             };
-            if session.revoked || session.generation != generation || session.natural_exit.is_some()
+            if session.revoked
+                || session.work.generation() != generation
+                || session.natural_exit.is_some()
             {
                 return;
             }
@@ -813,7 +829,7 @@ impl PtyManager {
         let session = sessions
             .active
             .get_mut(id)
-            .filter(|session| session.generation == generation)?;
+            .filter(|session| session.work.generation() == generation)?;
         let published = session.info.take().is_some();
         let owner = session.owner.clone();
         session.revoked = true;

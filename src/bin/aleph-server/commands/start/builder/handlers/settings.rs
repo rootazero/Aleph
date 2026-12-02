@@ -339,11 +339,13 @@ pub(in crate::commands::start) fn register_config_handlers(
     server: &mut GatewayServer,
     config: Arc<tokio::sync::RwLock<alephcore::Config>>,
     config_patcher: Arc<alephcore::ConfigPatcher>,
+    terminal_source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     multi_registry: Option<Arc<alephcore::MultiProviderRegistry>>,
     shared_token_mgr: Arc<alephcore::gateway::security::SharedTokenManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
     mcp_handle: Option<alephcore::mcp::manager::McpManagerHandle>,
+    browser_provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
 ) -> Arc<alephcore::ConfigPatcher> {
     use alephcore::gateway::handlers::behavior_config;
     use alephcore::gateway::handlers::browser_config;
@@ -364,13 +366,18 @@ pub(in crate::commands::start) fn register_config_handlers(
     use alephcore::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, SERVICE_UNAVAILABLE};
 
     // Config CRUD
-    register_handler!(
-        server,
-        "config.get",
-        handle_get_full_config,
-        config,
-        shared_token_mgr
-    );
+    {
+        let config = Arc::clone(&config);
+        let vault = Arc::clone(&shared_token_mgr);
+        server.handlers_mut().register("config.get", move |req| {
+            handle_get_full_config(
+                req,
+                config.clone(),
+                vault.clone(),
+                Some(terminal_source.clone()),
+            )
+        });
+    }
     server.register_config_patch_handler(config_patcher.clone(), shared_token_mgr.clone());
 
     // Unified self-diagnosis engine over RPC — the daemon-side battery the
@@ -809,13 +816,14 @@ pub(in crate::commands::start) fn register_config_handlers(
         browser_config::handle_get,
         config
     );
-    register_handler!(
-        server,
-        "browser_config.update",
-        browser_config::handle_update,
-        config,
-        event_bus
-    );
+    let browser_config_state = config.clone();
+    let browser_config_events = event_bus.clone();
+    server.handlers_mut().register("browser_config.update", move |request| {
+        let config = browser_config_state.clone();
+        let event_bus = browser_config_events.clone();
+        let provider = browser_provider.clone();
+        async move { browser_config::handle_update(request, config, event_bus, Some(provider)).await }
+    });
 
     // Behavior config
     register_handler!(

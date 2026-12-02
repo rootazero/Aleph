@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::profile::BrowserDriver;
 use crate::browser::types::ActionTarget;
 use crate::error::Result;
@@ -159,7 +159,7 @@ impl AlephTool for BrowserClickTool {
                     {
                         return Ok(BrowserClickOutput {
                             success: false,
-                            message: Some(super::backend_error_text(&self.manager, &e)),
+                            message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
                         });
                     }
                 }
@@ -185,14 +185,14 @@ impl AlephTool for BrowserClickTool {
                         success: false,
                         message: Some(format!(
                             "Click failed: {}",
-                            super::backend_error_text(&self.manager, &e)
+                            super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                     }),
                 }
             }
             Err(e) => Ok(BrowserClickOutput {
                 success: false,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }

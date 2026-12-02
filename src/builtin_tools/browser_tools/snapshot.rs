@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -167,10 +167,10 @@ pub(crate) fn render_snapshot_message(
     // model reads before the snapshot. The unknown placeholders are quoted too
     // rather than special-cased: one shape for the field means the model never
     // has to decide whether a bare word is a title or an apology.
-    let url = crate::browser::page_state::render::quote(
+    let url = aleph_slot_api::browser::text::quote(
         snap.page_url.as_deref().unwrap_or("page URL unknown"),
     );
-    let title = crate::browser::page_state::render::quote(
+    let title = aleph_slot_api::browser::text::quote(
         snap.page_title.as_deref().unwrap_or("page title unknown"),
     );
     let refs = if truncated {
@@ -255,8 +255,8 @@ impl BrowserSnapshotTool {
         tab_id: &str,
         max_chars: usize,
         format: SnapshotFormat,
-    ) -> BrowserSnapshotOutput {
-        match backend.snapshot_presented(tab_id, max_chars).await {
+    ) -> Result<BrowserSnapshotOutput> {
+        Ok(match backend.snapshot_presented(tab_id, max_chars).await {
             Ok(presented) => {
                 let snap = &presented.snap;
                 // The body is chosen BEFORE the budget, so both shapes go
@@ -266,7 +266,7 @@ impl BrowserSnapshotTool {
                 let (body, text, truncated) = match present_body(&presented, format, max_chars) {
                     Ok(parts) => parts,
                     Err(message) => {
-                        return BrowserSnapshotOutput {
+                        return Ok(BrowserSnapshotOutput {
                             success: false,
                             snapshot: None,
                             truncated: false,
@@ -277,7 +277,7 @@ impl BrowserSnapshotTool {
                             page_url: snap.page_url.clone(),
                             page_title: snap.page_title.clone(),
                             message: Some(message),
-                        };
+                        });
                     }
                 };
                 // `REF_TOKEN`, never a second literal: the renderer emits it
@@ -359,10 +359,10 @@ impl BrowserSnapshotTool {
                 page_title: None,
                 message: Some(format!(
                     "Snapshot failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 )),
             },
-        }
+        })
     }
 }
 
@@ -401,9 +401,9 @@ impl AlephTool for BrowserSnapshotTool {
         };
 
         match super::make_backend_and_tab_guarded(&self.manager, &args.profile).await {
-            Ok((backend, tab_id)) => Ok(self
+            Ok((backend, tab_id)) => self
                 .snapshot_via(backend.as_ref(), &args.profile, &tab_id, max_chars, format)
-                .await),
+                .await,
             Err(e) => Ok(BrowserSnapshotOutput {
                 success: false,
                 snapshot: None,
@@ -411,7 +411,7 @@ impl AlephTool for BrowserSnapshotTool {
                 ref_count: 0,
                 page_url: None,
                 page_title: None,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }
@@ -870,7 +870,7 @@ mod tests {
         };
         let out = crate::approval::with_call_identity(Some(identity), async {
             tool.snapshot_via(&fake, "default", "1", max_chars, SnapshotFormat::Text)
-                .await
+                .await.unwrap()
         })
         .await;
 
@@ -919,7 +919,7 @@ mod tests {
         let fake = FakeBackend::new(None).with_snapshot_text(tree);
         let out = tool
             .snapshot_via(&fake, "default", "1", 30_000, SnapshotFormat::Text)
-            .await;
+            .await.unwrap();
         assert!(out.success && !out.truncated, "{:?}", out.message);
         let fenced = crate::security::content_sanitizer::split_external_fence(
             out.snapshot.as_deref().unwrap(),
@@ -943,7 +943,7 @@ mod tests {
         let fake = FakeBackend::new(None).with_snapshot_text(&big);
         let out = tool
             .snapshot_via(&fake, "default", "1", 5_000, SnapshotFormat::Text)
-            .await;
+            .await.unwrap();
         assert!(out.truncated);
         let snapshot = out.snapshot.unwrap();
         let (cut, was_cut) = super::super::bound_content(&big, 5_000);

@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
 use crate::browser::backend::BrowserBackend;
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::{ActionTarget, ScreenshotOpts, ScrollDirection, WaitCondition};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -862,18 +862,18 @@ async fn eval_condition_once(
     backend: &dyn BrowserBackend,
     tab_id: &str,
     condition: &WaitCondition,
-) -> std::result::Result<bool, String> {
+) -> std::result::Result<bool, StepFailure> {
     let probe = crate::browser::wait_probe::wait_probe_func(condition);
     let out = backend
         .evaluate(tab_id, &probe)
         .await
-        .map_err(|e| super::backend_error_text(manager, &e))?;
+        .map_err(|e| StepFailure::from_browser(manager, &e))?;
     if out.contains(crate::browser::wait_probe::WAIT_PROBE_FOUND) {
         Ok(true)
     } else if out.contains(crate::browser::wait_probe::WAIT_PROBE_ERROR) {
         Err(format!(
             "invalid CSS selector in {condition:?} — the page rejected it"
-        ))
+        ).into())
     } else {
         Ok(false)
     }
@@ -894,16 +894,16 @@ async fn read_guard(
     manager: &ProfileManager,
     backend: &dyn BrowserBackend,
     tab_id: &str,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<(), StepFailure> {
     let tabs = backend
         .list_tabs()
         .await
-        .map_err(|e| super::backend_error_text(manager, &e))?;
+        .map_err(|e| StepFailure::from_browser(manager, &e))?;
     match super::current_page_block(manager, &tabs, tab_id).await {
         Some(violation) => Err(format!(
             "current page blocked by SSRF policy ({violation}); \
              navigate to an allowed URL before reading page content"
-        )),
+        ).into()),
         None => Ok(()),
     }
 }
@@ -1020,6 +1020,36 @@ impl StepOutcome {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+enum StepFailure {
+    #[error("{0}")]
+    Rejected(String),
+    #[error("browser procedure outcome unknown")]
+    OutcomeUnknown,
+}
+
+impl StepFailure {
+    fn from_browser(manager: &ProfileManager, error: &crate::browser::BrowserError) -> Self {
+        match error {
+            crate::browser::BrowserError::ProviderOutcomeUnknown => Self::OutcomeUnknown,
+            error => Self::Rejected(super::backend_error_text(manager, error)),
+        }
+    }
+
+    fn with_context(self, context: impl FnOnce(String) -> String) -> Self {
+        match self {
+            Self::Rejected(message) => Self::Rejected(context(message)),
+            Self::OutcomeUnknown => Self::OutcomeUnknown,
+        }
+    }
+}
+
+impl From<String> for StepFailure {
+    fn from(message: String) -> Self {
+        Self::Rejected(message)
+    }
+}
+
 /// Run the planned actions in order against the already-resolved tab.
 ///
 /// Returns the per-step results plus `Some((ordinal, error))` at the first
@@ -1044,7 +1074,7 @@ async fn execute_actions(
     backend: &dyn BrowserBackend,
     tab_id: &str,
     planned: &[PlannedAction],
-) -> (Vec<StepResult>, Option<(usize, String)>) {
+) -> (Vec<StepResult>, Option<(usize, StepFailure)>) {
     let mut runner = ExecRunner {
         manager,
         approval_policy,
@@ -1109,14 +1139,14 @@ impl ExecRunner<'_> {
         &'a mut self,
         action: &'a PlannedAction,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = std::result::Result<StepResult, String>> + Send + 'a>,
+        Box<dyn std::future::Future<Output = std::result::Result<StepResult, StepFailure>> + Send + 'a>,
     > {
         Box::pin(async move {
             if self.started.elapsed().as_millis() as u64 >= MAX_EXEC_BUDGET_MS {
                 return Err(format!(
                     "wall-clock budget of {MAX_EXEC_BUDGET_MS}ms exhausted after {} actions",
                     self.steps_run
-                ));
+                ).into());
             }
             if self.refs_stale && carries_ref(action) {
                 // The message ENDS with the resnapshot hint — pinned by test.
@@ -1124,14 +1154,14 @@ impl ExecRunner<'_> {
                     "{} targets a snapshot ref, but an earlier step in this procedure \
                  navigated; refs may be stale; take a fresh snapshot",
                     action_label(action)
-                ));
+                ).into());
             }
             if let Some((action_type, verb, target)) = approval_surface(action) {
                 if let Some(message) =
                     super::check_browser_approval(self.approval_policy, action_type, verb, &target)
                         .await
                 {
-                    return Err(message);
+                    return Err(message.into());
                 }
             }
             let label = action_label(action);
@@ -1188,7 +1218,7 @@ impl ExecRunner<'_> {
     async fn dispatch(
         &mut self,
         action: &PlannedAction,
-    ) -> std::result::Result<(StepOutcome, Vec<StepResult>), String> {
+    ) -> std::result::Result<(StepOutcome, Vec<StepResult>), StepFailure> {
         match action {
             PlannedAction::Repeat {
                 actions,
@@ -1211,29 +1241,21 @@ impl ExecRunner<'_> {
                             break;
                         }
                         Ok(false) => {}
-                        Err(e) => {
-                            // `e` is a String `eval_condition_once` already
-                            // routed through `backend_error_text` — NOT a raw
-                            // `BrowserError`, so it carries no unegressed page
-                            // bytes. Re-bound under a non-`Err`-pattern name
-                            // for exactly that reason: the census's own doc
-                            // names this as the shape for an arm whose payload
-                            // is not a backend error.
-                            let reason = e;
-                            return Err(format!(
+                        Err(error) => {
+                            return Err(error.with_context(|reason| format!(
                                 "the repeat's until-condition could not be evaluated \
                                  ({reason}); the procedure is aborted, because a condition \
                                  that cannot be read is neither true nor false"
-                            ));
+                            )));
                         }
                     }
                     for inner in actions {
-                        let mut result = self.run_step(inner).await.map_err(|e| {
-                            format!(
-                                "repeat iteration {}, inner step '{}': {e}",
+                        let mut result = self.run_step(inner).await.map_err(|error| {
+                            error.with_context(|reason| format!(
+                                "repeat iteration {}, inner step '{}': {reason}",
                                 iterations + 1,
                                 action_label(inner)
-                            )
+                            ))
                         })?;
                         result.action = format!("iter {}: {}", iterations + 1, result.action);
                         nested.push(result);
@@ -1261,15 +1283,11 @@ impl ExecRunner<'_> {
             } => {
                 let held = eval_condition_once(self.manager, self.backend, self.tab_id, condition)
                     .await
-                    .map_err(|reason| {
-                        // Same shape as the repeat arm above: `reason` is the
-                        // already-egressed String, not a raw BrowserError.
-                        format!(
-                            "the if-condition could not be evaluated ({reason}); the \
-                             procedure is aborted, because a condition that cannot be \
-                             read is neither true nor false"
-                        )
-                    })?;
+                    .map_err(|error| error.with_context(|reason| format!(
+                        "the if-condition could not be evaluated ({reason}); the \
+                         procedure is aborted, because a condition that cannot be \
+                         read is neither true nor false"
+                    )))?;
                 let arm = if held { Some(then) } else { otherwise.as_ref() };
                 let mut nested = Vec::new();
                 if let Some(steps) = arm {
@@ -1324,7 +1342,7 @@ async fn run_one(
     action: &PlannedAction,
     step: usize,
     remaining_budget_ms: u64,
-) -> std::result::Result<StepOutcome, String> {
+) -> std::result::Result<StepOutcome, StepFailure> {
     // Every backend error leaves through the same egress chokepoint the read
     // steps and every standalone tool use: `BrowserError` carries raw
     // playwright-cli stderr verbatim, which is unbounded and can echo a
@@ -1333,7 +1351,7 @@ async fn run_one(
     // the write actions was the one path around it.
     let plain = |r: std::result::Result<(), crate::browser::BrowserError>| {
         r.map(|()| StepOutcome::ok("ok"))
-            .map_err(|e| super::backend_error_text(manager, &e))
+            .map_err(|e| StepFailure::from_browser(manager, &e))
     };
     match action {
         // The navigation chain of `browser_navigate`, reused rather than
@@ -1352,13 +1370,13 @@ async fn run_one(
         // one call.
         PlannedAction::Navigate(url) => {
             if let Err(violation) = manager.check_navigation(url).await {
-                return Err(format!("Blocked: {violation}"));
+                return Err(format!("Blocked: {violation}").into());
             }
             backend
                 .navigate(tab_id, url)
                 .await
                 .map(|()| StepOutcome::ok("navigated"))
-                .map_err(|e| super::backend_error_text(manager, &e))
+                .map_err(|e| StepFailure::from_browser(manager, &e))
         }
         PlannedAction::Click(t) => plain(backend.click(tab_id, t.clone()).await),
         PlannedAction::Dblclick(t) => plain(backend.dblclick(tab_id, t.clone()).await),
@@ -1396,14 +1414,14 @@ async fn run_one(
                 .wait_for(tab_id, &clamped_condition, clamped_timeout)
                 .await
                 .map(|found| StepOutcome::ok(if found { "found" } else { "not found" }))
-                .map_err(|e| super::backend_error_text(manager, &e))
+                .map_err(|e| StepFailure::from_browser(manager, &e))
         }
         PlannedAction::Snapshot { max_chars } => {
             read_guard(manager, backend, tab_id).await?;
             let presented = backend
                 .snapshot_presented(tab_id, *max_chars)
                 .await
-                .map_err(|e| super::backend_error_text(manager, &e))?;
+                .map_err(|e| StepFailure::from_browser(manager, &e))?;
             Ok(StepOutcome::read(snapshot_presented_output(
                 manager, &presented, *max_chars, step,
             )))
@@ -1413,7 +1431,7 @@ async fn run_one(
             let raw = backend
                 .evaluate(tab_id, js)
                 .await
-                .map_err(|e| super::backend_error_text(manager, &e))?;
+                .map_err(|e| StepFailure::from_browser(manager, &e))?;
             // The same unwrap-then-bound/redact/fence pipeline
             // `browser_evaluate` returns; it hands back a string
             // directly (process_evaluate_result used to return
@@ -1439,7 +1457,7 @@ async fn run_one(
                     },
                 )
                 .await
-                .map_err(|e| super::backend_error_text(manager, &e))?;
+                .map_err(|e| StepFailure::from_browser(manager, &e))?;
             use base64::Engine as _;
             let png = super::bound_screenshot_png(result.png_bytes)
                 .map_err(|reason| format!("Screenshot could not be bounded: {reason}"))?;
@@ -1454,7 +1472,7 @@ async fn run_one(
             let raw = backend
                 .console_messages(tab_id)
                 .await
-                .map_err(|e| super::backend_error_text(manager, &e))?;
+                .map_err(|e| StepFailure::from_browser(manager, &e))?;
             // The standalone tool's own pipeline: head+tail truncation keeps
             // the entries the preceding steps just produced.
             Ok(StepOutcome::read(super::redact_and_wrap_log(manager, &raw)))
@@ -1464,7 +1482,7 @@ async fn run_one(
             let raw = backend
                 .network_log(tab_id)
                 .await
-                .map_err(|e| super::backend_error_text(manager, &e))?;
+                .map_err(|e| StepFailure::from_browser(manager, &e))?;
             Ok(StepOutcome::read(super::redact_and_wrap_log(manager, &raw)))
         }
         PlannedAction::Dialog {
@@ -1478,7 +1496,7 @@ async fn run_one(
         // Compound steps never arrive here — `dispatch` intercepts them and
         // recurses through `run_step`. An internal error, not a panic path.
         PlannedAction::Repeat { .. } | PlannedAction::If { .. } => {
-            Err("internal: repeat/if steps are executed by ExecRunner::dispatch".into())
+            Err("internal: repeat/if steps are executed by ExecRunner::dispatch".to_owned().into())
         }
     }
 }
@@ -1551,7 +1569,10 @@ impl AlephTool for BrowserExecTool {
                             args.profile
                         )),
                     }),
-                    Some((ordinal, err)) => {
+                    Some((_, StepFailure::OutcomeUnknown)) => Err(
+                        crate::error::AlephError::ToolOutcomeUnknown { name: Self::NAME.into() },
+                    ),
+                    Some((ordinal, StepFailure::Rejected(err))) => {
                         let completed = ordinal - 1;
                         Ok(BrowserExecOutput {
                             success: false,
@@ -1568,7 +1589,7 @@ impl AlephTool for BrowserExecTool {
                     }
                 }
             }
-            Err(e) => Ok(refuse(super::backend_error_text(&self.manager, &e))),
+            Err(e) => Ok(refuse(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
         }
     }
 }
@@ -1803,7 +1824,8 @@ mod tests {
         backend: &FakeBackend,
         planned: &[PlannedAction],
     ) -> (Vec<StepResult>, Option<(usize, String)>) {
-        execute_actions(manager, None, backend, "1", planned).await
+        let (steps, failure) = execute_actions(manager, None, backend, "1", planned).await;
+        (steps, failure.map(|(ordinal, error)| (ordinal, error.to_string())))
     }
 
     #[test]
@@ -2444,6 +2466,7 @@ mod tests {
         let (results, failure) =
             execute_actions(&manager, Some(&policy_dyn), &backend, "1", &planned).await;
         let (ordinal, err) = failure.expect("a denied action must abort");
+        let err = err.to_string();
         assert_eq!(ordinal, 2);
         assert!(err.contains("denied by approval policy"), "got: {err}");
         assert_eq!(results.len(), 1);
@@ -3166,6 +3189,7 @@ mod tests {
         let (_r, failure) =
             execute_actions(&manager, Some(&policy_dyn), &backend, "1", &planned).await;
         let (ordinal, err) = failure.expect("a denied nested click must abort");
+        let err = err.to_string();
         assert_eq!(ordinal, 1, "the repeat is the top-level failing step");
         assert!(
             err.contains("iteration 1"),

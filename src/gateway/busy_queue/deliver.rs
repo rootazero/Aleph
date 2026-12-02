@@ -9,12 +9,12 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use tokio::time::{timeout_at, Duration, Instant};
+use tokio::time::{Duration, Instant, timeout_at};
 
 use super::{BusyQueueConfig, TicketGuard};
+use crate::gateway::StreamEvent;
 use crate::gateway::event_emitter::EventEmitter;
 use crate::gateway::execution_engine::ExecutionError;
-use crate::gateway::StreamEvent;
 use crate::sync_primitives::Arc;
 
 /// The lane's "still waiting, at position N" reporter: emits
@@ -161,7 +161,7 @@ where
     deliver_with_cancellation(ticket, cfg, attempt, report, None).await
 }
 
-pub(super) async fn deliver_with_cancellation<F, Fut, R, RFut>(
+pub(crate) async fn deliver_with_cancellation<F, Fut, R, RFut>(
     ticket: TicketGuard,
     cfg: BusyQueueConfig,
     attempt: &mut F,

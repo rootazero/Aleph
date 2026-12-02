@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -177,10 +177,11 @@ impl BrowserSessionTool {
         let profile = match super::resolve_caller_profile(&self.manager, &args.profile) {
             Ok(p) => p,
             Err(e) => {
-                return Ok(BrowserSessionOutput::failed(super::backend_error_text(
+                return Ok(BrowserSessionOutput::failed(super::operation_error_text(
                     &self.manager,
+                    Self::NAME,
                     &e,
-                )));
+                )?));
             }
         };
         match self.manager.switch_engine(&profile, engine, migrate).await {
@@ -241,7 +242,7 @@ impl BrowserSessionTool {
             }
             Err(e) => Ok(BrowserSessionOutput::failed(format!(
                 "Switch to {engine} failed: {}",
-                super::backend_error_text(&self.manager, &e)
+                super::operation_error_text(&self.manager, Self::NAME, &e)?
             ))),
         }
     }
@@ -382,10 +383,11 @@ impl AlephTool for BrowserSessionTool {
         let backend = match super::make_backend(&self.manager, &args.profile) {
             Ok(b) => b,
             Err(e) => {
-                return Ok(BrowserSessionOutput::failed(super::backend_error_text(
+                return Ok(BrowserSessionOutput::failed(super::operation_error_text(
                     &self.manager,
+                    Self::NAME,
                     &e,
-                )));
+                )?));
             }
         };
         let result = match args.action {
@@ -430,7 +432,7 @@ impl AlephTool for BrowserSessionTool {
             Err(e) => Ok(BrowserSessionOutput::failed(format!(
                 "Session {:?} failed: {}",
                 args.action,
-                super::backend_error_text(&self.manager, &e)
+                super::operation_error_text(&self.manager, Self::NAME, &e)?
             ))),
         }
     }
@@ -731,7 +733,9 @@ mod tests {
         let home = tempfile::tempdir().expect("tempdir");
         let _home_guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
         let fixture = switch_fixture(Engine::Obscura, Engine::Chromium, false).await;
-        let tool = BrowserSessionTool::new(Arc::clone(&fixture.manager));
+        let tool = BrowserSessionTool::new(Arc::new(ProfileManager::from_native(Arc::clone(
+            &fixture.manager,
+        ))));
 
         let out = tool
             .call(BrowserSessionArgs {

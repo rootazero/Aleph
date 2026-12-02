@@ -82,6 +82,114 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-a2a-outbound"
+version = "26.9.1"
+dependencies = [
+ "aleph-a2a-wire",
+ "aleph-ssrf-connect",
+ "async-stream",
+ "chrono",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "aleph-a2a-provider"
+version = "0.1.0"
+dependencies = [
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
+ "aleph-protocol",
+ "aleph-ssrf-connect",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "aleph-a2a-wire"
+version = "26.9.1"
+dependencies = [
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-browser-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-browser-provider-ipc",
+ "aleph-cdp",
+ "aleph-protocol",
+ "aleph-skills-parser",
+ "aleph-slot-api",
+ "aleph-ssrf-connect",
+ "arc-swap",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "dirs 7.0.0",
+ "fs2",
+ "futures",
+ "idna",
+ "libc",
+ "once_cell",
+ "percent-encoding",
+ "proptest",
+ "rand 0.10.3",
+ "regex",
+ "reqwest 0.13.5",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2 0.11.1",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "toml 1.1.8+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "which",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-browser-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "aleph-slot-api",
+ "base64 0.23.1",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
 name = "aleph-cdp"
 version = "26.9.1"
 dependencies = [
@@ -279,6 +387,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-feishu-provider"
+version = "26.9.1"
+dependencies = [
+ "aes",
+ "aleph-feishu-provider-ipc",
+ "aleph-slot-api",
+ "axum",
+ "base64 0.23.1",
+ "cbc",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "prost",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-feishu-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-slot-api",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "aleph-graph-provider"
 version = "26.9.1"
 dependencies = [
@@ -397,6 +548,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-skills-parser"
+version = "26.9.1"
+dependencies = [
+ "aleph-skills-provider-ipc",
+ "once_cell",
+ "regex",
+ "serde",
+ "tempfile",
+ "tracing",
+ "yaml_serde",
+]
+
+[[package]]
+name = "aleph-skills-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-skills-parser",
+ "aleph-skills-provider-ipc",
+ "cap-std",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
+name = "aleph-skills-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aleph-slot-api"
 version = "26.9.1"
 dependencies = [
@@ -414,6 +599,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "aleph-ssrf-connect"
+version = "26.9.1"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "url",
 ]
 
@@ -524,16 +721,23 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aho-corasick",
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
+ "aleph-browser-provider-ipc",
  "aleph-cdp",
  "aleph-client",
  "aleph-desktop",
  "aleph-desktop-linux",
  "aleph-desktop-macos",
  "aleph-desktop-windows",
+ "aleph-feishu-provider-ipc",
  "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
+ "aleph-skills-parser",
+ "aleph-skills-provider-ipc",
  "aleph-slot-api",
+ "aleph-ssrf-connect",
  "aleph-terminal-provider-ipc",
  "aleph-webhook-provider-ipc",
  "anyhow",

@@ -2211,6 +2211,8 @@
     }
   },
   "skills_page": {
+    "provider_disabled": "技能提供者已停用。",
+    "provider_unavailable": "技能提供者当前不可用。请检查选中的提供者版本后刷新。",
     "header_desc": "管理 AI 技能及其依赖",
     "refresh": "刷新",
     "add_skill": "添加技能",

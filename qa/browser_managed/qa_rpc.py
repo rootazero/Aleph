@@ -136,19 +136,18 @@ def cli_sessions(cli, home, extra_args=()):
     actually up, and what did it launch with" without going through the code
     under test.
 
-    HOME is overridden (the CLI's session store is HOME-scoped, and the
-    developer's own sessions are not ours to read) but PATH is inherited:
-    `playwright-cli` is a node script and a hand-made PATH without `node` turns
-    the oracle into `env: node: No such file or directory` — which reads exactly
-    like "no sessions" and would have passed the check.
+    HOME is overridden so the CLI reads the scenario's session store, and
+    --all includes the Provider's separate working directory. PATH is
+    inherited so the CLI launcher can find node.
     """
     out = subprocess.run(
-        [cli, "list", *extra_args],
+        [cli, "list", "--all", *extra_args],
         capture_output=True,
         text=True,
         timeout=60,
         env={**os.environ, "HOME": home},
     )
+    out.check_returncode()
     return out.stdout + out.stderr
 
 

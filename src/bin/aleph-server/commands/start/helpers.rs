@@ -378,29 +378,17 @@ pub(super) fn build_sqlite_session_service(
 /// Initialize the `ExtensionManager` for the plugin system.
 pub(super) async fn initialize_extension_manager(
     daemon: bool,
-    bundled_content_only: bool,
     ownership_tree: Arc<alephcore::capability::ownership::OwnershipTree>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Migrate old single-dir layout and update official skills. Resolve via the
-    // authoritative resolver (ALEPH_HOME / $HOME) so bundled content is
-    // extracted into the SAME ~/.aleph as the rest of the daemon's state.
-    let aleph_home = alephcore::utils::paths::get_config_dir()?;
-    // Bundled extraction may perform a one-time network clone on first run.
-    // It runs off the async executor so a slow clone never blocks the
-    // executor — but the daemon still waits for it, so the wait is bounded:
-    // a black-holed network would otherwise keep the daemon from ever
-    // starting. After the deadline the daemon boots and the extraction keeps
-    // running in the background; it writes the manifest when it finishes.
-    let home_for_extract = aleph_home.clone();
-    let extraction = tokio::task::spawn_blocking(move || {
-        alephcore::bundled::extract_bundled_content(&home_for_extract, bundled_content_only)
-    });
+    let home = alephcore::utils::paths::get_config_dir()?;
+    let extraction =
+        tokio::task::spawn_blocking(move || alephcore::bundled::extract_bundled_plugins(&home));
     match tokio::time::timeout(BUNDLED_EXTRACTION_TIMEOUT, extraction).await {
         Ok(Ok(Ok(()))) => {}
         Ok(Ok(Err(e))) => {
             tracing::error!(
                 error = %e,
-                "Bundled content extraction failed — the official skills and marketplace may be missing"
+                "Bundled plugin marketplace extraction failed"
             );
         }
         Ok(Err(e)) => {
@@ -418,9 +406,6 @@ pub(super) async fn initialize_extension_manager(
         .await
     {
         Ok(extension_manager) => {
-            // SkillSystem is now always initialized; load_all() will init it
-            // with discovered skill directories automatically.
-
             let manager = Arc::new(extension_manager);
             if let Err(_existing) = alephcore::gateway::init_extension_manager(manager) {
                 if !daemon {

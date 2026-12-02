@@ -4,8 +4,8 @@
 //! helpers build lifecycle hook contexts and the project-context / project-skill
 //! `<system-reminder>` blocks that the agent loop injects each turn.
 
+use crate::extension::hooks::{join_messages, HookContext, HookExecutor};
 use crate::extension::HookEvent;
-use crate::extension::hooks::{HookContext, HookExecutor, join_messages};
 use crate::gateway::agent_instance::AgentInstance;
 
 /// Build a `HookContext` for an agent/session lifecycle event. Carries the
@@ -83,10 +83,12 @@ pub(crate) async fn fire_session_start(
 /// `<project_skills>` reminder. A folder with hundreds of skills would
 /// otherwise crowd out the prompt; the model can still enumerate the full
 /// set via the `skill_list` tool.
+#[cfg(test)]
 pub(crate) const PROJECT_SKILLS_MAX: usize = 50;
 
 /// Per-skill description cap (chars) inside the advertisement block so one
 /// verbose frontmatter line cannot dominate the listing.
+#[cfg(test)]
 pub(crate) const PROJECT_SKILL_DESC_MAX_CHARS: usize = 200;
 
 /// Build the write-here directive surfaced to the model on every turn.
@@ -136,6 +138,7 @@ pub(crate) fn workspace_directive() -> &'static str {
 /// `~/.agents` skills are excluded — those are already covered by the global skill
 /// snapshot), so anything advertised here is guaranteed loadable via
 /// `skill_read`. Returns `None` when the project ships no skills.
+#[cfg(test)]
 pub(crate) fn collect_project_skill_block(workspace: &std::path::Path) -> Option<String> {
     let dirs = crate::utils::paths::get_all_skills_dirs(Some(workspace)).ok()?;
     let home = crate::utils::paths::get_home_dir().ok();

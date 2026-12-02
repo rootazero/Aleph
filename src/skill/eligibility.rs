@@ -88,6 +88,15 @@ impl EligibilityService {
         spec: &EligibilitySpec,
         config: &serde_json::Value,
     ) -> EligibilityResult {
+        self.evaluate_spec_with_env(spec, config, |_| false)
+    }
+
+    pub(crate) fn evaluate_spec_with_env(
+        &self,
+        spec: &EligibilitySpec,
+        config: &serde_json::Value,
+        supplied: impl Fn(&str) -> bool,
+    ) -> EligibilityResult {
         if spec.enabled == Some(false) {
             return EligibilityResult::Ineligible(vec![IneligibilityReason::Disabled]);
         }
@@ -123,7 +132,7 @@ impl EligibilityService {
 
         // 6. required_env
         for var in &spec.required_env {
-            if std::env::var(var).is_err() {
+            if std::env::var(var).is_err() && !supplied(var) {
                 reasons.push(IneligibilityReason::MissingEnv(var.clone()));
             }
         }
@@ -272,9 +281,11 @@ mod tests {
         assert!(!result.is_eligible());
         match result {
             EligibilityResult::Ineligible(reasons) => {
-                assert!(reasons
-                    .iter()
-                    .any(|r| matches!(r, IneligibilityReason::MissingAnyBinary(..))));
+                assert!(
+                    reasons
+                        .iter()
+                        .any(|r| matches!(r, IneligibilityReason::MissingAnyBinary(..)))
+                );
             }
             _ => panic!("expected Ineligible"),
         }
@@ -296,6 +307,12 @@ mod tests {
             }
             _ => panic!("expected Ineligible"),
         }
+        assert!(
+            svc.evaluate_spec_with_env(m.eligibility(), &serde_json::json!({}), |name| {
+                name == "ALEPH_NONEXISTENT_ENV_VAR_12345"
+            })
+            .is_eligible()
+        );
     }
 
     #[test]

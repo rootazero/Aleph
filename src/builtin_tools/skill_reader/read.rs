@@ -122,8 +122,10 @@ impl ReadSkillTool {
     /// Create a `ReadSkillTool` with auto-discovery
     #[must_use]
     pub fn with_auto_discover(project_dir: Option<&Path>) -> Self {
-        let skills_dirs =
-            crate::utils::paths::get_all_skills_dirs(project_dir).unwrap_or_else(|_| vec![]);
+        if crate::skill::provider::current().is_some() {
+            return Self::with_directories(Vec::new());
+        }
+        let skills_dirs = crate::utils::paths::get_all_skills_dirs(project_dir).unwrap_or_default();
 
         if skills_dirs.is_empty() {
             // Fallback to default directory
@@ -329,6 +331,15 @@ impl ReadSkillTool {
         let file_name = args.file_name.as_deref().unwrap_or("SKILL.md");
         self.validate_file_name(file_name)?;
 
+        if let Some(turn) = crate::skill::provider::current_turn() {
+            return self
+                .read_from_provider(&turn, &args.skill_id, file_name)
+                .await;
+        }
+        if crate::skill::provider::current().is_some() {
+            return Err(ToolError::Execution("Skills requires a turn scope".into()));
+        }
+
         // Resolve `skill_id` to a directory across all configured locations.
         // `find_skill_dirs` already folded symlink twins, so any remaining
         // multi-hit is a genuine same-name collision across distinct physical
@@ -429,6 +440,99 @@ impl ReadSkillTool {
         let raw_content = fs::read_to_string(&file_path)
             .map_err(|e| ToolError::Execution(format!("Failed to read file: {e}")))?;
 
+        let available_files = list_skill_files(&skill_dir);
+        let provenance = crate::skill::guess_source(&skill_dir).provenance();
+        self.finish_read(
+            &args.skill_id,
+            file_name,
+            &skill_manifest,
+            raw_content,
+            available_files,
+            file_path == skill_manifest,
+            provenance,
+            None,
+        )
+        .await
+    }
+
+    async fn read_from_provider(
+        &self,
+        turn: &crate::skill::provider::SkillTurn,
+        id: &str,
+        file_name: &str,
+    ) -> std::result::Result<ReadSkillOutput, ToolError> {
+        let catalog = turn.explicit_catalog().await.map_err(provider_error)?;
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.summary.metadata.id.as_str() == id)
+            .ok_or_else(|| ToolError::NotFound(format!("Skill '{id}' not found")))?;
+        if !turn.can_read(entry).await {
+            return Err(ToolError::NotFound(format!("Skill '{id}' not found")));
+        }
+        let manifest = turn
+            .context
+            .manifest_path(entry)
+            .ok_or_else(|| ToolError::NotFound(format!("Skill '{id}' has no current manifest")))?;
+        let document = turn
+            .provider
+            .read(&turn.context, entry)
+            .await
+            .map_err(provider_error)?;
+        let primary =
+            file_name == "SKILL.md" || manifest.file_name().is_some_and(|name| name == file_name);
+        let available_files: Vec<_> = document
+            .resources
+            .iter()
+            .filter_map(|path| path.as_path().to_str().map(|name| name.replace('\\', "/")))
+            .collect();
+        let content = if primary {
+            document.source_text
+        } else {
+            if !available_files.iter().any(|name| name == file_name) {
+                return Err(ToolError::NotFound(format!(
+                    "File '{file_name}' not found in skill '{id}'"
+                )));
+            }
+            turn.provider
+                .read_resource(&turn.context, entry, PathBuf::from(file_name).into())
+                .await
+                .map_err(provider_error)?
+        };
+        self.finish_read(
+            id,
+            file_name,
+            &manifest,
+            content,
+            available_files,
+            primary,
+            entry.summary.metadata.source.provenance(),
+            crate::skill::management::SkillCredential::for_entry(entry),
+        )
+        .await
+    }
+
+    async fn finish_read(
+        &self,
+        id: &str,
+        file_name: &str,
+        skill_manifest: &Path,
+        raw_content: String,
+        available_files: Vec<String>,
+        primary: bool,
+        provenance: String,
+        credential: Option<crate::skill::management::SkillCredential>,
+    ) -> std::result::Result<ReadSkillOutput, ToolError> {
+        let size = raw_content.len() as u64;
+        if size > self.max_file_size {
+            return Err(ToolError::Execution(format!(
+                "File too large: {size} bytes (max: {} bytes)",
+                self.max_file_size
+            )));
+        }
+        let skill_dir = skill_manifest.parent().ok_or_else(|| {
+            ToolError::InvalidArgs("Skill manifest has no parent directory".into())
+        })?;
         // Preprocess Markdown instruction files: expand `${ALEPH_SKILL_DIR}`
         // in the prose and, when the skill opts in via `allow-inline-shell:
         // true`, splice in the output of its inline commands — each one only
@@ -446,10 +550,11 @@ impl ReadSkillTool {
                 .consent
                 .clone()
                 .unwrap_or_else(ShellHookConsent::shared);
-            let ctx = crate::skill::SkillPreprocessContext::for_manifest_read(
-                &skill_manifest,
-                skill_dir.clone(),
+            let ctx = crate::skill::SkillPreprocessContext::for_manifest_read_with_credential(
+                skill_manifest,
+                skill_dir.to_path_buf(),
                 consent,
+                credential,
             );
             crate::skill::preprocess_skill_content(&raw_content, &ctx)
                 .await
@@ -457,9 +562,6 @@ impl ReadSkillTool {
         } else {
             raw_content
         };
-
-        // List available files
-        let available_files = list_skill_files(&skill_dir);
 
         // Steer the model to read supporting files through the skill mechanism
         // rather than `cat`-ing them off the absolute `location` path. Only
@@ -472,51 +574,38 @@ impl ReadSkillTool {
                 "To read a supporting file in this skill, call \
                  skill_read(skill_id=\"{}\", file_name=\"<one of available_files>\"). \
                  Do not cat files from `location`.",
-                args.skill_id
+                id
             )
         };
 
-        let result_msg = format!(
-            "Read {} bytes from {}/{}",
-            metadata.len(),
-            args.skill_id,
-            file_name
-        );
+        let result_msg = format!("Read {size} bytes from {id}/{file_name}");
         notify_tool_result(Self::NAME, &result_msg, true);
+        info!(skill_id = %id, file_name = %file_name, size, "Skill file read successfully");
 
-        info!(
-            skill_id = %args.skill_id,
-            file_name = %file_name,
-            size = metadata.len(),
-            "Skill file read successfully"
-        );
-
-        // Standalone skill manifests share a sidecar in their containing directory.
-        if let Some(parent) = crate::skill::usage::sidecar_dir_for_manifest(&skill_manifest) {
-            if file_path == skill_manifest {
-                // Both writes (counter + co-occurrence ring) live in one
-                // function so this face and the `/<skill>` slash face cannot
-                // disagree about what a use is — see `skill::usage::record_use_in_dir`.
-                crate::skill::record_use_in_dir(parent, &args.skill_id);
+        if let Some(parent) = crate::skill::usage::sidecar_dir_for_manifest(skill_manifest) {
+            if primary {
+                crate::skill::record_use_in_dir(parent, id);
             } else {
-                crate::skill::UsageStore::new(parent).record_view(&args.skill_id);
+                crate::skill::UsageStore::new(parent).record_view(id);
             }
         }
 
         Ok(ReadSkillOutput {
             success: true,
-            skill_id: args.skill_id,
-            file_name: file_name.to_string(),
+            skill_id: id.to_owned(),
+            file_name: file_name.to_owned(),
             content,
-            size: metadata.len(),
+            size,
             location: skill_dir.to_string_lossy().to_string(),
             available_files,
             usage_hint,
-            // The single derivation, shared with the prompt index's override
-            // ranking — not a second reading of the path here.
-            provenance: crate::skill::guess_source(&skill_dir).provenance(),
+            provenance,
         })
     }
+}
+
+fn provider_error(error: crate::skill::provider::SkillProviderError) -> ToolError {
+    ToolError::Execution(error.to_string())
 }
 
 impl Default for ReadSkillTool {

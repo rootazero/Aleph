@@ -797,6 +797,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // `media_send` / `image_generate` reached the artifact pane and stopped
         // there. Clone rather than move: `request` goes into the loop below.
         let delivery_media = request.pending_media.clone();
+        let unattended = super::is_unattended(&request.metadata);
+        let skill_session = request.session_key.clone();
         let result = crate::agents::with_agent_id(
             Some(agent.id().to_string()),
             crate::projects::with_project_root(
@@ -825,20 +827,25 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                                 originator,
                                 crate::gateway::media::with_pending_media(
                                     Some(delivery_media),
-                                    Box::pin(self.run_agent_loop_inner(
-                                        run_id,
-                                        request,
-                                        agent.clone(),
-                                        emitter,
-                                        deadline,
-                                        trace_task_id,
-                                        cancel_token,
-                                        extension_manager,
-                                        hook_executor.clone(),
-                                        hook_session_id.clone(),
-                                        occupancy_out,
-                                        chat_cancellation,
-                                    )),
+                                    crate::skill::provider::with_turn(
+                                        &skill_session,
+                                        unattended,
+                                        &request.metadata,
+                                        Box::pin(self.run_agent_loop_inner(
+                                            run_id,
+                                            request,
+                                            agent.clone(),
+                                            emitter,
+                                            deadline,
+                                            trace_task_id,
+                                            cancel_token,
+                                            extension_manager,
+                                            hook_executor.clone(),
+                                            hook_session_id.clone(),
+                                            occupancy_out,
+                                            chat_cancellation,
+                                        )),
+                                    ),
                                 ),
                             ),
                         ),

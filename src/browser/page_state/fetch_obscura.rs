@@ -1262,7 +1262,7 @@ mod tests {
     ///
     /// 88 nodes, 34 elements, `#document` at `backendNodeId: 0` — the node count
     /// T0's U3 probe independently reported for this page.
-    const GETDOCUMENT: &str = include_str!("fixtures/t0page-obscura.getdocument.json");
+    const GETDOCUMENT: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/t0page-obscura.getdocument.json");
 
     /// Element positions in `document.querySelectorAll('*')` order, which is
     /// the walk order and the row order. Read off the fixture once, so a test

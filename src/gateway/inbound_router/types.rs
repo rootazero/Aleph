@@ -113,7 +113,7 @@ impl ChannelPolicyConfig {
 }
 
 /// Unified channel config for permission checking
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelConfig {
     /// DM policy
     pub dm_policy: DmPolicy,
@@ -156,7 +156,7 @@ pub struct ChannelConfig {
 /// Deserialized directly from each channel instance's config block, so the same
 /// flat keys (`allow_admin_from`, `user_allowed_commands`, …) work uniformly
 /// across every channel type, not just iMessage.
-#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
 pub struct SlashAccessConfig {
     /// DM-scope admin user IDs — these users can run every registered slash command.
     /// Empty → slash-command gating is OFF for DM scope (backward-compat).

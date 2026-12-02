@@ -29,9 +29,7 @@ use super::super::history::build_loop_history;
 use super::super::tool_refresh::active_plugin_tools_for_agent;
 
 // Free helpers carved into the sibling project_context module.
-use super::project_context::{
-    collect_project_skill_block, fire_session_start, lifecycle_hook_context, workspace_directive,
-};
+use super::project_context::{fire_session_start, lifecycle_hook_context, workspace_directive};
 // The pre-seed hook-stop receipt (§5.4), shared with `BeforeAgentStart`.
 use super::journal_hook_stop;
 use crate::session::events::RunOutcome;
@@ -531,27 +529,18 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             transient_blocks.insert(0, block);
         }
 
-        // Project-mode context: advertise the project's own skills so the model
-        // knows to `skill_read` them (the tool itself is project-aware).
-        //
-        // The project's `AGENTS.md` / `CLAUDE.md` / rules are NOT pushed here.
-        // They used to be — and the orchestrator ALSO loads the exact same set
-        // through the exact same discovery function
-        // (`prompt_build.rs` → `project_instructions::load_project_instructions`,
-        // gated on the same `workspace_override.is_some()`), so every turn of a
-        // project session shipped the whole file set TWICE: once sanitized and
-        // budgeted inside `ExtraFilesLayer`, once verbatim here. On a repo with a
-        // 30 KB `CLAUDE.md` that is ~15k wasted tokens per turn, and the copy that
-        // skipped the sanitizer was the one framed as durable context. The
-        // orchestrator presenter is the surviving owner: it sanitizes, it counts
-        // against the prompt budget, and it shows up in `aleph-server prompt-size`.
-        if request.workspace_override.is_some() {
-            if let Some(skills_block) = collect_project_skill_block(&effective_workspace) {
-                transient_blocks.push(format!(
-                    "<system-reminder>\n{}\n</system-reminder>",
-                    skills_block.trim()
-                ));
-            }
+        // Prepare the shared catalog before the prompt and effective tool set.
+        if let Some(turn) = crate::skill::provider::current_turn() {
+            let mode = match &self.app_config {
+                Some(config) => config.read().await.execution.prompt_mode,
+                None => crate::thinker::prompt_mode::PromptMode::default(),
+            };
+            let _ = turn
+                .prepare(matches!(
+                    mode,
+                    crate::thinker::prompt_mode::PromptMode::Full
+                ))
+                .await;
         }
 
         // Always remind the model to write into its working directory — for both
@@ -682,7 +671,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         canonical_mcp_host_state(
                             crate::capability::projection_host::projection_host()
                                 .map(|host| host.as_ref()),
-                        ),
+                            mcp_registry.revision(),
+                        )
+                        .await,
                     ) {
                         CanonicalMcpProjection::Applied(entries) => {
                             let joined = join_canonical_tools(
@@ -1644,16 +1635,24 @@ pub(super) enum CanonicalMcpProjection {
     ),
 }
 
-/// Read the actual applied state from the installed projection host.
-pub(super) fn canonical_mcp_host_state(
+/// Read the applied projection after it has caught up with the Tool bindings
+/// available at request assembly, including bindings installed on this turn.
+pub(super) async fn canonical_mcp_host_state(
     host: Option<&crate::capability::projection_host::ProjectionHost>,
+    registry_revision: u64,
 ) -> CanonicalMcpHostState {
     let Some(host) = host else {
         return CanonicalMcpHostState::Missing;
     };
-    host.current_snapshot()
-        .map(|snapshot| CanonicalMcpHostState::Applied(snapshot.entries))
-        .unwrap_or(CanonicalMcpHostState::Unavailable)
+    let applied = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        host.wait_for_registry_revision(crate::capability::facade::Cursor(registry_revision)),
+    )
+    .await;
+    match applied {
+        Ok(Some(snapshot)) => CanonicalMcpHostState::Applied(snapshot.entries),
+        _ => CanonicalMcpHostState::Unavailable,
+    }
 }
 
 /// Select the canonical input without changing the canonical join itself.

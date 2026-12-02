@@ -8,12 +8,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use super::{notify_tool_result, notify_tool_start, notify_tool_streaming_chunk};
-use crate::acp::adapter::AdapterMode;
+use super::{notify_tool_result, notify_tool_start};
+pub use crate::acp::capability::{AcpDelegateArgs, AcpDelegateOutput};
+use crate::acp::capability::{delegate, resolve_cwd};
 use crate::acp::manager::AcpAdapterManager;
 use crate::acp::session::CancelDispatch;
-use crate::acp::AcpChunkCallback;
-use crate::config::types::acp::TrustLevel;
+#[cfg(test)]
+use crate::acp::{adapter::AdapterMode, capability::parse_mode};
+use crate::capability::zahir_facade::ZahirFacade;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -22,43 +24,24 @@ use crate::tools::AlephTool;
 // AcpDelegateTool — unified delegation to any ACP harness
 // =============================================================================
 
-/// Arguments for the unified ACP delegate tool.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-pub struct AcpDelegateArgs {
-    /// Which harness to delegate to (e.g. "claude-code", "gemini", "codex", or any custom).
-    pub harness: String,
-    /// The prompt / task description to send to the external CLI agent.
-    pub prompt: String,
-    /// Working directory for the agent session. Defaults to home directory if not specified.
-    pub cwd: Option<String>,
-    /// Execution mode override: "oneshot" or "`native_acp`". If not specified, uses the harness default.
-    pub mode: Option<String>,
-    /// Whether to reuse an existing session for multi-step continuity (`native_acp` mode only). Defaults to true.
-    pub reuse_session: Option<bool>,
-    /// Optional session name. Lets you keep multiple parallel sessions in the
-    /// same cwd (mirrors acpx's `-s backend` / `-s frontend`). Omit for the
-    /// default unnamed session.
-    pub session_name: Option<String>,
-}
-
-/// Output from the unified ACP delegate tool.
-#[derive(Debug, Clone, Serialize)]
-pub struct AcpDelegateOutput {
-    /// Which harness produced the result.
-    pub harness: String,
-    /// The text response from the external agent.
-    pub result: String,
-}
-
 /// Unified ACP delegate tool — delegates tasks to any registered ACP harness.
 #[derive(Clone)]
 pub struct AcpDelegateTool {
     manager: Arc<AcpAdapterManager>,
+    facade: Option<std::sync::Weak<ZahirFacade>>,
 }
 
 impl AcpDelegateTool {
     pub const fn new(manager: Arc<AcpAdapterManager>) -> Self {
-        Self { manager }
+        Self {
+            manager,
+            facade: None,
+        }
+    }
+
+    pub(crate) fn with_facade(mut self, facade: Option<std::sync::Weak<ZahirFacade>>) -> Self {
+        self.facade = facade;
+        self
     }
 }
 
@@ -80,88 +63,21 @@ impl AlephTool for AcpDelegateTool {
         );
         notify_tool_start(Self::NAME, &args_summary);
 
-        // Trust level check
-        let config = match self.manager.get_config(&args.harness).await {
-            Some(config) => config,
-            None => {
-                // `acp.list` is a Panel JSON-RPC method — the model cannot
-                // call it. Name the harnesses that DO exist instead of
-                // pointing at a surface the caller has no access to.
-                let mut known: Vec<String> = self
-                    .manager
-                    .list_configs()
-                    .await
-                    .into_iter()
-                    .map(|(id, _)| id)
-                    .collect();
-                known.sort();
-                let known = if known.is_empty() {
-                    "none configured".to_string()
-                } else {
-                    known.join(", ")
-                };
-                return Err(crate::acp::protocol::AcpOperationError::new(
-                    crate::acp::protocol::AcpErrorCode::HarnessNotFound,
-                    format!(
-                        "Unknown ACP harness: '{}'. Known harnesses: {known}.",
-                        args.harness
-                    ),
-                )
-                .into());
-            }
-        };
-
-        match config.trust_level {
-            TrustLevel::Disabled => {
-                let msg = format!(
-                    "ACP harness '{}' is disabled (trust_level=disabled)",
-                    args.harness
-                );
-                notify_tool_result(Self::NAME, &msg, false);
-                return Err(crate::acp::protocol::AcpOperationError::new(
-                    crate::acp::protocol::AcpErrorCode::HarnessDenied,
-                    msg,
-                )
-                .into());
-            }
-            TrustLevel::Full => {}
+        let facade = self
+            .facade
+            .as_ref()
+            .map(|facade| {
+                facade
+                    .upgrade()
+                    .ok_or_else(|| AlephError::tool("ACP Capability host is unavailable"))
+            })
+            .transpose()?;
+        let result = delegate(&self.manager, facade.as_deref(), args).await;
+        match &result {
+            Ok(_) => notify_tool_result(Self::NAME, "completed", true),
+            Err(error) => notify_tool_result(Self::NAME, &error.to_string(), false),
         }
-
-        let cwd = resolve_cwd(args.cwd.as_deref());
-        let mode = args.mode.as_deref().map(parse_mode).transpose()?;
-        let reuse = args.reuse_session.unwrap_or(true);
-
-        // Build streaming callback
-        let on_chunk: AcpChunkCallback = Arc::new(move |chunk: &str| {
-            notify_tool_streaming_chunk("acp_delegate", chunk);
-        });
-
-        let result = self
-            .manager
-            .prompt_named(
-                &args.harness,
-                &args.prompt,
-                &cwd,
-                args.session_name.as_deref(),
-                mode,
-                reuse,
-                Some(on_chunk),
-            )
-            .await;
-
-        match result {
-            Ok(text) => {
-                notify_tool_result(Self::NAME, "completed", true);
-                Ok(AcpDelegateOutput {
-                    harness: args.harness,
-                    result: text,
-                })
-            }
-            Err(e) => {
-                notify_tool_result(Self::NAME, &e.to_string(), false);
-                Err(e)
-            }
-        }
+        result
     }
 }
 
@@ -200,8 +116,7 @@ impl AcpSwitchTool {
 #[async_trait]
 impl AlephTool for AcpSwitchTool {
     const NAME: &'static str = "acp_switch";
-    const DESCRIPTION: &'static str =
-        "Switch to direct conversation with an external CLI agent (Claude Code, Codex, or Gemini), or switch back to Aleph.";
+    const DESCRIPTION: &'static str = "Switch to direct conversation with an external CLI agent (Claude Code, Codex, or Gemini), or switch back to Aleph.";
 
     type Args = AcpSwitchArgs;
     type Output = AcpSwitchOutput;
@@ -324,8 +239,7 @@ impl AcpSessionControlTool {
 #[async_trait]
 impl AlephTool for AcpSessionControlTool {
     const NAME: &'static str = "acp_session_control";
-    const DESCRIPTION: &'static str =
-        "Control an existing ACP session: set_mode, set_model, set_config_option, \
+    const DESCRIPTION: &'static str = "Control an existing ACP session: set_mode, set_model, set_config_option, \
          authenticate, or cancel. Requires that the session has already been \
          created (use acp_delegate first to create one).";
 
@@ -443,25 +357,6 @@ fn read_auth_env(method_id: &str) -> Option<String> {
 // Helpers
 // =============================================================================
 
-fn parse_mode(s: &str) -> Result<AdapterMode> {
-    match s {
-        "oneshot" => Ok(AdapterMode::Oneshot),
-        "native_acp" => Ok(AdapterMode::NativeAcp),
-        _ => Err(crate::acp::protocol::AcpOperationError::new(
-            crate::acp::protocol::AcpErrorCode::ModeUnsupported,
-            format!("Invalid mode '{s}'. Use 'oneshot' or 'native_acp'."),
-        )
-        .into()),
-    }
-}
-
-fn resolve_cwd(cwd: Option<&str>) -> String {
-    cwd.map_or_else(
-        || dirs::home_dir().map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned()),
-        |s| s.to_string(),
-    )
-}
-
 // =============================================================================
 // Tests
 // =============================================================================
@@ -525,20 +420,23 @@ mod tests {
 #[cfg(all(test, unix))]
 mod registered_tool_tests {
     use super::*;
-    use crate::approval::tool_call::{with_call_identity, CallIdentity};
+    use crate::approval::tool_call::{CallIdentity, with_call_identity};
     use crate::capability::facade::{Scope, Zahir};
     use crate::capability::ownership::OwnershipTree;
     use crate::capability::zahir_facade::ZahirFacade;
-    use crate::config::types::{acp::AcpAdapterEntry, policies::ExecTier};
-    use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+    use crate::config::types::{
+        acp::{AcpAdapterEntry, TrustLevel},
+        policies::ExecTier,
+    };
     use crate::executor::ToolRegistry;
+    use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+    use crate::tools::ToolHandlerRegistry;
     use crate::tools::adapters::McpRegistryTool;
     use crate::tools::handlers::builtin::register_builtin_routers;
     use crate::tools::runtime::LoopToolRegistry;
     use crate::tools::scoped::ScopedToolService;
     use crate::tools::service::ToolService;
     use crate::tools::turn_context::TurnContext;
-    use crate::tools::ToolHandlerRegistry;
     use serde_json::json;
     use std::time::Duration;
 
@@ -611,10 +509,12 @@ mod registered_tool_tests {
         );
         let snapshot = facade.describe(Scope::default());
         for name in names {
-            assert!(snapshot
-                .capabilities
-                .iter()
-                .any(|descriptor| descriptor.id.name == name));
+            assert!(
+                snapshot
+                    .capabilities
+                    .iter()
+                    .any(|descriptor| descriptor.id.name == name)
+            );
         }
         let mut inner = LoopToolRegistry::new();
         inner.bind_canonical_registry(Arc::clone(&registry), Arc::new(|_| true));

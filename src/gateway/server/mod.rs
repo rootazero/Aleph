@@ -7,6 +7,7 @@ mod artifact_route;
 mod attachment_route;
 mod browser_live_runtime;
 mod browser_viewer_route;
+mod browser_provider_viewer;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;
@@ -528,7 +529,7 @@ pub struct GatewayServer {
     /// absent the routes are not mounted and issuer RPCs deny generically.
     browser_viewer: Option<(
         Arc<super::handlers::browser_viewer::BrowserViewerIssuerState>,
-        Arc<dyn crate::browser::live::viewer_backend::ViewerBackend>,
+        browser_viewer_route::RouteBackend,
     )>,
     /// Late-bound slot for the browser live grant store, shared with the
     /// `users.update` deactivation kick so issuer death runs the canonical
@@ -758,6 +759,16 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
     ) {
+        self.register_config_reload_handler_with_sources(watcher, config, channels, None);
+    }
+
+    pub fn register_config_reload_handler_with_sources(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+        channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
+        browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
+    ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
         let memory_runtime = self.memory_runtime.clone();
@@ -769,6 +780,7 @@ impl GatewayServer {
                     config.clone(),
                     bus.clone(),
                     source.clone(),
+                    browser.clone(),
                     channels.clone(),
                     memory_runtime.clone(),
                 )
@@ -911,10 +923,10 @@ impl GatewayServer {
     /// no default store, guessed localhost origin, or caller-derived authority.
     pub(crate) fn set_browser_viewer_backend(
         &mut self,
-        backend: Arc<dyn crate::browser::live::viewer_backend::ViewerBackend>,
+        backend: impl Into<browser_viewer_route::RouteBackend>,
         issuer: Arc<super::handlers::browser_viewer::BrowserViewerIssuerState>,
     ) {
-        self.browser_viewer = Some((issuer, backend));
+        self.browser_viewer = Some((issuer, backend.into()));
         // Register only after installation; also replaces an earlier denying
         // registration if the builder ran before backend initialization.
         self.register_browser_viewer_handlers();

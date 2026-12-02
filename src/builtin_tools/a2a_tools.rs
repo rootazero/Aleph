@@ -15,13 +15,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{notify_tool_result, notify_tool_start};
-use crate::a2a::adapter::client::DeliveryStatus;
 use crate::a2a::port::{AgentResolver, RegisteredAgent};
 use crate::a2a::service::CardRegistry;
 use crate::a2a::sub_agent::A2ASubAgent;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
+use aleph_a2a_wire::DeliveryStatus;
 
 // =============================================================================
 // Late-bound dependency handle
@@ -116,6 +116,17 @@ impl AlephTool for A2ADelegateTool {
     type Output = A2ADelegateOutput;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
+        self.call_cancellable(args, tokio_util::sync::CancellationToken::new())
+            .await
+    }
+}
+
+impl A2ADelegateTool {
+    pub async fn call_cancellable(
+        &self,
+        args: A2ADelegateArgs,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<A2ADelegateOutput> {
         notify_tool_start(
             Self::NAME,
             &crate::utils::text_format::truncate_text(&args.prompt, 80),
@@ -127,11 +138,12 @@ impl AlephTool for A2ADelegateTool {
         // falls back to the legacy "default" attribution).
         let outcome = deps
             .sub_agent
-            .execute_delegation(
+            .execute_delegation_with_cancel(
                 &args.prompt,
                 args.agent.as_deref(),
                 crate::tools::turn_context::current_agent_id(),
                 crate::tools::turn_context::current_session_key(),
+                cancel,
             )
             .await?;
 
@@ -339,10 +351,6 @@ impl AlephTool for A2AAgentsTool {
                     .await
                     .map_err(|e| AlephError::tool(format!("Failed to remove agent: {e}")))?;
 
-                // Evict the pooled HTTP client (and the auth token baked into
-                // it) so a removed agent leaves nothing behind in the pool.
-                deps.sub_agent.forget_client(&target_id).await;
-
                 let agents = list_summaries(registry).await?;
                 let message = format!("Removed remote A2A agent '{needle}'");
                 notify_tool_result(Self::NAME, &message, true);
@@ -372,7 +380,7 @@ mod tests {
     fn build_handle() -> (A2AToolHandle, Arc<CardRegistry>) {
         let registry = Arc::new(CardRegistry::new());
         let pool = Arc::new(A2AClientPool::new());
-        let sub_agent = Arc::new(A2ASubAgent::new(registry.clone(), pool));
+        let sub_agent = Arc::new(A2ASubAgent::new(registry.clone()).with_test_pool(pool));
         let handle = new_a2a_tool_handle();
         handle.store(Some(Arc::new(A2AToolDeps {
             sub_agent,

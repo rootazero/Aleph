@@ -265,7 +265,7 @@ impl SkillManageTool {
                 _ => {
                     return Err(AlephError::tool(
                         "invalid file_name: traversal or special path components are not allowed",
-                    ))
+                    ));
                 }
             }
         }
@@ -311,6 +311,23 @@ impl SkillManageTool {
                 id.as_str()
             ))
         })?;
+        if let Ok(native) = crate::utils::paths::get_skills_dir() {
+            let installed_name = path
+                .strip_prefix(&native)
+                .ok()
+                .and_then(|relative| relative.components().next())
+                .and_then(|component| component.as_os_str().to_str());
+            if installed_name.is_some_and(|name| {
+                crate::bundled::manifest::InstallRegistry::load(&native)
+                    .and_then(|registry| registry.skills.get(name).cloned())
+                    .is_some_and(|entry| entry.is_system_owned())
+            }) {
+                return Err(AlephError::tool(format!(
+                    "Skill '{}' is managed by its source",
+                    id.as_str()
+                )));
+            }
+        }
         // Defense in depth: never write *through* a symlinked SKILL.md —
         // std::fs::write follows symlinks, so a crafted link could redirect
         // the write outside the skills tree.
@@ -397,23 +414,38 @@ impl SkillManageTool {
             });
         }
 
+        if let Some(turn) = crate::skill::provider::current_turn() {
+            if turn
+                .find_entry(&skill_id)
+                .await
+                .map_err(|error| AlephError::tool(error.to_string()))?
+                .is_none()
+            {
+                return Err(AlephError::tool(format!(
+                    "Skill not found: {}",
+                    skill_id.as_str()
+                )));
+            }
+        }
+
+        let scope = args
+            .scope
+            .as_deref()
+            .map(|scope| match scope.to_lowercase().as_str() {
+                "system" => Ok(PromptScope::System),
+                "tool" => Ok(PromptScope::Tool),
+                "standalone" => Ok(PromptScope::Standalone),
+                "disabled" => Ok(PromptScope::Disabled),
+                other => Err(AlephError::tool(format!("Invalid scope: {other}"))),
+            })
+            .transpose()?;
         if let Some(enabled) = args.enabled {
             self.system
                 .update_config(&skill_id, SkillConfigUpdate::SetEnabled(enabled))
                 .await
                 .map_err(|e| AlephError::tool(format!("Failed to set enabled: {e}")))?;
         }
-
-        if let Some(scope_str) = &args.scope {
-            let scope = match scope_str.to_lowercase().as_str() {
-                "system" => PromptScope::System,
-                "tool" => PromptScope::Tool,
-                "standalone" => PromptScope::Standalone,
-                "disabled" => PromptScope::Disabled,
-                other => {
-                    return Err(AlephError::tool(format!("Invalid scope: {other}")));
-                }
-            };
+        if let Some(scope) = scope {
             self.system
                 .update_config(&skill_id, SkillConfigUpdate::SetScope(scope))
                 .await
@@ -477,7 +509,15 @@ impl SkillManageTool {
         }
         let caution = Self::vet_skill_md(&full)?;
 
-        if self.system.get_skill(&id).await.is_some() {
+        let exists = if let Some(turn) = crate::skill::provider::current_turn() {
+            turn.find_entry(&id)
+                .await
+                .map_err(|error| AlephError::tool(error.to_string()))?
+                .is_some()
+        } else {
+            self.system.get_skill(&id).await.is_some()
+        };
+        if exists {
             return Err(AlephError::tool(format!(
                 "Skill '{}' already exists. Use action='edit' or action='patch' to modify it.",
                 id.as_str()
@@ -497,12 +537,18 @@ impl SkillManageTool {
         tokio::fs::create_dir_all(&skill_dir)
             .await
             .map_err(|e| AlephError::tool(format!("Failed to create skill directory: {e}")))?;
-        tokio::fs::write(&path, &full)
+        let mut new_file = tokio::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .await
+            .map_err(|e| AlephError::tool(format!("Failed to create SKILL.md: {e}")))?;
+        tokio::io::AsyncWriteExt::write_all(&mut new_file, full.as_bytes())
             .await
             .map_err(|e| AlephError::tool(format!("Failed to write SKILL.md: {e}")))?;
+        drop(new_file);
 
-        // Make sure the authoring root participates in future rescans, then
-        // hot-load the new skill so it is usable this very session.
+        // The standalone registry retains its own root inventory.
         self.system.ensure_dir_registered(root).await;
         self.system
             .reload_file(&path)
@@ -649,6 +695,10 @@ impl SkillManageTool {
             .await
             .map_err(|e| AlephError::tool(format!("Failed to write file: {e}")))?;
         self.system.record_patch(&skill_id).await;
+        if let Some(turn) = crate::skill::provider::current_turn() {
+            turn.provider
+                .invalidate(crate::skill::provider::SkillCatalogChange::All);
+        }
 
         Ok(SkillManageOutput::ok(
             skill_id.as_str(),
@@ -680,7 +730,7 @@ impl SkillManageTool {
         Ok(SkillManageOutput::ok(
             skill_id.as_str(),
             format!(
-                "Deleted skill '{}' (registry entry, telemetry, and backing files).",
+                "Deleted skill '{}' and removed its usage records.",
                 skill_id.as_str()
             ),
         ))

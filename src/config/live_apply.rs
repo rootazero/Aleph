@@ -32,13 +32,14 @@
 //! produced the bug.
 
 use super::reload_impact::{
-    dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
+    LIVE_SECTIONS, LIVE_SUBSECTIONS, ReloadImpact, dotted_prefix_matches, live_target_for,
 };
 use super::{Config, TerminalConfig};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
+use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::gateway::pty::TerminalResidual;
+use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::sync_primitives::Arc;
 
 pub(crate) const COMPUTER_USE_TARGET: &str = "policies.computer_use";
@@ -122,7 +123,52 @@ pub(crate) async fn computer_use_landed(
 }
 
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
+pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
+pub(crate) const BROWSER_SETTINGS_TARGET: &str = "general.browser";
 pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
+pub(crate) const SKILLS_PROVIDER_TARGET: &str = "skills.provider";
+
+pub(crate) async fn reconcile_skills_provider(
+    config: &Config,
+) -> Result<bool, crate::skill::provider::SkillProviderError> {
+    let Some(provider) = crate::skill::provider::current() else {
+        return Ok(false);
+    };
+    provider.reconcile(config.skills.provider.clone()).await
+}
+
+pub(crate) fn browser_changed_targets(before: &Config, after: &Config) -> Vec<&'static str> {
+    let mut targets = Vec::new();
+    if before.policies.browser != after.policies.browser {
+        targets.push(BROWSER_POLICY_TARGET);
+    }
+    if !BrowserProviderDesired::same_settings(&before.general.browser, &after.general.browser) {
+        targets.push(BROWSER_SETTINGS_TARGET);
+    }
+    targets
+}
+
+pub(crate) async fn browser_landed(
+    apply: Option<BrowserProviderApply>,
+    targets: Vec<&'static str>,
+    applied: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(apply) = apply {
+        match apply.wait().await {
+            Some(receipt) if receipt.applied => applied.extend(targets),
+            Some(receipt) => warnings.push(format!(
+                "Browser settings were saved. Runtime application is unconfirmed: {}",
+                receipt
+                    .error
+                    .map_or_else(|| "unknown outcome".into(), |error| error.to_string()),
+            )),
+            None => {
+                warnings.push("Browser settings were saved. The runtime receipt was lost.".into())
+            }
+        }
+    }
+}
 
 pub(crate) struct TerminalLiveApply(
     Result<Option<TerminalConfigReceipt>, TerminalResidual>,
@@ -130,6 +176,10 @@ pub(crate) struct TerminalLiveApply(
 );
 
 impl TerminalLiveApply {
+    pub(crate) fn immediate(landed: bool) -> Self {
+        Self(Ok(None), landed)
+    }
+
     pub(crate) async fn wait(self) -> Result<bool, TerminalResidual> {
         match self.0? {
             Some(receipt) => receipt.wait().await.map(|()| true),
@@ -146,7 +196,11 @@ pub(crate) fn submit_terminal_live(
 ) -> TerminalLiveApply {
     let receipt = match (source, event_bus) {
         (Some(source), Some(_)) => source.submit_terminal_config(terminal, explicit_reload),
-        (Some(source), None) if !terminal.enabled => source.submit_terminal_shutdown(),
+        (Some(source), None) if !terminal.enabled => {
+            let receipt = source.submit_terminal_shutdown();
+            source.update_idle_timeout(terminal.idle_timeout_seconds);
+            receipt
+        }
         _ => Ok(None),
     };
     TerminalLiveApply(receipt, !terminal.enabled)
@@ -277,7 +331,12 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            COMPUTER_USE_TARGET | TERMINAL_TARGET | GRAPH_RECOMPUTE_TARGET => continue,
+            COMPUTER_USE_TARGET
+            | TERMINAL_TARGET
+            | BROWSER_POLICY_TARGET
+            | BROWSER_SETTINGS_TARGET
+            | SKILLS_PROVIDER_TARGET
+            | GRAPH_RECOMPUTE_TARGET => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is
@@ -361,7 +420,10 @@ mod tests {
             "policies.terminal",
             COMPUTER_USE_TARGET,
             "search",
+            BROWSER_POLICY_TARGET,
+            BROWSER_SETTINGS_TARGET,
             GRAPH_RECOMPUTE_TARGET,
+            SKILLS_PROVIDER_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
             assert!(
@@ -584,9 +646,11 @@ mod tests {
     async fn policies_spend_arm_fires_from_the_coarse_top_level_name() {
         crate::spend::install_policy(crate::config::types::policies::SpendPolicy::default());
         let cfg = Config::default();
-        assert!(apply_live_sections(&cfg, &["policies"], None, None)
-            .await
-            .contains(&"policies.spend"));
+        assert!(
+            apply_live_sections(&cfg, &["policies"], None, None)
+                .await
+                .contains(&"policies.spend")
+        );
     }
 
     /// A sibling subsection under the same top-level parent (e.g. a patch to
@@ -943,14 +1007,16 @@ mod computer_use_live_apply_tests {
                 .await
                 .unwrap()
         );
-        assert!(provider
-            .clone()
-            .acquire(
-                CancellationToken::new(),
-                Instant::now() + Duration::from_secs(1)
-            )
-            .await
-            .is_err());
+        assert!(
+            provider
+                .clone()
+                .acquire(
+                    CancellationToken::new(),
+                    Instant::now() + Duration::from_secs(1)
+                )
+                .await
+                .is_err()
+        );
         assert_eq!(driver.starts.load(Ordering::SeqCst), 0);
         config.enabled = true;
         assert!(
@@ -1002,15 +1068,17 @@ mod computer_use_live_apply_tests {
     #[tokio::test]
     async fn computer_use_live_apply_missing_handle_never_claims_applied() {
         for enabled in [true, false] {
-            assert!(!reconcile_computer_use_with_provider(
-                &ComputerUseConfig {
-                    enabled,
-                    provider_revision: None
-                },
-                None
-            )
-            .await
-            .unwrap());
+            assert!(
+                !reconcile_computer_use_with_provider(
+                    &ComputerUseConfig {
+                        enabled,
+                        provider_revision: None
+                    },
+                    None
+                )
+                .await
+                .unwrap()
+            );
         }
         assert_eq!(
             ReloadImpact::classify("policies.computer_use.provider_revision"),
