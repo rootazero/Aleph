@@ -141,6 +141,69 @@ fn connect(key: ConnectionKey, command: String) -> Request {
 }
 
 #[tokio::test]
+async fn retirement_submitted_during_hello_prevents_ready() {
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+
+    for (action, final_state) in [
+        ("stop", ProviderState::Stopped),
+        ("shutdown", ProviderState::Stopped),
+        ("disable", ProviderState::Disabled),
+    ] {
+        let fixture = Fixture::empty(Duration::from_secs(5));
+        fixture.install_script(FIXTURE_REVISION, "gated_hello");
+        let runtime = &fixture.runtime;
+        let mut transitions = runtime.provider_handle().subscribe_changes();
+        let owner = runtime.clone();
+        let start = tokio::spawn(async move { owner.ensure_ready().await });
+        let install = fixture.install_dir(FIXTURE_REVISION);
+        wait_for_file(&install.join("hello_received")).await;
+        assert_eq!(runtime.snapshot().state, ProviderState::Starting);
+        let pid = fixture.pids(FIXTURE_REVISION)[0];
+
+        let mut retire = std::pin::pin!(async {
+            match action {
+                "stop" => runtime.stop().await.unwrap(),
+                "shutdown" => runtime.shutdown().await.unwrap(),
+                "disable" => {
+                    let receipt = runtime
+                        .reconcile(McpProviderPolicy {
+                            enabled: false,
+                            provider_revision: None,
+                        })
+                        .await;
+                    assert!(receipt.applied);
+                    assert!(!receipt.ready);
+                    assert!(receipt.error.is_none());
+                }
+                _ => unreachable!(),
+            }
+        });
+        // The mailbox has capacity. Polling once submits the command and then
+        // waits for its receipt while Hello is still blocked in the child.
+        poll_fn(|cx| {
+            assert!(retire.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        fs::write(install.join("release_hello"), "ready").unwrap();
+
+        assert!(start.await.unwrap().is_err(), "{action} exposed a session");
+        retire.await;
+        assert_eq!(runtime.snapshot().state, final_state);
+        assert!(!runtime.snapshot().accepting);
+        assert!(!live(pid));
+        loop {
+            match transitions.try_recv() {
+                Ok(transition) => assert_ne!(transition.to, ProviderState::Ready),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
+                Err(error) => panic!("failed to observe startup transitions: {error}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn cold_snapshot_is_passive_and_concurrent_demand_shares_one_process() {
     let fixture = Fixture::new("normal");
     let runtime = &fixture.runtime;

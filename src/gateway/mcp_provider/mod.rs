@@ -92,6 +92,7 @@ struct Runtime {
     status: watch::Receiver<ProviderSnapshot>,
     control: Mutex<Option<mpsc::Receiver<ProviderControl>>>,
     commands: mpsc::Sender<Command>,
+    pending_retirements: watch::Sender<usize>,
     flight: StartFlight,
 }
 
@@ -132,6 +133,8 @@ impl McpProviderRuntime {
         };
         let (status_tx, status) = watch::channel(snapshot);
         let (commands, inbox) = mpsc::channel(32);
+        let (pending_retirements, _) = watch::channel(0);
+        let retirement = pending_retirements.clone();
         let (control_tx, control) = mpsc::channel(128);
         let flight = StartFlight::default();
         let supervisor = Supervisor::new(
@@ -143,13 +146,14 @@ impl McpProviderRuntime {
             control_tx,
             start_budget,
         );
-        tokio::spawn(supervisor.run(inbox));
+        tokio::spawn(supervisor.run(inbox, retirement));
         Self(Arc::new(Runtime {
             server_exe,
             provider,
             status,
             control: Mutex::new(Some(control)),
             commands,
+            pending_retirements,
             flight,
         }))
     }
@@ -291,11 +295,23 @@ impl McpProviderRuntime {
     }
 
     async fn send(&self, command: Command) -> Result<(), ProviderError> {
-        self.0
+        let permit = self
+            .0
             .commands
-            .send(command)
+            .reserve()
             .await
-            .map_err(|_| ProviderError::Unavailable)
+            .map_err(|_| ProviderError::Unavailable)?;
+        if command.retires_startup() {
+            // Submit the intent and queue entry under the same gate used to
+            // publish Ready. An accepted retirement survives caller cancellation.
+            self.0.pending_retirements.send_modify(|pending| {
+                *pending += 1;
+                permit.send(command);
+            });
+        } else {
+            permit.send(command);
+        }
+        Ok(())
     }
 }
 

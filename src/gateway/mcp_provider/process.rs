@@ -49,9 +49,6 @@ pub(super) async fn handshake(
     generation: u64,
     deadline: Instant,
 ) -> Result<(ChildStdin, ChildStdout), ProviderError> {
-    worker
-        .assign()
-        .map_err(|error| ProviderError::Startup(error.to_string()))?;
     let mut input = worker
         .child
         .stdin
