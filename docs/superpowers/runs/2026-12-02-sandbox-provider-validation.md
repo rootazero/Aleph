@@ -65,6 +65,12 @@ The baseline commit above was built from source with the same Cargo `dev` profil
 
 基线原生 `sandbox-debug` 同样通过 restricted token 执行并返回退出码 0。基线的 AppContainer 启动报告 `0x00000539`。/ The baseline's native `sandbox-debug` command also succeeded with the restricted token and returned exit code 0. Its AppContainer launch reported `0x00000539`.
 
+## Core 测试补充证据 / Core test evidence
+
+Windows 的单作业 Core 单元测试构建在可用物理内存降到 1.66 GiB、系统提交余量降到 3.25 GiB 时中止。该命令尚未运行测试。随后用小型夹具直接编译 Core 的 IPC 传输源码，三项队列回归全部通过，覆盖取消时补发确认和流控额度、容量释放及最终准入复核。夹具使用真实 IPC 类型，安装解析由上述 Gateway 和 CLI 回执验证。 / The single-job Windows Core unit-test build was stopped at 1.66 GiB of available physical memory and 3.25 GiB of commit headroom. It had yet to execute tests. A small fixture then compiled the Core transport source directly and passed all three queue regressions for cancellation acknowledgements and credits, capacity release, and final admission revalidation. The fixture used the production IPC types. The Gateway and CLI receipts above cover installed artifact resolution.
+
+Windows 全量测试目标的 `cargo check` 在三个集成夹具完成编译检查后进入 Core 单元测试目标。最终目标在剩余 1.31 GiB 物理内存时停止。三个夹具已迁到新版投影和执行策略接口，单独运行 `cargo check` 复查三个集成目标均通过。Core 增加了只读策略访问方法供实现者读取已批准的能力。上述安装包和原生实测使用该补丁之前的 `6817a0672` 工件。 / The Windows `cargo check` reached the Core unit-test target after checking the three migrated integration fixtures. The final target was stopped at 1.31 GiB of available physical memory. The three migrated integration targets also passed a separate `cargo check`. The fixtures use the current projection and execution policy interfaces, and Core exposes a read-only accessor for approved capabilities. The installed binaries and native receipts above use the preceding `6817a0672` artifacts.
+
 ## 平台验收范围 / Platform coverage
 
 | 平台 / Platform | 本地验证 / Local verification | 原生发布验收 / Native release verification |
