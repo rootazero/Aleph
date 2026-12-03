@@ -14,7 +14,7 @@ use crate::orchestrator::errors::FlowError;
 use crate::orchestrator::flow_registry::FlowRegistry;
 use crate::orchestrator::flow_spec::{AgentId, FlowId, FlowInput, FlowSpec};
 use crate::orchestrator::resolver::{
-    DEFAULT_AGENT_FLOW_ID, SessionResolveInput, depth_guard, resolve_flow_id, resolve_session,
+    depth_guard, resolve_flow_id, resolve_session, SessionResolveInput, DEFAULT_AGENT_FLOW_ID,
 };
 use crate::orchestrator::sandbox_factory::SandboxFactory;
 
@@ -1690,9 +1690,7 @@ mod outcome_tests {
     /// The equality runs in both directions on purpose. Left-only is a token
     /// that renders on screen as a raw wire string (`hit_max_iterations` at a
     /// person, which `aleph watch` really did print). Right-only is words for a
-    /// token that no longer exists — dead weight that also has to be carried
-    /// through `interfaces/webchat`'s locale files, since the panel's guard
-    /// walks the same table.
+    /// token that no longer exists. NSH and terminal clients read the same table.
     ///
     /// Not in scope, said plainly: this checks that a token is *labelled*, not
     /// that any particular surface renders it. `gateway::i18n::render_loop_halt`
@@ -1753,8 +1751,7 @@ mod outcome_tests {
             "left = tokens `TerminateReason::as_static_str` can produce, \
              right = tokens `aleph_protocol::terminate` has words for. A \
              left-only token renders on screen as its raw wire string; a \
-             right-only one is dead words in this crate AND in \
-             interfaces/webchat/locales/{{en,zh}}.json.",
+             right-only token is an unused label in the shared protocol.",
         );
     }
 
@@ -1780,13 +1777,11 @@ mod outcome_tests {
         assert!(TerminateReason::HitMaxIterations { used: 200 }.is_hit_limit());
         assert!(TerminateReason::ContextBudgetExhausted.is_hit_limit());
         assert!(TerminateReason::StallTimeout { elapsed_ms: 30_000 }.is_hit_limit());
-        assert!(
-            TerminateReason::TurnTimeout {
-                phase: "think".into(),
-                elapsed_ms: 60_000
-            }
-            .is_hit_limit()
-        );
+        assert!(TerminateReason::TurnTimeout {
+            phase: "think".into(),
+            elapsed_ms: 60_000
+        }
+        .is_hit_limit());
         assert!(TerminateReason::ConsecutiveFailureCap { consecutive: 3 }.is_hit_limit());
         assert!(TerminateReason::VerifierVeto { vetos: 10 }.is_hit_limit());
     }
@@ -1835,13 +1830,11 @@ mod outcome_tests {
 
     #[test]
     fn budget_partial_result_is_hit_limit() {
-        assert!(
-            TerminateReason::BudgetExhaustedPartialResult {
-                reason: "hit_max_iterations".into(),
-                partial_summary: "did some work".into(),
-            }
-            .is_hit_limit()
-        );
+        assert!(TerminateReason::BudgetExhaustedPartialResult {
+            reason: "hit_max_iterations".into(),
+            partial_summary: "did some work".into(),
+        }
+        .is_hit_limit());
     }
 
     #[test]

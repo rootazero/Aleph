@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use aleph_client::{AlephClient, CliConfig, CliError, DeviceCredential};
-use aleph_protocol::{StreamEvent, jsonrpc::AUTH_REQUIRED};
+use aleph_protocol::{jsonrpc::AUTH_REQUIRED, StreamEvent};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use uuid::Uuid;

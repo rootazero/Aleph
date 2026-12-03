@@ -9,8 +9,8 @@
 
 pub(crate) mod allowlist;
 pub mod engine;
-pub mod rules;
 mod matches;
+pub mod rules;
 
 /// The configuration vocabulary this module's public API is written in.
 ///

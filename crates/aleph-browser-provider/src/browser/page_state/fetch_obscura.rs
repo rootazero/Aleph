@@ -2633,7 +2633,8 @@ mod tests {
             );
         }
 
-        let readme = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+        let readme = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
             .join("docs/superpowers/specs/2026-09-06-browser-dual-engine-evidence/README.md");
         let text = std::fs::read_to_string(&readme).unwrap_or_else(|e| {
             panic!(

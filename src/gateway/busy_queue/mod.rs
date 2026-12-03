@@ -81,14 +81,14 @@ pub mod durable;
 mod spawn;
 
 pub use config::BusyQueueConfig;
-pub use deliver::{DeliveryOutcome, deliver_with_ticket, run_queued_reporter};
+pub use deliver::{deliver_with_ticket, run_queued_reporter, DeliveryOutcome};
 pub use durable::{QueuedRunPayload, SettleReason};
 #[cfg(any(target_os = "linux", test))]
 pub(crate) use spawn::paired_shell_owners_for_run;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use spawn::with_paired_shell_worker_fixture;
 pub use spawn::{
-    PanelShellOwners, spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run,
+    spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run, PanelShellOwners,
 };
 
 use std::collections::{HashMap, VecDeque};

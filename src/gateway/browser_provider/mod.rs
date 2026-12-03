@@ -17,7 +17,7 @@ use aleph_browser_provider_ipc::config::BrowserSystemConfig;
 use aleph_browser_provider_ipc::{BulkMessage, ControlEvent, Reply, Request};
 use serde::Serialize;
 use tokio::sync::{broadcast, oneshot, watch};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{timeout_at, Instant};
 
 use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
@@ -264,7 +264,11 @@ impl BrowserProviderRuntime {
 
     pub fn ready_lease_if_available(&self) -> Option<BrowserProviderLease> {
         let state = self.0.lock();
-        if state.accepting { state.lease() } else { None }
+        if state.accepting {
+            state.lease()
+        } else {
+            None
+        }
     }
 
     /// Recover verifiable evidence from a previous Core instance without starting a worker.

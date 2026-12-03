@@ -3,12 +3,12 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use aleph_skills_provider_ipc::{
-    PROTOCOL_VERSION, PROVIDER_ID, ProviderReply, ProviderRequest, decode_frame_body,
-    encode_frame_body, frame_len,
+    decode_frame_body, encode_frame_body, frame_len, ProviderReply, ProviderRequest,
+    PROTOCOL_VERSION, PROVIDER_ID,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{timeout_at, Instant};
 
 #[cfg(windows)]
 use crate::gateway::pty::provider::windows_job::ManagedJob;

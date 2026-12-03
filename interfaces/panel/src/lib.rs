@@ -29,12 +29,60 @@ use shared_ui_logic::prefs::commands::{
 use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
+mod canvas;
+mod module_source;
+mod terminal;
+mod viewer;
+use canvas::CanvasModel;
+use terminal::TerminalModel;
+use viewer::ViewerModel;
+
 #[native_module("aleph/panel")]
 fn native(registry: &mut Registry) {
     registry.module::<PanelModel>();
     registry.module::<NebulaModel>();
     registry.class::<ChatModel>();
     registry.class::<BrowserCaptureVad>();
+    registry.class::<CanvasModel>();
+    registry.class::<TerminalModel>();
+    registry.class::<ViewerModel>();
+    registry.class::<AlertModel>();
+}
+
+/// System alerts for the Panel's current Gateway connection.
+#[class]
+pub struct AlertModel {
+    state: shared_ui_logic::alerts::AlertProjection,
+}
+
+#[class]
+impl AlertModel {
+    /// Constructs an empty connection-local projection.
+    pub fn new() -> Self {
+        Self {
+            state: Default::default(),
+        }
+    }
+
+    /// Records an admitted Gateway notification and reports a change.
+    pub fn receive(&mut self, topic: String, data: JsonValue) -> bool {
+        self.state.receive(&topic, &data)
+    }
+
+    /// Dismisses one alert by key for the active connection.
+    pub fn dismiss(&mut self, key: String) {
+        self.state.dismiss(&key);
+    }
+
+    /// Dismisses every currently known alert.
+    pub fn dismiss_all(&mut self) {
+        self.state.dismiss_all();
+    }
+
+    /// Returns active undismissed alerts in display order.
+    pub fn visible(&self) -> JsonValue {
+        json!(self.state.visible())
+    }
 }
 
 /// The transcript state for one mounted Chat tab.
@@ -98,6 +146,45 @@ impl ChatModel {
     }
 
     /// Show the last measured request without imputing provider usage.
+    pub fn context_occupancy(&self, measurement: JsonValue, terminal: bool) -> JsonValue {
+        use shared_ui_logic::transcript::{project_occupancy, ContextOccupancy};
+
+        let tokens = |key| {
+            measurement[key]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+        };
+        let used = tokens("context_tokens").filter(|value| !terminal || *value > 0);
+        let window = tokens("context_window");
+        let occupancy = project_occupancy(used, window, None);
+        match occupancy {
+            ContextOccupancy::Measured {
+                used_tokens,
+                window_tokens,
+                ..
+            } => serde_json::json!({ "used": used_tokens, "window": window_tokens }),
+            ContextOccupancy::CapacityOnly { window_tokens } => {
+                serde_json::json!({ "window": window_tokens })
+            }
+            ContextOccupancy::Unknown => JsonValue::Null,
+        }
+    }
+
+    /// Render the detailed halt token using the same precedence as the terminal surfaces.
+    pub fn halt_label(&self, summary: JsonValue) -> Option<String> {
+        use aleph_protocol::terminate::{effective_token, label, UiLocale};
+
+        effective_token(
+            summary["terminate_reason"].as_str(),
+            summary["terminate_detail"].as_str(),
+        )
+        .map(|token| label(token, UiLocale::En).to_owned())
+    }
+
+    pub fn cache_percentage(&self, event: JsonValue) -> Option<u64> {
+        shared_ui_logic::transcript::provider_cache_percentage(&event)
+    }
+
     pub fn context_view(&self, breakdown: JsonValue) -> JsonValue {
         serde_json::from_value(breakdown).map_or(JsonValue::Null, |report| {
             shared_ui_logic::transcript::panel_context_view(&report)
@@ -249,7 +336,10 @@ const SHELL_PUBLIC_BASE: &str = "shell/";
 fn is_shell_module(key: &PanelTabKey) -> bool {
     key.plugin_id == BUILTIN_NAMESPACE
         && (key.tab_id == aleph_protocol::memory_graph::NEBULA_TAB_ID
-            || matches!(key.tab_id.as_str(), "voice" | "teams" | "agents" | "projects")
+            || matches!(
+                key.tab_id.as_str(),
+                "voice" | "teams" | "agents" | "projects" | "terminal"
+            )
             || SHELL_MODULES
                 .iter()
                 .any(|module| module.tab_id == key.tab_id))
@@ -405,6 +495,155 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Decode the canonical paired-device roster before rendering any row.
+    pub fn paired_devices(result: JsonValue) -> Option<JsonValue> {
+        let roster =
+            serde_json::from_value::<aleph_protocol::devices::PairedDeviceList>(result).ok()?;
+        Some(serde_json::Value::Array(
+            roster
+                .devices
+                .iter()
+                .map(|device| {
+                    serde_json::json!({
+                        "device_id": device.device_id,
+                        "device_name": device.device_name,
+                        "connected": device.connected,
+                        "last_seen_at": device.last_seen_at,
+                        "connected_since": device.connected_since,
+                        "owner": device.owner_label(),
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// Driver spellings accepted by the Gateway Browser settings handler.
+    pub fn browser_drivers() -> Vec<String> {
+        aleph_protocol::browser::BROWSER_DRIVER_WIRE
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    /// Metadata for the shared messaging channel forms.
+    pub fn channel_settings() -> JsonValue {
+        use shared_ui_logic::channels::{FieldKind, ALL_CHANNELS};
+
+        let platforms: Vec<_> = ALL_CHANNELS
+            .iter()
+            .map(|channel| {
+                let fields: Vec<_> = channel
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let (kind, min, max) = match field.kind {
+                            FieldKind::Text => ("text", None, None),
+                            FieldKind::Secret => ("secret", None, None),
+                            FieldKind::Url => ("url", None, None),
+                            FieldKind::Number { min, max } => ("number", Some(min), Some(max)),
+                            FieldKind::Toggle => ("toggle", None, None),
+                            FieldKind::TagList => ("tags", None, None),
+                            FieldKind::Select => ("select", None, None),
+                        };
+                        json!({"key": field.key, "label": field.label, "kind": kind,
+                    "placeholder": field.placeholder, "help": field.help,
+                    "required": field.required, "default_value": field.default_value,
+                    "options": field.options, "min": min, "max": max})
+                    })
+                    .collect();
+                json!({"id": channel.id, "name": channel.name,
+                "description": channel.description, "fields": fields})
+            })
+            .collect();
+        json!(platforms)
+    }
+
+    /// Configurable reranking providers published by the shared UI.
+    pub fn reranking_presets() -> JsonValue {
+        json!(shared_ui_logic::reranking::RERANK_PRESETS
+            .iter()
+            .map(|preset| json!({
+                "key": preset.key,
+                "name": preset.name,
+                "endpoint": preset.default_api_base,
+                "model": preset.default_model,
+            }))
+            .collect::<Vec<_>>())
+    }
+
+    /// Configurable Search providers published by the shared protocol.
+    pub fn search_presets() -> JsonValue {
+        let rows: Vec<_> = aleph_protocol::search::CONFIGURABLE_SEARCH_PROVIDERS
+            .iter()
+            .map(|preset| {
+                json!({
+                    "name": preset.name,
+                    "label": preset.display_name,
+                    "defaultBaseUrl": preset.default_base_url,
+                })
+            })
+            .collect();
+        json!(rows)
+    }
+
+    /// Runtime dependencies associated with a configured browser driver.
+    pub fn browser_required_runtimes(driver: String) -> JsonValue {
+        json!(shared_ui_logic::browser_settings::required_runtimes(
+            &driver
+        ))
+    }
+
+    /// Encodes the optional archived-workspace filter.
+    pub fn workspace_list_params(include_archived: bool) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceListParams { include_archived })
+    }
+
+    /// Validates the Core roster and projects rows for the settings view.
+    pub fn workspace_rows(result: JsonValue) -> JsonValue {
+        serde_json::from_value::<aleph_protocol::workspace::WorkspaceList>(result)
+            .map_or(JsonValue::Null, |list| json!(list.workspaces))
+    }
+
+    /// Validates and unwraps a Core workspace detail response.
+    pub fn workspace_detail(result: JsonValue) -> JsonValue {
+        serde_json::from_value::<aleph_protocol::workspace::WorkspaceEnvelope>(result)
+            .map_or(JsonValue::Null, |envelope| json!(envelope.workspace))
+    }
+
+    /// Encodes the workspace ID used by reads, archives and restores.
+    pub fn workspace_ref(id: String) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceRef { id })
+    }
+
+    /// Encodes metadata for a new workspace.
+    pub fn workspace_create_params(
+        id: String,
+        name: String,
+        description: Option<String>,
+        icon: Option<String>,
+    ) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceCreateParams {
+            id,
+            name,
+            description,
+            icon
+        })
+    }
+
+    /// Encodes only the supplied workspace edits.
+    pub fn workspace_update_params(
+        id: String,
+        name: Option<String>,
+        description: Option<String>,
+        icon: Option<String>,
+    ) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceUpdateParams {
+            id,
+            name,
+            description,
+            icon
+        })
+    }
+
     pub fn native_artifact_save_available() -> bool {
         ARTIFACT_SAVER.get().is_some()
     }
@@ -430,8 +669,8 @@ impl PanelModel {
     /// Project admitted live and replay trace entries with the shared Panel preset.
     pub fn trace_rows(entries: JsonValue) -> JsonValue {
         use aleph_protocol::{
-            AgentTracePresentationPreset, AgentTraceReplayEntry,
-            present_agent_trace_event_with_preset,
+            present_agent_trace_event_with_preset, AgentTracePresentationPreset,
+            AgentTraceReplayEntry,
         };
 
         let Ok(entries) = serde_json::from_value::<Vec<AgentTraceReplayEntry>>(entries) else {
@@ -453,13 +692,15 @@ impl PanelModel {
 
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue, sort: String, filter: String) -> JsonValue {
-        use aleph_protocol::subagent_tree::{SubagentNode, build_tree};
-        use shared_ui_logic::subagent_tree::{FilterMode, SortMode, arrange};
+        use aleph_protocol::subagent_tree::{build_tree, SubagentNode};
+        use shared_ui_logic::subagent_tree::{arrange, FilterMode, SortMode};
         use std::collections::BTreeMap;
 
         let (Some(sort), Some(filter)) = (
             SortMode::ALL.into_iter().find(|mode| mode.label() == sort),
-            FilterMode::ALL.into_iter().find(|mode| mode.label() == filter),
+            FilterMode::ALL
+                .into_iter()
+                .find(|mode| mode.label() == filter),
         ) else {
             return JsonValue::Null;
         };
@@ -468,10 +709,14 @@ impl PanelModel {
         };
         let mut sessions: BTreeMap<String, Vec<SubagentNode>> = BTreeMap::new();
         for node in nodes {
-            sessions.entry(node.root_session.clone()).or_default().push(node);
+            sessions
+                .entry(node.root_session.clone())
+                .or_default()
+                .push(node);
         }
         JsonValue::Array(
-            sessions.into_iter()
+            sessions
+                .into_iter()
                 .filter_map(|(session, nodes)| {
                     let roots = arrange(build_tree(&nodes), sort, filter);
                     (!roots.is_empty()).then(|| json!({ "session": session, "roots": roots }))
@@ -480,10 +725,44 @@ impl PanelModel {
         )
     }
 
+    /// Validate a community route using the shared Panel route rules.
+    pub fn community_key(path: String) -> Option<String> {
+        PanelProjection::explicit_key(&path).map(|key| key.qualified())
+    }
+
+    /// Protocol bounds for one complete community module.
+    pub fn module_limits() -> JsonValue {
+        use aleph_protocol::panel::{PANEL_MODULE_CHUNK_BYTES, PANEL_MODULE_MAX_BYTES};
+        json!({ "chunk": PANEL_MODULE_CHUNK_BYTES, "total": PANEL_MODULE_MAX_BYTES })
+    }
+
+    /// Confirm the scoped host's returned bytes match the snapshot's SHA-256.
+    pub fn verify_module(chunks: Vec<String>, integrity: String) -> bool {
+        module_source::verify(&chunks, &integrity)
+    }
+
+    /// Check the legacy module ABI identity against the current publication.
+    pub fn verify_module_description(description: JsonValue, key: JsonValue) -> bool {
+        let Ok(descriptor) = serde_json::from_value::<PanelTabDescriptor>(description) else {
+            return false;
+        };
+        let Ok(expected) = serde_json::from_value::<PanelTabKey>(key) else {
+            return false;
+        };
+        descriptor.api_major == PANEL_UI_API_MAJOR
+            && descriptor.key == expected
+            && !descriptor.entry.trim().is_empty()
+            && !descriptor.label.trim().is_empty()
+    }
+
     /// The shell's whole view model for one snapshot and one stored layout:
     /// `{ revision, tabs, slots, layout, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
     pub fn view(snapshot: JsonValue, stored_layout: Option<String>) -> JsonValue {
+        let project_generation = snapshot
+            .pointer("/project_context/generation")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or_default();
         let (projection, projection_error) = project(snapshot);
         let registry = projection.registry();
         let restored = restore(stored_layout.as_deref(), &registry);
@@ -499,6 +778,8 @@ impl PanelModel {
                     "status": status_name(&descriptor.status),
                     "statusDetail": descriptor.status_detail,
                     "permissions": descriptor.permissions,
+                    "sourceKey": descriptor.key,
+                    "integrity": registry.asset_integrity(&descriptor.key),
                     "renderer": renderer(&descriptor.key),
                 })
             })
@@ -526,6 +807,7 @@ impl PanelModel {
 
         json!({
             "revision": registry.source_revision(),
+            "projectGeneration": project_generation,
             "tabs": tabs,
             "slots": slots,
             "layout": layout_json(&restored.layout),
@@ -583,7 +865,7 @@ impl PanelModel {
         })
     }
 
-    /// Import the five appearance axes shared by the existing browser Panels.
+    /// Import the existing browser Panel's appearance preferences.
     pub fn legacy_browser_prefs(legacy: JsonValue) -> String {
         let read = |key: &str| legacy.get(key).and_then(JsonValue::as_str);
         PanelPrefs {
@@ -593,6 +875,10 @@ impl PanelModel {
                 font_scale: FontScale::from_storage(read("fontScale")),
                 roundness: Roundness::from_storage(read("roundness")),
                 density: Density::from_storage(read("density")),
+                pixel_companion: match read("pixelCompanion") {
+                    Some("off") => prefs::appearance::PixelCompanion::Off,
+                    _ => prefs::appearance::PixelCompanion::On,
+                },
             },
             ..PanelPrefs::default()
         }

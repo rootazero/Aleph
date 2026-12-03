@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use aleph_protocol::panel::PanelProjectSelection;
 
-use crate::extension::visibility::{VisibilityCtx, canonical_root};
+use crate::extension::visibility::{canonical_root, VisibilityCtx};
+use crate::gateway::security::store::{DeviceRow, SecurityStore, UserStatus, OWNER_USER_ID};
 use crate::gateway::security::PANEL_DEVICE_TYPE;
-use crate::gateway::security::store::{DeviceRow, SecurityStore, UserStatus};
-use crate::projects::{ProjectStatus, ProjectStore, authz};
+use crate::projects::{authz, ProjectStatus, ProjectStore};
 use crate::sync_primitives::{Arc, Mutex};
 
 /// Only authenticated ingress constructs this; strings from RPC params are not principals.
@@ -15,6 +15,7 @@ use crate::sync_primitives::{Arc, Mutex};
 pub(crate) struct PanelCallerContext {
     verified_user: Option<String>,
     device_id: Option<String>,
+    local_owner: bool,
 }
 
 impl PanelCallerContext {
@@ -26,6 +27,15 @@ impl PanelCallerContext {
         Self {
             verified_user,
             device_id,
+            local_owner: false,
+        }
+    }
+
+    pub(crate) fn local_owner() -> Self {
+        Self {
+            verified_user: Some(OWNER_USER_ID.to_owned()),
+            device_id: None,
+            local_owner: true,
         }
     }
 }
@@ -45,8 +55,14 @@ pub(crate) struct PanelResolvedContext {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PanelProjectContextError;
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum SelectionKey {
+    LocalOwner,
+    Device(String),
+}
+
 #[derive(Clone)]
-struct DeviceSelection {
+struct StoredSelection {
     // Binding provenance prevents a re-paired device inheriting another user's selection.
     user: String,
     selection: PanelProjectSelection,
@@ -55,7 +71,7 @@ struct DeviceSelection {
 pub(crate) struct PanelProjectSelector {
     projects: Arc<ProjectStore>,
     security: Arc<SecurityStore>,
-    selections: Mutex<HashMap<String, DeviceSelection>>,
+    selections: Mutex<HashMap<SelectionKey, StoredSelection>>,
 }
 
 impl PanelProjectSelector {
@@ -72,7 +88,7 @@ impl PanelProjectSelector {
         caller: &PanelCallerContext,
         project_id: Option<String>,
     ) -> Result<PanelProjectSelection, PanelProjectContextError> {
-        let (device, user) = self.principal(caller)?;
+        let (key, user) = self.principal(caller)?;
         if let Some(id) = project_id.as_deref() {
             self.project_visibility(id, user)?;
         }
@@ -81,7 +97,7 @@ impl PanelProjectSelector {
             .lock()
             .map_err(|_| PanelProjectContextError)?;
         let generation = selections
-            .get(device)
+            .get(&key)
             .map_or(0, |entry| entry.selection.generation)
             .checked_add(1)
             .ok_or(PanelProjectContextError)?;
@@ -90,8 +106,8 @@ impl PanelProjectSelector {
             generation,
         };
         selections.insert(
-            device.to_string(),
-            DeviceSelection {
+            key,
+            StoredSelection {
                 user: user.to_string(),
                 selection: selection.clone(),
             },
@@ -115,13 +131,15 @@ impl PanelProjectSelector {
             }
             None
         };
-        let selected = caller
-            .device_id
-            .as_deref()
-            .map(|device| {
+        let key = match &principal {
+            Some((key, _)) => Some(key.clone()),
+            None => caller.device_id.clone().map(SelectionKey::Device),
+        };
+        let selected = key
+            .map(|key| {
                 self.selections
                     .lock()
-                    .map(|map| map.get(device).cloned())
+                    .map(|map| map.get(&key).cloned())
                     .map_err(|_| PanelProjectContextError)
             })
             .transpose()?
@@ -150,19 +168,24 @@ impl PanelProjectSelector {
     fn principal<'a>(
         &self,
         caller: &'a PanelCallerContext,
-    ) -> Result<(&'a str, &'a str), PanelProjectContextError> {
-        let device_id = caller
-            .device_id
-            .as_deref()
-            .ok_or(PanelProjectContextError)?;
+    ) -> Result<(SelectionKey, &'a str), PanelProjectContextError> {
         let user_id = caller
             .verified_user
             .as_deref()
             .ok_or(PanelProjectContextError)?;
-        let device = self.device(device_id)?;
-        if device.user_id.as_deref() != Some(user_id) {
-            return Err(PanelProjectContextError);
-        }
+        let key = if caller.local_owner {
+            SelectionKey::LocalOwner
+        } else {
+            let device_id = caller
+                .device_id
+                .as_deref()
+                .ok_or(PanelProjectContextError)?;
+            let device = self.device(device_id)?;
+            if device.user_id.as_deref() != Some(user_id) {
+                return Err(PanelProjectContextError);
+            }
+            SelectionKey::Device(device_id.to_owned())
+        };
         let user = self
             .security
             .get_user(user_id)
@@ -172,7 +195,7 @@ impl PanelProjectSelector {
         if user.status != UserStatus::Active {
             return Err(PanelProjectContextError);
         }
-        Ok((device_id, user_id))
+        Ok((key, user_id))
     }
 
     fn device(&self, id: &str) -> Result<DeviceRow, PanelProjectContextError> {
@@ -204,3 +227,7 @@ impl PanelProjectSelector {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "panel_project_context_tests.rs"]
+mod tests;

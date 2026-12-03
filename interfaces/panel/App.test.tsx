@@ -567,11 +567,11 @@ test("a stored tab the gateway no longer offers renders unavailable", async () =
   await app.waitFor("Gateway: healthy");
 });
 
-test("a DOM-ABI community tab shows unavailable in this renderer", async () => {
+test("a DOM-ABI community tab opens its loading surface", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("label:Open Notes");
   await app.press("label:Open Notes");
-  await app.waitFor("Notes is unavailable");
+  await app.waitFor("Loading Notes…");
 });
 
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
@@ -736,7 +736,7 @@ test("Gateway skills confirm each administrator change from the current status",
     source_label: "Aleph", scope: "system", disabled: false, eligible: true,
   };
   const app = await openPanel({ host: { handlers: gateway({
-    "skills.status": () => ({ skills: [{ ...skill }] }),
+    "skills.refresh": () => ({ skills: [{ ...skill }] }),
     "skills.update": (params) => {
       const change = params as { enabled?: boolean; scope?: string };
       if (change.enabled !== undefined) skill.disabled = !change.enabled;
@@ -752,11 +752,34 @@ test("Gateway skills confirm each administrator change from the current status",
   await app.press("label:Set skill scope standalone");
   await app.waitFor("Scope: standalone");
   expect(app.shows("Skill settings confirmed.")).toBe(true);
-  expect(rpcParams(app, "skills.update")).toEqual([
+  const writes = rpcParams(app, "skills.update") as Record<string, unknown>[];
+  expect(writes.map(({ idempotency_key, ...fields }) => fields)).toEqual([
     { skill_id: "fixture-skill", enabled: false },
     { skill_id: "fixture-skill", scope: "standalone" },
   ]);
-  expect(rpcParams(app, "skills.status")).toHaveLength(3);
+  const keys = writes.map((write) => write.idempotency_key);
+  expect(keys.every((key) => typeof key === "string" && key.length > 0)).toBe(true);
+  expect(new Set(keys).size).toBe(2);
+  expect(rpcParams(app, "skills.refresh")).toHaveLength(3);
+});
+
+test("Gateway Skills refreshes the provider and rereads a scoped invalidation", async () => {
+  const skill = { id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
+    source_label: "Aleph", scope: "system", disabled: false, eligible: true };
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.refresh": () => ({ skills: [skill], catalog: "ready" }),
+    "skills.status": () => ({ skills: [], catalog: "unavailable" }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Open skill settings");
+  await app.waitFor("Fixture skill");
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "other" } });
+  expect(rpcCalls(app, "skills.status")).toBe(0);
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  await app.waitFor("The Skills provider is unavailable. Check the selected provider revision and try refreshing.");
+  expect(app.shows("Fixture skill")).toBe(false);
+  expect(rpcCalls(app, "skills.refresh")).toBe(1);
+  expect(rpcCalls(app, "skills.status")).toBe(1);
 });
 
 test("Gateway memory persists enablement and confirms the saved configuration", async () => {
@@ -1761,6 +1784,34 @@ test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   expect(resume.map(({ task_id }) => task_id)).toEqual(["task-1"]);
   expect(resume[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
   expect(resume[0].idempotency_key === pause[0].idempotency_key).toBe(false);
+});
+
+test("Teams Workers distinguishes dormant associations and asks Core to shut down", async () => {
+  const worker = { harness_id: "fixture-harness", cwd: "/workspace", session_name: "saved", state: "dormant", alive: false };
+  let rows = [worker];
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [] }),
+    "acp.sessions.list": () => rows,
+    "acp.sessions.shutdown": () => { rows = []; return { success: true }; },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("ACP Workers");
+  await app.waitFor("dormant");
+  expect(app.shows("Offline")).toBe(false);
+  expect(rpcCalls(app, "acp.sessions.cancel")).toBe(0);
+  rows = [{ ...worker, state: "busy", alive: true }];
+  await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
+  await app.waitFor("Online");
+  rows = [worker];
+  await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
+  await app.waitFor("dormant");
+  await app.press("Shut down");
+  await app.press("Confirm shut down");
+  await app.waitFor("No ACP workers.");
+  expect(rpcParams(app, "acp.sessions.shutdown")[0]).toMatchObject({
+    harness: "fixture-harness", cwd: "/workspace", session_name: "saved",
+  });
 });
 
 test("Team details display the admitted roster and clear the board on denial", async () => {

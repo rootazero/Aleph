@@ -117,7 +117,9 @@ impl Updater {
         let archive = download(&available.url, &sha256, available.size, &directory).await;
         let installation = self.installation.clone();
         let staged = tokio::task::spawn_blocking(move || {
-            let staged = installation.stage(&archive?).map_err(|error| error.to_string());
+            let staged = installation
+                .stage(&archive?)
+                .map_err(|error| error.to_string());
             let _ = std::fs::remove_dir_all(&directory);
             staged
         })
@@ -217,7 +219,10 @@ mod tests {
             next_check_delay(Duration::from_secs(30), None),
             Duration::from_secs(60)
         );
-        assert_eq!(next_check_delay(Duration::from_secs(600), None), Duration::ZERO);
+        assert_eq!(
+            next_check_delay(Duration::from_secs(600), None),
+            Duration::ZERO
+        );
     }
 
     #[test]
@@ -261,7 +266,12 @@ mod tests {
             archive_name("https://h/Aleph-26.9.2-windows-x86_64.zip?x=1").unwrap(),
             "Aleph-26.9.2-windows-x86_64.zip"
         );
-        for bad in ["https://h/", "https://h/setup.exe", "https://h/.tar.gz", "https://h/a\\b.zip"] {
+        for bad in [
+            "https://h/",
+            "https://h/setup.exe",
+            "https://h/.tar.gz",
+            "https://h/a\\b.zip",
+        ] {
             assert!(archive_name(bad).is_err(), "{bad}");
         }
     }

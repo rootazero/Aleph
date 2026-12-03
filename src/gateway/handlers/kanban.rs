@@ -265,7 +265,9 @@ mod tests {
     #[tokio::test]
     async fn no_scope_filter_defaults_to_owner_only_status_quo() {
         let store = install_goal_store();
-        store.put_without_origin(&goal_with_scope("s-mine", None)).unwrap();
+        store
+            .put_without_origin(&goal_with_scope("s-mine", None))
+            .unwrap();
 
         // Unrestricted caller (no CALLER_USER task-local scoped) sees
         // everything — `stamped_owner_visible`'s `None` arm. Assert
@@ -484,7 +486,9 @@ mod tests {
     #[tokio::test]
     async fn an_unparseable_scope_id_fails_closed_to_empty_not_an_error() {
         let store = install_goal_store();
-        store.put_without_origin(&goal_with_scope("s-garbage", None)).unwrap();
+        store
+            .put_without_origin(&goal_with_scope("s-garbage", None))
+            .unwrap();
 
         let resp = handle_list(req(
             "goal.list",

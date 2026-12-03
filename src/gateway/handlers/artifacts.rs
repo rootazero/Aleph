@@ -438,18 +438,32 @@ fn truncate_utf8(bytes: &[u8], cap: usize) -> (String, bool) {
 
 // ─── session.export_html ─────────────────────────────────────────────────────
 
-/// `session.export_html { session_key }` → a self-contained HTML transcript.
+/// Params for the transcript export, which defaults to the original HTML format.
+#[derive(Debug, Deserialize)]
+struct ExportSessionParams {
+    session_key: String,
+    #[serde(default)]
+    format: ExportFormat,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ExportFormat {
+    #[default]
+    Html,
+    Markdown,
+}
+
+/// `session.export_html { session_key, format? }` → a session transcript.
 ///
-/// The document is built by [`crate::export::render_session_html`] and settled
-/// through the same [`ArtifactStore`] as everything else, so it is listed,
-/// capability-addressed and evicted exactly like any other artifact — there is
-/// no second delivery mechanism to secure.
+/// HTML is the default. Both formats use the same visible session and
+/// artifact store, capability-addressing and lifetime as other artifacts.
 pub async fn handle_export_html(
     request: JsonRpcRequest,
     store: Arc<ArtifactStore>,
     sessions: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
-    let params: SessionScopeParams = match parse_params(&request) {
+    let params: ExportSessionParams = match parse_params(&request) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -483,19 +497,22 @@ pub async fn handle_export_html(
         })
         .collect();
 
-    let records = match store.list(&session_key).await {
-        Ok(r) => r,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to list artifacts: {e}"),
-            );
-        }
+    let export_artifacts = if params.format == ExportFormat::Html {
+        let records = match store.list(&session_key).await {
+            Ok(r) => r,
+            Err(e) => {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    format!("Failed to list artifacts: {e}"),
+                );
+            }
+        };
+        let embeddable = embeddable_records(&records);
+        crate::export::collect_artifacts(&store, &session_key, &embeddable).await
+    } else {
+        Vec::new()
     };
-    let embeddable = embeddable_records(&records);
-    let export_artifacts =
-        crate::export::collect_artifacts(&store, &session_key, &embeddable).await;
 
     let title = match sessions.get_metadata(&key).await {
         Ok(Some(meta)) => meta
@@ -524,24 +541,34 @@ pub async fn handle_export_html(
         );
     }
 
-    let html = crate::export::render_session_html(&title, &export_messages, &export_artifacts);
+    let (document, extension, media_type) = match params.format {
+        ExportFormat::Html => (
+            crate::export::render_session_html(&title, &export_messages, &export_artifacts),
+            "html",
+            "text/html",
+        ),
+        ExportFormat::Markdown => (
+            render_session_markdown(&title, &export_messages),
+            "md",
+            "text/markdown",
+        ),
+    };
 
-    // The projection above counts the transcript's text; the rendered markup
-    // is larger, so the finished size is checked exactly here.
-    if html.len() as u64 > crate::export::MAX_EXPORTED_DOCUMENT_BYTES {
+    // The projection counts the transcript text before markup is added.
+    if document.len() as u64 > crate::export::MAX_EXPORTED_DOCUMENT_BYTES {
         return JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,
             format!(
                 "Failed to export the session: the document is {} bytes, over the {} byte limit",
-                html.len(),
+                document.len(),
                 crate::export::MAX_EXPORTED_DOCUMENT_BYTES
             ),
         );
     }
 
     let filename = format!(
-        "aleph-session-{}.html",
+        "aleph-session-{}.{extension}",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     );
 
@@ -551,8 +578,8 @@ pub async fn handle_export_html(
             None,
             ArtifactOrigin::Export,
             &filename,
-            "text/html",
-            html.as_bytes(),
+            media_type,
+            document.as_bytes(),
         )
         .await
     {
@@ -575,6 +602,27 @@ pub async fn handle_export_html(
             "size": record.size,
         }),
     )
+}
+
+fn render_session_markdown(title: &str, messages: &[crate::export::ExportMessage]) -> String {
+    let title = title.replace(['\r', '\n'], " ");
+    let mut document = format!("# {title}\n\n");
+    for message in messages {
+        let speaker = match message.role.as_str() {
+            "user" => "🧑 User",
+            "assistant" => "🤖 Aleph",
+            _ => continue,
+        };
+        let body = message.text.trim();
+        if !body.is_empty() {
+            document.push_str("## ");
+            document.push_str(speaker);
+            document.push_str("\n\n");
+            document.push_str(body);
+            document.push_str("\n\n");
+        }
+    }
+    document
 }
 
 /// Which of a session's artifacts a transcript export may embed.

@@ -2,6 +2,7 @@ import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
 
 type CanvasRow = {
   id: string;
@@ -10,8 +11,14 @@ type CanvasRow = {
   shape_count: number;
 };
 
-export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
+export function CanvasLibrary(props: {
+  sdk: PanelSdk;
+  canSend(): boolean;
+  send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
+  close(): void;
+}) {
   const rows = signal<CanvasRow[]>([]);
+  const opened = signal<string | null>(null);
   const editor = signal<{ row: CanvasRow | null } | null>(null);
   const title = signal("");
   const busy = signal(false);
@@ -95,7 +102,7 @@ export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
   void reload();
 
   return (
-    <View class="flex-1 min-w-0 gap-2 p-4">
+    <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-lg font-semibold">Canvas library</Text>
         <Button disabled={busy() || !!editor()} onPress={() => void reload()}><Text>Refresh canvases</Text></Button>
@@ -120,6 +127,8 @@ export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
               <View class="flex-row flex-wrap items-center gap-2 rounded border border-border p-2">
                 <Text>{row().title}</Text>
                 <Text class="text-muted-foreground">{row().shape_count} shapes</Text>
+                <Button accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !!editor()}
+                  onPress={() => opened.set(row().id)}><Text>Open</Text></Button>
                 <Button accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
                   onPress={() => edit(row())}><Text>Rename</Text></Button>
               </View>
@@ -127,6 +136,11 @@ export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
           </Each>
         </View>
       </Scroll>
-    </View>
+    </View>}>
+      <CanvasEditor canvasId={opened() ?? ""} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
+        opened.set(null);
+        void reload();
+      }} />
+    </If>
   );
 }

@@ -1,5 +1,9 @@
 # NSH Panel 生产入口迁移台账 / Production entry migration ledger
 
+当前交付路径见[产品拓扑](../../reference/PRODUCT_TOPOLOGY.md)和[发布契约](../../reference/RELEASE.md)。71 个旧 URL 的运行证据见[入口矩阵回执](../runs/2026-12-02-nsh-leptos-retirement-bookmark-matrix.md)。下方保留 S6 迁移各阶段的原始观察。
+
+See the [product topology](../../reference/PRODUCT_TOPOLOGY.md) and the [release contract](../../reference/RELEASE.md) for the current entry points. The [bookmark matrix receipt](../runs/2026-12-02-nsh-leptos-retirement-bookmark-matrix.md) records the 71 original URLs. The entries below preserve the original S6 observations.
+
 按照已批准的迁移设计，以 `LegacyMainContent` 的实际分派为基线记录替代进度。共享 NSH 候选通过 `Shell.tsx::ModuleSlot` 挂载。状态随具体切片及验收回执更新。 / The ledger starts from the production dispatch and records the shared NSH candidate and its acceptance evidence per slice. [设计 / Design](../specs/2026-11-28-nsh-panel-full-migration-design.md) · [生产分派 / Production dispatch](../../../interfaces/webchat/src/app.rs#L757) · [候选分派 / Candidate dispatch](../../../interfaces/panel/shell/Shell.tsx#L388)
 
 | 生产入口 / Production entry | NSH 候选与证据 / Candidate and evidence | 切换前需验证 / Acceptance before cutover |

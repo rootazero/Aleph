@@ -9,7 +9,6 @@
 #   ./qa/run_halt/run.sh stop     # an abort answers the calls it did not start
 #   ./qa/run_halt/run.sh steer    # a message sent mid-call reaches the next turn
 #   ./qa/run_halt/run.sh overlap  # two read-only calls of one turn run at the same time
-#   ./qa/run_halt/run.sh panel    # boot + hold, for the browser half (checklist)
 #   KEEP=1 ./qa/run_halt/run.sh crash   # keep the scratch dir for post-mortem
 #
 # Exit code = number of failed claims.
@@ -121,14 +120,6 @@
 # way to get `terminate_detail` populated, which is the field three of the five
 # renderers ignored).
 #
-# ## The Panel half is manual, and that is the point
-#
-# `run_halts` is a live projection, keyed by run id and fed by the `run_complete`
-# frame — like `run_costs` beside it, it is NOT rehydrated from `chat.history`.
-# So a badge can only be seen by a browser that was already attached when the
-# run ended, which is a thing a script cannot assert and a person can. `panel`
-# boots the same rig and holds; the checklist it prints is the assertion.
-#
 # Same scratch-HOME discipline as every fixture here: build BEFORE $HOME is
 # redirected (cargo's registry lives under the real one), then run with HOME
 # *and* ALEPH_HOME inside a throwaway root.
@@ -152,8 +143,8 @@ MAX_ITERATIONS="${MAX_ITERATIONS:-3}"
 BURN_TURNS="${BURN_TURNS:-2}"
 
 case "$SCENARIO" in
-  crash|cap|receipt|truncated|stop|steer|overlap|panel) ;;
-  *) echo "unknown scenario: $SCENARIO (crash|cap|receipt|truncated|stop|steer|overlap|panel)" >&2; exit 64 ;;
+  crash|cap|receipt|truncated|stop|steer|overlap) ;;
+  *) echo "unknown scenario: $SCENARIO (crash|cap|receipt|truncated|stop|steer|overlap)" >&2; exit 64 ;;
 esac
 
 . "$HERE/../lib/scratch_home.sh"
@@ -202,13 +193,6 @@ BIN="$TARGET_DIR/debug/aleph-server"
 CLI="$TARGET_DIR/debug/aleph"
 [ -x "$BIN" ] || { echo "no binary at $BIN" >&2; exit 1; }
 
-if [ "$SCENARIO" = "panel" ] && [ ! -f "$REPO/interfaces/webchat/dist/index.html" ]; then
-  # A debug server reads the Panel's dist/ from disk (rust_embed debug mode);
-  # an empty dist serves a blank page and every item "fails" for the wrong
-  # reason.
-  echo "interfaces/webchat/dist/ has no build — run \`just wasm\` first" >&2
-  exit 69
-fi
 
 say "generate a baseline config"
 # `--port` on the GENERATION boot. The config does not exist yet, so without
@@ -252,11 +236,6 @@ case "$SCENARIO" in
   cap|receipt) MOCK_PLAN="cap" ;;
   truncated|stop|steer|overlap) MOCK_PLAN="$SCENARIO" ;;
 esac
-# `panel` needs both plans and holds the server, so it cannot just tell the
-# operator to "run the cap scenario next" — that one exits as soon as its
-# claims are checked. `PLAN=cap ./qa/run_halt/run.sh panel` is how the second
-# half of its checklist is actually reachable.
-MOCK_PLAN="${PLAN:-$MOCK_PLAN}"
 say "start mock provider (plan $MOCK_PLAN)"
 python3 "$HERE/mock_halt.py" "$MOCK_PORT" "$MOCK_PLAN" "$OBS" "$BURN_TURNS" \
   >"$QA_ROOT/mock.log" 2>&1 &
@@ -375,37 +354,6 @@ satisfies every negative assertion, so they would all have passed for free"
     fi
     ;;
 
-  panel)
-    cat <<CHECKLIST
-
-=== the Panel half — drive this in a browser, then Ctrl-C ===
-
-  Panel:  http://127.0.0.1:$GATEWAY_PORT/
-
-  The badge is a LIVE projection (\`ChatState::run_halts\`, fed by the
-  \`run_complete\` frame). It is not rehydrated from \`chat.history\`, so it can
-  only be seen by a browser that was already attached when the run ended.
-  Reloading after the fact and finding nothing is the design, not a bug.
-
-  1. Open the Panel and send any message. The mock burns $BURN_TURNS tool-calling
-     turns and then refuses with HTTP 401.
-  2. The assistant bubble must grow a SECOND meta line under the cost line:
-     a ⚠️ glyph plus a halt label. In English: "failed". In Chinese: "运行失败".
-     (Settings -> General switches the Panel's language; it is a browser-side
-     setting and deliberately independent of the terminal's LC_MESSAGES.)
-  3. Hover the badge: the \`title\` must read \`terminate_reason: failed\`.
-  4. The cost line beside it must show non-zero tokens. A failed run used to
-     report 0 — that is the §3.17c regression, and it is visible right here.
-  5. Send a second message. The new bubble must NOT inherit the first badge.
-
-  Then boot \`PLAN=cap ./qa/run_halt/run.sh panel\` and repeat 1-3: the label
-  must name the cap ("hit max iterations" / "已达迭代上限") and NOT the umbrella
-  ("budget exhausted (partial result)" / "预算耗尽（保留了部分结果）").
-
-CHECKLIST
-    echo "holding. Ctrl-C to tear down."
-    while kill -0 "$SERVER_PID" 2>/dev/null; do sleep 5; done
-    ;;
 esac
 
 say "mock provider log"

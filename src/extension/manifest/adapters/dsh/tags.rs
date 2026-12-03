@@ -5,9 +5,9 @@ use std::mem::MaybeUninit;
 // exactly the contribution containing any tagged node.
 pub(super) fn preserve_explicit_tags(source: &str) -> Result<String, String> {
     use libyaml_rs::{
-        YAML_NO_TOKEN, YAML_STREAM_END_TOKEN, YAML_TAG_DIRECTIVE_TOKEN, YAML_TAG_TOKEN,
         yaml_parser_delete, yaml_parser_initialize, yaml_parser_scan, yaml_parser_set_input_string,
-        yaml_parser_t, yaml_token_delete, yaml_token_t,
+        yaml_parser_t, yaml_token_delete, yaml_token_t, YAML_NO_TOKEN, YAML_STREAM_END_TOKEN,
+        YAML_TAG_DIRECTIVE_TOKEN, YAML_TAG_TOKEN,
     };
 
     struct Parser(yaml_parser_t);

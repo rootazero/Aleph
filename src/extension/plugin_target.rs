@@ -1,6 +1,6 @@
 //! Resolve plugin management targets against the caller's authorized scope.
 
-use super::visibility::{PluginInstanceKey, ScopeKey, VisibilityCtx, visible_to};
+use super::visibility::{visible_to, PluginInstanceKey, ScopeKey, VisibilityCtx};
 use super::{ExtensionManager, PluginRecord, PluginRegistry};
 
 pub(crate) enum PluginTarget {

@@ -116,23 +116,27 @@ pub(crate) struct BrowserViewerRouteState {
 
 #[derive(Clone)]
 pub(crate) enum RouteBackend {
-#[cfg(test)]
+    #[cfg(test)]
     Native(Arc<dyn ViewerBackend>),
     Provider(Arc<super::browser_provider_viewer::ProviderViewerBackend>),
 }
 
 #[cfg(test)]
 impl From<Arc<dyn ViewerBackend>> for RouteBackend {
-    fn from(backend: Arc<dyn ViewerBackend>) -> Self { Self::Native(backend) }
+    fn from(backend: Arc<dyn ViewerBackend>) -> Self {
+        Self::Native(backend)
+    }
 }
 
 #[cfg(test)]
 impl<T: ViewerBackend + 'static> From<Arc<T>> for RouteBackend {
-    fn from(backend: Arc<T>) -> Self { Self::Native(backend) }
+    fn from(backend: Arc<T>) -> Self {
+        Self::Native(backend)
+    }
 }
 
 enum RoutePrepared {
-#[cfg(test)]
+    #[cfg(test)]
     Native(PreparedViewer),
     Provider(super::browser_provider_viewer::PreparedProviderViewer),
 }
@@ -140,7 +144,7 @@ enum RoutePrepared {
 impl RoutePrepared {
     fn snapshot(&self) -> &aleph_protocol::browser_live::BrowserLiveSnapshot {
         match self {
-#[cfg(test)]
+            #[cfg(test)]
             Self::Native(viewer) => &viewer.snapshot,
             Self::Provider(viewer) => &viewer.snapshot,
         }
@@ -362,9 +366,11 @@ async fn exchange_ticket(
         Err(_) => return denied(),
     };
     let result = match &state.backend {
-#[cfg(test)]
+        #[cfg(test)]
         RouteBackend::Native(backend) => backend.prepare(&grant).await.map(RoutePrepared::Native),
-        RouteBackend::Provider(backend) => backend.prepare(&grant).await.map(RoutePrepared::Provider),
+        RouteBackend::Provider(backend) => {
+            backend.prepare(&grant).await.map(RoutePrepared::Provider)
+        }
     };
     let prepared = match result {
         Ok(prepared) => prepared,
@@ -500,33 +506,33 @@ async fn run_viewer_socket(
         }
         #[cfg(test)]
         RoutePrepared::Native(prepared) => {
-    let lease = match prepared.control.register_viewer(
-        &commit.viewer_session_id,
-        commit.ws_generation,
-        prepared.expires_at_ms,
-        prepared.permissions.clone(),
-    ) {
-        Ok(lease) => lease,
-        Err(_) => {
+            let lease = match prepared.control.register_viewer(
+                &commit.viewer_session_id,
+                commit.ws_generation,
+                prepared.expires_at_ms,
+                prepared.permissions.clone(),
+            ) {
+                Ok(lease) => lease,
+                Err(_) => {
+                    state.store.revoke(&hello.grant_id);
+                    return;
+                }
+            };
+            if !state
+                .store
+                .publish_live(&hello.grant_id, prepared.control.clone(), lease.clone())
+            {
+                // Revoked/expired between commit and publish: close the lease now.
+                let _ = prepared.control.revoke(&lease, InterventionEnd::Revoked);
+                return;
+            }
+            let control = prepared.control.clone();
+            run_live_loop(&mut socket, &state, prepared, &lease).await;
+            // Single-connection grant: the session is over, so end its authority.
+            // Revoking the lease hands a Human controller back to the agent; revoking
+            // the grant leaves no usable secret behind.
+            let _ = control.revoke(&lease, InterventionEnd::Revoked);
             state.store.revoke(&hello.grant_id);
-            return;
-        }
-    };
-    if !state
-        .store
-        .publish_live(&hello.grant_id, prepared.control.clone(), lease.clone())
-    {
-        // Revoked/expired between commit and publish: close the lease now.
-        let _ = prepared.control.revoke(&lease, InterventionEnd::Revoked);
-        return;
-    }
-    let control = prepared.control.clone();
-    run_live_loop(&mut socket, &state, prepared, &lease).await;
-    // Single-connection grant: the session is over, so end its authority.
-    // Revoking the lease hands a Human controller back to the agent; revoking
-    // the grant leaves no usable secret behind.
-    let _ = control.revoke(&lease, InterventionEnd::Revoked);
-    state.store.revoke(&hello.grant_id);
         }
     }
 }
@@ -789,7 +795,9 @@ async fn handle_client_message(
             let seq = request.seq;
             match control.queue_input(lease, request) {
                 Ok(queued) => {
-                    let RouteBackend::Native(backend) = &state.backend else { return false };
+                    let RouteBackend::Native(backend) = &state.backend else {
+                        return false;
+                    };
                     let backend = backend.clone();
                     let route = input_route.clone();
                     match control

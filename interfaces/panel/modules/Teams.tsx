@@ -4,6 +4,7 @@ import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTaskActivity } from "./TeamTaskActivity";
 import { TeamTaskCreate } from "./TeamTaskCreate";
+import { TeamWorkers } from "./TeamWorkers";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 const BOARD_CHECK_MS = 10_000;
@@ -23,6 +24,7 @@ export function Teams(props: { sdk: PanelSdk }) {
   const selectedName = signal("");
   const showingDetails = signal(false);
   const creatingTask = signal(false);
+  const showingWorkers = signal(false);
   const activeTaskId = signal<string | null>(null);
   const tasks = signal<Task[] | null>(null);
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
@@ -225,15 +227,22 @@ export function Teams(props: { sdk: PanelSdk }) {
   return (
     <View class="flex-1 gap-3 p-4">
       <If when={selected()} else={
-        <View class="flex-1 gap-2">
-          <Button class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
-          <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
-            empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
-            {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
-              <Text class="text-foreground">{team().name}</Text>
-            </Button>}
-          </List>
-        </View>
+        <If when={showingWorkers()} else={
+          <View class="flex-1 gap-2">
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
+              <Button onPress={() => showingWorkers.set(true)}><Text>ACP Workers</Text></Button>
+            </View>
+            <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
+              empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
+              {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
+                <Text class="text-foreground">{team().name}</Text>
+              </Button>}
+            </List>
+          </View>
+        }>
+          <TeamWorkers sdk={sdk} onClose={() => showingWorkers.set(false)} />
+        </If>
       }>
         {(team) => <View class="flex-1 gap-3">
           <If when={creatingTask()} else={

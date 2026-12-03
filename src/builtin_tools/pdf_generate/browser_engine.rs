@@ -4,11 +4,11 @@ use std::path::Path;
 
 use aleph_browser_provider_ipc::{AuthorizedProfile, ProfileScope, Reply, Request};
 use aleph_slot_api::browser::BrowserError;
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{html, Options, Parser};
 
 use super::args::{ContentFormat, PdfGenerateArgs, PdfGenerateOutput};
 use super::styles;
-use crate::browser::provider_call::{BrowserProviderCall, receive_to_file};
+use crate::browser::provider_call::{receive_to_file, BrowserProviderCall};
 use crate::builtin_tools::error::ToolError;
 use crate::gateway::browser_provider::BrowserProviderRuntime;
 
@@ -56,34 +56,51 @@ pub async fn generate(
     };
     let call = BrowserProviderCall::new(
         provider.clone(),
-        AuthorizedProfile { name: "default".into(), scope: ProfileScope::MachineOwner },
+        AuthorizedProfile {
+            name: "default".into(),
+            scope: ProfileScope::MachineOwner,
+        },
     );
-    let source = call.stage_bytes(html.as_bytes()).await.map_err(tool_error)?;
+    let source = call
+        .stage_bytes(html.as_bytes())
+        .await
+        .map_err(tool_error)?;
     let destination = call.reserve_artifact().await.map_err(tool_error)?;
-    let reply = call.request(Request::RenderPdf {
-        source: source.id,
-        destination: destination.id(),
-        timeout_ms: 90_000,
-    }).await.map_err(tool_error)?;
+    let reply = call
+        .request(Request::RenderPdf {
+            source: source.id,
+            destination: destination.id(),
+            timeout_ms: 90_000,
+        })
+        .await
+        .map_err(tool_error)?;
     let Reply::Artifact { manifest } = reply else {
         return Err(tool_error(call.unexpected_reply()));
     };
     if let Some(parent) = output_path.parent() {
-        tokio::fs::create_dir_all(parent).await
+        tokio::fs::create_dir_all(parent)
+            .await
             .map_err(|error| ToolError::Execution(format!("create output dir: {error}")))?;
     }
-    receive_to_file(destination, manifest, output_path).await.map_err(tool_error)?;
+    receive_to_file(destination, manifest, output_path)
+        .await
+        .map_err(tool_error)?;
     Ok(PdfGenerateOutput {
         success: true,
         output_path: output_path.to_string_lossy().into_owned(),
         pages: 0,
-        message: format!("PDF generated via playwright-cli: {}", output_path.display()),
+        message: format!(
+            "PDF generated via playwright-cli: {}",
+            output_path.display()
+        ),
     })
 }
 
 fn tool_error(error: BrowserError) -> ToolError {
     match error {
-        BrowserError::ProviderOutcomeUnknown => ToolError::OutcomeUnknown { name: "pdf_generate".into() },
+        BrowserError::ProviderOutcomeUnknown => ToolError::OutcomeUnknown {
+            name: "pdf_generate".into(),
+        },
         error => ToolError::Execution(error.to_string()),
     }
 }

@@ -9,7 +9,7 @@ use crate::a2a::adapter::client::{A2AClient, A2AClientPool};
 use crate::a2a::config::A2AConfig;
 use crate::a2a::domain::{A2AError, AgentCard, TrustLevel};
 use crate::a2a::port::{A2AResult, AgentHealth, AgentResolver, RegisteredAgent};
-use crate::a2a::provider::{A2AProviderRuntime, transport};
+use crate::a2a::provider::{transport, A2AProviderRuntime};
 use crate::security::ssrf::SsrfPolicy;
 use crate::sync_primitives::{RwLock, RwLockWriteGuard};
 use chrono::Utc;

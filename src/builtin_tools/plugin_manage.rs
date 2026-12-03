@@ -43,8 +43,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AlephError, Result};
-use crate::extension::PluginInfo;
 use crate::extension::plugin_target::{PluginAccess, PluginTarget, PluginTargetError};
+use crate::extension::PluginInfo;
 use crate::tools::AlephTool;
 
 /// Plugin operation.
@@ -492,7 +492,7 @@ impl PluginManageTool {
     /// and folding it into the match above would put a second subsystem
     /// inside one 200-line function.
     fn marketplace(args: PluginManageArgs) -> Result<PluginManageOutput> {
-        use crate::extension::marketplace::{MarketplaceConfig, MarketplaceManager, classify};
+        use crate::extension::marketplace::{classify, MarketplaceConfig, MarketplaceManager};
         // The two row builders the Panel and the CLI already render, so
         // "what a marketplace row looks like" has one answer across all three.
         use crate::gateway::handlers::plugins::types::{

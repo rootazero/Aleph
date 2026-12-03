@@ -16,7 +16,9 @@
 //!   encoder exit code 0, file exists, size > 0, and an mtime inside the
 //!   recording window. "The file is there" is never enough.
 
-pub(crate) use super::super::artifact_paths::{default_recording_path, sanitize_component, uniquify};
+pub(crate) use super::super::artifact_paths::{
+    default_recording_path, sanitize_component, uniquify,
+};
 
 use std::path::{Path, PathBuf};
 

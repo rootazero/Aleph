@@ -14,7 +14,7 @@
 
 use super::error::{ExtensionError, ExtensionResult};
 use super::hooks::{
-    PLUGIN_DATA_VARIABLES, PLUGIN_ROOT_VARIABLES, bounded_env_value, plugin_shell_line,
+    bounded_env_value, plugin_shell_line, PLUGIN_DATA_VARIABLES, PLUGIN_ROOT_VARIABLES,
 };
 use super::plugin_vars::PluginVars;
 use once_cell::sync::OnceCell;

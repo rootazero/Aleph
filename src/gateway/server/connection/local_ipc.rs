@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     cleanup,
-    dispatch::{active_desktop_owner, DispatchPeer},
+    dispatch::{active_local_owner, DispatchPeer},
     event_admission::{next_received, V1Event, V1EventFeed},
     reply_writer::Writes,
     rpc, ConnectionContext,
@@ -149,7 +149,7 @@ async fn serve_peer(
     let Some(store) = state
         .security_store
         .clone()
-        .filter(|store| active_desktop_owner(store).is_some())
+        .filter(|store| active_local_owner(store).is_some())
     else {
         return Ok(());
     };
@@ -192,7 +192,7 @@ async fn serve_peer(
         };
         return send(&mut write, &response).await;
     }
-    let Some(role) = active_desktop_owner(&store) else {
+    let Some(role) = active_local_owner(&store) else {
         return Ok(());
     };
     {
@@ -204,6 +204,7 @@ async fn serve_peer(
         row.first_message = false;
         row.caller_user = Some(OWNER_USER_ID.to_owned());
         row.caller_role = role.to_owned();
+        row.permissions = crate::gateway::event_scope::scope_for_role(role);
         connections.insert(id.clone(), row);
     }
     let ctx =
@@ -500,7 +501,7 @@ async fn execute(
     text: &str,
     request: &JsonRpcRequest,
 ) -> io::Result<String> {
-    if !super::v1_mounted(&request.method) && !is_native_capture_method(&request.method) {
+    if !super::v1_request_mounted(&request) && !is_native_capture_method(&request.method) {
         return serialize(&JsonRpcResponse::error(
             request.id.clone(),
             METHOD_NOT_FOUND,

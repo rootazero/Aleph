@@ -35,6 +35,19 @@ impl ContextOccupancy {
     }
 }
 
+/// Percentage from one provider call when it reports cache activity.
+#[must_use]
+pub fn provider_cache_percentage(event: &serde_json::Value) -> Option<u64> {
+    let read = event["cache_read_tokens"].as_u64();
+    let creation = event["cache_creation_tokens"].as_u64();
+    if read.unwrap_or(0) == 0 && creation.unwrap_or(0) == 0 {
+        return None;
+    }
+    let input = event["input_tokens"].as_u64().unwrap_or(0);
+    let ratio = aleph_protocol::cache_hit_ratio(input, read).unwrap_or(0.0);
+    Some((ratio * 100.0).round() as u64)
+}
+
 #[must_use]
 pub fn project_occupancy(
     used_tokens: Option<u32>,

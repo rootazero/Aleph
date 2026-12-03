@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || [[ ${1:-} != "" && $1 != --stage-core ]]; then
+    printf "usage: %s [--stage-core]\n" "$0" >&2
+    exit 2
+fi
+
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 panel=interfaces/panel
 nsh check "$panel"
@@ -14,3 +19,14 @@ fi
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang}"
 rm -rf -- "$panel/out-web"
 nsh package --target web -o "$panel/out-web" "$panel"
+
+if [[ ${1:-} == --stage-core ]]; then
+    package="$panel/out-web/Aleph Panel"
+    test -s "$package/index.html"
+    mkdir -p target
+    staged=$(mktemp -d target/.nsh-web-panel.XXXXXX)
+    trap 'rm -rf -- "$staged"' EXIT
+    cp -R "$package/." "$staged/"
+    rm -rf -- target/nsh-web-panel
+    mv -- "$staged" target/nsh-web-panel
+fi

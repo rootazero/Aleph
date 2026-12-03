@@ -10,8 +10,8 @@ use crate::group_chat::{
     GroupChatStatus,
 };
 
-use super::InboundMessageRouter;
 use super::types::RoutingError;
+use super::InboundMessageRouter;
 
 impl InboundMessageRouter {
     /// Handle /groupchat command: dispatch to group chat orchestrator

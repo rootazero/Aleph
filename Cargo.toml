@@ -23,11 +23,7 @@ members = [
 
     "interfaces/cli",
     "interfaces/tui",
-    "interfaces/webchat",
     "interfaces/panel",
-    "interfaces/webchat/tabs/terminal-ui",
-    "interfaces/webchat/tabs/terminal-pilot",
-    "interfaces/webchat/tabs/terminal",
 
     "crates/aleph-cdp",
     "crates/aleph-browser-provider-ipc",
@@ -165,8 +161,7 @@ rust-version = "1.99"
 [lib]
 # rlib only. The cdylib half survived the 2026-04 core/Cargo.toml merge but
 # has no consumer: alephcore exports no `#[no_mangle] extern "C"` API, and
-# the WASM cdylib that IS shipped is aleph-panel's (interfaces/webchat),
-# declared in its own manifest. Keeping cdylib here makes rustdoc compile
+# the NSH Web runtime is built by the Panel toolchain. Keeping cdylib here makes rustdoc compile
 # doctests with `--crate-type rlib --crate-type cdylib`, which breaks
 # transitive-dep resolution for every doctest (E0460/E0462). If a future
 # shell needs alephcore as a dynamic library, add a thin `aleph-ffi` cdylib
@@ -200,8 +195,6 @@ loom = ["dep:loom"]
 # feature does not compile it and does not need the fake peer. The integration
 # tests get `aleph-cdp/testkit` through the dev-dependency, as before.
 test-helpers = []
-# Control plane UI (Leptos/WASM dashboard)
-control-plane = []
 # Disabled test modules awaiting rewrite
 disabled-tests = []
 # Reserved placeholder for the in-flight WASM plugin runtime. Declared
@@ -756,20 +749,6 @@ debug = 0
 # Release profile
 [profile.release]
 strip = true
-
-# Panel-only release profile: keep the wasm `name` section so browser stack
-# traces carry Rust symbol names. `strip` is a final-artifact setting and
-# cannot be overridden per-package, so the panel build uses this profile while
-# the `aleph-server` binary keeps `strip = true`. See
-# docs/superpowers/specs/2026-06-09-panel-crash-diagnostics-design.md.
-[profile.wasm-release]
-inherits = "release"
-strip = false
-# Size-first codegen: the panel is a browser download, so binary size beats
-# the marginal runtime gain of opt-level 3 here.
-opt-level = "z"
-lto = true
-codegen-units = 1
 
 # Keep the WhatsApp SQLite backend on the same libsqlite3-sys release as
 # matrix-sdk-sqlite. The upstream 0.7.0 package still requires ^0.37, which
