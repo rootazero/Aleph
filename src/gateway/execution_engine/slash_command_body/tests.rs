@@ -1074,10 +1074,20 @@ fn the_rescue_strips_the_command_and_the_run_directory_has_one_derivation() {
         1,
         "a second copy of the run-directory fallback"
     );
+    let native_item = readers[1]
+        .split_once("fn launch_native_loop_batch_item(")
+        .and_then(|(_, tail)| tail.split_once("fn run_agent_loop_inner<"))
+        .map(|(launch, _)| launch)
+        .expect("native loop batch launch precedes the ordinary run entry");
+    assert_eq!(
+        native_item.matches("super::run_workspace(request, ").count(),
+        1,
+        "an unattended batch item must resolve the original request's workspace centrally"
+    );
     assert_eq!(
         count("run_workspace(request, "),
-        2,
-        "a reader stopped calling `run_workspace`"
+        3,
+        "the scope, run loop, and native batch item must share `run_workspace`"
     );
 }
 
