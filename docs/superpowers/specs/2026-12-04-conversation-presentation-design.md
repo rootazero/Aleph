@@ -1,6 +1,6 @@
 # Panel Chat 与 TUI 会话呈现 / Panel Chat and TUI conversation presentation
 
-- Status / 状态 — Proposed for review / 待审阅
+- Status / 状态 — Approved and implemented / 已批准并实施。 [Verification / 验收记录](../runs/2026-12-04-conversation-presentation-verification.md)
 - Baseline / 基线 — `9b17697909` on `refactor/conversation-surfaces`
 - References / 对照版本 — Claude Code `8470d2f4`, pi-cc-extensions `cbe1470`
 
