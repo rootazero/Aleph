@@ -478,7 +478,7 @@ fn promote_text_tool_calls(
         .enumerate()
         .map(|(i, c)| NativeToolCall {
             id: format!("promoted_{i}_{nonce}"),
-            arguments: crate::builtin_tools::bash_jsonl::project_arguments(&c.name, &c.arguments)
+            arguments: crate::tools::protected_input::project_arguments(&c.name, &c.arguments)
                 .unwrap_or(c.arguments),
             name: c.name,
             thought_signature: None,
@@ -1061,7 +1061,7 @@ impl AgentHarness {
 
         // 5. Stage 6a (#10): VerifierChain runs on every finished turn — StopHook + ToolLoop.
         for tc in &response.tool_calls {
-            if crate::builtin_tools::bash_jsonl::is_private(&tc.name, &tc.arguments) {
+            if crate::tools::protected_input::is_protected(&tc.name, &tc.arguments) {
                 continue;
             }
             if tool_history.len() == TOOL_HISTORY_WINDOW {

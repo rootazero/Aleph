@@ -71,7 +71,7 @@ impl AgentHarness {
                             .await;
                     }
                 };
-                if crate::builtin_tools::bash_jsonl::is_private(&call.name, &new_args) {
+                if crate::tools::protected_input::is_protected(&call.name, &new_args) {
                     return self
                         .settle_blocked_call(
                             session_id,

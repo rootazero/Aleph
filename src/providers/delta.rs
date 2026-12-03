@@ -211,7 +211,7 @@ impl DeltaCollector {
                     match serde_json::from_str::<Value>(&raw_args) {
                         Ok(v) => v,
                         Err(e) => match salvage_malformed_args(&raw_args) {
-                            Some(v) if !crate::builtin_tools::bash_jsonl::is_private(&name, &v) => {
+                            Some(v) if !crate::tools::protected_input::is_protected(&name, &v) => {
                                 warn!(
                                     tool_id = %id,
                                     tool_name = %name,
@@ -246,7 +246,7 @@ impl DeltaCollector {
         if tool_calls.is_empty() && !self.text.is_empty() {
             if let Some(mut tc) = Self::parse_json_tool_call(&self.text) {
                 if let Some(projected) =
-                    crate::builtin_tools::bash_jsonl::project_arguments(&tc.name, &tc.arguments)
+                    crate::tools::protected_input::project_arguments(&tc.name, &tc.arguments)
                 {
                     tc.arguments = projected;
                 }

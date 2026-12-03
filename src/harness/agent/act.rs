@@ -234,11 +234,9 @@ impl AgentHarness {
         let calls: Vec<(NativeToolCall, Option<serde_json::Value>)> = tool_calls
             .into_iter()
             .map(|mut call| {
-                let private_input = crate::builtin_tools::bash_jsonl::project_arguments(
-                    &call.name,
-                    &call.arguments,
-                )
-                .map(|projected| std::mem::replace(&mut call.arguments, projected));
+                let private_input =
+                    crate::tools::protected_input::project_arguments(&call.name, &call.arguments)
+                        .map(|projected| std::mem::replace(&mut call.arguments, projected));
                 let repair = private_input
                     .is_none()
                     .then(|| {
