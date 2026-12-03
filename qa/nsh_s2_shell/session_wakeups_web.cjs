@@ -67,9 +67,20 @@ async function main() {
     await status('paused');
     await click('Resume session wakeup');
     await status('active');
+    const editedPrompt = 'QA browser-edited wakeup';
+    await click('Edit session wakeup');
+    await label('Session wakeup prompt').fill(editedPrompt);
+    await click('Save session wakeup');
+    await shown('Session wakeup updated.').waitFor();
+    await page.getByLabel(/^Open session wakeup .+/).click();
+    await shown(editedPrompt).waitFor();
+    await click('Refresh session wakeups');
+    await shown(editedPrompt).waitFor();
     await click('Stop session wakeup');
     await status('stopped');
-    assert.deepEqual(results.map(({ request }) => request.action), ['start', 'pause', 'resume', 'stop']);
+    assert.deepEqual(results.map(({ request }) => request.action),
+      ['start', 'pause', 'resume', 'update', 'stop']);
+    assert.equal(results.find(({ request }) => request.action === 'update').reply.row.prompt, editedPrompt);
     const key = results[0].reply.row.key;
     assert.equal(key.session_id, session);
     const idempotencyKeys = new Set();
