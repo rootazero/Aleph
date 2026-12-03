@@ -458,8 +458,7 @@ impl GoalStore {
     /// run-slot (`AgentBusy`) had already been counted, so every user message
     /// that raced a pursuit silently burned one autonomous step for zero work —
     /// and if that colliding run then failed (its own hook never runs), the goal
-    /// stalled `Active` with nothing in flight. Mirrors
-    /// `looping::LoopRegistry::try_claim_tick`.
+    /// stalled `Active` with nothing in flight.
     ///
     /// `tokens_total` is the session's live cumulative token count (`None` →
     /// unavailable, budget unenforced this round). `gate_configured` reflects the
@@ -1460,7 +1459,7 @@ impl GoalStore {
     /// marker with a short retry delay WITHOUT spending another one, and the
     /// caller re-spawns the same prompt. Without it a busy collision either
     /// burned the iteration for nothing (the old skip) or permanently blocked the
-    /// user's goal (the older still). Mirrors `LoopRegistry::rearm_after_busy`.
+    /// user's goal (the older still).
     ///
     /// `expected_origin` is the creator origin the caller claimed the step with
     /// and will re-spawn it with. By the time the retry runs, `confirm_fire` has
