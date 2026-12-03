@@ -128,6 +128,32 @@ node qa/browser_live/tui-chat-motion.cjs target/debug/aleph-tui \
 
 The browser probe records frame-by-frame offsets, text progress, composer position, and the reveal edge. The PTY runner saves rendered terminal screens and verifies the ordered markers, scrollback, and resize. To stop either fixture, create a `stop` file in its output directory. / 浏览器回放逐帧记录滚动偏移、出字进度、输入框位置和渐变。PTY 回放保存终端画面并检查行序、上翻与改宽。运行结束后在夹具输出目录创建 `stop` 文件，即可停止夹具。
 
+### Linux release replay / Linux 发行包回放
+
+Use the exact amd64 archive built in the pinned Ubuntu 24.04 image. On Debian 13 x86_64, prepare a mode `0700` evidence directory below the replay user's private home. Pass the archive checksum, its source `Cargo.lock`, and the `sqlite3` subdirectory of the matching `libsqlite3-sys` crate from the build cache. Install the GTK Local Chat dependencies above, plus `ibus`, `ibus-libpinyin`, `ibus-gtk4`, `fonts-noto-cjk`, `scrot`, `x11-utils`, `fuse3`, a C compiler, and the system Python `websockets` package. GTK animations are enabled in the private fixture settings. / 在 Debian 13 x86_64 上使用固定 Ubuntu 24.04 镜像构建的同一个 amd64 归档。证据目录须位于回放用户的私有主目录下，权限为 `0700`。传入归档校验文件、对应源码的 `Cargo.lock` 以及构建缓存中匹配的 `libsqlite3-sys` 的 `sqlite3` 子目录。除 GTK Local Chat 的依赖外，还需安装上述 IBus、截图、X11、FUSE、编译及 Python WebSocket 依赖。回放在私有 GTK 设置中启用动效。
+
+```sh
+bash qa/nsh_s3_chat/motion_native_linux.sh \
+  "$archive" "$archive_sha256" "$cargo_lock" "$sqlite_source" "$private_evidence_dir"
+```
+
+If the default Local port is occupied, enter a disposable network namespace, bring up loopback, and run the same command with `runuser` under the replay user's real UID. / 若默认 Local 端口已占用，进入一次性的网络命名空间，启用 loopback，再经 `runuser` 以回放用户的实际 UID 运行同一命令。
+
+```sh
+sudo -n unshare --net bash -ec 'ip link set lo up; exec runuser -u "$1" -- bash "${@:2}"' bash \
+  "$USER" "$PWD/qa/nsh_s3_chat/motion_native_linux.sh" \
+  "$archive" "$archive_sha256" "$cargo_lock" "$sqlite_source" "$private_evidence_dir"
+```
+
+The runner records native GTK and AT-SPI geometry, verifies IBus composition and the committed message in SQLite, then checks both complete replies over live RPC. It records separate listener and Core exit times. / 运行器记录原生 GTK 与 AT-SPI 位置，验证 IBus 组字并在 SQLite 中核对提交的消息，再通过实时 RPC 核对两次完整回复。监听关闭与 Core 进程退出分别计时。
+
+For 60 Hz X11 pixel samples, compile the probe and pass its absolute path in `ALEPH_QA_X11_TRACE` in the replay process. When using `unshare` and `runuser`, pass the value with `env` after `runuser ... --`. / 要以 60 Hz 获取 X11 像素样本，请编译探针，并在回放进程中将 `ALEPH_QA_X11_TRACE` 设为其绝对路径。经 `unshare` 和 `runuser` 启动时，在 `runuser ... --` 后用 `env` 传入该变量。
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O2 qa/nsh_s3_chat/x11-motion-probe.c \
+  -o "$private_evidence_dir/x11-motion-probe" -lX11
+```
+
 ## Evidence / 证据
 
 The selected output directory holds `report.json`, `web-report.json`, fixture-provider decisions and screenshots. See the [R6 continuity receipt](../../docs/superpowers/runs/2026-11-25-nsh-panel-r6-continuity-receipt.md) and the [rich transcript receipt](../../docs/superpowers/runs/2026-11-25-nsh-chat-transcript-receipt.md) for the evidence boundaries. / 输出目录保留报告和截图；验证范围见第六轮会话连续性和富转录收据。
