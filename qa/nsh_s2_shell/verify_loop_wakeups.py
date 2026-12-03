@@ -428,8 +428,10 @@ async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
     assert wake["key"] == watched["key"] and wake["observed_status"] == "completed", wake
     receipt["retained_task_wake"] = wake["key"]
 
+    # The fixture reports five tokens per response. The pacing tool adds one
+    # response to the first wake, so two wakes reach the fifteen-token cap.
     await manage("start", prompt="QA adaptive budget wake", trigger={"kind": "adaptive"},
-                 next_wake="2s", token_budget=210)
+                 next_wake="2s", token_budget=15)
     first = await wait_until(row, lambda current: (
         model.adaptive_updated and current["iterations_used"] == 1 and not current["cleanup_pending"]
         and current.get("next_wake_ms") is not None
