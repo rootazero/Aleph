@@ -46,6 +46,12 @@
 mod video;
 #[cfg(feature = "webview")]
 mod web;
+#[cfg(feature = "webview")]
+mod web_evaluation;
+#[cfg(feature = "webview")]
+mod web_input;
+#[cfg(feature = "webview")]
+mod web_scheme;
 
 use std::{
     cell::{Cell, RefCell},
@@ -333,7 +339,7 @@ pub struct ComponentContext {
     /// from any thread.
     surface: u64,
     ui: crate::window::UiThread,
-    // HWND is an opaque identifier. Keep the context Send for callbacks.
+    // Keep the context Send while storing the opaque HWND.
     initial_parent: isize,
 }
 
@@ -346,12 +352,12 @@ impl std::fmt::Debug for ComponentContext {
 }
 
 impl ComponentContext {
-    /// The parent HWND while the component is being made on the UI thread.
+    /// The parent HWND while the component is being created on the UI thread.
     pub fn initial_parent_window(&self) -> HWND {
         HWND(self.initial_parent as _)
     }
 
-    /// Queues a platform operation on the component's owning UI thread.
+    /// Queues an operation on the component's owning UI thread.
     pub fn dispatch_to_ui(&self, operation: impl FnOnce() + Send + 'static) {
         self.ui.invoke(operation);
     }
@@ -577,6 +583,30 @@ pub(crate) fn deleted(surface: &Rc<Surface>, view: &NshView) {
     drop(host);
 }
 
+/// The surface's color scheme changed (`crate::system::environment_applied`):
+/// every live web view updates its profile's preferred color scheme.
+pub(crate) fn appearance_changed(surface: &Surface) {
+    #[cfg(feature = "webview")]
+    {
+        let Ok(hosts) = surface.native.hosts.try_borrow() else {
+            return;
+        };
+        let webs: Vec<_> = hosts
+            .values()
+            .filter_map(|host| match host {
+                Host::Web(w) => Some(w.clone()),
+                _ => None,
+            })
+            .collect();
+        drop(hosts);
+        for web in webs {
+            web.apply_color_scheme();
+        }
+    }
+    #[cfg(not(feature = "webview"))]
+    let _ = surface;
+}
+
 /// The view's frame changed: its item fills it again.
 pub(crate) fn resized(view: &NshView) {
     let mut s = view.state_mut();
@@ -618,16 +648,17 @@ pub(crate) fn component(surface: &Rc<Surface>, view: &NshView, name: &Arc<str>) 
         _ => return,
     };
     // Made with no borrow held: the app's code may reach the surface.
-    let parent = crate::app_window::hwnd_showing(surface, view);
     let made = factory(ComponentContext {
         id: view.id(),
         control,
         surface: surface.key(),
         ui: surface.ui_thread(),
-        initial_parent: parent.0 as isize,
+        initial_parent: crate::app_window::hwnd_showing(surface, view).0 as isize,
     });
     if let Some(hwnd) = made.window() {
-        // It moves with the view to another window ([`ComponentItem::placed`]).
+        // A child of the window its view shows in (it moves with the view
+        // to another window, [`ComponentItem::placed`]).
+        let parent = crate::app_window::hwnd_showing(surface, view);
         adopt(parent, hwnd);
         item.window.set(Some(hwnd));
         item.parent.set(Some(parent));
