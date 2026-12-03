@@ -11,10 +11,10 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertStringSidToSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetAce, GetTokenInformation, IsValidSid, IsWellKnownSid, TokenUser,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
-    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY,
-    TOKEN_USER,
+    ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CopySid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
+    GetLengthSid, GetTokenInformation, INHERIT_ONLY_ACE, IsValidSid, IsWellKnownSid,
+    OWNER_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ADD_FILE,
@@ -31,11 +31,6 @@ use super::untrusted;
 // and the SID returned by ConvertStringSidToSidW.
 struct LocalAllocation(*mut c_void);
 
-// SAFETY: The pointer uniquely owns process-local memory returned by Windows.
-// Moving the owner preserves its address, and LocalFree has no thread affinity.
-// The allocation is not shared across threads.
-unsafe impl Send for LocalAllocation {}
-
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
         unsafe { LocalFree(self.0) };
@@ -45,7 +40,8 @@ impl Drop for LocalAllocation {
 pub(super) struct Trust {
     // Aligned storage for TOKEN_USER and its SID, which points into the buffer.
     operator: Vec<usize>,
-    installer: LocalAllocation,
+    // Immutable, DWORD-aligned SID storage shared with the provider trust state.
+    installer: Vec<u32>,
     operator_install: bool,
 }
 
@@ -82,18 +78,24 @@ impl Trust {
         {
             return Err(io::Error::last_os_error());
         }
-        let installer_sid: Vec<u16> =
+        let installer_name: Vec<u16> =
             "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
                 .encode_utf16()
                 .chain([0])
                 .collect();
         let mut installer = ptr::null_mut();
-        if unsafe { ConvertStringSidToSidW(installer_sid.as_ptr(), &mut installer) } == 0 {
+        if unsafe { ConvertStringSidToSidW(installer_name.as_ptr(), &mut installer) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let installer = LocalAllocation(installer);
+        let installer_len = unsafe { GetLengthSid(installer.0) };
+        let mut installer_sid = vec![0u32; (installer_len as usize).div_ceil(size_of::<u32>())];
+        if unsafe { CopySid(installer_len, installer_sid.as_mut_ptr().cast(), installer.0) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut trust = Self {
             operator,
-            installer: LocalAllocation(installer),
+            installer: installer_sid,
             operator_install: true,
         };
         let descriptor = Descriptor::read(file)?;
@@ -116,7 +118,7 @@ impl Trust {
                 && IsValidSid(sid) != 0
                 && (IsWellKnownSid(sid, WinLocalSystemSid) != 0
                     || IsWellKnownSid(sid, WinBuiltinAdministratorsSid) != 0
-                    || EqualSid(sid, self.installer.0) != 0
+                    || EqualSid(sid, self.installer.as_ptr().cast_mut().cast()) != 0
                     || self.operator_install && EqualSid(sid, self.operator_sid()) != 0)
         }
     }
