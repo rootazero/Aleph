@@ -42,6 +42,7 @@ pub mod hook;
 mod ids;
 pub mod json_canvas;
 pub mod jsonrpc;
+pub mod loop_wakeups;
 pub mod memory_graph;
 pub mod memory_trace;
 pub mod metrics;

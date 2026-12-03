@@ -22,6 +22,7 @@ mod loop_tool;
 mod parse;
 mod recovery;
 mod spawn;
+pub(crate) use spawn::BackgroundLaunchError;
 mod types;
 
 pub use types::{

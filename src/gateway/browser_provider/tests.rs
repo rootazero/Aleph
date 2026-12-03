@@ -502,12 +502,14 @@ async fn idle_worker_requires_no_client_or_provider_demand() {
         drop(demand);
         set_idle();
         let mut changes = runtime.subscribe();
+        // Release the watch snapshot before shutdown writes to the same channel.
         let dormant = timeout(
             Duration::from_millis(1800),
             changes.wait_for(|state| state.state == ProviderState::Cold),
         )
-        .await;
-        assert_eq!(dormant.is_ok(), mode == "normal");
+        .await
+        .is_ok();
+        assert_eq!(dormant, mode == "normal");
         fixture.stopped().await;
     }
 }

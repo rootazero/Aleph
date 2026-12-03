@@ -716,6 +716,57 @@ impl CapabilityHandlerRegistry {
         })
     }
 
+    /// Admit a notification against its exact registration and owner binding.
+    /// The subscriber may commit admitted work after releasing these gates.
+    pub(crate) fn admit_subscription_notification(
+        &self,
+        lease: &crate::capability::facade::BackendLease,
+        tree: &crate::capability::ownership::OwnershipTree,
+    ) -> Result<(), crate::capability::facade::ResolveError> {
+        use crate::capability::facade::{BackendSourceEvidence, ResolveError};
+        let BackendSourceEvidence::Special {
+            capture,
+            provider_generation,
+        } = &lease.source
+        else {
+            return Err(ResolveError::Unknown);
+        };
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = &state
+            .entries
+            .get(&lease.descriptor.id)
+            .ok_or(ResolveError::StaleProvider)?
+            .capture;
+        if current.as_ref() != capture
+            || !lease
+                .descriptor
+                .facets
+                .contains(crate::capability::descriptor::CapabilityFacet::Subscription)
+            || current.descriptor() != &lease.descriptor
+            || *provider_generation != current.provider_generation()
+            || !current.source_available()
+        {
+            return Err(ResolveError::StaleProvider);
+        }
+        tree.with_current_binding(
+            &lease.descriptor.id,
+            &lease.descriptor.visibility,
+            lease.owner_generation,
+            &lease.owner,
+            &lease.descriptor.lifetime,
+            || {
+                current
+                    .provider
+                    .acquire_call(*provider_generation)
+                    .map_err(|_| ResolveError::StaleProvider)
+            },
+        )
+        .map_err(|_| ResolveError::StaleOwner)?
+    }
+
     /// Commit a physical source only while its immutable record and binding
     /// are current. Notifications remain deferred beyond the caller's locks.
     pub(crate) fn commit_source<R>(

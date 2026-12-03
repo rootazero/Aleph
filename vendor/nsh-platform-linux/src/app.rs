@@ -372,16 +372,14 @@ impl AppView {
             cache: options.cache.clone(),
             storage: options.storage.clone(),
             clock: Default::default(),
-            // Embedded JS apps mount inside the host, as on macOS.
             context: {
                 let context = Default::default();
                 #[cfg(feature = "js")]
-                if !self.surface.standalone.get() {
-                    nsh_engine::with_inline_root(context)
-                } else {
+                let context = if self.surface.standalone.get() {
                     context
-                }
-                #[cfg(not(feature = "js"))]
+                } else {
+                    nsh_engine::with_inline_root(context)
+                };
                 context
             },
             pinned: Default::default(),

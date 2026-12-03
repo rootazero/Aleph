@@ -172,6 +172,10 @@ pub trait SessionService: Send + Sync + 'static {
 #[cfg(test)]
 pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
     (
+        "src/bin/aleph-server/commands/start/mod.rs",
+        "the session wakeup runtime is not started without the authoritative run journal",
+    ),
+    (
         "src/builtin_tools/sessions/compact_tool.rs",
         "an `AlephError` to the model (\"session service unavailable\")",
     ),

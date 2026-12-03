@@ -43,6 +43,10 @@ pub(in crate::commands::start) struct StartupResources {
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
     channel_health: Option<alephcore::gateway::channel_health_monitor::ChannelHealthMonitor>,
     channel_shutdown: tokio_util::sync::CancellationToken,
+    wakeup_worker: Option<(
+        tokio_util::sync::CancellationToken,
+        tokio::task::JoinHandle<()>,
+    )>,
     delivery_worker: Option<tokio::task::JoinHandle<()>>,
     inbound_worker: Option<tokio::task::JoinHandle<()>>,
     cleanup_called: AtomicBool,
@@ -79,6 +83,7 @@ impl StartupResources {
             channels: None,
             channel_health: None,
             channel_shutdown: tokio_util::sync::CancellationToken::new(),
+            wakeup_worker: None,
             delivery_worker: None,
             inbound_worker: None,
             cleanup_called: AtomicBool::new(false),
@@ -361,6 +366,15 @@ impl StartupResources {
         }
     }
 
+    pub(in crate::commands::start) fn install_wakeup_runtime(
+        &mut self,
+        runtime: alephcore::looping::runtime::WakeupRuntime,
+    ) {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let task = tokio::spawn(runtime.run(stop.clone()));
+        self.wakeup_worker = Some((stop, task));
+    }
+
     pub(in crate::commands::start) fn channel_shutdown(
         &self,
     ) -> tokio_util::sync::CancellationToken {
@@ -436,6 +450,10 @@ impl StartupResources {
             if observation_failure.is_none() {
                 self.channels = None;
             }
+        }
+        if let Some((stop, task)) = self.wakeup_worker.take() {
+            stop.cancel();
+            let _ = task.await;
         }
         self.channel_shutdown.cancel();
         for (name, worker) in [

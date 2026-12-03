@@ -257,6 +257,10 @@ impl WorkflowDef {
     /// dependency graph is acyclic. A passing `validate()` guarantees
     /// [`topo_order`](Self::topo_order) succeeds.
     pub fn validate(&self) -> Result<()> {
+        self.validated_order().map(|_| ())
+    }
+
+    pub(super) fn validated_order(&self) -> Result<Vec<usize>> {
         if self.name.trim().is_empty() {
             return Err(AlephError::invalid_input("workflow name must not be empty"));
         }
@@ -430,8 +434,42 @@ impl WorkflowDef {
         }
 
         // Acyclicity: a successful topological sort proves the graph is a DAG.
-        self.topo_order()?;
-        Ok(())
+        self.topo_order()
+    }
+
+    /// Validate the resolved graph for ordered execution. The first step is a
+    /// root, and each following step requires its immediate predecessor to
+    /// succeed. Declaration order does not affect this check.
+    pub fn validate_ordered(&self) -> Result<()> {
+        self.ordered_steps().map(|_| ())
+    }
+
+    pub(super) fn ordered_steps(&self) -> Result<Vec<usize>> {
+        let order = self.validated_order()?;
+        let mut predecessor = None;
+        for &index in &order {
+            let step = &self.steps[index];
+            if step
+                .parallel_group
+                .as_deref()
+                .is_some_and(|group| !group.trim().is_empty())
+                || step.tolerate_failed_deps
+                || step.kind.is_collect()
+            {
+                return Err(AlephError::invalid_input(format!(
+                    "ordered workflow step '{}' cannot use parallel groups, tolerate_failed_deps, or collect",
+                    step.id
+                )));
+            }
+            if !step.depends_on.iter().map(String::as_str).eq(predecessor) {
+                return Err(AlephError::invalid_input(format!(
+                    "ordered workflow step '{}' must have exactly its preceding step as a dependency (the first step has none)",
+                    step.id
+                )));
+            }
+            predecessor = Some(step.id.as_str());
+        }
+        Ok(order)
     }
 
     /// Every `{{name}}` this template's prompts reference, sorted and deduped.
@@ -703,6 +741,44 @@ mod tests {
             name: "wf".into(),
             description: String::new(),
             steps,
+        }
+    }
+
+    #[test]
+    fn validate_ordered_follows_edges_and_accepts_human_gates() {
+        let first = step("first", &[]);
+        let clarify = clarify_step("clarify", "Which option?", &["a"], &["first"]);
+        let mut review = step("review", &["clarify"]);
+        review.review = true;
+        review.require_grounding = true;
+        assert!(def(vec![review, first.clone(), clarify])
+            .validate_ordered()
+            .is_ok());
+        assert!(def(vec![first]).validate_ordered().is_ok());
+    }
+
+    #[test]
+    fn validate_ordered_rejects_general_workflow_shapes_without_changing_validate() {
+        let root = step("root", &[]);
+        let second = step("second", &["root"]);
+        let mut parallel = second.clone();
+        parallel.parallel_group = Some("parallel".into());
+        let mut tolerant = second.clone();
+        tolerant.tolerate_failed_deps = true;
+        let mut collect = collect_step("collect", &["root"], None);
+        collect.depends_on = vec!["root".into()];
+        for steps in [
+            vec![root.clone(), step("other-root", &[])],
+            vec![root.clone(), second.clone(), step("branch", &["root"])],
+            vec![root.clone(), second, step("join", &["root", "second"])],
+            vec![root.clone(), step("duplicate-edge", &["root", "root"])],
+            vec![root.clone(), parallel],
+            vec![root.clone(), tolerant],
+            vec![root, collect],
+        ] {
+            let workflow = def(steps);
+            assert!(workflow.validate().is_ok(), "{workflow:?}");
+            assert!(workflow.validate_ordered().is_err(), "{workflow:?}");
         }
     }
 

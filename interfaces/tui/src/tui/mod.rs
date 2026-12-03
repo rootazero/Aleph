@@ -1056,6 +1056,7 @@ async fn main_loop<'c>(
                     // tick that shows it for the first time has to be the one
                     // that decides to redraw, not some later action.
                     state.current_run.is_some()
+                        || state.chat_line_cache.reveal.pending()
                         || state.btw.active_run_id().is_some()
                         || state.dialog.is_some(),
                     state.is_connected != was_connected,
@@ -1099,6 +1100,7 @@ async fn main_loop<'c>(
                 dispatch_gateway_text(state, client, &text, "Command error").await;
             }
             Action::CancelRun(run_id) => {
+                state.chat_line_cache.reveal.flush();
                 if !rpc_jobs.enqueue(
                     client,
                     rpc_jobs::RpcTag {

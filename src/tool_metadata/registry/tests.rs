@@ -19,20 +19,19 @@ async fn test_register_builtin_tools() {
     let registry = ToolCatalog::new();
     registry.register_builtin_tools().await;
 
-    // Should register 8 curated multi-word commands (2 skill + groupchat +
-    // session_new [aliases: new, clear] + cron + voice + goal + help). Media
-    // generation (/image /video /audio /speech) and agent switching (/agent)
-    // are surfaced via SHORTHAND_ALIASES seeding, NOT curated here.
-    assert_eq!(registry.count().await, 8);
+    // Curated builtins cover skill read/list, groupchat, session_new, cron, voice,
+    // goal, loop and help. Media generation and agent switching use shorthand aliases.
+    assert_eq!(registry.count().await, 9);
 
     let builtins = registry.list_builtin_tools().await;
-    assert_eq!(builtins.len(), 8);
+    assert_eq!(builtins.len(), 9);
 
     // Verify tool names
     let names: Vec<_> = builtins.iter().map(|t| t.name.as_str()).collect();
     assert!(names.contains(&"skill_read"));
     assert!(names.contains(&"skill_list"));
     assert!(names.contains(&"goal"));
+    assert!(names.contains(&"loop"));
     assert!(names.contains(&"help"));
 
     // Round-3 CUT: these dead curated commands (no execute_tool arm / no
@@ -57,8 +56,8 @@ async fn test_list_root_commands() {
     registry.register_custom_commands(&rules).await;
 
     let roots = registry.list_root_commands().await;
-    // 8 curated builtins + 1 custom = 9 (aliases are not separate tools)
-    assert_eq!(roots.len(), 9);
+    // Nine curated builtins and one custom command. Aliases share their tool entry.
+    assert_eq!(roots.len(), 10);
 
     // First should be builtins (sorted by priority)
     assert!(roots.iter().any(|t| t.name == "skill_list"));
@@ -994,7 +993,7 @@ async fn test_list_namespace_children_empty() {
 
 /// The curated builtins expose the cross-tool-standard shortcuts every
 /// reference CLI (codex/openclaw/hermes/kimi) ships: `/skills`, `/new`,
-/// `/clear`, plus the newly-surfaced `/goal` and `/help`. Each must resolve to
+/// `/clear`, plus `/goal`, `/loop`, and `/help`. Each must resolve to
 /// its canonical tool via the alias tier of `find_best_match`.
 #[tokio::test]
 async fn curated_builtins_expose_friendly_slash_aliases() {
@@ -1005,6 +1004,7 @@ async fn curated_builtins_expose_friendly_slash_aliases() {
         ("/skills", "skill_list"),
         ("/new", "session_new"),
         ("/clear", "session_new"),
+        ("/loop", "loop"),
         ("/goal", "goal"),
         ("/help", "help"),
     ] {

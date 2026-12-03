@@ -254,6 +254,20 @@ pub struct TaskObservationCut {
     pub revision: i64,
 }
 
+/// A revision in one incarnation of a canonical task's status history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSettlementCut {
+    pub incarnation: [u8; 16],
+    pub revision: i64,
+}
+
+/// The bounded status evidence read alongside a task in one snapshot.
+#[derive(Debug)]
+pub struct TaskSettlementSnapshot {
+    pub cut: TaskSettlementCut,
+    pub latest_terminal_revisions: Vec<(CoordTaskStatus, i64)>,
+}
+
 #[derive(Debug)]
 pub enum TaskObservation {
     Snapshot {
@@ -684,7 +698,34 @@ pub trait CoordTaskStore: Send + Sync {
     // --- Task CRUD ---
 
     async fn create_task(&self, task: NewCoordTask) -> crate::error::Result<CoordTask>;
+
+    /// Atomically create one ordered run or return its current canonical rows
+    /// in chain order on an exact replay. A changed request for the same run
+    /// ID fails, even if the existing tasks have since been edited or deleted.
+    ///
+    /// Each input must carry `workflow_run_id` matching `run_id`, a nonempty
+    /// `workflow_definition_revision` shared by the batch, and its unique
+    /// logical `workflow_step` ID. All tasks belong to one team. In this method
+    /// alone, `NewCoordTask::blocked_by` contains logical step IDs: empty for
+    /// the first input and exactly the previous input's `workflow_step` for
+    /// every later input. The store assigns stable task IDs and resolves those
+    /// edges in the same transaction as the inserts. Successful replays write
+    /// no rows and emit no creation events.
+    async fn create_workflow_tasks(
+        &self,
+        run_id: &str,
+        tasks: Vec<NewCoordTask>,
+    ) -> crate::error::Result<Vec<CoordTask>>;
+
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>>;
+
+    /// Read a task and its durable settlement evidence from the same snapshot.
+    async fn read_task_settlement(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<(CoordTask, Option<TaskSettlementSnapshot>)>> {
+        Ok(self.get_task(id).await?.map(|task| (task, None)))
+    }
     async fn update_task(
         &self,
         id: &str,

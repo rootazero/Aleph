@@ -1115,6 +1115,7 @@ impl HandlerRegistry {
         // for the `scope_id` filter's visibility rule.
         registry.register("goal.list", kanban::handle_list);
         registry.register("loop.list", kanban::handle_loop_list);
+        registry.register("loop.wakeup.manage", kanban::handle_loop_wakeup_manage);
 
         // Background sub-agent tree snapshot — reads the process-global
         // BackgroundAgentTracker (no per-boot state), but P1 (spec §11-1c)
@@ -1430,9 +1431,14 @@ impl HandlerRegistry {
                 );
             }
             if crate::gateway::caller_identity::current_caller_role().as_deref() == Some("operator")
-                && panel_capabilities::TERMINAL_PANEL_METHODS.iter().all(|method| {
-                    matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
-                })
+                && panel_capabilities::TERMINAL_PANEL_METHODS
+                    .iter()
+                    .all(|method| {
+                        matches!(
+                            self.handlers.get(*method),
+                            Some(RegisteredHandler::Plain(_))
+                        )
+                    })
             {
                 panel_capabilities::project_terminal(result);
             }

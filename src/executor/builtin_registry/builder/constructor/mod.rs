@@ -545,8 +545,12 @@ impl BuiltinToolRegistry {
             .with_cron_service(config.cron_service.clone())
             .with_team_store(config.team_store.clone());
 
-        // Loop subsystem — in-memory only (never tasks.db); cleared on restart.
-        let loop_registry = Arc::new(crate::looping::LoopRegistry::default());
+        let loop_store = crate::looping::LoopStore::open(
+            &crate::utils::paths::get_data_dir()
+                .map_err(|error| AlephError::other(format!("loop store data dir: {error}")))?
+                .join("loops.db"),
+        )?;
+        let loop_registry = Arc::new(crate::looping::LoopRegistry::with_store(loop_store)?);
         crate::looping::init_global(loop_registry.clone());
         let loop_tool = crate::builtin_tools::LoopTool::new(loop_registry);
 

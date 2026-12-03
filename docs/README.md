@@ -106,6 +106,7 @@ L3 文件名通常带日期（`2026-10-15-rightpane-stage1-slot-spec.md`），**
 - [PHASE_6B_BUILDER_AUDIT.md](reference/PHASE_6B_BUILDER_AUDIT.md)
 - [PLUGIN_SYSTEM.md](reference/PLUGIN_SYSTEM.md)
 - [PROCESS_MANAGEMENT.md](reference/PROCESS_MANAGEMENT.md)
+- [SESSION_WAKEUPS.md](reference/SESSION_WAKEUPS.md) — 会话唤醒与独立 Cron 作业 / Session wakeups and independent Cron jobs
 - [PRODUCT_TOPOLOGY.md](reference/PRODUCT_TOPOLOGY.md)
 - [REDLINES.md](reference/REDLINES.md)
 - [RELEASE.md](reference/RELEASE.md)

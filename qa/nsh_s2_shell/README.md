@@ -15,6 +15,27 @@ S2 外壳回执的复跑装置：一个隔离 Gateway 同时服务桌面嵌入�
 - `winlist.swift`: JSON lines for a process's windows, so `screencapture -l` can capture the shell window.
 - `evidence/`: the run the receipt cites.
 
+## Native restart regression
+
+在已登录的 macOS 桌面运行。需要 Python 3.11+、`swiftc` 和运行终端的 macOS「辅助功能」权限。夹具通过辅助功能树读取状态和点击按钮。改名场景会将窗口 A 置前，用原生键盘事件粘贴标题，随后恢复剪贴板。测试无需屏幕录制。先构建当前工作区的 Gateway 和嵌入 TSX 的 NSH Shell：
+
+```bash
+just panel-tsx-bundle
+cargo build --locked --bin aleph-server --bin aleph-subagents-provider
+cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel
+python3 qa/nsh_s2_shell/session_restart.py \
+  --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
+  --out target/qa-session-restart
+```
+
+默认在 `file` 和 `sqlite` 上各跑三个场景。用 `--backend file` 或 `--backend sqlite` 选择后端，用 `--scenario rename`、`--scenario subagents-rename` 或 `--scenario cold-delete` 选择场景。每次指定新的 `--out` 目录。每组在独立的临时目录通过 Desktop IPC 创建会话，再用同一数据目录和新 socket 重启真实 Gateway。子智能体场景默认使用 `--server` 同目录下的 `aleph-subagents-provider`，也可用 `--subagents-provider` 指定。若 macOS 在启动时始终未提供窗口辅助功能树，夹具会重新启动该窗口一次，并在报告中记录首次启动的进程号。操作和结果断言各执行一次。
+
+- **跨窗口改名**：A 在会话列表保存新标题，B 留在会话列表，必须自动显示新标题且旧标题消失。随后从 B 打开新标题对应的会话，验证仍是同一个会话、原消息仍在。
+- **子智能体分组跨窗口改名**：重启后通过本地脚本模型和真实 companion 创建一个子任务，等它进入终态。B 打开概览的子智能体列表，A 在会话列表保存新标题。B 必须原地更新分组标题、仍显示同一子任务，并能从新标题打开对应的会话。
+- **重启后直接删除**：B 打开旧聊天并确认消息已加载，A 直接删除会话。B 必须自动回到「New conversation」、移除旧消息和侧栏条目，并显示跨窗口删除提示。A 的会话列表也必须清空。单独启动这一组可避免改名事件预热归属缓存。
+
+`--out/<场景>/<后端>/` 下保存 `report.json`、Gateway 日志及两个窗口的辅助功能树，子智能体场景还有本地模型日志。任一场景失败时进程返回非零状态。此测试使用登录桌面，按需从真机 QA 运行。
+
 ## Replay / 复跑 (macOS arm64)
 
 ```bash
@@ -38,6 +59,40 @@ terminal, and `screencapture` needs Screen Recording permission.
 For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and use a fresh `--out`. The runner uses Go and OpenSSL to start a loopback HTTPS proxy in front of its plaintext Gateway, then runs the same Chrome assertions.
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
+
+## Session Wakeups / 会话唤醒
+
+`verify_loop_wakeups.py --extended` exercises the real Gateway with an isolated model fixture. Its receipt covers same-session wakeups, scoped controls, independent Cron delivery, restart and interrupted-run settlement, typed task events and source withdrawal, workflow, process monitoring, native batches, and Panel's Desktop IPC route. A separate invocation pairs the packaged Web Panel and exercises create, edit, refresh, pause, resume, and stop over V1 with scope and commit notifications checked on the wire.
+
+`verify_loop_wakeups.py --extended` 使用隔离模型和真实 Gateway，验证原会话唤醒、权限、独立 Cron 派发、重启与中断结算、类型化任务事件与来源撤销、工作流、进程监视、原生批次以及 Panel 的 Desktop IPC 路由。单独运行 Web 夹具可通过真实配对验证创建、编辑、刷新、暂停、恢复和停止，并检查 V1 的权限与提交通知。
+
+Use a trusted installation, such as an unpacked Aleph Desktop release, with the Sandbox and Subagents companions selected under its `aleph-providers` directory. For a development build, stage and select both companion manifests beside the Gateway using the same installer routines as the package. / 使用可信安装目录，例如解包后的 Aleph Desktop 发行包，并确认 `aleph-providers` 目录中的 Sandbox 和 Subagents 已选定版本。开发构建可沿用打包脚本的安装逻辑，在 Gateway 旁安装并选择两个 Provider 的 manifest。
+
+```bash
+server=/path/to/trusted/aleph-server
+uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
+  --server "$server" --out /tmp/session-wakeup-qa --extended
+just panel-tsx-web
+uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
+  --server "$server" --out /tmp/session-wakeup-qa \
+  --panel-dir "interfaces/panel/out-web/Aleph Panel" --node-modules ./node_modules
+```
+
+Use a `node_modules` directory containing Playwright and its installed Chromium, or set `ALEPH_BROWSER_LIVE_CHROME_PATH` to a local Chrome executable. / `--node-modules` 指向含 Playwright 的目录并安装 Chromium，也可用 `ALEPH_BROWSER_LIVE_CHROME_PATH` 指定本机 Chrome。
+
+For the Linux native path, run in a graphical session with AT-SPI enabled. Use the distribution's Python and its PyGObject and PyAT-SPI packages, plus `websockets`. The driver opens the real GTK window, selects its controls through AT-SPI, and checks the same wakeup instance through Core after each operation. On Hyprland with `grim` it can also capture the foreground fixture window. / 在启用 AT-SPI 的 Linux 图形会话里运行，使用发行版 Python、PyGObject、PyAT-SPI 和 `websockets`。脚本通过 AT-SPI 操作真实 GTK 窗口，每步都从 Core 核对同一实例。Hyprland 与 `grim` 可另存前台测试窗口截图。
+
+```bash
+just panel-tsx-bundle
+cargo build --locked -p aleph-nsh-shell --features tsx-panel
+native_python=/usr/bin/python3
+native_site=$($native_python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+PYTHONPATH="$native_site" uv run --no-project --with websockets --python "$native_python" \
+  python qa/nsh_s2_shell/verify_loop_wakeups_native_linux.py \
+  --server "$server" --shell target/debug/aleph-nsh-shell --out /tmp/session-wakeup-native-qa
+```
+
+[macOS native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-macos.md) · [Windows native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-windows.md)
 
 ## Gateway Logs bookmark / Gateway 日志书签
 

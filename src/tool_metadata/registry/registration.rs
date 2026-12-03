@@ -152,7 +152,10 @@ impl ToolRegistrar {
             "Manage scheduled tasks",
             ToolSource::Builtin,
         )
-        .with_usage("/cron manage list | /cron manage create <task>")
+        .with_usage(
+            "/cron manage list | /cron manage run <job_id> | \
+             /cron manage create --name <name> --prompt <instruction> --schedule '<JSON>'",
+        )
         .with_sort_order(83);
 
         conflict_resolver
@@ -198,6 +201,19 @@ impl ToolRegistrar {
             .register_with_conflict_resolution(goal_cmd)
             .await;
 
+        // Discover the session-bound control without constructing a standalone tool.
+        let loop_cmd = UnifiedTool::new(
+            "builtin:loop",
+            "loop",
+            "Wake the current conversation on a schedule or task event",
+            ToolSource::Builtin,
+        )
+        .with_usage("/loop [interval] <instruction> | /loop status | /loop pause | /loop stop")
+        .with_sort_order(86);
+        conflict_resolver
+            .register_with_conflict_resolution(loop_cmd)
+            .await;
+
         // Help command — list available slash commands. The single universal
         // essential absent from Aleph (openclaw/hermes/kimi all ship `/help`).
         // Execution is intercepted in the inbound router (`handle_help`), which
@@ -218,7 +234,7 @@ impl ToolRegistrar {
             .register_with_conflict_resolution(help_cmd)
             .await;
 
-        info!("Registered builtin tools (skill_* [alias: skills] + groupchat + session_new [aliases: new, clear] + cron_manage + voice + goal + help)");
+        info!("Registered builtin tools (skill_* [alias: skills] + groupchat + session_new [aliases: new, clear] + cron_manage + voice + goal + loop + help)");
     }
 
     /// Register skills and plugin commands from `SkillInfo` rows (Flat

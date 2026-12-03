@@ -159,29 +159,13 @@ pub(crate) fn goal_tier_live(session_key: &str) -> bool {
     }
 }
 
-/// Is the loop-keyed Strategy tier live for this session? The loop sibling of
-/// [`goal_tier_live`] (goal hardening ⑦, never mirrored until round 4).
-///
-/// The loop-welded plan is persistent SQLite, but the loop registry is process
-/// memory — a daemon restart clears every loop *by design* while the weld row
-/// survives with no owner and no remaining lifecycle site that could ever
-/// delete it (every clear is gated on live registry state or a tool verb that
-/// finds one). Without this gate the orphan plan silently steers every later
-/// turn of the resumed session. Gating on registry *presence* (any status —
-/// the tool `stop` and both gateway stop paths already delete the weld, so a
-/// present-but-stopped loop briefly keeping the tier live is harmless) keeps
-/// the row on disk while it stops steering.
-///
-/// `Paused` is the one status that must be excluded explicitly, exactly as
-/// [`goal_tier_live`] excludes `GoalStatus::Paused`. A pause deliberately does
-/// NOT delete the weld — the plan is still the plan when the loop resumes — and
-/// unlike the momentary stopped-but-present window, a pause can last hours. Left
-/// live, the held loop's plan would keep steering every ordinary turn of a
-/// session whose watch the user explicitly put down. Registry uninitialized (host
-/// tests, early boot) → fail open, matching `goal_tier_live`.
+/// A loop's strategy steers turns only while that durable loop is active.
+/// Pausing retains the plan for resume. Scheduled settlement can stop a loop
+/// while the plan row remains present. Before the registry is installed, use
+/// the same startup behavior as [`goal_tier_live`].
 pub(crate) fn loop_tier_live(session_key: &str) -> bool {
     match crate::looping::global() {
-        Some(reg) => reg.get(session_key).is_some_and(|l| !l.is_paused()),
+        Some(reg) => reg.get(session_key).is_some_and(|state| state.is_active()),
         None => true,
     }
 }

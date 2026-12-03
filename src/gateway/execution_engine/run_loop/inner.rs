@@ -4,6 +4,8 @@
 //! `run_agent_loop` (in the parent module) wraps this with the
 //! `BeforeAgentStart` / `AgentEnd` lifecycle hooks.
 
+use std::collections::{BTreeSet, HashMap, HashSet};
+
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
@@ -13,11 +15,15 @@ use crate::sync_primitives::{Arc, AtomicU64};
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
 };
-use crate::config::types::policies::ExecTier;
+use crate::config::types::policies::{ExecTier, SessionMode};
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
+use crate::extension::visibility::VisibilityCtx;
+use crate::extension::ExtensionManager;
 use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::EventEmitter;
+use crate::tool_metadata::UnifiedTool;
+use crate::tools::{runtime::LoopToolRegistry, scoped::DeferredTools};
 
 use crate::executor::ToolRegistry;
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
@@ -35,7 +41,675 @@ use super::project_context::{fire_session_start, lifecycle_hook_context, workspa
 use super::journal_hook_stop;
 use crate::session::events::RunOutcome;
 
+struct AllowedToolMetadata {
+    names: BTreeSet<String>,
+    plugin_providers: HashMap<String, (String, String)>,
+}
+
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
+    fn allowed_tool_metadata(
+        &self,
+        run_id: &str,
+        agent: &AgentInstance,
+        visibility: &VisibilityCtx,
+        extension_manager: Option<&Arc<ExtensionManager>>,
+        slash_skill_scope: Option<&HashSet<String>>,
+    ) -> AllowedToolMetadata {
+        // Build tool registry inputs (filtered by agent whitelist).
+        let mut allowed_tools: Vec<UnifiedTool> = self
+            .tools
+            .iter()
+            .filter(|t| !matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
+            .filter(|t| agent.is_tool_allowed(&t.name))
+            .cloned()
+            .collect();
+        if let Some(ext_manager) = extension_manager {
+            allowed_tools.extend(active_plugin_tools_for_agent(
+                ext_manager,
+                agent,
+                visibility,
+            ));
+        } else {
+            allowed_tools.extend(
+                self.tools
+                    .iter()
+                    .filter(|t| matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
+                    .filter(|t| agent.is_tool_allowed(&t.name))
+                    .cloned(),
+            );
+        }
+
+        if slash_skill_scope.is_some() {
+            let before = allowed_tools.len();
+            let dropped =
+                super::super::slash_skill_scope::narrow(&mut allowed_tools, slash_skill_scope);
+            info!(
+                run_id = run_id,
+                before,
+                after = allowed_tools.len(),
+                dropped,
+                skill_scope = ?slash_skill_scope,
+                "Applied slash-skill allowed_tools restriction"
+            );
+        }
+
+        let plugin_providers = allowed_tools
+            .iter()
+            .filter_map(|tool| {
+                let crate::tool_metadata::ToolSource::Plugin { plugin_id } = &tool.source else {
+                    return None;
+                };
+                let provider =
+                    extension_manager?.plugin_tool_provider_name(plugin_id, &tool.name)?;
+                Some((provider, (plugin_id.clone(), tool.name.clone())))
+            })
+            .collect();
+        AllowedToolMetadata {
+            names: allowed_tools.into_iter().map(|tool| tool.name).collect(),
+            plugin_providers,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn project_request_tools(
+        &self,
+        run_id: &str,
+        agent: &AgentInstance,
+        allowed_tools: &AllowedToolMetadata,
+        visibility: &VisibilityCtx,
+        extension_manager: Option<&Arc<ExtensionManager>>,
+        slash_skill_scope: Option<&HashSet<String>>,
+        session_mode: SessionMode,
+        mode_core_tools: &mut Vec<String>,
+        require_host: bool,
+    ) -> Result<(Arc<LoopToolRegistry>, BTreeSet<String>, Arc<DeferredTools>), ExecutionError> {
+        // Project one immutable capability-registry snapshot for this request.
+        // Builtins, markdown skills, and MCP handlers all use the same
+        // descriptor/handler generation. Plugin tools remain a narrow
+        // compatibility projection below because their executor metadata
+        // (usage origin and result budget) is not represented by this
+        // registry entry.
+        let mut loop_registry_inner = LoopToolRegistry::new();
+        let mut allowed_names = allowed_tools.names.clone();
+
+        let mcp_tool_names = match super::super::tool_service_builder::mcp_tool_registry() {
+            Some(mcp_registry) => {
+                let visible = visible_mcp_servers(visibility.clone(), extension_manager.cloned());
+                // Both services below receive this same Arc through the
+                // shared projection; Scoped::new retains it, not a global
+                // re-lookup or a second callable map.
+                loop_registry_inner.bind_canonical_registry(mcp_registry.clone(), visible.clone());
+                match select_canonical_mcp_projection(
+                    true,
+                    canonical_mcp_host_state(
+                        crate::capability::projection_host::projection_host()
+                            .map(|host| host.as_ref()),
+                        mcp_registry.revision(),
+                    )
+                    .await,
+                ) {
+                    CanonicalMcpProjection::Applied(entries) => {
+                        let joined = join_canonical_tools(
+                            &entries,
+                            &mut loop_registry_inner,
+                            |name, source| {
+                                if let crate::tools::service::ToolSource::Extension { plugin_id } =
+                                    source
+                                {
+                                    let (owner, logical_name) =
+                                        allowed_tools.plugin_providers.get(name)?;
+                                    return (owner == plugin_id).then(|| logical_name.clone());
+                                }
+                                (agent.is_tool_allowed(name)
+                                    && super::super::slash_skill_scope::admits(
+                                        slash_skill_scope,
+                                        name,
+                                    ))
+                                .then(|| name.to_owned())
+                            },
+                            &visible,
+                            &mut allowed_names,
+                        );
+                        if !joined.is_empty() {
+                            info!(
+                                run_id = run_id,
+                                count = joined.len(),
+                                "canonical capability snapshot projected"
+                            );
+                        }
+                        joined
+                    }
+                    CanonicalMcpProjection::MissingHost => {
+                        // Production boot installs the host before admitting
+                        // consumers. A missing host is a wiring failure, not
+                        // permission to rebuild a second authority.
+                        if require_host {
+                            return Err(ExecutionError::Failed(
+                                "capability projection host missing".into(),
+                            ));
+                        }
+                        warn!(run_id = run_id, "capability projection host missing");
+                        std::collections::BTreeSet::new()
+                    }
+                    CanonicalMcpProjection::UnavailableHost => {
+                        // Before readiness, or after close/invalidation, the
+                        // installed host is fail-closed and exposes no tools.
+                        if require_host {
+                            return Err(ExecutionError::Failed(
+                                "capability projection host unavailable".into(),
+                            ));
+                        }
+                        warn!(run_id = run_id, "capability projection host unavailable");
+                        std::collections::BTreeSet::new()
+                    }
+                    CanonicalMcpProjection::HostlessCompatibility => unreachable!(
+                        "a present canonical registry cannot select hostless compatibility"
+                    ),
+                }
+            }
+            None => {
+                // Never resurrect old Builtin/markdown/MCP projections when
+                // the canonical authority is missing, even on alternate
+                // production entry points. Fixtures construct Scoped directly.
+                return Err(ExecutionError::Failed(
+                    "canonical capability registry is not installed; tool dispatch refused".into(),
+                ));
+            }
+        };
+
+        // `allowed_names` is already complete for the canonical snapshot.
+        // An empty set retains the existing allow-all meaning used by
+        // ScopedToolService.
+
+        // Register the on-demand schema loader ONLY when progressive
+        // disclosure is active. When disabled (core empty / ["*"]), nothing
+        // is collapsed, so get_tool_schema has nothing to serve and must NOT
+        // appear — keeping the tool surface byte-identical to pre-feature
+        // (escape hatch) and preserving prompt-cache continuity.
+        if crate::tools::scoped::ProgressiveDisclosureRewriter::is_enabled(mode_core_tools) {
+            // Snapshot every tool's ORIGINAL full schema before progressive
+            // disclosure collapses them, then register the on-demand loader.
+            let schema_snapshot: std::collections::HashMap<String, serde_json::Value> =
+                loop_registry_inner
+                    .tool_definitions()
+                    .into_iter()
+                    .map(|d| (d.name, d.parameters))
+                    .collect();
+            loop_registry_inner.register_request_local(Box::new(
+                crate::tools::schema_lookup::SchemaLookupTool::new(std::sync::Arc::new(
+                    schema_snapshot,
+                )),
+            ));
+            // Ensure the loader survives a non-empty allow-filter (empty =
+            // allow-all; inserting into an empty set would flip it restrictive).
+            if !allowed_names.is_empty() {
+                allowed_names
+                    .insert(crate::tools::schema_lookup::SchemaLookupTool::NAME.to_string());
+            }
+        }
+
+        // Deferred exposure tier (opt-in): when `[tools] defer_mcp_tools`
+        // is on, MCP tools are dropped from the model's initial list and
+        // surfaced only via `tool_search`. Build the search corpus from the
+        // pre-collapse registry snapshot (name + description + full schema)
+        // and register the meta-tool. Empty when off ⇒ byte-identical.
+        // ONE shared handle: the ScopedToolService filters on it and
+        // `tool_search` shrinks it when the model discovers a tool. Two
+        // independent sets here would make deferred tools permanently
+        // uncallable, which is exactly the bug this replaced.
+        // Mode-deferred families join the same tier: the session mode's
+        // static name partition (chat defers desktop/browser/media/teams/
+        // automation, code defers desktop/media, work defers nothing) is
+        // computed against the registry's REAL names, so a family that is
+        // not registered costs nothing. One shared handle with
+        // `tool_search` keeps every deferred tool promotable (R7).
+        let mut deferred_names = if self.config.defer_mcp_tools {
+            mcp_tool_names
+        } else {
+            std::collections::BTreeSet::new()
+        };
+        deferred_names.extend(
+            loop_registry_inner
+                .tool_definitions()
+                .into_iter()
+                .map(|d| d.name)
+                .filter(|name| session_mode.defers_tool(name)),
+        );
+        let deferred = if deferred_names.is_empty() {
+            DeferredTools::empty()
+        } else {
+            DeferredTools::new(deferred_names)
+        };
+        if !deferred.is_empty() {
+            let docs: Vec<crate::tools::tool_search::ToolDoc> = loop_registry_inner
+                .tool_definitions()
+                .into_iter()
+                .map(|d| crate::tools::tool_search::ToolDoc {
+                    name: d.name,
+                    description: d.description,
+                    schema: d.parameters,
+                })
+                .collect();
+            loop_registry_inner.register_request_local(Box::new(
+                crate::tools::tool_search::ToolSearchTool::new(docs, deferred.clone()),
+            ));
+            if !allowed_names.is_empty() {
+                allowed_names.insert(crate::tools::tool_search::ToolSearchTool::NAME.to_string());
+            }
+            // tool_search joins the collapsed-but-unsnapshotted class
+            // (registered AFTER the get_tool_schema snapshot above, like
+            // subagent/get_tool_schema — see `default_core_tools`'s
+            // invariant): keep it schema-resident so the rewriter never
+            // points the model at a snapshot lookup that must miss. Only
+            // when disclosure is active — pushing into an empty core set
+            // would flip the operator's escape hatch back on.
+            if crate::tools::scoped::ProgressiveDisclosureRewriter::is_enabled(mode_core_tools) {
+                let ts = crate::tools::tool_search::ToolSearchTool::NAME;
+                if !mode_core_tools.iter().any(|c| c == ts) {
+                    mode_core_tools.push(ts.to_string());
+                }
+            }
+        }
+
+        Ok((Arc::new(loop_registry_inner), allowed_names, deferred))
+    }
+
+    async fn native_subagent_tool(
+        &self,
+        run_id: &str,
+        request: &RunRequest,
+        parent_view_for_children: Arc<dyn crate::tools::service::ToolService>,
+        extension_manager: Option<&Arc<crate::extension::ExtensionManager>>,
+        session_mode: SessionMode,
+        parent_turn: Option<(&super::super::RunTraceSinks, &CancellationToken)>,
+    ) -> Result<crate::agents::subagent_tool::SubagentTool, ExecutionError> {
+        use crate::agents::subagent_tool::SubagentTool;
+        use crate::agents::AgentRegistry;
+
+        let orchestrator = match self.orchestrator.get() {
+            Some(o) => o,
+            None => {
+                error!(
+                    run_id = run_id,
+                    "Orchestrator not wired when constructing SubagentTool"
+                );
+                return Err(ExecutionError::Orchestrator(
+                    "orchestrator not yet initialised — boot ordering error".to_string(),
+                ));
+            }
+        };
+
+        // Reuse the boot-time `AgentRegistry` (same Arc the harness
+        // received). Falling back to `with_builtins()` only protects
+        // test fixtures / the simple engine that skip
+        // `Orchestrator::with_agent_registry` — production must
+        // always have it set, otherwise subagents cannot resolve
+        // user-defined agents.
+        let agent_registry = match orchestrator.agent_registry.clone() {
+            Some(registry) => registry,
+            None if parent_turn.is_some() => {
+                warn!(
+                    run_id,
+                    "Orchestrator has no agent_registry; subagent will only see built-ins (boot wiring gap)"
+                );
+                Arc::new(AgentRegistry::with_builtins())
+            }
+            None => {
+                return Err(ExecutionError::Failed(
+                    "native agent registry is unavailable".into(),
+                ))
+            }
+        };
+        // Engine-lifetime tracker: background sub-agents must stay
+        // pollable (`check_status` / `list`) and cancellable on turns
+        // AFTER the one that spawned them. A per-request tracker here
+        // silently dropped every result once the spawning run returned.
+        let background_tracker = self.subagents.tracker().clone();
+        let run_chain = crate::harness::chain_context::ChainContext::new();
+        let sub_session = orchestrator.session_service.clone();
+        // Phase 3 — route spawned subagents through the same
+        // failure-only FailoverProvider chain the main harness uses.
+        // Provider/model selection is explicit at the binding point;
+        // this chain only retries a failed provider/model and does not
+        // perform semantic routing or consult legacy provider hints.
+        // Falls back to the bare default provider only when the
+        // orchestrator carries no chain (test / simple-engine paths).
+        let (sub_provider, agent_overrides) = match &orchestrator.subagent_routing {
+            Some(chain) => (chain.default.current(), chain.agent_overrides.clone()),
+            None => (
+                self.provider_registry.default_provider(),
+                std::collections::HashMap::new(),
+            ),
+        };
+        let t = self.subagents.attach(
+            SubagentTool::new(
+                sub_provider,
+                run_chain,
+                agent_registry,
+                background_tracker,
+                sub_session,
+                parent_view_for_children,
+            ),
+            run_id,
+        );
+        let t = match parent_turn {
+            Some((trace, cancel)) => trace.hand_to_subagents(t).with_cancel_token(cancel.clone()),
+            None => t,
+        };
+        let mut t = t
+            .with_parent_agent_id(request.session_key.agent_id().to_string())
+            .with_parent_session_id(request.session_key.to_key_string())
+            .with_provider_overrides(agent_overrides)
+            .with_sandbox_factory(orchestrator.sandbox_factory.clone());
+        // Stage 5a (#9) — inherit the main harness's guardrail
+        // registry so spawned subagents enforce the same
+        // Input/Output/ToolCall checks. `None` (mocks / simple
+        // engine / no [guardrails] config) leaves subagents
+        // unguarded, matching the main harness.
+        if let Some(g) = orchestrator.harness.guardrails() {
+            t = t.with_guardrails(g);
+        }
+        // Stage A (P1) — inherit the main harness's `[stability]`
+        // runaway protection so a stuck/looping/hung subagent aborts on
+        // the same stall watchdog, consecutive-failure cap, and per-turn
+        // timeout the parent run enforces. The whole plumbing
+        // (SubagentTool → AgentRuntime → SpawnerBase → HarnessDeps)
+        // existed and was documented "inherited by subagents", but this
+        // construction site never populated it — subagents ran unbounded.
+        // `None` (no [stability] config / mocks / simple engine) leaves
+        // subagents unbounded, matching the main harness.
+        if let Some(sc) = orchestrator.harness.stall_config() {
+            t = t.with_stall_config(sc);
+        }
+        if let Some(cap) = orchestrator.harness.consecutive_failure_cap() {
+            t = t.with_consecutive_failure_cap(cap);
+        }
+        if let Some(tt) = orchestrator.harness.turn_timeout() {
+            t = t.with_turn_timeout(tt);
+        }
+        // B15 — inherit the main harness's boot-time `[execution]
+        // max_iterations` so a subagent whose role declares no cap is
+        // capped too. The main path is never uncapped; the spawn path
+        // passed `AgentDef.max_iterations` straight through, and `None`
+        // there means *unbounded* — the built-in "default" role (the
+        // landing spot when the model omits `agent_type`) declares no
+        // cap, so it ran until the spawn timeout killed it and discarded
+        // the work. `None` here (mocks / simple engine) still leaves the
+        // child capped at the spawner's fallback.
+        if let Some(mi) = orchestrator.harness.default_max_iterations() {
+            t = t.with_default_max_iterations(mi);
+        }
+        // Inherit the runner's `[tool_service] parallel_tool_concurrency`
+        // so a subagent's Act-phase cap (including 0/1 = disabled)
+        // matches the operator's configured value. The whole chain
+        // (SubagentTool → AgentRuntime → SpawnerBase → HarnessDeps)
+        // previously bottomed out in a hardcoded config default, so
+        // disabling parallel dispatch never reached subagents.
+        if let Some(cap) = orchestrator.harness.parallel_tool_concurrency() {
+            t = t.with_parallel_tool_concurrency(cap);
+        }
+        // Inherit the runner's `[context_budget]` config so a spawned
+        // child builds its OWN budget + compactor + preflight pipeline.
+        // The spawner pinned all three to `None`, so a subagent had no
+        // context management whatsoever: `build_prompt` replays the
+        // whole child log every turn, nothing compacted it, and when the
+        // provider finally said `prompt_too_long` the reactive drain
+        // found no compactor, marked the rescue exhausted, and killed
+        // the run. `None` (mocks / simple engine / `[context_budget]`
+        // disabled) keeps the child unmanaged, matching the main run.
+        if let Some(cfg) = orchestrator.harness.context_budget_config() {
+            t = t.with_context_budget_config(cfg);
+        }
+        // ...and the per-run refiner + window override the main loop
+        // sizes its own prompt budget with, so a child pinned to a
+        // narrow model gets a prompt budget sized to ITS window
+        // rather than the chain minimum's.
+        if let Some(refiner) = orchestrator.harness.context_budget_refiner() {
+            t = t.with_context_budget_refinement(
+                refiner,
+                orchestrator.harness.primary_context_window(),
+            );
+        }
+        // ...and the flash-tier summarizer that config's compactor is
+        // meant to run on. Inheriting the budget without this gave the
+        // child a compactor that billed the main reasoning model for
+        // every summarization the root agent had already routed to a
+        // cheap sibling — silent, and multiplied by the fan-out width.
+        if let Some(cheap) = orchestrator.harness.cheap_summary_provider() {
+            t = t.with_cheap_summary_provider(cheap);
+        }
+        // AGENTS-R4-01 — wire the parent runner's verifier chain so the
+        // child gets the same ToolLoopVerifier / StopHookVerifier /
+        // ScratchpadGoalVerifier / MutationEvidenceVerifier protection.
+        // The whole plumbing (SubagentTool → AgentRuntime → SpawnerBase
+        // → HarnessDeps) existed on the main path but this construction
+        // site never called `with_verifier_chain`, so every spawned
+        // subagent silently ran with `verifier_chain: None`. `None`
+        // here (mocks / simple engine with no chain) keeps the legacy
+        // no-verifier behaviour, but explicitly opted-in.
+        if let Some(vc) = orchestrator.harness.verifier_chain() {
+            t = t.with_verifier_chain(vc);
+        }
+        // P3 Stage I — hand subagents the shared plugin-registry handle
+        // so a role declaring `mcp_servers:` frontmatter can provision
+        // its per-agent MCP scope (reference validation + referenced-tool
+        // snapshot at spawn). The whole chain (SubagentTool →
+        // AgentRuntime → SpawnerBase → McpScope::provision) existed but
+        // this construction site never populated it, so such a subagent
+        // fail-loud'd at spawn ("plugin_registry is None but
+        // agent_def.mcp_servers is non-empty"). `None` (mocks / simple
+        // engine with no extension manager) leaves MCP scope disabled,
+        // which only fail-louds if a role actually declares mcp_servers.
+        if let Some(ext) = extension_manager {
+            t = t.with_plugin_registry(ext.plugin_registry_handle());
+        }
+        // Fix 4 — thread the capture-filter registry so a spawned
+        // subagent's completion fires `on_delegation` memory-extension
+        // hooks (spawn.rs `dispatch_on_delegation`) and the child's
+        // memory writes route through the capture filter. The whole
+        // chain (SubagentTool → AgentRuntime → SpawnerBase) existed and
+        // `dispatch_on_delegation` was fully built, but this site never
+        // populated `capture_registry`, so `deleg_registry` was always
+        // None. `None` (tests / simple engine / no memory extensions)
+        // leaves it dormant — the registry no-ops when empty.
+        if let Some(cr) = self.capture_registry.as_ref() {
+            t = t.with_capture_registry(cr.clone());
+        }
+        if let Some(runtime) = self.memory_runtime.as_ref() {
+            t = t.with_memory_runtime(Arc::downgrade(runtime));
+        }
+        if let Some(ref mgr) = self.teammate_manager {
+            t = t.with_teammate_manager(mgr.clone());
+        }
+        if let Some(ref router) = self.message_router {
+            t = t.with_message_router(router.clone());
+        }
+        if let Some(ref inbox) = self.inbox {
+            t = t.with_inbox(inbox.clone());
+        }
+        if let Some(ref writer) = self.raw_memory_writer {
+            t = t.with_raw_memory_writer(writer.clone());
+        }
+        // Weld the run-global Strategy into every spawned subagent's
+        // inline prompt (StraTA spec §7). A subagent is a downstream
+        // execution node, so it must carry the same system-level
+        // Strategy the parent run's prompt does. Mirror the main
+        // harness's goal-then-loop precedence (`active_strategy`) and
+        // the exact body `StrategyLayer` emits (`render_strategy_summary`,
+        // the same string fed into `ResolvedContext.strategy`), so the
+        // child's inline `<strategy>` weld is byte-identical to the
+        // parent's cached layer. Fail-soft: no Strategy → no call → the
+        // child prompt stays byte-identical to the pre-feature baseline.
+        if let Some(s) = crate::orchestrator::harness_bridge::active_strategy(
+            &request.session_key.to_key_string(),
+        )
+        .await
+        {
+            t = t.with_strategy(crate::strategy::render_strategy_summary(&s));
+        }
+        // The child's tool surface is built from the parent's mode
+        // partition (`parent_view_for_children` above), so tell the
+        // child which mode that was. Work is the identity partition —
+        // skip the weld to keep those child prompts byte-identical.
+        if session_mode != crate::config::types::policies::SessionMode::Work {
+            t = t.with_session_mode(session_mode);
+        }
+        Ok(t)
+    }
+
+    pub(in crate::gateway::execution_engine) async fn launch_native_loop_batch_item(
+        &self,
+        request: &RunRequest,
+        agent: &AgentInstance,
+        dispatch_id: &str,
+        input: &serde_json::Value,
+        cancel: &CancellationToken,
+    ) -> Result<(), ExecutionError> {
+        use crate::agents::subagent_tool::BackgroundLaunchError;
+        use crate::config::types::policies::effective_permission;
+        use crate::extension::PermissionAction;
+        use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
+
+        if cancel.is_cancelled() {
+            return Err(ExecutionError::Cancelled);
+        }
+        if request.session_key.agent_id() != agent.id() || super::request_scope(request).is_none() {
+            return Err(ExecutionError::Failed(
+                "native batch requires the authorized session and agent".into(),
+            ));
+        }
+        if request.telecom_public.is_some() {
+            return Err(ExecutionError::Failed(
+                "native batches are unavailable for public telecom sessions".into(),
+            ));
+        }
+        if request
+            .workspace_path()
+            .is_some_and(|path| !path.is_absolute() || !path.is_dir())
+        {
+            return Err(ExecutionError::Failed(
+                "native batch workspace is unavailable".into(),
+            ));
+        }
+        super::deny_if_over_spend(request)?;
+
+        let workspace = request
+            .workspace_override
+            .clone()
+            .unwrap_or_else(|| ExecWorkspace::Directory(super::run_workspace(request, agent)));
+        let project_root = request.workspace_path().map(std::path::Path::to_path_buf);
+        let role = request.metadata.get("caller_role").cloned();
+        let launch = async {
+            let turn = self.resolve_turn_permissions(request, agent).await;
+            let slash_skill_scope =
+                super::super::slash_skill_scope::from_metadata(&request.metadata);
+            let policy = turn
+                .explicit
+                .as_ref()
+                .and_then(|policy| policy.for_children());
+            let permission = effective_permission(
+                policy.as_ref().map(|policy| &policy.policy),
+                Some(turn.tier),
+                super::super::turn_permissions::builtin_tool_facts("subagent"),
+            );
+            if turn.side_question
+                || !super::super::slash_skill_scope::admits(slash_skill_scope.as_ref(), "subagent")
+                || permission != PermissionAction::Allow
+            {
+                return Err(ExecutionError::Failed(
+                    "current tool policy does not allow unattended subagent dispatch".into(),
+                ));
+            }
+
+            let extension_manager = crate::gateway::handlers::plugins::get_extension_manager()
+                .ok()
+                .cloned();
+            let hook_executor = match extension_manager.as_ref() {
+                Some(manager) => {
+                    manager.ensure_loaded().await.map_err(|error| {
+                        ExecutionError::Failed(format!(
+                            "native batch extension policy unavailable: {error}"
+                        ))
+                    })?;
+                    let snapshot = manager.hook_executor_snapshot().await;
+                    (snapshot.hook_count() > 0).then(|| Arc::new(snapshot))
+                }
+                None => None,
+            };
+            let visibility = VisibilityCtx::for_authorized_run();
+            let mode = self.resolve_turn_mode(request).await;
+            let mut core_tools = mode.effective_core_tools(&self.config.core_tools);
+            let allowed_tools = self.allowed_tool_metadata(
+                &request.run_id,
+                agent,
+                &visibility,
+                extension_manager.as_ref(),
+                slash_skill_scope.as_ref(),
+            );
+            let (registry, allowed, deferred) = self
+                .project_request_tools(
+                    &request.run_id,
+                    agent,
+                    &allowed_tools,
+                    &visibility,
+                    extension_manager.as_ref(),
+                    slash_skill_scope.as_ref(),
+                    mode,
+                    &mut core_tools,
+                    true,
+                )
+                .await?;
+            let context = turn.turn_context(request, &request.run_id, true);
+            let parent_view = super::super::build_request_tool_service(
+                registry,
+                allowed,
+                None,
+                Some(context.without_telecom_authority()),
+                hook_executor,
+                request.session_key.to_key_string(),
+                policy,
+                turn.tier,
+                true,
+                &core_tools,
+                self.config.truncate_tool_descriptions,
+                deferred,
+                self.tool_health.clone(),
+            );
+            let tool = self
+                .native_subagent_tool(
+                    &request.run_id,
+                    request,
+                    parent_view,
+                    extension_manager.as_ref(),
+                    mode,
+                    None,
+                )
+                .await?;
+            tool.launch_supervised(dispatch_id, input, cancel)
+                .await
+                .map_err(|error| match error {
+                    BackgroundLaunchError::BeforeDispatch(reason) => ExecutionError::Failed(reason),
+                    BackgroundLaunchError::ExistingDispatch => ExecutionError::DeliveryUnconfirmed,
+                    BackgroundLaunchError::Cancelled => ExecutionError::Cancelled,
+                })
+        };
+
+        super::with_request_scope(
+            request,
+            crate::gateway::caller_identity::CALLER_ROLE.scope(
+                role,
+                crate::agents::with_agent_id(
+                    Some(agent.id().to_owned()),
+                    crate::projects::with_project_root(
+                        project_root,
+                        with_exec_workspace_binding(Some(workspace), launch),
+                    ),
+                ),
+            ),
+        )
+        .await
+    }
+
     /// Inner body of the think→act loop. `run_agent_loop` wraps this with the
     /// `BeforeAgentStart` / `AgentEnd` lifecycle hooks and supplies the
     /// pre-resolved extension manager + hook executor snapshot.
@@ -220,31 +894,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // per run, not one read per face.
         let visibility = crate::extension::visibility::VisibilityCtx::for_authorized_run();
 
-        // Build tool registry inputs (filtered by agent whitelist).
-        let base_allowed_tools: Vec<crate::tool_metadata::UnifiedTool> = self
-            .tools
-            .iter()
-            .filter(|t| !matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
-            .filter(|t| agent.is_tool_allowed(&t.name))
-            .cloned()
-            .collect();
-        let mut allowed_tools = base_allowed_tools.clone();
-        if let Some(ext_manager) = extension_manager.as_ref() {
-            allowed_tools.extend(active_plugin_tools_for_agent(
-                ext_manager,
-                &agent,
-                &visibility,
-            ));
-        } else {
-            allowed_tools.extend(
-                self.tools
-                    .iter()
-                    .filter(|t| matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
-                    .filter(|t| agent.is_tool_allowed(&t.name))
-                    .cloned(),
-            );
-        }
-
         // When a plugin COMMAND kicks off this run, restrict the tool surface
         // to its declared `allowed-tools` (written by `execute.rs`'s
         // `slash_skill_pregrant::split` from the slash mode). Without this the
@@ -261,34 +910,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // (absent = allow-all / `[]` = deny-all / names = narrow).
         let slash_skill_scope = super::super::slash_skill_scope::from_metadata(&request.metadata);
 
-        if slash_skill_scope.is_some() {
-            let before = allowed_tools.len();
-            let dropped = super::super::slash_skill_scope::narrow(
-                &mut allowed_tools,
-                slash_skill_scope.as_ref(),
-            );
-            info!(
-                run_id = run_id,
-                before,
-                after = allowed_tools.len(),
-                dropped,
-                skill_scope = ?slash_skill_scope,
-                "Applied slash-skill allowed_tools restriction"
-            );
-        }
-
-        let plugin_providers: std::collections::HashMap<_, _> = allowed_tools
-            .iter()
-            .filter_map(|tool| {
-                let crate::tool_metadata::ToolSource::Plugin { plugin_id } = &tool.source else {
-                    return None;
-                };
-                let provider = extension_manager
-                    .as_ref()?
-                    .plugin_tool_provider_name(plugin_id, &tool.name)?;
-                Some((provider, (plugin_id.as_str(), tool.name.as_str())))
-            })
-            .collect();
+        let allowed_tools = self.allowed_tool_metadata(
+            run_id,
+            &agent,
+            &visibility,
+            extension_manager.as_ref(),
+            slash_skill_scope.as_ref(),
+        );
 
         // This turn's execution tier + explicit tool permission policy. Resolved
         // by the shared `turn_permissions` module: the slash-command fast path
@@ -668,192 +1296,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
             attempt += 1;
 
-            // Project one immutable capability-registry snapshot for this request.
-            // Builtins, markdown skills, and MCP handlers all use the same
-            // descriptor/handler generation. Plugin tools remain a narrow
-            // compatibility projection below because their executor metadata
-            // (usage origin and result budget) is not represented by this
-            // registry entry.
-            let mut loop_registry_inner = crate::tools::runtime::LoopToolRegistry::new();
-            let mut allowed_names: std::collections::BTreeSet<String> =
-                allowed_tools.iter().map(|tool| tool.name.clone()).collect();
-
-            let mcp_tool_names = match super::super::tool_service_builder::mcp_tool_registry() {
-                Some(mcp_registry) => {
-                    let visible =
-                        visible_mcp_servers(visibility.clone(), extension_manager.clone());
-                    // Both services below receive this same Arc through the
-                    // shared projection; Scoped::new retains it, not a global
-                    // re-lookup or a second callable map.
-                    loop_registry_inner
-                        .bind_canonical_registry(mcp_registry.clone(), visible.clone());
-                    match select_canonical_mcp_projection(
-                        true,
-                        canonical_mcp_host_state(
-                            crate::capability::projection_host::projection_host()
-                                .map(|host| host.as_ref()),
-                            mcp_registry.revision(),
-                        )
-                        .await,
-                    ) {
-                        CanonicalMcpProjection::Applied(entries) => {
-                            let joined = join_canonical_tools(
-                                &entries,
-                                &mut loop_registry_inner,
-                                |name, source| {
-                                    if let crate::tools::service::ToolSource::Extension {
-                                        plugin_id,
-                                    } = source
-                                    {
-                                        let (owner, logical_name) = plugin_providers.get(name)?;
-                                        return (*owner == plugin_id)
-                                            .then(|| (*logical_name).to_owned());
-                                    }
-                                    (agent.is_tool_allowed(name)
-                                        && super::super::slash_skill_scope::admits(
-                                            slash_skill_scope.as_ref(),
-                                            name,
-                                        ))
-                                    .then(|| name.to_owned())
-                                },
-                                &visible,
-                                &mut allowed_names,
-                            );
-                            if !joined.is_empty() {
-                                info!(
-                                    run_id = run_id,
-                                    count = joined.len(),
-                                    "canonical capability snapshot projected"
-                                );
-                            }
-                            joined
-                        }
-                        CanonicalMcpProjection::MissingHost => {
-                            // Production boot installs the host before admitting
-                            // consumers. A missing host is a wiring failure, not
-                            // permission to rebuild a second authority.
-                            warn!(run_id = run_id, "capability projection host missing");
-                            std::collections::BTreeSet::new()
-                        }
-                        CanonicalMcpProjection::UnavailableHost => {
-                            // Before readiness, or after close/invalidation, the
-                            // installed host is fail-closed and exposes no tools.
-                            warn!(run_id = run_id, "capability projection host unavailable");
-                            std::collections::BTreeSet::new()
-                        }
-                        CanonicalMcpProjection::HostlessCompatibility => unreachable!(
-                            "a present canonical registry cannot select hostless compatibility"
-                        ),
-                    }
-                }
-                None => {
-                    // Never resurrect old Builtin/markdown/MCP projections when
-                    // the canonical authority is missing, even on alternate
-                    // production entry points. Fixtures construct Scoped directly.
-                    return Err(ExecutionError::Failed(
-                        "canonical capability registry is not installed; tool dispatch refused"
-                            .into(),
-                    ));
-                }
-            };
-
-            // `allowed_names` is already complete for the canonical snapshot.
-            // An empty set retains the existing allow-all meaning used by
-            // ScopedToolService.
-
-            // Register the on-demand schema loader ONLY when progressive
-            // disclosure is active. When disabled (core empty / ["*"]), nothing
-            // is collapsed, so get_tool_schema has nothing to serve and must NOT
-            // appear — keeping the tool surface byte-identical to pre-feature
-            // (escape hatch) and preserving prompt-cache continuity.
-            if crate::tools::scoped::ProgressiveDisclosureRewriter::is_enabled(&mode_core_tools) {
-                // Snapshot every tool's ORIGINAL full schema before progressive
-                // disclosure collapses them, then register the on-demand loader.
-                let schema_snapshot: std::collections::HashMap<String, serde_json::Value> =
-                    loop_registry_inner
-                        .tool_definitions()
-                        .into_iter()
-                        .map(|d| (d.name, d.parameters))
-                        .collect();
-                loop_registry_inner.register_request_local(Box::new(
-                    crate::tools::schema_lookup::SchemaLookupTool::new(std::sync::Arc::new(
-                        schema_snapshot,
-                    )),
-                ));
-                // Ensure the loader survives a non-empty allow-filter (empty =
-                // allow-all; inserting into an empty set would flip it restrictive).
-                if !allowed_names.is_empty() {
-                    allowed_names
-                        .insert(crate::tools::schema_lookup::SchemaLookupTool::NAME.to_string());
-                }
-            }
-
-            // Deferred exposure tier (opt-in): when `[tools] defer_mcp_tools`
-            // is on, MCP tools are dropped from the model's initial list and
-            // surfaced only via `tool_search`. Build the search corpus from the
-            // pre-collapse registry snapshot (name + description + full schema)
-            // and register the meta-tool. Empty when off ⇒ byte-identical.
-            // ONE shared handle: the ScopedToolService filters on it and
-            // `tool_search` shrinks it when the model discovers a tool. Two
-            // independent sets here would make deferred tools permanently
-            // uncallable, which is exactly the bug this replaced.
-            // Mode-deferred families join the same tier: the session mode's
-            // static name partition (chat defers desktop/browser/media/teams/
-            // automation, code defers desktop/media, work defers nothing) is
-            // computed against the registry's REAL names, so a family that is
-            // not registered costs nothing. One shared handle with
-            // `tool_search` keeps every deferred tool promotable (R7).
-            let mut deferred_names = if self.config.defer_mcp_tools {
-                mcp_tool_names
-            } else {
-                std::collections::BTreeSet::new()
-            };
-            deferred_names.extend(
-                loop_registry_inner
-                    .tool_definitions()
-                    .into_iter()
-                    .map(|d| d.name)
-                    .filter(|name| session_mode.defers_tool(name)),
-            );
-            let deferred = if deferred_names.is_empty() {
-                crate::tools::scoped::DeferredTools::empty()
-            } else {
-                crate::tools::scoped::DeferredTools::new(deferred_names)
-            };
-            if !deferred.is_empty() {
-                let docs: Vec<crate::tools::tool_search::ToolDoc> = loop_registry_inner
-                    .tool_definitions()
-                    .into_iter()
-                    .map(|d| crate::tools::tool_search::ToolDoc {
-                        name: d.name,
-                        description: d.description,
-                        schema: d.parameters,
-                    })
-                    .collect();
-                loop_registry_inner.register_request_local(Box::new(
-                    crate::tools::tool_search::ToolSearchTool::new(docs, deferred.clone()),
-                ));
-                if !allowed_names.is_empty() {
-                    allowed_names
-                        .insert(crate::tools::tool_search::ToolSearchTool::NAME.to_string());
-                }
-                // tool_search joins the collapsed-but-unsnapshotted class
-                // (registered AFTER the get_tool_schema snapshot above, like
-                // subagent/get_tool_schema — see `default_core_tools`'s
-                // invariant): keep it schema-resident so the rewriter never
-                // points the model at a snapshot lookup that must miss. Only
-                // when disclosure is active — pushing into an empty core set
-                // would flip the operator's escape hatch back on.
-                if crate::tools::scoped::ProgressiveDisclosureRewriter::is_enabled(&mode_core_tools)
-                {
-                    let ts = crate::tools::tool_search::ToolSearchTool::NAME;
-                    if !mode_core_tools.iter().any(|c| c == ts) {
-                        mode_core_tools.push(ts.to_string());
-                    }
-                }
-            }
-
-            let loop_registry = Arc::new(loop_registry_inner);
+            let (loop_registry, allowed_names, deferred) = self
+                .project_request_tools(
+                    run_id,
+                    &agent,
+                    &allowed_tools,
+                    &visibility,
+                    extension_manager.as_ref(),
+                    slash_skill_scope.as_ref(),
+                    session_mode,
+                    &mut mode_core_tools,
+                    false,
+                )
+                .await?;
 
             // Build parent view ToolService WITHOUT the subagent tool — and
             // without a `/<skill>`'s pre-grant: a person typed that for this
@@ -943,233 +1398,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             );
             let trace_sink = run_trace_sinks.run_sink();
 
-            // SubagentTool construction
-            let subagent_tool = {
-                use crate::agents::subagent_tool::SubagentTool;
-                use crate::agents::AgentRegistry;
-
-                let orchestrator = match self.orchestrator.get() {
-                    Some(o) => o,
-                    None => {
-                        error!(
-                            run_id = run_id,
-                            "Orchestrator not wired when constructing SubagentTool"
-                        );
-                        return Err(ExecutionError::Orchestrator(
-                            "orchestrator not yet initialised — boot ordering error".to_string(),
-                        ));
-                    }
-                };
-
-                // Reuse the boot-time `AgentRegistry` (same Arc the harness
-                // received). Falling back to `with_builtins()` only protects
-                // test fixtures / the simple engine that skip
-                // `Orchestrator::with_agent_registry` — production must
-                // always have it set, otherwise subagents cannot resolve
-                // user-defined agents.
-                let agent_registry = orchestrator
-                    .agent_registry
-                    .clone()
-                    .unwrap_or_else(|| {
-                        warn!(
-                            run_id = run_id,
-                            "Orchestrator has no agent_registry; subagent will only see built-ins (boot wiring gap)"
-                        );
-                        Arc::new(AgentRegistry::with_builtins())
-                    });
-                // Engine-lifetime tracker: background sub-agents must stay
-                // pollable (`check_status` / `list`) and cancellable on turns
-                // AFTER the one that spawned them. A per-request tracker here
-                // silently dropped every result once the spawning run returned.
-                let background_tracker = self.subagents.tracker().clone();
-                let run_chain = crate::harness::chain_context::ChainContext::new();
-                let sub_session = orchestrator.session_service.clone();
-                // Phase 3 — route spawned subagents through the same
-                // failure-only FailoverProvider chain the main harness uses.
-                // Provider/model selection is explicit at the binding point;
-                // this chain only retries a failed provider/model and does not
-                // perform semantic routing or consult legacy provider hints.
-                // Falls back to the bare default provider only when the
-                // orchestrator carries no chain (test / simple-engine paths).
-                let (sub_provider, agent_overrides) = match &orchestrator.subagent_routing {
-                    Some(chain) => (chain.default.current(), chain.agent_overrides.clone()),
-                    None => (
-                        self.provider_registry.default_provider(),
-                        std::collections::HashMap::new(),
-                    ),
-                };
-                let mut t = run_trace_sinks
-                    .hand_to_subagents(self.subagents.attach(
-                        SubagentTool::new(
-                            sub_provider,
-                            run_chain,
-                            agent_registry,
-                            background_tracker,
-                            sub_session,
-                            parent_view_for_children,
-                        ),
-                        run_id,
-                    ))
-                    .with_parent_agent_id(request.session_key.agent_id().to_string())
-                    .with_parent_session_id(request.session_key.to_key_string())
-                    .with_cancel_token(cancel_token.clone())
-                    .with_provider_overrides(agent_overrides)
-                    .with_sandbox_factory(orchestrator.sandbox_factory.clone());
-                // Stage 5a (#9) — inherit the main harness's guardrail
-                // registry so spawned subagents enforce the same
-                // Input/Output/ToolCall checks. `None` (mocks / simple
-                // engine / no [guardrails] config) leaves subagents
-                // unguarded, matching the main harness.
-                if let Some(g) = orchestrator.harness.guardrails() {
-                    t = t.with_guardrails(g);
-                }
-                // Stage A (P1) — inherit the main harness's `[stability]`
-                // runaway protection so a stuck/looping/hung subagent aborts on
-                // the same stall watchdog, consecutive-failure cap, and per-turn
-                // timeout the parent run enforces. The whole plumbing
-                // (SubagentTool → AgentRuntime → SpawnerBase → HarnessDeps)
-                // existed and was documented "inherited by subagents", but this
-                // construction site never populated it — subagents ran unbounded.
-                // `None` (no [stability] config / mocks / simple engine) leaves
-                // subagents unbounded, matching the main harness.
-                if let Some(sc) = orchestrator.harness.stall_config() {
-                    t = t.with_stall_config(sc);
-                }
-                if let Some(cap) = orchestrator.harness.consecutive_failure_cap() {
-                    t = t.with_consecutive_failure_cap(cap);
-                }
-                if let Some(tt) = orchestrator.harness.turn_timeout() {
-                    t = t.with_turn_timeout(tt);
-                }
-                // B15 — inherit the main harness's boot-time `[execution]
-                // max_iterations` so a subagent whose role declares no cap is
-                // capped too. The main path is never uncapped; the spawn path
-                // passed `AgentDef.max_iterations` straight through, and `None`
-                // there means *unbounded* — the built-in "default" role (the
-                // landing spot when the model omits `agent_type`) declares no
-                // cap, so it ran until the spawn timeout killed it and discarded
-                // the work. `None` here (mocks / simple engine) still leaves the
-                // child capped at the spawner's fallback.
-                if let Some(mi) = orchestrator.harness.default_max_iterations() {
-                    t = t.with_default_max_iterations(mi);
-                }
-                // Inherit the runner's `[tool_service] parallel_tool_concurrency`
-                // so a subagent's Act-phase cap (including 0/1 = disabled)
-                // matches the operator's configured value. The whole chain
-                // (SubagentTool → AgentRuntime → SpawnerBase → HarnessDeps)
-                // previously bottomed out in a hardcoded config default, so
-                // disabling parallel dispatch never reached subagents.
-                if let Some(cap) = orchestrator.harness.parallel_tool_concurrency() {
-                    t = t.with_parallel_tool_concurrency(cap);
-                }
-                // Inherit the runner's `[context_budget]` config so a spawned
-                // child builds its OWN budget + compactor + preflight pipeline.
-                // The spawner pinned all three to `None`, so a subagent had no
-                // context management whatsoever: `build_prompt` replays the
-                // whole child log every turn, nothing compacted it, and when the
-                // provider finally said `prompt_too_long` the reactive drain
-                // found no compactor, marked the rescue exhausted, and killed
-                // the run. `None` (mocks / simple engine / `[context_budget]`
-                // disabled) keeps the child unmanaged, matching the main run.
-                if let Some(cfg) = orchestrator.harness.context_budget_config() {
-                    t = t.with_context_budget_config(cfg);
-                }
-                // ...and the per-run refiner + window override the main loop
-                // sizes its own prompt budget with, so a child pinned to a
-                // narrow model gets a prompt budget sized to ITS window
-                // rather than the chain minimum's.
-                if let Some(refiner) = orchestrator.harness.context_budget_refiner() {
-                    t = t.with_context_budget_refinement(
-                        refiner,
-                        orchestrator.harness.primary_context_window(),
-                    );
-                }
-                // ...and the flash-tier summarizer that config's compactor is
-                // meant to run on. Inheriting the budget without this gave the
-                // child a compactor that billed the main reasoning model for
-                // every summarization the root agent had already routed to a
-                // cheap sibling — silent, and multiplied by the fan-out width.
-                if let Some(cheap) = orchestrator.harness.cheap_summary_provider() {
-                    t = t.with_cheap_summary_provider(cheap);
-                }
-                // AGENTS-R4-01 — wire the parent runner's verifier chain so the
-                // child gets the same ToolLoopVerifier / StopHookVerifier /
-                // ScratchpadGoalVerifier / MutationEvidenceVerifier protection.
-                // The whole plumbing (SubagentTool → AgentRuntime → SpawnerBase
-                // → HarnessDeps) existed on the main path but this construction
-                // site never called `with_verifier_chain`, so every spawned
-                // subagent silently ran with `verifier_chain: None`. `None`
-                // here (mocks / simple engine with no chain) keeps the legacy
-                // no-verifier behaviour, but explicitly opted-in.
-                if let Some(vc) = orchestrator.harness.verifier_chain() {
-                    t = t.with_verifier_chain(vc);
-                }
-                // P3 Stage I — hand subagents the shared plugin-registry handle
-                // so a role declaring `mcp_servers:` frontmatter can provision
-                // its per-agent MCP scope (reference validation + referenced-tool
-                // snapshot at spawn). The whole chain (SubagentTool →
-                // AgentRuntime → SpawnerBase → McpScope::provision) existed but
-                // this construction site never populated it, so such a subagent
-                // fail-loud'd at spawn ("plugin_registry is None but
-                // agent_def.mcp_servers is non-empty"). `None` (mocks / simple
-                // engine with no extension manager) leaves MCP scope disabled,
-                // which only fail-louds if a role actually declares mcp_servers.
-                if let Some(ext) = extension_manager.as_ref() {
-                    t = t.with_plugin_registry(ext.plugin_registry_handle());
-                }
-                // Fix 4 — thread the capture-filter registry so a spawned
-                // subagent's completion fires `on_delegation` memory-extension
-                // hooks (spawn.rs `dispatch_on_delegation`) and the child's
-                // memory writes route through the capture filter. The whole
-                // chain (SubagentTool → AgentRuntime → SpawnerBase) existed and
-                // `dispatch_on_delegation` was fully built, but this site never
-                // populated `capture_registry`, so `deleg_registry` was always
-                // None. `None` (tests / simple engine / no memory extensions)
-                // leaves it dormant — the registry no-ops when empty.
-                if let Some(cr) = self.capture_registry.as_ref() {
-                    t = t.with_capture_registry(cr.clone());
-                }
-                if let Some(runtime) = self.memory_runtime.as_ref() {
-                    t = t.with_memory_runtime(Arc::downgrade(runtime));
-                }
-                if let Some(ref mgr) = self.teammate_manager {
-                    t = t.with_teammate_manager(mgr.clone());
-                }
-                if let Some(ref router) = self.message_router {
-                    t = t.with_message_router(router.clone());
-                }
-                if let Some(ref inbox) = self.inbox {
-                    t = t.with_inbox(inbox.clone());
-                }
-                if let Some(ref writer) = self.raw_memory_writer {
-                    t = t.with_raw_memory_writer(writer.clone());
-                }
-                // Weld the run-global Strategy into every spawned subagent's
-                // inline prompt (StraTA spec §7). A subagent is a downstream
-                // execution node, so it must carry the same system-level
-                // Strategy the parent run's prompt does. Mirror the main
-                // harness's goal-then-loop precedence (`active_strategy`) and
-                // the exact body `StrategyLayer` emits (`render_strategy_summary`,
-                // the same string fed into `ResolvedContext.strategy`), so the
-                // child's inline `<strategy>` weld is byte-identical to the
-                // parent's cached layer. Fail-soft: no Strategy → no call → the
-                // child prompt stays byte-identical to the pre-feature baseline.
-                if let Some(s) = crate::orchestrator::harness_bridge::active_strategy(
-                    &request.session_key.to_key_string(),
+            let subagent_tool = Arc::new(
+                self.native_subagent_tool(
+                    run_id,
+                    request,
+                    parent_view_for_children,
+                    extension_manager.as_ref(),
+                    session_mode,
+                    Some((&run_trace_sinks, &cancel_token)),
                 )
-                .await
-                {
-                    t = t.with_strategy(crate::strategy::render_strategy_summary(&s));
-                }
-                // The child's tool surface is built from the parent's mode
-                // partition (`parent_view_for_children` above), so tell the
-                // child which mode that was. Work is the identity partition —
-                // skip the weld to keep those child prompts byte-identical.
-                if session_mode != crate::config::types::policies::SessionMode::Work {
-                    t = t.with_session_mode(session_mode);
-                }
-                Arc::new(t)
-            };
+                .await?,
+            );
 
             let tool_service = build_scoped_request_tool_service(
                 loop_registry,

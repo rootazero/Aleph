@@ -381,13 +381,13 @@ mod tests {
     }
 
     /// `capture` is restricted to these server-authored persistence paths:
-    /// durable queue payloads, goal storage, the run-loop hook-stop receipt,
-    /// the direct-tool fast path, and the harness runner's resume snapshot
-    /// writer. The latter must preserve telecom provenance when a resumed run
-    /// is re-journaled. Counts exact call occurrences per file (comments
-    /// excluded), so a second call site in an allowed file is also caught.
+    /// durable queue payloads, goal and session wakeup storage, the run-loop
+    /// hook-stop receipt, the direct-tool fast path, and the harness runner's
+    /// resume snapshot writer. The latter preserves telecom provenance when a
+    /// resumed run is re-journaled. Counts exact call occurrences per file
+    /// (comments excluded), so a second call in an allowed file is caught.
     #[test]
-    fn capture_has_exactly_five_production_call_sites() {
+    fn capture_has_only_the_authorized_production_call_sites() {
         fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
@@ -438,6 +438,7 @@ mod tests {
                 "gateway/execution_engine/fast_path.rs",
                 "gateway/execution_engine/run_loop/mod.rs",
                 "goal/store.rs",
+                "looping/types.rs",
                 "orchestrator/harness_bridge/runner_impl.rs",
             ],
             "unexpected PersistedTelecomMarker::capture production callers"

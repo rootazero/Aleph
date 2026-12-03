@@ -489,6 +489,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             }
         }
 
+        "loop.wakeup.changed" => str_field(data, "session_key")
+            .map(SessionIdentity::BySessionKey)
+            .unwrap_or(SessionIdentity::Unattributed),
+
         // --- stream.* frames that carry their session key directly ---
         "stream.run_accepted"
         // A queued run's only frame before admission — see the field doc on
@@ -843,21 +847,21 @@ struct RunIndex {
 /// commits — a promise the cache's own doc keeps, not a fact the row makes
 /// on its own. The ROSTER the pair is evaluated against is not cached here
 /// and is re-read on every frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SessionOwnership {
-    owner_user_id: Option<String>,
-    scope_id: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SessionOwnership {
+    pub(crate) owner_user_id: Option<String>,
+    pub(crate) scope_id: Option<String>,
 }
 
 impl SessionOwnership {
-    fn of(meta: &SessionMetadata) -> Self {
+    pub(crate) fn of(meta: &SessionMetadata) -> Self {
         Self {
             owner_user_id: meta.owner_user_id.clone(),
             scope_id: meta.scope_id.clone(),
         }
     }
 
-    fn visible_to(&self, caller: &str) -> bool {
+    pub(crate) fn visible_to(&self, caller: &str) -> bool {
         owner_and_scope_visible_to(
             self.owner_user_id.as_deref(),
             self.scope_id.as_deref(),
@@ -3464,7 +3468,8 @@ mod tests {
                         SessionIdentity::BySessionKeyOrAdmin(session_key.clone())
                     }
                 }
-                GatewayEventFrame::SessionLifecycleChanged { session_key, .. } => {
+                GatewayEventFrame::SessionLifecycleChanged { session_key, .. }
+                | GatewayEventFrame::LoopWakeupChanged { session_key, .. } => {
                     SessionIdentity::BySessionKey(session_key.clone())
                 }
                 // Admin-gated family: the ids are what `method_admin.rs`
@@ -3738,6 +3743,10 @@ mod tests {
             GatewayEventFrame::CronJobChanged {
                 job_id: "j1".into(),
                 change: ChangeKind::Updated,
+            },
+            GatewayEventFrame::LoopWakeupChanged {
+                session_key: "agent:main:main".into(),
+                revision: 1,
             },
             GatewayEventFrame::HeartbeatTaskChanged {
                 task_id: "t1".into(),
