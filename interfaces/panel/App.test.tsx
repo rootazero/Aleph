@@ -2928,6 +2928,78 @@ test("a denied selected session cannot receive a send until explicitly starting 
   expect(rpcParams(app, "chat.abort").length).toBe(0);
 });
 
+test("Chat follows a rename but leaves a conversation deleted in another window", async () => {
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+  });
+  const app = await openChat(handlers);
+
+  // A store-level rename is not a deletion: keep the open transcript.
+  sessions[0].topic = "Renamed notes";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("label:Open chat Renamed notes");
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.shows("This conversation was deleted in another window.")).toBe(false);
+
+  sessions.splice(0, 1);
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("This conversation was deleted in another window.");
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("label:Start new conversation")).toBe(false);
+  const historyReads = rpcParams(app, "chat.history").length;
+
+  // The shell must forget the deleted key too, not just clear this mount.
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("New conversation");
+  expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
+});
+
+test("Chat leaves a deleted conversation while its send is in flight and ignores the late acknowledgement", async () => {
+  let acknowledge!: () => void;
+  const held = new Promise<void>((resolve) => { acknowledge = resolve; });
+  const sessions = [{ key: "s-1", label: "Release notes", message_count: 3 }];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "chat.send": async () => {
+      await held;
+      return { run_id: "late", session_key: "s-1", streaming: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "send before deletion");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    sessions.splice(0, 1);
+    await app.host.send("aleph.event", { topic: "stream.session_updated",
+      data: { type: "session_updated", session_key: "s-1" } });
+    await app.waitFor("This conversation was deleted in another window.");
+    expect(app.shows("Earlier answer")).toBe(false);
+  } finally {
+    acknowledge();
+    await submitted;
+  }
+
+  // A late send result belongs to the deleted conversation, not the new one.
+  expect(app.shows("This conversation was deleted in another window.")).toBe(true);
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("label:Start new conversation")).toBe(false);
+
+  // The late acknowledgement must not linger in the shell's next-mount intent.
+  const historyReads = rpcParams(app, "chat.history").length;
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("New conversation");
+  expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
+});
+
 test("an abandoned send shows a notice on remount without adopting its late key", async () => {
   let acknowledge!: () => void;
   const held = new Promise<void>((resolve) => { acknowledge = resolve; });
