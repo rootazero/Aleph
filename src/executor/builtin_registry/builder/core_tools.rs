@@ -42,6 +42,25 @@ pub(crate) fn tool_schema<T: schemars::JsonSchema>(name: &str) -> serde_json::Va
     })
 }
 
+/// Project the typed wakeup contract without metadata repeated in LoopTool::DESCRIPTION.
+fn loop_tool_schema() -> serde_json::Value {
+    fn remove_annotations(schema: &mut schemars::Schema) {
+        // Schemars' integer formats repeat the unsigned minimum in this contract.
+        for key in ["title", "description", "format"] {
+            schema.remove(key);
+        }
+        schemars::transform::transform_subschemas(&mut remove_annotations, schema);
+    }
+
+    let mut settings =
+        schemars::generate::SchemaSettings::default().with_transform(remove_annotations);
+    settings.meta_schema = None;
+    settings
+        .into_generator()
+        .into_root_schema_for::<crate::builtin_tools::loop_manage::LoopArgs>()
+        .to_value()
+}
+
 impl BuiltinToolRegistry {
     /// Register always-available core tool metadata with JSON Schema parameters.
     pub(crate) fn register_core_tools(tools: &mut HashMap<String, UnifiedTool>) {
@@ -326,7 +345,7 @@ impl BuiltinToolRegistry {
             "loop",
             crate::builtin_tools::LoopTool::DESCRIPTION,
             <crate::builtin_tools::LoopTool as AlephTool>::MAX_RESULT_TOKENS,
-            tool_schema::<crate::builtin_tools::loop_manage::LoopArgs>("loop"),
+            loop_tool_schema(),
         );
         reg(
             tools,

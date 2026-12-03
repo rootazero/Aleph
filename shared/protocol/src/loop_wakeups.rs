@@ -3,32 +3,18 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Actions on a conversation wakeup, subject to the caller's scope.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum LoopAction {
-    /// Begin a timer loop in this session. Replaces any loop already here,
-    /// INCLUDING a paused one (whose tick count and caps are then lost) —
-    /// check `status` first if a held watch might exist.
     Start,
-    /// Stop the session's loop (the only way it ends, absent a safety cap).
     Stop,
-    /// Read the current loop: cadence, ticks used, caps, next wake.
     Status,
-    /// Re-pace a model-paced loop (`next_wake`) or adjust caps.
     Update,
-    /// List every timer loop across ALL sessions (not just this one), so the
-    /// model can answer "what loops are running?" from any channel — `status`
-    /// only sees the current session (R6 one-core-many-shells / R8).
     List,
-    /// Suspend the loop without losing it: caps, tick count, prompt and cadence
-    /// all survive, and no tick fires until `resume`. Use when the user wants
-    /// the watch held rather than ended.
     Pause,
-    /// Resume a paused loop in THIS session. The next tick is claimed when this
-    /// turn completes.
     Resume,
-    /// Kill switch: stop EVERY timer loop in every session at once. For "stop
-    /// all the loops" / incident response. Operator only.
     StopAll,
 }
 
@@ -97,6 +83,7 @@ pub struct TaskSettlementSelector {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum TaskOutcome {
     Completed,
     Failed,
@@ -122,6 +109,7 @@ pub struct BatchItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum LoopEventSource {
     TaskSettlement,
 }
