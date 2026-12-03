@@ -26,4 +26,6 @@ Gateway 的 `loops.db` 保存实例、到期时间、待唤醒记录和关联 ID
 
 在线与重启结算均按唤醒 run ID 读取会话日志。每次准入的唤醒只累计一次可核实的输入和输出令牌，同会话的手动回合用量独立。缺少结算证据的唤醒标记中断，令牌计量不完整的限额实例保持暂停，直到创建者明确确认预算。原生任务库和子 Agent 记录用于核对已启动的工作，无法确认是否派发的子项标记中断。 / Live and restart settlement read the session log by wake run ID. Each admitted wake adds its verified input and output tokens once. Manual turns in the same conversation are accounted for separately. A wake with inconclusive settlement is marked interrupted. A token-bounded loop with incomplete usage remains paused until its creator confirms a budget. Native task and subagent records reconcile work already started. An unconfirmed batch dispatch becomes interrupted.
 
+协调任务通知在写入唤醒意图前复核原事件源租约。若 Gateway 观察到租约被撤销，订阅以 `source_withdrawn` 持久结算，重启后仍保持关闭。 / Task notifications revalidate the captured event-source lease before recording a wake. When the Gateway observes withdrawal, it persists the closed subscription as `source_withdrawn` across restart.
+
 [实现入口 / Implementation map](FEATURE_LOCATOR.md#42-会话唤醒--session-wakeups) · [设计与对比 / Design and comparison](../superpowers/specs/2026-12-03-loop-capability-design.md)

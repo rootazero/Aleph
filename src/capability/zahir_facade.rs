@@ -2359,6 +2359,15 @@ impl ZahirFacade {
         })
     }
 
+    pub(crate) fn with_subscription_binding<R>(
+        &self,
+        lease: &BackendLease,
+        commit: impl FnOnce() -> R,
+    ) -> Result<R, ResolveError> {
+        self.specials
+            .with_subscription_binding(lease, &self.tree, commit)
+    }
+
     fn validate_special_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {
         let BackendSourceEvidence::Special {
             capture,

@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::builtin_tools::LoopTool;
 use crate::capability::backend::TOOL_NAMESPACE;
 use crate::capability::descriptor::{CapabilityFacet, CapabilityId, CapabilityKind};
-use crate::capability::facade::Reference;
+use crate::capability::facade::{BackendLease, Reference, ResolveError};
 use crate::capability::ownership::{OwnerRef, VisibilityScope};
 use crate::capability::policy_runtime::{CapabilityCallContext, ResourceUse};
 use crate::capability::provider::{
@@ -20,6 +20,7 @@ use crate::capability::special::{
     CapabilityDispatchError, CapabilityHandler, CapabilityHandlerCall, SpecialRegistration,
 };
 use crate::capability::special_dispatch::CapabilityInvocationOrigin;
+use crate::capability::zahir_facade::ZahirFacade;
 use crate::gateway::caller_identity::{
     current_caller_conn_id, current_caller_role, current_session_control_user,
 };
@@ -64,6 +65,38 @@ struct TaskSubscriptionRequest {
 }
 
 struct TaskSettlementSource(Arc<WakeupControl>);
+
+/// One mounted source for this Gateway lifetime. A restart resolves its new
+/// runtime binding, while a live withdrawal cannot be replaced in place.
+pub(super) struct TaskSettlementLease {
+    facade: Arc<ZahirFacade>,
+    lease: BackendLease,
+}
+
+impl TaskSettlementLease {
+    pub(super) fn resolve(facade: Arc<ZahirFacade>) -> Result<Self, ResolveError> {
+        let context = CapabilityCallContext::from_trusted_parts(
+            OwnerRef::Runtime,
+            None,
+            None,
+            None,
+            None,
+            uuid::Uuid::new_v4().to_string(),
+        );
+        let lease = facade.resolve_special_for_call(
+            &Reference {
+                id: capability_id(TASK_SOURCE_NAME),
+                visibility: VisibilityScope::default(),
+            },
+            &context,
+        )?;
+        Ok(Self { facade, lease })
+    }
+
+    pub(super) fn accept<R>(&self, commit: impl FnOnce() -> R) -> Result<R, ResolveError> {
+        self.facade.with_subscription_binding(&self.lease, commit)
+    }
+}
 
 pub fn mount(
     host: &crate::capability::projection_host::ProjectionHost,
@@ -799,6 +832,51 @@ mod tests {
             )
             .await;
         assert!(result.unwrap_err().to_string().contains("verified person"));
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn wakeup_mount_rolls_back_handlers_on_an_incompatible_source_binding() {
+        use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
+        use crate::capability::ownership::{LifetimeScope, TaskId};
+
+        let temp = tempfile::tempdir().unwrap();
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        assert!(host.wait_until_ready().await);
+        let source = capability_id(TASK_SOURCE_NAME);
+        let control = capability_id(CAPABILITY_NAME);
+        let visibility = VisibilityScope::default();
+        let incumbent = OwnerRef::Task(TaskId("existing-owner".into()));
+        tree.register(
+            source.clone(),
+            incumbent.clone(),
+            LifetimeScope::Task,
+            visibility.clone(),
+        )
+        .unwrap();
+        let generation = tree.generation(&source, &visibility).unwrap();
+        let sessions = FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().join("sessions"),
+            ..Default::default()
+        })
+        .unwrap();
+        let tasks = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());
+        let result = register(
+            &host,
+            Arc::new(LoopRegistry::default()),
+            Arc::new(sessions),
+            Some(super::super::task_events::TaskEvents::new(
+                Arc::new(tasks),
+                None,
+            )),
+        );
+        assert!(result.is_err());
+        assert!(host.specials().capture(&control).is_none());
+        assert!(host.specials().capture(&source).is_none());
+        assert_eq!(tree.generation(&control, &visibility), None);
+        assert_eq!(tree.owner_of(&source, &visibility), Some(incumbent));
+        assert_eq!(tree.generation(&source, &visibility), Some(generation));
         host.close_and_await().await;
     }
 
