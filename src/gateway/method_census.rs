@@ -291,6 +291,7 @@ pub(crate) mod tests {
         ("logs.getLevel", Class::Admin),
         ("logs.setLevel", Class::Admin),
         ("loop.list", Class::Open),
+        ("loop.wakeup.manage", Class::Open),
         ("mcp.list", Class::Admin),
         ("mcp_config.create", Class::Admin),
         ("mcp_config.delete", Class::Admin),

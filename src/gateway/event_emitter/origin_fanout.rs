@@ -477,6 +477,7 @@ mod tests {
             "src/gateway/resume_coordinator.rs",
             "src/gateway/execution_engine/execute.rs",
             "src/gateway/handlers/agent.rs",
+            "src/looping/runtime.rs",
         ];
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
