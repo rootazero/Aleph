@@ -29,9 +29,9 @@ tsx-panel = [
 ]
 
 [dependencies]
-nsh-core = "=0.7.2"
-nsh-base = { version = "=0.7.2", default-features = false }
-nsh-engine = { version = "=0.7.2", default-features = false }
+nsh-core = "=0.8.0"
+nsh-base = { version = "=0.8.0", default-features = false }
+nsh-engine = { version = "=0.8.0", default-features = false }
 aleph-client = { path = "../../shared/client" }
 aleph-desktop-host = { path = "../host", features = ["gateway-admission"], optional = true }
 aleph-panel-ui = { path = "../../interfaces/panel", optional = true }
@@ -49,11 +49,11 @@ native-tls = "0.2"
 tokio-native-tls = "0.3"
 # The nsh toolchain's updater: manifest checks, verified download, install.
 # HTTP is the app's own (reqwest, as aleph-desktop-host uses it).
-nsh-updater = "=0.7.2"
+nsh-updater = "=0.8.0"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "http2", "system-proxy"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "=0.7.2", default-features = false }
+nsh-platform-macos = { version = "=0.8.0", default-features = false }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioPlayer"], optional = true }
 # Already in the build through nsh-platform-macos (same version and features):
 # the Panel's text size is applied on the main queue.
@@ -64,10 +64,10 @@ objc2-service-management = { version = "0.3.2", default-features = false, featur
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "=0.7.2", default-features = false, features = ["webview"] }
+nsh-platform-linux = { version = "=0.8.0", default-features = false, features = ["webview"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "=0.7.2", default-features = false, features = ["webview"] }
+nsh-platform-windows = { version = "=0.8.0", default-features = false, features = ["webview"] }
 
 [dev-dependencies]
 base64 = { workspace = true }
