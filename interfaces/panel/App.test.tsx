@@ -439,6 +439,8 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   await app.waitFor("Gateway: healthy");
   await app.press("Open subagents");
   await app.waitFor("Check nested work");
+  // A session missing from `sessions.list` keeps its key as the group's name.
+  expect(app.shows("text:agent:main:qa")).toBe(true);
   const displayed = app.texts();
   expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(child.task));
   expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(completed.task));
@@ -478,7 +480,9 @@ test("Dashboard subagents open Sessions with the subagents' conversation selecte
   await app.waitFor("Gateway: healthy");
   await app.press("Open subagents");
   await app.waitFor(node.task);
-  await app.press("label:Show s-2 in Sessions");
+  await app.waitFor("Build notes");
+  expect(app.shows("s-2")).toBe(false);
+  await app.press("label:Show Build notes in Sessions");
   await app.waitFor("label:Open chat Build notes");
   expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
   expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);

@@ -1,9 +1,11 @@
-// Subagent trees (`subagent.tree`), one group per root session. A group's
-// session opens in Sessions with that conversation selected.
+// Subagent trees (`subagent.tree`), one group per root session, named as the
+// Sessions list names it. A group's session opens in Sessions with that
+// conversation selected.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { type SessionRow, title } from "./Sessions";
 
 type Node = {
   node_id: string;
@@ -57,6 +59,10 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   const error = signal<string | null>(null);
   const loading = signal(false);
   const sessionsHidden = signal(false);
+  // Session key → its name in `sessions.list`. A session missing there (or a
+  // list that could not be read) keeps its key as the group's name.
+  const sessionNames = signal(new Map<string, string>());
+  const sessionName = (key: string) => sessionNames().get(key) ?? key;
   let disposed = false;
   let pending = false;
 
@@ -68,10 +74,14 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
     }
     loading.set(true);
     try {
-      const result = await sdk.invoke("subagent.tree") as { nodes: unknown[] };
+      const [result, listed] = await Promise.all([
+        sdk.invoke("subagent.tree") as Promise<{ nodes: unknown[] }>,
+        (sdk.invoke("sessions.list") as Promise<{ sessions?: SessionRow[] } | null>).catch(() => null),
+      ]);
       if (disposed || !sdk.active()) return;
       if (!Array.isArray(result.nodes)) throw new Error("Invalid subagent snapshot");
       nodes.set(result.nodes);
+      if (listed?.sessions) sessionNames.set(new Map(listed.sessions.map((row) => [row.key, title(row)])));
       error.set(null);
     } catch (failure) {
       if (disposed || !sdk.active()) return;
@@ -135,9 +145,9 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
           <Each of={snapshot() ?? []} key={(tree) => tree.session}>
             {(tree) => <View class="gap-2">
               <Button class="justify-start rounded p-1 active:bg-muted"
-                accessibilityLabel={`Show ${tree().session} in Sessions`}
+                accessibilityLabel={`Show ${sessionName(tree().session)} in Sessions`}
                 onPress={() => sessionsHidden.set(!sdk.navigate("aleph:sessions", { session_key: tree().session }))}>
-                <Text class="font-semibold text-foreground">{tree().session}</Text>
+                <Text class="font-semibold text-foreground">{sessionName(tree().session)}</Text>
               </Button>
               <Each of={tree().roots} key={(root) => root.node.node_id}>
                 {(root) => <SubagentBranch branch={root} />}

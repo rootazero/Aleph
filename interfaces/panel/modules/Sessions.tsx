@@ -1,14 +1,14 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
 // row opens that session in the Chat tab. Another module can hand over a
-// `session_key` intent (Overview's usage queue and subagents do) to show that row selected
-// and scrolled into view.
+// `session_key` intent (Overview's usage queue and subagents do) to show that
+// row selected and scrolled into view.
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
-type SessionRow = {
+export type SessionRow = {
   key: string;
   label?: string | null;
   topic?: string | null;
@@ -16,7 +16,8 @@ type SessionRow = {
   last_active_at?: string;
 };
 
-function title(row: SessionRow) {
+// The name a conversation goes by wherever the panel lists it.
+export function title(row: SessionRow) {
   return row.topic || row.label || row.key;
 }
 
