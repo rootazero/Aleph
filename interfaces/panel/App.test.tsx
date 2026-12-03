@@ -3464,6 +3464,140 @@ test("text and authorized tool rows interleave without moving on finish", async 
   expect(app.shows("text:" + before)).toBe(false);
 });
 
+test("Chat renders the restored, live and settled session plan", async () => {
+  const checklist = (status: string) => ({ objective: "Verify the release", items: [{ text: "Check the diff", status }] });
+  let plan = checklist("pending");
+  let answer = "Earlier answer";
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", plan, messages: [{ role: "assistant", content: answer }] }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Show plan");
+  await app.waitFor("Pending · Check the diff");
+  await app.type("label:Message", "Verify the release");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id: "r-1", seq: 1,
+    event: { kind: "tool_call_completed", iteration: 0,
+      call: { tool_id: "plan-1", tool_name: "scratchpad", input: null, duration_ms: 1, scratchpad_completion_seq: 1 },
+      result: { Success: { output: { snapshot: checklist("in_progress") } } } } } });
+  await app.waitFor("In progress · Check the diff");
+  plan = checklist("completed");
+  answer = "Release verified";
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2, summary: { plan } } });
+  await app.waitFor("Completed · Check the diff");
+  await app.waitFor(answer);
+});
+
+test("Chat rereads an in-flight child snapshot and keeps the parent on denied history", async () => {
+  const child = { node_id: "c-1", parent_id: null, depth: 1, root_session: "s-1", task: "Summarize the diff",
+    lifecycle: "running", started_at_ms: 1, elapsed_ms: 0, tool_count: 0, child_session: "child-1" };
+  let resolveSnapshot!: (value: unknown) => void;
+  let snapshotStarted!: () => void;
+  const reading = new Promise<void>((resolve) => { snapshotStarted = resolve; });
+  const heldSnapshot = new Promise<unknown>((resolve) => { resolveSnapshot = resolve; });
+  let treeReads = 0;
+  let childAvailable = false;
+  const { handlers } = chatGateway({
+    "subagent.tree": (params) => {
+      if ((params as { root_session: string }).root_session !== "s-1") return { nodes: [] };
+      if (++treeReads > 1) return { nodes: [child] };
+      snapshotStarted();
+      return heldSnapshot;
+    },
+    "chat.history": (params) => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Child transcript" }] };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = (call) => call.method === "chat.history" &&
+    (call.params as { session_key?: string }).session_key === "child-1" && !childAvailable
+    ? Promise.resolve({ error: { code: -32009, message: "session not found" } }) : rpc(call);
+  const app = await openPanel({ host: { handlers } });
+  await app.waitFor("label:Open Sessions");
+  await app.press("label:Open Sessions");
+  const open = app.press("label:Open chat Release notes");
+  try {
+    await reading;
+    await app.host.send("aleph.event", { topic: "run.subagent_tree", data: { kind: "settled", node_id: child.node_id,
+      root_session: "s-1", lifecycle: "completed", duration_ms: 17, iterations: 1, tool_calls_made: 2, total_tokens: 9 } });
+  } finally {
+    resolveSnapshot({ nodes: [] });
+    await open;
+  }
+  await app.waitFor("label:Show subagents");
+  expect(treeReads).toBe(2);
+  await app.press("label:Show subagents");
+  await app.waitFor("completed · 2 tool calls");
+  await app.press(child.task);
+  await app.waitFor("Subagent history is unavailable.");
+  expect(app.shows("Earlier answer")).toBe(true);
+  childAvailable = true;
+  await app.press(child.task);
+  await app.waitFor("Child transcript");
+  expect(rpcParams(app, "chat.history").filter((params) => params.session_key === "child-1")).toHaveLength(2);
+});
+
+test("a pending child navigation cannot steal a newly started parent run", async () => {
+  const child = { node_id: "c-1", parent_id: null, depth: 1, root_session: "s-1", task: "Review the output",
+    lifecycle: "completed", started_at_ms: 1, elapsed_ms: 1, tool_count: 0, child_session: "child-1" };
+  let childStarted!: () => void;
+  let releaseChild!: (value: unknown) => void;
+  const reading = new Promise<void>((resolve) => { childStarted = resolve; });
+  const heldHistory = new Promise<unknown>((resolve) => { releaseChild = resolve; });
+  const { handlers } = chatGateway({
+    "subagent.tree": () => ({ nodes: [child] }),
+    "chat.history": (params) => {
+      if ((params as { session_key: string }).session_key === "child-1") {
+        childStarted();
+        return heldHistory;
+      }
+      return { session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }] };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Show subagents");
+  const childNavigation = app.press(child.task);
+  try {
+    await reading;
+    await app.type("label:Message", "Keep working here");
+    await app.press("Send");
+    await app.waitFor("Stop");
+  } finally {
+    releaseChild({ session_key: "child-1", messages: [{ role: "assistant", content: "Child transcript" }] });
+    await childNavigation;
+  }
+  await app.host.send("aleph.event", chunk("Still in the parent run", 1));
+  await app.waitFor("Still in the parent run");
+  expect(app.shows("Child transcript")).toBe(false);
+});
+
+test("tool grouping keeps a visible reader and shows member states when collapsed", async () => {
+  const { handlers } = chatGateway({ "trace.tool_output": () => ({
+    tool_call_id: "read-1", offset: 0, total_bytes: 11, source: "inline", text: "read output", truncated: false,
+  }) });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Read both files");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const read = (id: string, file: string) => ({ tool_call_id: id,
+    change: { kind: "started", display_name: "Read", args_text: file } });
+  await app.host.send("aleph.event", toolEvent(read("read-1", "a.txt"), 1));
+  await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id: "read-1" }, 2));
+  await app.press("label:Expand Read · a.txt");
+  await app.waitFor("read output");
+  await app.host.send("aleph.event", toolEvent(read("read-2", "b.txt"), 3));
+  await app.waitFor("▾ Explored 2 calls");
+  expect(app.shows("read output")).toBe(true);
+  await app.press("▾ Explored 2 calls");
+  await app.waitFor("1 running");
+  expect(app.shows("read output")).toBe(false);
+  await app.host.send("aleph.event", toolEvent({ tool_call_id: "read-2", change: { ...toolFinish.change, success: false } }, 4));
+  await app.waitFor("1 failed");
+  expect(app.shows("▸ Explored 2 calls")).toBe(true);
+});
+
 test("edit card shows recorded diff, opens full screen and pages masked output", async () => {
   const { handlers } = chatGateway({
     "trace.tool_output": (params) => {

@@ -31,7 +31,7 @@ const DETAIL_RUN_LIMIT = 12;
 
 type History = {
   session_key: string;
-  messages?: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
+  messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
   session?: { think_level?: string | null };
   run_observation?:
@@ -160,7 +160,8 @@ export function Chat(props: {
   let detailRequest = 0;
   let liveRevision = 0;
   let planRevision = 0;
-  let childRequest: object | null = null;
+  let childRequest: { refresh: boolean } | null = null;
+  let childNavigation = 0;
   const detailOwners = new Map<string, number>();
   const resetWindowRequests = () => {
     ++historyEpoch;
@@ -213,8 +214,11 @@ export function Chat(props: {
     children.set([]);
   };
   const loadChildren = async (key: string) => {
-    if (childRequest) return;
-    const owner = {};
+    if (childRequest) {
+      childRequest.refresh = true;
+      return;
+    }
+    const owner = { refresh: false };
     childRequest = owner;
     const request = model.beginChildSnapshot();
     let retry = false;
@@ -231,11 +235,12 @@ export function Chat(props: {
     } finally {
       if (childRequest === owner) {
         childRequest = null;
-        if (retry) void loadChildren(key);
+        if ((retry || owner.refresh) && sdk.active() && key === sessionKey()) void loadChildren(key);
       }
     }
   };
   const denyHistory = (key: string) => {
+    ++childNavigation;
     sdk.rememberObservation(null);
     model.reset(key);
     hasSessionRecord = false;
@@ -282,7 +287,17 @@ export function Chat(props: {
     if (current.length > 0) replace(model.applyHistoryDetails(current, details) as Snapshot);
   };
 
-  const load = async (terminalRun?: string) => {
+  const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
+    const history = (await sdk.invoke("chat.history", {
+      session_key: key, limit: HISTORY_LIMIT, scrollback: {},
+      ...(room ? { room_project_id: room } : {}),
+      run_observation: cursor ? { cursor } : {},
+    })) as History;
+    if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
+    return history;
+  };
+
+  const load = async (terminalRun?: string, preparedHistory?: History) => {
     const key = sessionKey();
     if (!key) return;
     const request = ++historyRequest;
@@ -295,21 +310,15 @@ export function Chat(props: {
     }
     try {
       const room = roomProjectId();
-      const readHistory = async (cursor: string | null) => (await sdk.invoke("chat.history", {
-        session_key: key, limit: HISTORY_LIMIT, scrollback: {},
-        ...(room ? { room_project_id: room } : {}),
-        run_observation: cursor ? { cursor } : {},
-      })) as History;
       const position = sdk.observationPosition();
-      const cursor = position?.target === key ? position.cursor : null;
-      let history = await readHistory(cursor);
+      const cursor = !preparedHistory && position?.target === key ? position.cursor : null;
+      let history = preparedHistory ?? await readLatestHistory(key, room, cursor);
       if (!current()) return;
-      if (cursor && history?.run_observation?.status === "resync_required") {
+      if (cursor && history.run_observation?.status === "resync_required") {
         sdk.rememberObservation(null);
-        history = await readHistory(null);
+        history = await readLatestHistory(key, room, null);
         if (!current()) return;
       }
-      if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
       const messages = history.messages;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
@@ -471,6 +480,7 @@ export function Chat(props: {
   sdk.on("connection.", (event) => {
     if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
       childRequest = null;
+      ++childNavigation;
       recovering.set(true);
       flushReveal();
       apply(model.interrupt() as Patch);
@@ -480,8 +490,9 @@ export function Chat(props: {
   void load();
 
   const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
-  const switchConversation = (key: string | null, force = false) => {
+  const switchConversation = (key: string | null, force = false, preparedHistory?: History) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
+    ++childNavigation;
     attachments.clear();
     companionComplete.set(false);
     composing = false;
@@ -518,8 +529,24 @@ export function Chat(props: {
       thoughtTarget.set(null);
       setFullscreen(null);
     });
-    if (key !== null) void load();
+    if (key !== null) void load(undefined, preparedHistory);
     return true;
+  };
+
+  const openChild = async (key: string) => {
+    const root = sessionKey();
+    if (!root || root === key || !canChangeConversation()) return;
+    const request = ++childNavigation;
+    const parentDraft = draft();
+    const parentFiles = attachments.files();
+    const current = () => sdk.active() && request === childNavigation && root === sessionKey() &&
+      parentDraft === draft() && parentFiles === attachments.files();
+    try {
+      const history = await readLatestHistory(key, null, null);
+      if (current()) switchConversation(key, false, history);
+    } catch {
+      if (current()) notice.set("Subagent history is unavailable.");
+    }
   };
 
   // Store-level updates cover both renames and deletes. Only a current
@@ -593,6 +620,7 @@ export function Chat(props: {
     const selected = selectedModel();
     if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
+    ++childNavigation;
     sending.set(true);
     notice.set(null);
     if (canvasAttachments) {
@@ -825,7 +853,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !showFiles() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} openChild={switchConversation} />
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} openChild={openChild} />
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
           <If when={props.showPixelCompanion()}>
