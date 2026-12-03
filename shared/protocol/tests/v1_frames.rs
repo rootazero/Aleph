@@ -81,7 +81,10 @@ fn golden_payloads_are_the_types_they_claim() {
     let error: JsonRpcResponse = serde_json::from_str(ERROR).unwrap();
     assert_eq!(error.error.unwrap().code, -32601);
     let event: JsonRpcRequest = serde_json::from_str(EVENT).unwrap();
-    assert_eq!((event.method.as_str(), event.id), ("stream.response_chunk", None));
+    assert_eq!(
+        (event.method.as_str(), event.id),
+        ("stream.response_chunk", None)
+    );
 }
 
 #[test]

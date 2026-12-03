@@ -102,7 +102,10 @@ async fn admit_with_presentation(
         if topic == CHAT_TOOL_TOPIC || (presenting_tool && ctx.session_store.is_none()) {
             return EventVerdict::Skip;
         }
-        if !ctx.event_visibility.terminal_frame_admits(topic, event_data) {
+        if !ctx
+            .event_visibility
+            .terminal_frame_admits(topic, event_data)
+        {
             return EventVerdict::Skip;
         }
         // The event bus is process-wide; enforce UI ownership at
@@ -617,7 +620,10 @@ mod tests {
             let frame = stream(topic, json!({"session_key": "session"}));
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
-        for topic in [aleph_protocol::pty::PTY_SCREEN_TOPIC, aleph_protocol::pty::PTY_EXIT_TOPIC] {
+        for topic in [
+            aleph_protocol::pty::PTY_SCREEN_TOPIC,
+            aleph_protocol::pty::PTY_EXIT_TOPIC,
+        ] {
             let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "data": {}}});
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
@@ -689,10 +695,7 @@ mod tests {
         let mut foreign = feed("bob", &features);
         let mut old_client = feed("alice", &features[..1]);
         let trace = stream("stream.agent_trace", json!({"run_id":"run", "seq":7})).to_string();
-        assert_eq!(
-            foreign.admit(&fixture.ctx, Ok(trace.clone())).await,
-            None
-        );
+        assert_eq!(foreign.admit(&fixture.ctx, Ok(trace.clone())).await, None);
         assert_eq!(
             owner.admit(&fixture.ctx, Ok(trace.clone())).await,
             Some(super::V1Event::Send(trace))

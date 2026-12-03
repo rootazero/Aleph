@@ -70,7 +70,7 @@ mod types;
 pub mod watcher;
 
 pub use effects::{
-    DisposeOutcome, DisposeReport, Disposer, EffectScope, PluginId, async_disposer, sync_disposer,
+    async_disposer, sync_disposer, DisposeOutcome, DisposeReport, Disposer, EffectScope, PluginId,
 };
 pub use error::*;
 pub use lifecycle::{DiscoveredPluginIds, MountError, ReloadReport, UnmountError};
@@ -82,11 +82,11 @@ pub use manager_global::{
 pub use manifest::*;
 pub use registry::*;
 pub use service_manager::ServiceManager;
+pub(crate) use template::{inline_commands, run_inline, SKILL_DIR_TOKEN};
 pub use template::{
-    InlineArgs, InlineShell, InlineSite, PromptDialect, SKILL_DIR_VARIABLE, SkillTemplate,
-    TemplateCtx, inline_shell_command, split_arguments,
+    inline_shell_command, split_arguments, InlineArgs, InlineShell, InlineSite, PromptDialect,
+    SkillTemplate, TemplateCtx, SKILL_DIR_VARIABLE,
 };
-pub(crate) use template::{SKILL_DIR_TOKEN, inline_commands, run_inline};
 pub use types::*;
 
 // Re-export marketplace types
@@ -1741,8 +1741,8 @@ mod tests {
 
     #[test]
     fn plugin_agent_to_def_maps_subagent_and_keeps_body() {
-        use crate::extension::AgentRegistration;
         use crate::extension::types::AgentMode as ExtMode;
+        use crate::extension::AgentRegistration;
 
         let mut reg = AgentRegistration {
             name: "deployer".into(),
@@ -2065,13 +2065,11 @@ mod tests {
         );
 
         // Record the operator's preference the way every toggle face does.
-        assert!(
-            manager
-                .set_plugin_enabled("quiet-plugin", false)
-                .await
-                .unwrap()
-                .changed()
-        );
+        assert!(manager
+            .set_plugin_enabled("quiet-plugin", false)
+            .await
+            .unwrap()
+            .changed());
         assert!(
             crate::extension::plugin_state::PluginsConfig::load(&cfg_path)
                 .unwrap()
@@ -2181,14 +2179,12 @@ mod tests {
         let (manager2, _) = isolated_manager(tmp.path()).await;
         drop(manager);
         manager2.load_all().await.unwrap();
-        assert!(
-            !manager2
-                .get_plugin_record("wakeable")
-                .await
-                .unwrap()
-                .status
-                .is_active()
-        );
+        assert!(!manager2
+            .get_plugin_record("wakeable")
+            .await
+            .unwrap()
+            .status
+            .is_active());
 
         let _ = manager2.set_plugin_enabled("wakeable", true).await.unwrap();
         assert!(
@@ -2494,7 +2490,7 @@ mod tests {
     /// the request-time filter is what changes.
     #[tokio::test]
     async fn plugin_tool_index_is_filtered_by_the_owning_plugins_visibility() {
-        use crate::extension::visibility::{ScopeKey, VisibilityCtx, canonical_root};
+        use crate::extension::visibility::{canonical_root, ScopeKey, VisibilityCtx};
         let _home = hermetic_home();
         let proj = tempfile::tempdir().unwrap();
         let manager = ExtensionManager::with_defaults().await.unwrap();
@@ -2555,7 +2551,7 @@ mod tests {
     /// was deleted before the session in that project ever asked for it.
     #[tokio::test]
     async fn a_project_tool_survives_another_plugin_claiming_the_same_short_name() {
-        use crate::extension::visibility::{ScopeKey, VisibilityCtx, canonical_root};
+        use crate::extension::visibility::{canonical_root, ScopeKey, VisibilityCtx};
         let _home = hermetic_home();
         let proj = tempfile::tempdir().unwrap();
         let manager = ExtensionManager::with_defaults().await.unwrap();
@@ -2638,7 +2634,7 @@ mod tests {
     /// its project and nowhere else.
     #[tokio::test]
     async fn plugin_visible_decides_the_mcp_join_for_owned_servers() {
-        use crate::extension::visibility::{ScopeKey, VisibilityCtx, canonical_root};
+        use crate::extension::visibility::{canonical_root, ScopeKey, VisibilityCtx};
         let _home = hermetic_home();
         let proj = tempfile::tempdir().unwrap();
         let manager = ExtensionManager::with_defaults().await.unwrap();
@@ -2916,13 +2912,11 @@ mod tests {
 
         manager.ensure_loaded().await.unwrap();
         assert!(manager.is_loaded().await);
-        assert!(
-            manager
-                .get_plugin_registry()
-                .await
-                .list_plugins()
-                .is_empty()
-        );
+        assert!(manager
+            .get_plugin_registry()
+            .await
+            .list_plugins()
+            .is_empty());
 
         let err = manager
             .set_tool_handler_registry(fresh_tool_handler_registry())
@@ -3073,13 +3067,11 @@ mod tests {
             .load_plugin(&manifest)
             .expect("the real empty WASM module links");
         assert!(!manager.is_loaded().await);
-        assert!(
-            manager
-                .get_plugin_registry()
-                .await
-                .list_plugins()
-                .is_empty()
-        );
+        assert!(manager
+            .get_plugin_registry()
+            .await
+            .list_plugins()
+            .is_empty());
         assert!(manager.scopes.lock().unwrap().is_empty());
         assert_eq!(manager.plugin_loader.read().await.loaded_count(), 1);
 

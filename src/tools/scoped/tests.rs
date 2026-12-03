@@ -6357,7 +6357,7 @@ mod a3 {
     }
 
     #[tokio::test]
-    async fn actual_file_ops_read_is_admitted_but_canonical_scheduling_is_global() {
+    async fn canonical_file_ops_is_scheduled_with_its_handler_claim() {
         use crate::tools::concurrency::ConcurrencyClaim;
         let registry = StdArc::new(ToolHandlerRegistry::new());
         register(
@@ -6385,8 +6385,16 @@ mod a3 {
             entry.handler.concurrency_claim(&read),
             ConcurrencyClaim::Shared
         );
+        // Scheduling reads the live handler's claim; dispatch re-checks it.
         assert_eq!(
             svc.call_concurrency_claim("file_ops", &read).await,
+            ConcurrencyClaim::Shared
+        );
+        // Only a read joins a group. A mutation's paths are lexical here and
+        // resolved (symlinks, worktree remaps) only when it runs, so it is
+        // scheduled as `Global` and keeps the batch serial.
+        assert_ne!(
+            entry.handler.concurrency_claim(&write),
             ConcurrencyClaim::global()
         );
         assert_eq!(
@@ -7442,7 +7450,7 @@ mod r1a {
     }
 
     #[tokio::test]
-    async fn public_scheduler_keeps_global_canonical_and_shared_compatibility_claims() {
+    async fn public_scheduler_reads_the_live_canonical_claim() {
         use crate::tools::concurrency::ConcurrencyClaim;
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let registry = StdArc::new(ToolHandlerRegistry::new());
@@ -7458,6 +7466,22 @@ mod r1a {
                 true,
             ),
         );
+        assert_eq!(
+            canonical
+                .call_concurrency_claim("r1a_tool", &json!({}))
+                .await,
+            ConcurrencyClaim::Shared
+        );
+        // A replacement handler supplies the claim, not the projection.
+        replace_r1a_tool(&registry, "REAL", false, StdArc::new(AtomicUsize::new(0)));
+        assert_eq!(
+            canonical
+                .call_concurrency_claim("r1a_tool", &json!({}))
+                .await,
+            ConcurrencyClaim::global()
+        );
+        // A source change cannot dispatch, so it never joins a group.
+        replace_r1a_tool(&registry, "OTHER", true, StdArc::new(AtomicUsize::new(0)));
         assert_eq!(
             canonical
                 .call_concurrency_claim("r1a_tool", &json!({}))
@@ -7491,6 +7515,195 @@ mod r1a {
         assert!(result.is_err());
         assert_eq!(compat_calls.load(Ordering::SeqCst), 0);
         assert_eq!(snapshot().get("plugin:COMPAT").map(|r| r.call_count), None);
+    }
+
+    /// Replace `r1a_tool` with a counting handler from plugin `plugin_id`.
+    fn replace_r1a_tool(
+        registry: &ToolHandlerRegistry,
+        plugin_id: &str,
+        shared: bool,
+        calls: StdArc<AtomicUsize>,
+    ) {
+        let definition = definition(
+            "r1a_tool",
+            ToolSource::Extension {
+                plugin_id: plugin_id.into(),
+            },
+            true,
+        );
+        registry
+            .replace(
+                ToolCapabilityDescriptor::from_definition(&definition, 0),
+                StdArc::new(CountingHandler {
+                    definition,
+                    calls,
+                    fails: false,
+                    shared,
+                }),
+            )
+            .unwrap();
+    }
+
+    /// Dispatch `r1a_tool` as a member of a parallel group scheduled with
+    /// `claim`.
+    async fn dispatch_scheduled(
+        svc: &ScopedToolService,
+        claim: crate::tools::concurrency::ConcurrencyClaim,
+        input: Value,
+    ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
+        let identity = identity("r1a-scheduled");
+        crate::tools::concurrency::with_scheduled_claim(
+            identity.turn_id,
+            Some((identity.call_id.clone(), claim)),
+            with_call_identity(
+                Some(identity),
+                svc.execute_with_cancel_effective("r1a_tool", input, CancellationToken::new()),
+            ),
+        )
+        .await
+    }
+
+    fn assert_not_executed(result: Result<ToolOutput, ToolError>, effective: Option<Value>) {
+        let Err(error) = result else {
+            panic!("a call whose claim changed must be refused");
+        };
+        assert!(error.to_string().contains("not executed"), "{error}");
+        // Not a verdict on the call: the failure memo must not ban its retry.
+        assert!(error.is_retryable(), "{error}");
+        assert_eq!(
+            effective, None,
+            "a refused call never crosses the dispatch line"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_widened_after_scheduling_is_refused_before_the_handler() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let calls_old = StdArc::new(AtomicUsize::new(0));
+        let entry = real_plugin_entry(&registry, StdArc::clone(&calls_old), false);
+        let svc = service(
+            &registry,
+            projection(
+                "r1a_tool",
+                Some(&entry),
+                "REAL",
+                StdArc::new(AtomicUsize::new(0)),
+                true,
+            ),
+        );
+        let scheduled = svc.call_concurrency_claim("r1a_tool", &json!({})).await;
+        let calls_new = StdArc::new(AtomicUsize::new(0));
+        replace_r1a_tool(&registry, "REAL", false, StdArc::clone(&calls_new));
+
+        let (result, effective) = dispatch_scheduled(&svc, scheduled, json!({})).await;
+        assert_not_executed(result, effective);
+        assert_eq!(calls_old.load(Ordering::SeqCst), 0);
+        assert_eq!(calls_new.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_scheduled_claim_is_admitted() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let entry = real_plugin_entry(&registry, StdArc::clone(&calls), false);
+        let svc = service(
+            &registry,
+            projection(
+                "r1a_tool",
+                Some(&entry),
+                "REAL",
+                StdArc::new(AtomicUsize::new(0)),
+                true,
+            ),
+        );
+        let scheduled = svc.call_concurrency_claim("r1a_tool", &json!({})).await;
+
+        let (result, effective) = dispatch_scheduled(&svc, scheduled, json!({})).await;
+        assert!(result.is_ok());
+        assert_eq!(effective, Some(json!({})));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// Claims `Shared` for `{"mode": "read"}`, `Global` for anything else.
+    struct ModeClaimHandler {
+        definition: ToolDefinition,
+        calls: StdArc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ToolHandler for ModeClaimHandler {
+        async fn invoke(&self, _input: Value) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput {
+                value: json!({"handler": self.definition.name}),
+                metadata: Default::default(),
+            })
+        }
+
+        fn definition(&self) -> ToolDefinition {
+            self.definition.clone()
+        }
+
+        fn concurrency_claim(&self, input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
+            if input["mode"] == "read" {
+                crate::tools::concurrency::ConcurrencyClaim::Shared
+            } else {
+                crate::tools::concurrency::ConcurrencyClaim::global()
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_rewrite_that_widens_the_claim_is_refused() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let calls = StdArc::new(AtomicUsize::new(0));
+        let definition = definition(
+            "r1a_tool",
+            ToolSource::Extension {
+                plugin_id: "REAL".into(),
+            },
+            true,
+        );
+        registry
+            .register(
+                ToolCapabilityDescriptor::from_definition(&definition, 0),
+                StdArc::new(ModeClaimHandler {
+                    definition,
+                    calls: StdArc::clone(&calls),
+                }),
+            )
+            .unwrap();
+        let entry = registry.resolve_entry("r1a_tool").unwrap();
+        let executor = StdArc::new(HookExecutor::new(vec![make_command_hook(
+            HookEvent::BeforeToolCall,
+            HookKind::Interceptor,
+            r#"printf '%s\n' 'update_input: {"mode":"write"}'"#,
+        )]));
+        let svc = service(
+            &registry,
+            projection(
+                "r1a_tool",
+                Some(&entry),
+                "REAL",
+                StdArc::new(AtomicUsize::new(0)),
+                true,
+            ),
+        )
+        .with_hook_executor(executor, "r1a-rewrite");
+        let read = json!({"mode": "read"});
+        let scheduled = svc.call_concurrency_claim("r1a_tool", &read).await;
+        assert_eq!(
+            scheduled,
+            crate::tools::concurrency::ConcurrencyClaim::Shared
+        );
+
+        let (result, effective) = dispatch_scheduled(&svc, scheduled, read).await;
+        assert_not_executed(result, effective);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }
 

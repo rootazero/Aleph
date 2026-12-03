@@ -1799,7 +1799,7 @@ mod recall_context_identity_tests {
     use crate::builtin_tools::agent_manage::SessionContext;
     use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
     use crate::routing::session_key::SessionKey;
-    use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
+    use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
 
     fn turn_ctx(agent: &str) -> TurnContext {
         TurnContext {

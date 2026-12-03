@@ -8,8 +8,8 @@
 
 use std::collections::HashMap;
 
+use crate::extension::marketplace::{MarketplaceManager, BUILTIN_MARKETPLACE_NAME};
 use crate::extension::PluginScope;
-use crate::extension::marketplace::{BUILTIN_MARKETPLACE_NAME, MarketplaceManager};
 use crate::hub::catalog_client::ALEPH_HUB_ID;
 use crate::hub::secrets::secret_ref;
 use crate::hub::types::{ExtensionEntry, InstallSpec, McpTransport};

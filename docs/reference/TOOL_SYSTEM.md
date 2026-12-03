@@ -409,6 +409,8 @@ Plain `bash` waits for completion (default 60 s, ceiling 170 s). `background: tr
 
 Only the eligible Linux paired Gateway turn advertises this profile. The route requires a verified delegated cgroup and an attended operator. It refuses calls when a configured tool hook or tool-call guardrail would need the record. The same `process_id` is used for input, EOF and the existing lifecycle actions. `already_closed` confirms a prior explicit EOF for a still-authorized caller. Model-visible results contain fixed type/count lines and structural receipts. See [the sandbox prerequisites](SANDBOX.md#execution-pipeline--执行顺序).
 
+`src/tools/protected_input.rs` 统一识别和投影受保护调用。公开参数可含经过校验的操作字段和数字进程 ID，`record` 只经 `ToolService::execute_protected_input` 进入配对 scoped 路由。默认实现拒绝调用。 / The tools layer classifies and projects protected calls. Public arguments may include validated operation fields and a numeric process ID. The record reaches the paired scoped route through `ToolService::execute_protected_input`, which denies by default.
+
 ### Web & Search
 
 | Tool | Description | Args |
@@ -623,6 +625,10 @@ Rule of thumb: `ctx_search` = "what did that tool print?", `recall_events` =
 选项可传字符串，或传带 `label`、可选 `description` 和可选 `preview` 的对象。TSX Panel 按需展开 Markdown 预览。每次调用的预览合计最多占 16 KiB UTF-8，纯空白预览视为省略。
 
 Each choice accepts a string or an object with `label`, optional `description`, and optional `preview`. The TSX Panel expands Markdown previews on demand. Nonblank previews share a 16 KiB UTF-8 limit per call. Whitespace-only previews are omitted.
+
+TSX Panel 通过 `clarification.pending` 恢复当前问卷。快照读取恢复时，Panel 撤下读错提示，继续显示结果未确认的提交或取消，由用户发起下一次写入。
+
+The TSX Panel recovers the current questionnaire through `clarification.pending`. A successful read clears the refresh error and preserves feedback about an unconfirmed submit or cancel. The user initiates any subsequent write.
 
 ---
 

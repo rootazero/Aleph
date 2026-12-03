@@ -9,7 +9,7 @@ use crate::sync_primitives::{Arc, Mutex};
 use crate::error::Result as AlephResult;
 use crate::harness::callback::NoopHarnessCallback;
 use crate::harness::deps::HarnessDeps;
-use crate::harness::trace::LoopTraceEvent;
+use crate::harness::trace::{LoopTraceEvent, LoopTraceSessionOutcome};
 use crate::harness::trace_sink::TraceSink;
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
 use crate::providers::AiProvider;
@@ -1310,4 +1310,710 @@ async fn a_policy_halt_is_not_resumed_by_a_late_user_message() {
         "the run must end on StopHookHalt, got {:?}",
         harness.terminate_reason(),
     );
+}
+
+// ---------------------------------------------------------------------------
+// One terminate reason — the trace and the harness must not disagree
+// ---------------------------------------------------------------------------
+
+/// Replays `responses` in order, then `"answered"`. Appends a genuine user
+/// message while call number `inject_on` (zero-based) is in flight.
+struct ScriptedSteeringProvider {
+    session: Arc<dyn crate::session::service::SessionService>,
+    sid: crate::session::service::SessionId,
+    responses: Vec<ProviderResponse>,
+    inject_on: Option<usize>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AiProvider for ScriptedSteeringProvider {
+    fn process<'a>(
+        &'a self,
+        _payload: RequestPayload<'a>,
+    ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.inject_on == Some(call) {
+                self.session
+                    .emit_event(
+                        &self.sid,
+                        SessionEvent::UserMessage {
+                            turn_id: uuid::Uuid::new_v4(),
+                            content: MessageContent {
+                                text: "one more thing".into(),
+                                blocks: vec![],
+                                thinking: None,
+                                thinking_signature: None,
+                            },
+                            at: now_ms(),
+                            synthetic: false,
+                            author_user_id: None,
+                        },
+                    )
+                    .await
+                    .expect("inject steering message");
+            }
+            Ok(self
+                .responses
+                .get(call)
+                .cloned()
+                .unwrap_or_else(|| ProviderResponse::text_only("answered".into())))
+        })
+    }
+    fn name(&self) -> &str {
+        "scripted-steering"
+    }
+    fn color(&self) -> &str {
+        "#000000"
+    }
+}
+
+fn truncated_text(text: &str) -> ProviderResponse {
+    ProviderResponse {
+        stop_reason: StopReason::MaxTokens,
+        ..ProviderResponse::text_only(text.into())
+    }
+}
+
+struct TracedRun {
+    harness: AgentHarness,
+    outcome: crate::harness::trace::LoopTraceSessionOutcome,
+    hit_limit: bool,
+    calls: usize,
+}
+
+async fn traced_run(
+    tag: &str,
+    responses: Vec<ProviderResponse>,
+    inject_on: Option<usize>,
+    halting: bool,
+) -> TracedRun {
+    let (sink, events) = RecordingTraceSink::new();
+    let (session, sid) = fresh_session(tag).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider: Arc<dyn AiProvider> = Arc::new(ScriptedSteeringProvider {
+        session: session.clone(),
+        sid: sid.clone(),
+        responses,
+        inject_on,
+        calls: calls.clone(),
+    });
+    let mut deps = minimal_deps(session, Arc::new(MixedTools), provider);
+    deps.trace_sink = Some(sink);
+    if halting {
+        deps.verifier_chain = Some(Arc::new(
+            crate::verification::VerifierChain::builder()
+                .with(Arc::new(AlwaysHaltVerifier))
+                .build(),
+        ));
+    }
+    let harness = AgentHarness::new(deps);
+    harness
+        .run(
+            &sid,
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("run should end without an error");
+
+    let captured = events.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (outcome, hit_limit) = captured
+        .iter()
+        .find_map(|event| match event {
+            LoopTraceEvent::SessionCompleted {
+                outcome, hit_limit, ..
+            } => Some((*outcome, *hit_limit)),
+            _ => None,
+        })
+        .expect("SessionCompleted must be emitted");
+    TracedRun {
+        harness,
+        outcome,
+        hit_limit,
+        calls: calls.load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+#[tokio::test]
+async fn halt_trace_matches_the_terminate_reason() {
+    let run = traced_run("halt-trace", vec![], None, true).await;
+
+    assert!(matches!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::StopHookHalt { .. }
+    ));
+    assert!(run.harness.hit_limit());
+    assert_eq!(
+        (run.outcome, run.hit_limit),
+        (
+            crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
+            true
+        ),
+    );
+}
+
+/// An exhausted recovery is a limit for the trace, but the harness was not
+/// forced to stop: the model produced its last answer by itself.
+#[tokio::test]
+async fn exhausted_output_trace_matches_the_terminate_reason() {
+    let responses = vec![truncated_text("partial"); 4];
+    let run = traced_run("exhausted-trace", responses, None, false).await;
+
+    assert_eq!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::MaxOutputTokensExhausted,
+    );
+    assert!(!run.harness.hit_limit());
+    assert_eq!(
+        (run.outcome, run.hit_limit),
+        (
+            crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
+            true
+        ),
+    );
+}
+
+/// A degraded turn that a follow-up message reopened is not how the run ended.
+#[tokio::test]
+async fn followup_clears_a_degraded_reason() {
+    // Initial call plus EMPTY_RESPONSE_RETRIES (2); the message lands on the last.
+    let responses = vec![ProviderResponse::text_only(String::new()); 3];
+    let run = traced_run("followup-clears", responses, Some(2), false).await;
+
+    assert_eq!(run.calls, 4, "the follow-up message must get its own turn");
+    assert_eq!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+    );
+    assert_eq!(
+        (run.outcome, run.hit_limit),
+        (
+            crate::harness::trace::LoopTraceSessionOutcome::Completed,
+            false
+        ),
+    );
+}
+
+/// `is_hit_limit` is true for an exhausted recovery, so using it as the
+/// follow-up gate would drop the user's message.
+#[tokio::test]
+async fn degraded_reason_still_admits_a_followup() {
+    let responses = vec![truncated_text("partial"); 4];
+    let run = traced_run("followup-admitted", responses, Some(3), false).await;
+
+    assert_eq!(run.calls, 5, "the late message must be answered");
+}
+
+// ---------------------------------------------------------------------------
+// A response that did not finish never runs its tool calls
+// ---------------------------------------------------------------------------
+
+/// Succeeds for every call and counts them. Lists `noop_tool`, so that text
+/// promotion accepts it.
+#[derive(Default)]
+struct CountingTools {
+    executed: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::tools::service::ToolService for CountingTools {
+    async fn execute(
+        &self,
+        name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, crate::tools::service::ToolError> {
+        self.executed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(ToolOutput {
+            value: serde_json::json!({ "name": name }),
+            metadata: ToolOutputMetadata::default(),
+        })
+    }
+    async fn list(&self) -> Vec<crate::tools::service::ToolDefinition> {
+        Vec::new()
+    }
+    async fn describe(&self, _name: &str) -> Option<crate::tools::service::ToolDefinition> {
+        None
+    }
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from(vec![crate::tool_metadata::ToolDefinition::new(
+            "noop_tool",
+            "does nothing",
+            serde_json::json!({ "type": "object" }),
+            crate::ToolCategory::Builtin,
+        )])
+    }
+}
+
+/// Approves every turn and counts how often it was asked.
+#[derive(Default)]
+struct CountingVerifier {
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::verification::TurnVerifier for CountingVerifier {
+    async fn verify(
+        &self,
+        _ctx: &crate::verification::TurnVerifyContext<'_>,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> crate::verification::VerifierVerdict {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::verification::VerifierVerdict::Continue
+    }
+}
+
+/// One response carrying a complete call for every id in `ids`.
+fn tool_response(ids: &[&str], stop_reason: StopReason) -> ProviderResponse {
+    ProviderResponse {
+        tool_calls: ids
+            .iter()
+            .map(|id| NativeToolCall {
+                thought_signature: None,
+                id: (*id).to_string(),
+                name: "noop_tool".to_string(),
+                // Distinct arguments, so no memo can stand in for a run.
+                arguments: serde_json::json!({ "id": id }),
+            })
+            .collect(),
+        stop_reason,
+        ..ProviderResponse::text_only("working on it".into())
+    }
+}
+
+#[tokio::test]
+async fn companion_cancel_before_execute_tools_closes_the_unstarted_calls() {
+    assert_eq!(
+        settle_parked_companion_turn(false).await,
+        LoopTraceSessionOutcome::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn companion_failed_finalize_before_execute_tools_stays_failed() {
+    assert_eq!(
+        settle_parked_companion_turn(true).await,
+        LoopTraceSessionOutcome::Failed
+    );
+}
+
+async fn settle_parked_companion_turn(worker_failed: bool) -> LoopTraceSessionOutcome {
+    use aleph_protocol::subagents_provider::{
+        HarnessOperation, HarnessReply, HostOperation, HostResult, ProviderFault, TurnPhase,
+    };
+    use tokio::sync::{mpsc, oneshot};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::harness::agent::remote::HarnessCall;
+
+    let (session, sid) = fresh_session("companion-tools-boundary").await;
+    let provider = Arc::new(ScriptedSteeringProvider {
+        session: session.clone(),
+        sid: sid.clone(),
+        responses: vec![tool_response(&["one", "two"], StopReason::ToolUse)],
+        inject_on: None,
+        calls: Arc::default(),
+    });
+    let tools = Arc::new(CountingTools::default());
+    let (sink, trace) = RecordingTraceSink::new();
+    let mut deps = minimal_deps(session.clone(), tools.clone(), provider);
+    deps.trace_sink = Some(sink);
+    let harness = AgentHarness::new(deps);
+    let owner = CancellationToken::new();
+    let (send, mut receive) = mpsc::channel(1);
+    let mut callback = NoopHarnessCallback;
+    let core = harness.serve_child_harness(sid.clone(), &mut callback, &mut receive, &owner);
+    let worker = async {
+        let call = |operation| async {
+            let (reply, answer) = oneshot::channel();
+            assert!(send
+                .send(HarnessCall {
+                    operation,
+                    cancel: owner.child_token(),
+                    reply,
+                })
+                .await
+                .is_ok());
+            answer
+                .await
+                .expect("host reply")
+                .expect("host operation succeeds")
+        };
+        assert!(matches!(
+            call(HostOperation::OpenScope).await,
+            HostResult::Opened { .. }
+        ));
+        let key = sid.to_key_string();
+        let attachment = call(HostOperation::Attach {
+            session: key.clone(),
+        })
+        .await;
+        let HostResult::Attached { head_seq, .. } = attachment else {
+            panic!("expected child attachment, got {attachment:?}");
+        };
+        assert!(matches!(
+            call(HostOperation::Harness(HarnessOperation::BeginTurn {
+                session: key.clone(),
+                iterations: 0,
+                tools: 0,
+            }))
+            .await,
+            HostResult::Harness(HarnessReply::Turn(TurnPhase::Model { turn: 1 }))
+        ));
+        assert!(matches!(
+            call(HostOperation::Harness(HarnessOperation::InvokeModel {
+                turn: 1
+            }))
+            .await,
+            HostResult::Harness(HarnessReply::Turn(TurnPhase::Tools { turn: 1 }))
+        ));
+        if worker_failed {
+            assert!(matches!(
+                call(HostOperation::Harness(HarnessOperation::Finalize {
+                    session: key,
+                    reply_boundary: Some(head_seq),
+                    iterations: 0,
+                    tools: 0,
+                    outcome: Err(ProviderFault::Unavailable("worker failed".into())),
+                }))
+                .await,
+                HostResult::Harness(HarnessReply::Finalized { .. })
+            ));
+            assert_eq!(call(HostOperation::CloseScope).await, HostResult::Ack);
+        } else {
+            owner.cancel();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(core, worker)
+    })
+    .await
+    .expect("parked Core phase must settle");
+    let expected = if worker_failed {
+        Ok(())
+    } else {
+        Err(ProviderFault::Cancelled)
+    };
+    assert_eq!(result, expected);
+    assert_eq!(tools.executed.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let records = session.get_events(&sid, None, None).await.unwrap();
+    assert!(!records
+        .iter()
+        .any(|record| matches!(record.event, SessionEvent::ToolCallRequested { .. })));
+    let settled: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolError { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(settled, ["one", "two"]);
+    let trace = trace.lock().unwrap();
+    let outcomes: Vec<_> = trace
+        .iter()
+        .filter_map(|event| match event {
+            LoopTraceEvent::SessionCompleted { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes.len(), 1);
+    outcomes[0]
+}
+
+struct TruncatedRun {
+    reason: crate::orchestrator::dispatch::TerminateReason,
+    events: Vec<SessionEvent>,
+    executed: usize,
+    verifier_asked: usize,
+    provider_calls: usize,
+}
+
+impl TruncatedRun {
+    /// `(call_id, error)` of every `ToolError` in the log, in order.
+    fn tool_errors(&self) -> Vec<(String, String)> {
+        self.events
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::ToolError { call_id, error, .. } => {
+                    Some((call_id.clone(), error.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn requested(&self) -> usize {
+        self.events
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::ToolCallRequested { .. }))
+            .count()
+    }
+}
+
+async fn truncated_run(
+    tag: &str,
+    responses: Vec<ProviderResponse>,
+    consecutive_failure_cap: Option<usize>,
+) -> TruncatedRun {
+    let (session, sid) = fresh_session(tag).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider: Arc<dyn AiProvider> = Arc::new(ScriptedSteeringProvider {
+        session: session.clone(),
+        sid: sid.clone(),
+        responses,
+        inject_on: None,
+        calls: calls.clone(),
+    });
+    let tools = Arc::new(CountingTools::default());
+    let verifier = Arc::new(CountingVerifier::default());
+    let mut deps = minimal_deps(session.clone(), tools.clone(), provider);
+    deps.consecutive_failure_cap = consecutive_failure_cap;
+    // A loop that never ends must fail the test instead of hanging it.
+    deps.max_iterations = Some(20);
+    deps.verifier_chain = Some(Arc::new(
+        crate::verification::VerifierChain::builder()
+            .with(verifier.clone())
+            .build(),
+    ));
+    let harness = AgentHarness::new(deps);
+    harness
+        .run(
+            &sid,
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("run should end without an error");
+    let events = session
+        .get_events(&sid, None, None)
+        .await
+        .expect("read the log")
+        .into_iter()
+        .map(|record| record.event)
+        .collect();
+    TruncatedRun {
+        reason: harness.terminate_reason(),
+        events,
+        executed: tools.executed.load(std::sync::atomic::Ordering::SeqCst),
+        verifier_asked: verifier.asked.load(std::sync::atomic::Ordering::SeqCst),
+        provider_calls: calls.load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+#[tokio::test]
+async fn truncated_tool_calls_are_closed_not_executed() {
+    let responses = vec![tool_response(&["a", "b"], StopReason::MaxTokens)];
+    let run = truncated_run("truncated-closed", responses, None).await;
+
+    assert_eq!(run.executed, 0);
+    assert_eq!(
+        run.requested(),
+        0,
+        "a call that never ran was not requested"
+    );
+    let errors = run.tool_errors();
+    let ids: Vec<&str> = errors.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["a", "b"], "every call is closed exactly once");
+    for (_, error) in &errors {
+        assert!(error.contains("call not executed"), "{error}");
+        // `MaxTokens` also covers a content filter, so length is not claimed.
+        assert!(!error.contains("too long"), "{error}");
+    }
+    assert_eq!(run.provider_calls, 2, "no resume retry for a tool response");
+    assert_eq!(
+        run.reason,
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+    );
+}
+
+#[tokio::test]
+async fn truncated_text_promoted_calls_are_closed_not_executed() {
+    let envelope = r#"<tool_call>{"name":"noop_tool","arguments":{}}</tool_call>"#;
+    let run = truncated_run("truncated-promoted", vec![truncated_text(envelope)], None).await;
+
+    assert_eq!(run.executed, 0);
+    assert_eq!(run.requested(), 0);
+    let errors = run.tool_errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].1.contains("call not executed"), "{}", errors[0].1);
+    assert_eq!(run.provider_calls, 2);
+}
+
+/// Review focus: a model that is cut off every time must not loop for ever.
+/// The failure watchdog has its own budget and must not answer for this one.
+#[tokio::test]
+async fn repeated_truncated_tool_turns_end_the_run() {
+    let responses = (0..10)
+        .map(|n| tool_response(&[&format!("call-{n}")], StopReason::MaxTokens))
+        .collect();
+    let run = truncated_run("truncated-repeated", responses, Some(3)).await;
+
+    assert_eq!(run.executed, 0);
+    assert_eq!(run.provider_calls, 4, "one turn plus three more chances");
+    assert_eq!(run.tool_errors().len(), 4);
+    assert_eq!(
+        run.reason,
+        crate::orchestrator::dispatch::TerminateReason::MaxOutputTokensExhausted,
+    );
+}
+
+#[tokio::test]
+async fn a_normal_turn_resets_the_truncated_count() {
+    let mut responses: Vec<ProviderResponse> = Vec::new();
+    for n in 0..7 {
+        let stop_reason = if n == 3 {
+            StopReason::ToolUse
+        } else {
+            StopReason::MaxTokens
+        };
+        responses.push(tool_response(&[&format!("call-{n}")], stop_reason));
+    }
+    let run = truncated_run("truncated-reset", responses, None).await;
+
+    assert_eq!(run.executed, 1);
+    assert_eq!(run.provider_calls, 8);
+    assert_eq!(
+        run.reason,
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+    );
+}
+
+/// A final answer is a normal turn too, also when a late message continues the
+/// run after it.
+#[tokio::test]
+async fn a_final_answer_resets_the_truncated_count() {
+    let truncated = |id: &str| tool_response(&[id], StopReason::MaxTokens);
+    let responses = vec![
+        truncated("a"),
+        truncated("b"),
+        truncated("c"),
+        ProviderResponse::text_only("done".into()),
+        truncated("d"),
+    ];
+    let run = traced_run("truncated-followup", responses, Some(3), false).await;
+
+    assert_eq!(run.calls, 6, "the run goes on after the late message");
+    assert_eq!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+    );
+}
+
+#[tokio::test]
+async fn truncated_turn_skips_the_verifier() {
+    let responses = vec![tool_response(&["a"], StopReason::MaxTokens); 4];
+    let run = truncated_run("truncated-verifier", responses, None).await;
+
+    assert_eq!(run.verifier_asked, 0, "no truncated turn is verified");
+}
+
+// ---------------------------------------------------------------------------
+// A backend withdrawn mid-run ends the call, not the loop
+// ---------------------------------------------------------------------------
+
+/// Lists `noop_tool` until it is first called, then reports it gone.
+#[derive(Default)]
+struct WithdrawnTools {
+    gone: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl crate::tools::service::ToolService for WithdrawnTools {
+    async fn execute(
+        &self,
+        name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, crate::tools::service::ToolError> {
+        self.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        Err(crate::tools::service::ToolError::NotFound { name: name.into() })
+    }
+    async fn list(&self) -> Vec<crate::tools::service::ToolDefinition> {
+        Vec::new()
+    }
+    async fn describe(&self, _name: &str) -> Option<crate::tools::service::ToolDefinition> {
+        None
+    }
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return std::sync::Arc::from([]);
+        }
+        std::sync::Arc::from(vec![crate::tool_metadata::ToolDefinition::new(
+            "noop_tool",
+            "does nothing",
+            serde_json::json!({ "type": "object" }),
+            crate::ToolCategory::Builtin,
+        )])
+    }
+}
+
+/// Calls `noop_tool` once, then answers. Records the tool names each request
+/// offered.
+#[derive(Default)]
+struct OfferedToolsProvider {
+    offered: Mutex<Vec<Vec<String>>>,
+}
+
+impl AiProvider for OfferedToolsProvider {
+    fn process<'a>(
+        &'a self,
+        payload: RequestPayload<'a>,
+    ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+        let names = payload
+            .tools
+            .unwrap_or_default()
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        let call = {
+            let mut offered = self.offered.lock().unwrap_or_else(|e| e.into_inner());
+            offered.push(names);
+            offered.len()
+        };
+        Box::pin(async move {
+            Ok(if call == 1 {
+                tool_response(&["a"], StopReason::ToolUse)
+            } else {
+                ProviderResponse::text_only("answered".into())
+            })
+        })
+    }
+    fn name(&self) -> &str {
+        "offered-tools"
+    }
+    fn color(&self) -> &str {
+        "#000000"
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_backend_ends_the_call_not_the_loop() {
+    let (session, sid) = fresh_session("withdrawn-backend").await;
+    let provider = Arc::new(OfferedToolsProvider::default());
+    let deps = minimal_deps(
+        session.clone(),
+        Arc::new(WithdrawnTools::default()),
+        provider.clone(),
+    );
+    AgentHarness::new(deps)
+        .run(
+            &sid,
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("a withdrawn backend must not end the run");
+
+    let answers = session
+        .get_events(&sid, None, None)
+        .await
+        .expect("read the log")
+        .into_iter()
+        .filter(|record| {
+            matches!(&record.event, SessionEvent::ToolError { call_id, .. } if call_id == "a")
+        })
+        .count();
+    assert_eq!(answers, 1);
+    let offered = provider.offered.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(*offered, [vec!["noop_tool".to_string()], vec![]]);
 }

@@ -9,7 +9,7 @@ use crate::context::fabric::{
 };
 use crate::extension::capability::{ContextGrant, ContextGrantAudit, ContextGrantError};
 use crate::extension::registry::{
-    ContextRegistration, ContextRegistryError, ContextStats, namespaced_component_key,
+    namespaced_component_key, ContextRegistration, ContextRegistryError, ContextStats,
 };
 use std::collections::{HashSet, VecDeque};
 

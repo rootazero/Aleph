@@ -118,7 +118,6 @@ pub struct SelfConfigOutput {
 // Tool Struct
 // =============================================================================
 
-
 #[derive(Clone)]
 pub struct SelfConfigTool {
     agent_dir: PathBuf,

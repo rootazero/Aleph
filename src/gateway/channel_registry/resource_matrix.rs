@@ -9,11 +9,11 @@ use super::binding::{
     BoundCompletion, ChannelBindingError, ChannelInitialState, ChannelRuntimePhase,
 };
 use super::test_support::{
-    CACHE_CREATED, CACHE_DROP, DATABASE_CLOSED, DATABASE_DROP, DATABASE_OPEN_ATTEMPT,
-    DATABASE_OPENED, FailingStopWebhook, LoopbackPeer, LoopbackSocket, PollingReceipts,
-    PollingSocketChannel, ResourceProbe, SEND_ATTEMPT, SEND_COMPLETED, TCP_CONNECT_ATTEMPT,
-    TCP_CONNECTED, TCP_DROP, TIMER_CREATED, TIMER_DROP, TIMER_TICK, WORKER_EXITED, WORKER_JOINED,
-    WORKER_SPAWNED, lifecycle_contract, register_bound,
+    lifecycle_contract, register_bound, FailingStopWebhook, LoopbackPeer, LoopbackSocket,
+    PollingReceipts, PollingSocketChannel, ResourceProbe, CACHE_CREATED, CACHE_DROP,
+    DATABASE_CLOSED, DATABASE_DROP, DATABASE_OPENED, DATABASE_OPEN_ATTEMPT, SEND_ATTEMPT,
+    SEND_COMPLETED, TCP_CONNECTED, TCP_CONNECT_ATTEMPT, TCP_DROP, TIMER_CREATED, TIMER_DROP,
+    TIMER_TICK, WORKER_EXITED, WORKER_JOINED, WORKER_SPAWNED,
 };
 use super::{ChannelId, ChannelRegistry, OwnershipTree, VisibilityScope};
 use crate::capability::ownership::{BindingValidationError, OwnerRef, RunId};
@@ -98,19 +98,30 @@ async fn production_webhook_uses_configured_ids_and_bound_dispatch() {
     use crate::gateway::webhook_receiver::WebhookReceiver;
     use axum::http::StatusCode;
 
-    let registry = Arc::new(ChannelRegistry::new().with_webhook_ownership(Arc::new(OwnershipTree::new())));
+    let registry =
+        Arc::new(ChannelRegistry::new().with_webhook_ownership(Arc::new(OwnershipTree::new())));
     let mut inbound = registry.take_inbound_receiver().unwrap();
     let router = WebhookReceiver::router(registry.webhook_mounts());
     let callback = "http://127.0.0.1:1/callback";
     let first = ChannelId::new("configured-one");
     let second = ChannelId::new("configured-two");
     for (id, path) in [(&first, "/webhook/one"), (&second, "/webhook/two")] {
-        registry.register_webhook(id, serde_json::json!({
-            "secret": "webhook-test-secret", "callback_url": callback, "path": path,
-        }), true).await.unwrap();
+        registry
+            .register_webhook(
+                id,
+                serde_json::json!({
+                    "secret": "webhook-test-secret", "callback_url": callback, "path": path,
+                }),
+                true,
+            )
+            .await
+            .unwrap();
     }
     let disabled = ChannelId::new("disabled");
-    registry.register_webhook(&disabled, serde_json::json!({}), false).await.unwrap();
+    registry
+        .register_webhook(&disabled, serde_json::json!({}), false)
+        .await
+        .unwrap();
     assert!(registry.capture_bound_channel(&disabled).await.is_ok());
     let results = registry.start_all().await;
     assert_eq!(results.len(), 2);
@@ -167,7 +178,10 @@ async fn shutdown_closes_bound_webhook_admission_before_retirement() {
     registry.close_channel_admission().await;
 
     let send = registry
-        .send_bound_once(observation, super::OutboundMessage::text("conv-1", "new send"))
+        .send_bound_once(
+            observation,
+            super::OutboundMessage::text("conv-1", "new send"),
+        )
         .await;
     let ingress = signed_webhook_status(
         router,
@@ -283,7 +297,11 @@ async fn retired_bound_webhook_cannot_submit() {
     assert!(public_stop.await.unwrap_err().is_cancelled());
     paused.release.notify_one();
     assert_eq!(request.await.unwrap(), StatusCode::NOT_FOUND);
-    assert!(registry.shutdown_channels().await.into_iter().all(|(_, result)| result.is_ok()));
+    assert!(registry
+        .shutdown_channels()
+        .await
+        .into_iter()
+        .all(|(_, result)| result.is_ok()));
     assert!(
         inbound.try_recv().is_err(),
         "a retired request cannot forward its result"
@@ -292,7 +310,7 @@ async fn retired_bound_webhook_cannot_submit() {
 
 #[tokio::test]
 async fn legacy_queue_row_cannot_deliver_to_bound_webhook() {
-    use crate::gateway::delivery_queue::{DeliveryStore, enqueue_validated_legacy};
+    use crate::gateway::delivery_queue::{enqueue_validated_legacy, DeliveryStore};
 
     let store = Arc::new(DeliveryStore::open_in_memory(Default::default()).unwrap());
     let old = ChannelRegistry::new();

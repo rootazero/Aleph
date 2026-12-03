@@ -37,7 +37,7 @@ use crate::tools::turn_context::current_turn_context;
 pub(crate) struct BrowserPresentOperation {
     target: BrowserTargetBinding,
     // Internal authority only: never deserialized from a tool/RPC request.
-#[cfg(test)]
+    #[cfg(test)]
     operation_record: Option<crate::browser::cdp_backend::BrowserOperationRecord>,
     source: PreviewSource,
     provenance: PreviewProvenance,
@@ -48,7 +48,7 @@ impl BrowserPresentOperation {
     pub(crate) fn from_browser_operation(target: BrowserTargetBinding) -> Self {
         Self {
             target,
-#[cfg(test)]
+            #[cfg(test)]
             operation_record: None,
             source: PreviewSource::BrowserTool,
             provenance: PreviewProvenance::NotManaged,
@@ -57,7 +57,7 @@ impl BrowserPresentOperation {
 
     /// Attestation from a successful CDP mutation: the target is the record's
     /// own owner/session/target, never re-resolved after the operation.
-#[cfg(test)]
+    #[cfg(test)]
     pub(crate) fn from_operation_record(
         record: &crate::browser::cdp_backend::BrowserOperationRecord,
     ) -> Self {
@@ -66,7 +66,7 @@ impl BrowserPresentOperation {
         operation
     }
 
-#[cfg(test)]
+    #[cfg(test)]
     pub(crate) fn operation_record(
         &self,
     ) -> Option<&crate::browser::cdp_backend::BrowserOperationRecord> {
@@ -97,7 +97,7 @@ impl BrowserPresentOperation {
         }
         Ok(Self {
             target,
-#[cfg(test)]
+            #[cfg(test)]
             operation_record: None,
             source: PreviewSource::ManagedTool,
             provenance: PreviewProvenance::Managed {
@@ -119,7 +119,7 @@ impl BrowserPresentOperation {
     ) -> Self {
         Self {
             target,
-#[cfg(test)]
+            #[cfg(test)]
             operation_record: None,
             source: PreviewSource::ManagedTool,
             provenance: PreviewProvenance::Managed {
@@ -182,7 +182,7 @@ pub struct BrowserLiveProducer {
     lifecycle: BrowserLiveLifecycle,
     /// The exact-owner registry shared with the viewer backend. `None` (test /
     /// probe producers) registers no owner, so no viewer route can resolve.
-#[cfg(test)]
+    #[cfg(test)]
     owners: Option<LiveOwnerRegistry>,
     provider_previews: Option<Arc<crate::browser::live::provider_previews::ProviderPreviews>>,
 }
@@ -191,7 +191,7 @@ impl BrowserLiveProducer {
     pub(crate) fn new(resources: ResourceRegistry, grants: ViewerGrantStore) -> Self {
         Self {
             lifecycle: BrowserLiveLifecycle::new(resources, grants),
-#[cfg(test)]
+            #[cfg(test)]
             owners: None,
             provider_previews: None,
         }
@@ -199,7 +199,7 @@ impl BrowserLiveProducer {
 
     /// Runtime constructor: the SAME lifecycle (stores) and owner registry the
     /// issuer and `LiveViewerBackend` hold; never builds its own stores.
-#[cfg(test)]
+    #[cfg(test)]
     pub(crate) fn new_with_lifecycle(
         lifecycle: BrowserLiveLifecycle,
         owners: LiveOwnerRegistry,
@@ -215,7 +215,12 @@ impl BrowserLiveProducer {
         lifecycle: BrowserLiveLifecycle,
         previews: Arc<crate::browser::live::provider_previews::ProviderPreviews>,
     ) -> Self {
-        Self { lifecycle, #[cfg(test)] owners: None, provider_previews: Some(previews) }
+        Self {
+            lifecycle,
+            #[cfg(test)]
+            owners: None,
+            provider_previews: Some(previews),
+        }
     }
 
     pub(crate) fn present_provider_receipt(
@@ -225,9 +230,16 @@ impl BrowserLiveProducer {
         presentation: BrowserPresentation,
         operation: Option<BrowserPresentOperation>,
     ) -> Result<PublishedPreview, PresentError> {
-        let previews = self.provider_previews.as_ref().ok_or(PresentError::NotConfigured)?;
-        let operation = operation.unwrap_or_else(|| BrowserPresentOperation::from_browser_operation(receipt.target.clone()));
-        if operation.target != receipt.target { return Err(PresentError::BindingMismatch); }
+        let previews = self
+            .provider_previews
+            .as_ref()
+            .ok_or(PresentError::NotConfigured)?;
+        let operation = operation.unwrap_or_else(|| {
+            BrowserPresentOperation::from_browser_operation(receipt.target.clone())
+        });
+        if operation.target != receipt.target {
+            return Err(PresentError::BindingMismatch);
+        }
         previews.publish(lease, receipt, || {
             let published = self.browser_present(Some(operation), presentation)?;
             Ok((published.resource().resource_id.clone(), published))
@@ -243,7 +255,7 @@ impl BrowserLiveProducer {
         }
         Self {
             lifecycle: self.lifecycle.with_event_bus(event_bus),
-#[cfg(test)]
+            #[cfg(test)]
             owners: self.owners.clone(),
             provider_previews: self.provider_previews.clone(),
         }
@@ -276,39 +288,42 @@ impl BrowserLiveProducer {
         #[cfg(not(test))]
         {
             let resource = self.lifecycle.publish(draft)?;
-            Ok(PublishedPreview { producer: self.clone(), resource })
+            Ok(PublishedPreview {
+                producer: self.clone(),
+                resource,
+            })
         }
         #[cfg(test)]
         {
-        // Register the exact operation owner FIRST (record's own owner/session/
-        // target only; no URL/current-tab/profile inference), then publish.
-        // A registration failure here means the runtime owner route is
-        // unavailable or collides with another owner: `OwnerGone`, not
-        // `NotConfigured` (reserved for a producer with no bus/owners).
-        let registered = match (&self.owners, operation.operation_record.as_ref()) {
-            (Some(owners), Some(record)) => Some((
-                owners,
-                owners
-                    .register_operation_fresh(record)
-                    .map_err(|_| PresentError::OwnerGone)?,
-            )),
-            _ => None,
-        };
-        let resource = match self.lifecycle.publish(draft) {
-            Ok(resource) => resource,
-            Err(error) => {
-                // Compensation: retire only a registration this call created;
-                // a pre-existing one may already back a live resource.
-                if let Some((owners, (lease, true))) = &registered {
-                    owners.retire_target(lease);
+            // Register the exact operation owner FIRST (record's own owner/session/
+            // target only; no URL/current-tab/profile inference), then publish.
+            // A registration failure here means the runtime owner route is
+            // unavailable or collides with another owner: `OwnerGone`, not
+            // `NotConfigured` (reserved for a producer with no bus/owners).
+            let registered = match (&self.owners, operation.operation_record.as_ref()) {
+                (Some(owners), Some(record)) => Some((
+                    owners,
+                    owners
+                        .register_operation_fresh(record)
+                        .map_err(|_| PresentError::OwnerGone)?,
+                )),
+                _ => None,
+            };
+            let resource = match self.lifecycle.publish(draft) {
+                Ok(resource) => resource,
+                Err(error) => {
+                    // Compensation: retire only a registration this call created;
+                    // a pre-existing one may already back a live resource.
+                    if let Some((owners, (lease, true))) = &registered {
+                        owners.retire_target(lease);
+                    }
+                    return Err(error.into());
                 }
-                return Err(error.into());
-            }
-        };
-        self.complete_publication(
-            registered.as_ref().map(|(o, (l, fresh))| (*o, l, *fresh)),
-            resource,
-        )
+            };
+            self.complete_publication(
+                registered.as_ref().map(|(o, (l, fresh))| (*o, l, *fresh)),
+                resource,
+            )
         }
     }
 
@@ -320,7 +335,7 @@ impl BrowserLiveProducer {
     /// that close fails. A registration THIS call created (`fresh`) is
     /// compare-retired so the active map does not strongly hold the ended
     /// owner; a pre-existing registration is never retired.
-#[cfg(test)]
+    #[cfg(test)]
     fn complete_publication(
         &self,
         route: Option<(&LiveOwnerRegistry, &OwnerRouteLease, bool)>,
@@ -348,7 +363,7 @@ impl BrowserLiveProducer {
     /// [`PresentError::OwnerGone`]. The close reason is derived from the owner
     /// (ended/closed connection -> `EngineExited`, as the terminal sinks report;
     /// otherwise `TargetClosed`).
-#[cfg(test)]
+    #[cfg(test)]
     fn close_unroutable(&self, resource: &PreviewResource, owner: &LiveProfileOwner) {
         let Some(binding) = resource.viewer_binding() else {
             return;
@@ -403,7 +418,7 @@ pub(crate) struct PublishedPreview {
     resource: PreviewResource,
     /// The owner route THIS publication registered (never a pre-existing one).
     /// Retired by `service_exited` after the resource is closed.
-#[cfg(test)]
+    #[cfg(test)]
     route: Option<(LiveOwnerRegistry, OwnerRouteLease)>,
 }
 
@@ -428,7 +443,7 @@ impl PublishedPreview {
             .close(&self.resource.resource_id, ClosedReason::ServiceExited);
         // Retire the route even if the close announcement failed: the grants
         // are already revoked and the route must not outlive the service.
-#[cfg(test)]
+        #[cfg(test)]
         if let Some((owners, lease)) = &self.route {
             owners.retire_target(lease);
         }

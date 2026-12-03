@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -23,8 +23,8 @@ use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
 };
 use crate::capability::special::{
-    CapabilityDispatchError, CapabilityHandler, CapabilityHandlerCall, CapabilityHandlerRegistry,
-    SpecialRegistration, SpecialRegistrationHandle, canonical_schema_bytes,
+    canonical_schema_bytes, CapabilityDispatchError, CapabilityHandler, CapabilityHandlerCall,
+    CapabilityHandlerRegistry, SpecialRegistration, SpecialRegistrationHandle,
 };
 use crate::capability::special_dispatch::CapabilityInvocationOrigin;
 use crate::capability::zahir_facade::ZahirFacade;

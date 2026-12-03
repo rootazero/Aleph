@@ -8,7 +8,7 @@ use super::card_registry::CardRegistry;
 #[cfg(test)]
 use crate::a2a::adapter::client::A2AClientPool;
 use crate::a2a::port::AgentHealth;
-use crate::a2a::provider::{ProviderLease, transport};
+use crate::a2a::provider::{transport, ProviderLease};
 
 /// Discover each registered card and replace the record if it is still current.
 #[cfg(test)]

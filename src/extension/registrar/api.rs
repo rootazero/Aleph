@@ -4,10 +4,10 @@
 //! `CapabilityDeclaration` variants to the appropriate `register_*` method,
 //! with tiered permission checking.
 
-use anyhow::{Result, anyhow};
+use anyhow::{anyhow, Result};
 
 use crate::extension::capability::{CapabilityDeclaration, Tier};
-use crate::extension::effects::{Disposer, async_disposer};
+use crate::extension::effects::{async_disposer, Disposer};
 use crate::extension::manifest::PluginPermission;
 use crate::extension::registry::{DiagnosticLevel, PluginDiagnostic, PluginRegistry};
 use crate::extension::types::PluginRecord;

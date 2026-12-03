@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::remote_manager::ProfileManager;
 use crate::browser::profile::BrowserDriver;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::ActionTarget;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -159,7 +159,11 @@ impl AlephTool for BrowserClickTool {
                     {
                         return Ok(BrowserClickOutput {
                             success: false,
-                            message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
+                            message: Some(super::operation_error_text(
+                                &self.manager,
+                                Self::NAME,
+                                &e,
+                            )?),
                         });
                     }
                 }

@@ -98,7 +98,7 @@ pub async fn handle_marketplace_browse(request: JsonRpcRequest) -> JsonRpcRespon
 /// calls to land in the same place; `add` keeps one meaning for every client.
 pub async fn handle_marketplace_add(request: JsonRpcRequest) -> JsonRpcResponse {
     use crate::config::PluginMarketplaceEntry;
-    use crate::extension::marketplace::{MarketplaceConfig, classify};
+    use crate::extension::marketplace::{classify, MarketplaceConfig};
     use crate::gateway::protocol::INVALID_PARAMS;
 
     let params: crate::gateway::handlers::plugins::types::MarketplaceAddParams =

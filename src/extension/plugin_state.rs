@@ -596,16 +596,12 @@ mod tests {
         let mut config: PluginsConfig = toml::from_str(
             "[trust]\nenforce=true\n[entries.same-id]\nenabled=false\ntrusted=true\n[entries.same-id.settings]\nvalue='global'\n",
         ).unwrap();
-        assert!(
-            config
-                .owner_trust_policy()
-                .allows_instance(&global, PluginOrigin::Global)
-        );
-        assert!(
-            !config
-                .owner_trust_policy()
-                .allows_instance(&project_a, PluginOrigin::Workspace)
-        );
+        assert!(config
+            .owner_trust_policy()
+            .allows_instance(&global, PluginOrigin::Global));
+        assert!(!config
+            .owner_trust_policy()
+            .allows_instance(&project_a, PluginOrigin::Workspace));
         assert_eq!(
             config.activation_for(&project_a, PluginOrigin::Workspace),
             Activation::Disabled
@@ -626,16 +622,12 @@ mod tests {
         );
         config.set_enabled_for(&project_a, true);
         let restored: PluginsConfig = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
-        assert!(
-            restored
-                .owner_trust_policy()
-                .allows_instance(&project_a, PluginOrigin::Workspace)
-        );
-        assert!(
-            !restored
-                .owner_trust_policy()
-                .allows_instance(&project_b, PluginOrigin::Workspace)
-        );
+        assert!(restored
+            .owner_trust_policy()
+            .allows_instance(&project_a, PluginOrigin::Workspace));
+        assert!(!restored
+            .owner_trust_policy()
+            .allows_instance(&project_b, PluginOrigin::Workspace));
         assert_eq!(
             restored.activation_for(&project_a, PluginOrigin::Workspace),
             Activation::Enabled

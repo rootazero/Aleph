@@ -118,7 +118,11 @@ impl AlephTool for BrowserSelectTool {
                     {
                         return Ok(BrowserSelectOutput {
                             success: false,
-                            message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
+                            message: Some(super::operation_error_text(
+                                &self.manager,
+                                Self::NAME,
+                                &e,
+                            )?),
                         });
                     }
                 }

@@ -333,18 +333,21 @@ pub async fn handle_get_task_details(
         Ok(task) => task,
         Err(response) => return response,
     };
-    JsonRpcResponse::success(request.id, json!({ "task": {
-        "id": task.id,
-        "team_id": task.team_id,
-        "owner": task.owner,
-        "priority": task.priority,
-        "description": task.description,
-        "result": task.result,
-        "dependency_count": task.dependencies.len(),
-        "created_at": task.created_at,
-        "started_at": task.started_at,
-        "completed_at": task.completed_at,
-    }}))
+    JsonRpcResponse::success(
+        request.id,
+        json!({ "task": {
+            "id": task.id,
+            "team_id": task.team_id,
+            "owner": task.owner,
+            "priority": task.priority,
+            "description": task.description,
+            "result": task.result,
+            "dependency_count": task.dependencies.len(),
+            "created_at": task.created_at,
+            "started_at": task.started_at,
+            "completed_at": task.completed_at,
+        }}),
+    )
 }
 
 /// Handle `teams.list_task_runs` — return all run records for a task, oldest
@@ -521,7 +524,10 @@ pub async fn handle_list_task_events(
     };
 
     if params.recent_only {
-        return match event_store.recent_task_events(&team_id, &params.task_id).await {
+        return match event_store
+            .recent_task_events(&team_id, &params.task_id)
+            .await
+        {
             Ok(events) => JsonRpcResponse::success(request.id, json!({ "events": events })),
             Err(e) => JsonRpcResponse::error(
                 request.id,

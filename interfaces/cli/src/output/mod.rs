@@ -107,7 +107,10 @@ pub fn print_table(headers: &[&str], rows: &[Vec<String>], json_mode: bool, raw:
             .iter()
             .enumerate()
             .map(|(i, cell)| {
-                let w = widths.get(i).copied().unwrap_or_else(|| display_width(cell));
+                let w = widths
+                    .get(i)
+                    .copied()
+                    .unwrap_or_else(|| display_width(cell));
                 let padded = pad_to(cell, w);
                 if status_cols.get(i).copied().unwrap_or(false) {
                     let style = status_style(cell);

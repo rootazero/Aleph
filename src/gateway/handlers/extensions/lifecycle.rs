@@ -4,7 +4,7 @@
 use crate::domain::skill::SkillId;
 use crate::gateway::handlers::parse_params;
 use crate::gateway::handlers::skills::{ensure_shared_system_initialized, shared_system};
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::hub::cache::CatalogCache;
 use crate::hub::types::ExtensionKind;
 use crate::mcp::manager::McpManagerHandle;

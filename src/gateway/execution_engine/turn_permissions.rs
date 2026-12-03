@@ -16,8 +16,8 @@ use crate::executor::ToolRegistry;
 use crate::gateway::agent_instance::AgentInstance;
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 
-use super::RunRequest;
 use super::engine::ExecutionEngine;
+use super::RunRequest;
 
 /// Everything one turn's permission resolution produces.
 ///
@@ -1031,7 +1031,7 @@ mod tests {
 
     #[test]
     fn a_pregrant_lifts_the_tier_ask_but_never_an_explicit_deny() {
-        use crate::config::types::policies::{ToolPermissionsConfig, effective_permission};
+        use crate::config::types::policies::{effective_permission, ToolPermissionsConfig};
         use crate::extension::PermissionAction;
         let mut merged = ToolPermissionsConfig::default();
         merged
@@ -1066,7 +1066,7 @@ mod tests {
     /// so a policy that does not default to `allow` takes no pre-grant.
     #[test]
     fn a_pregrant_never_outranks_a_default_that_is_not_allow() {
-        use crate::config::types::policies::{ToolPermissionsConfig, effective_permission};
+        use crate::config::types::policies::{effective_permission, ToolPermissionsConfig};
         use crate::extension::PermissionAction;
         for default in [PermissionAction::Deny, PermissionAction::Ask] {
             let mut merged = ToolPermissionsConfig {

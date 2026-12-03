@@ -41,9 +41,8 @@ pub struct HarnessDeps {
     /// injection and an extra `Continue` turn so the model can react.
     /// `None` is equivalent to "no verifiers wired" — zero-cost noop path.
     pub verifier_chain: Option<Arc<VerifierChain>>,
-    /// Context pressure sensor — evaluated between turns. Critical pressure
-    /// surfaces as `FlowOutcome::hit_limit = true` via
-    /// `AgentHarness::hit_limit()`.
+    /// Context pressure sensor — evaluated before each turn. Its directive
+    /// drives compaction or a session split; it never ends the run.
     pub context_budget: Option<Arc<Mutex<ContextBudget>>>,
     /// Native summarizer retained for session-split only. In-turn preflight
     /// and compaction go through `context_fabric`, which owns this same

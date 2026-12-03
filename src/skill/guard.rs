@@ -1,6 +1,6 @@
 pub use aleph_skills_parser::guard::{
-    Finding, MAX_SCAN_BYTES, ScanVerdict, ThreatLevel, TrustLevel, install_allowed, merge_verdicts,
-    scan_content,
+    install_allowed, merge_verdicts, scan_content, Finding, ScanVerdict, ThreatLevel, TrustLevel,
+    MAX_SCAN_BYTES,
 };
 
 /// Recursively scan every file in `dir` and return a merged verdict.

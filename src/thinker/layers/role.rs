@@ -28,7 +28,7 @@ impl PromptLayer for RoleLayer {
     fn inject(&self, output: &mut String, _input: &LayerInput) {
         // Lean: the "Observe → decide the SINGLE next action → execute" cycle
         // was cut (§1.1 prune-the-prompt). The harness supports parallel tool
-        // dispatch (`act.rs::can_parallel_dispatch`), so "single next action"
+        // dispatch (`act.rs::dispatch_batch`), so "single next action"
         // was stale and limiting; a capable model runs the loop natively.
         //
         // The parallel-dispatch sentence is rescued from the deleted

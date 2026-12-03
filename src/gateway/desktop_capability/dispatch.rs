@@ -3,29 +3,29 @@ use std::time::Duration;
 
 use aleph_protocol::desktop_bridge::methods::ax::AxMutation;
 use aleph_protocol::desktop_capability::{self as wire, *};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::{json, Value};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::approval::{CallIdentity, OperatorApprovalRequester, with_call_identity};
+use crate::approval::{with_call_identity, CallIdentity, OperatorApprovalRequester};
 use crate::builtin_tools::desktop::DesktopOutput;
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::config::types::policies::ExecTier;
 use crate::gateway::handlers::HandlerRegistry;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
-use crate::tools::ToolHandlerRegistry;
 use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::runtime::LoopToolRegistry;
 use crate::tools::scoped::ScopedToolService;
 use crate::tools::service::{ToolError, ToolService, ToolSource};
+use crate::tools::ToolHandlerRegistry;
 
 use super::session::{
     DesktopActionAdmission, DesktopActionTicket, DesktopSession, DesktopSessions,
 };
 use super::{
-    DesktopInvocation, PairedDesktopPrincipal, current_paired_desktop_principal, session_namespace,
+    current_paired_desktop_principal, session_namespace, DesktopInvocation, PairedDesktopPrincipal,
 };
 
 const TOOLS: [&str; 3] = [

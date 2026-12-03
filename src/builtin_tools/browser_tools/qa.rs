@@ -790,18 +790,32 @@ impl BrowserQaTool {
             String::new()
         };
 
-        let cdp = backend.as_any().downcast_ref::<crate::browser::cdp_backend::CdpBackend>();
+        let cdp = backend
+            .as_any()
+            .downcast_ref::<crate::browser::cdp_backend::CdpBackend>();
         let observation = aleph_browser_provider_ipc::QaObservation {
-            tab_id: tab_id.into(), expected: Vec::new(),
+            tab_id: tab_id.into(),
+            expected: Vec::new(),
             console_before: want_console.then_some(console_baseline),
             console_after: want_console.then_some(console_final),
             network_before: v.check_network.then_some(network_baseline),
             network_after: v.check_network.then_some(network_final),
-            driver: if cdp.is_some() { crate::browser::profile::BrowserDriver::Cdp }
-                else { crate::browser::profile::BrowserDriver::Managed },
+            driver: if cdp.is_some() {
+                crate::browser::profile::BrowserDriver::Cdp
+            } else {
+                crate::browser::profile::BrowserDriver::Managed
+            },
             engine: cdp.map(|cdp| cdp.engine()),
         };
-        self.finish_observation(backend, profile_key, v, observation, checks, driver_label(backend)).await
+        self.finish_observation(
+            backend,
+            profile_key,
+            v,
+            observation,
+            checks,
+            driver_label(backend),
+        )
+        .await
     }
 
     async fn qa_remote(
@@ -812,38 +826,72 @@ impl BrowserQaTool {
         v: &Validated,
     ) -> Result<BrowserQaOutput> {
         use crate::browser::profile::BrowserDriver;
-        let conditions = v.texts.iter().cloned().map(WaitCondition::Text)
+        let conditions = v
+            .texts
+            .iter()
+            .cloned()
+            .map(WaitCondition::Text)
             .chain(v.selector.iter().cloned().map(WaitCondition::Selector))
             .chain(v.gone.iter().cloned().map(WaitCondition::SelectorGone))
             .collect::<Vec<_>>();
         let query = aleph_browser_provider_ipc::QaRequest {
-            tab_id, conditions: conditions.clone(), console: v.check_console || v.check_errors,
-            network: v.check_network, timeout_ms: v.timeout_ms,
+            tab_id,
+            conditions: conditions.clone(),
+            console: v.check_console || v.check_errors,
+            network: v.check_network,
+            timeout_ms: v.timeout_ms,
         };
         let observation = match backend.observe_qa(query).await {
             Ok(observation) => observation,
-            Err(error) => return Ok(BrowserQaOutput::failed(format!(
-                "QA run aborted: {}",
-                super::operation_error_text(&self.manager, Self::NAME, &error)?
-            ))),
+            Err(error) => {
+                return Ok(BrowserQaOutput::failed(format!(
+                    "QA run aborted: {}",
+                    super::operation_error_text(&self.manager, Self::NAME, &error)?
+                )))
+            }
         };
         let driver = match observation.driver {
             BrowserDriver::Cdp => "cdp",
             BrowserDriver::Managed => "managed (playwright-cli)",
             BrowserDriver::ExistingSession => "existing_session (chrome-mcp)",
         };
-        let checks = conditions.into_iter().zip(&observation.expected).map(|(condition, passed)| {
-            let (name, detail, sample) = match condition {
-                WaitCondition::Text(text) => ("expected_text", "expected text not visible within", text),
-                WaitCondition::Selector(selector) => ("expected_selector", "selector matched no element within", selector),
-                WaitCondition::SelectorGone(selector) => ("gone_selector", "selector still present after", selector),
-                _ => unreachable!("QA constructs only three expectation kinds"),
-            };
-            (name, if *passed { CheckOutcome::Pass } else { CheckOutcome::Fail {
-                detail: format!("{detail} {} ms: {}", v.timeout_ms, sample_lines(&[&sample])),
-            } })
-        }).collect();
-        Ok(self.finish_observation(backend, profile_key, v, observation, checks, driver).await)
+        let checks = conditions
+            .into_iter()
+            .zip(&observation.expected)
+            .map(|(condition, passed)| {
+                let (name, detail, sample) = match condition {
+                    WaitCondition::Text(text) => {
+                        ("expected_text", "expected text not visible within", text)
+                    }
+                    WaitCondition::Selector(selector) => (
+                        "expected_selector",
+                        "selector matched no element within",
+                        selector,
+                    ),
+                    WaitCondition::SelectorGone(selector) => {
+                        ("gone_selector", "selector still present after", selector)
+                    }
+                    _ => unreachable!("QA constructs only three expectation kinds"),
+                };
+                (
+                    name,
+                    if *passed {
+                        CheckOutcome::Pass
+                    } else {
+                        CheckOutcome::Fail {
+                            detail: format!(
+                                "{detail} {} ms: {}",
+                                v.timeout_ms,
+                                sample_lines(&[&sample])
+                            ),
+                        }
+                    },
+                )
+            })
+            .collect();
+        Ok(self
+            .finish_observation(backend, profile_key, v, observation, checks, driver)
+            .await)
     }
 
     async fn finish_observation(
@@ -863,10 +911,20 @@ impl BrowserQaTool {
         };
         let to_lines =
             |text: &str| -> Vec<String> { scrub(text).lines().map(str::to_string).collect() };
-        let console_sub = observation.console_before.as_ref().zip(observation.console_after.as_ref())
-            .map(|(before, after)| qa_verdict::subtract(&Baseline::from_lines(&to_lines(before)), &to_lines(after)));
-        let network_sub = observation.network_before.as_ref().zip(observation.network_after.as_ref())
-            .map(|(before, after)| qa_verdict::subtract(&Baseline::from_lines(&to_lines(before)), &to_lines(after)));
+        let console_sub = observation
+            .console_before
+            .as_ref()
+            .zip(observation.console_after.as_ref())
+            .map(|(before, after)| {
+                qa_verdict::subtract(&Baseline::from_lines(&to_lines(before)), &to_lines(after))
+            });
+        let network_sub = observation
+            .network_before
+            .as_ref()
+            .zip(observation.network_after.as_ref())
+            .map(|(before, after)| {
+                qa_verdict::subtract(&Baseline::from_lines(&to_lines(before)), &to_lines(after))
+            });
         let engine = observation.engine;
         let precise = observation.driver == crate::browser::profile::BrowserDriver::Cdp;
         evaluate_buffer_checks(
@@ -962,46 +1020,53 @@ impl AlephTool for BrowserQaTool {
             Ok(backend) => backend,
             Err(e) => return Ok(engine_failure(&self.manager, &e)),
         };
-        if let Some(remote) = backend.as_any().downcast_ref::<crate::browser::remote_backend::RemoteBrowserBackend>() {
+        if let Some(remote) = backend
+            .as_any()
+            .downcast_ref::<crate::browser::remote_backend::RemoteBrowserBackend>()
+        {
             return self.qa_remote(remote, args.tab_id, &key, &validated).await;
         }
         #[cfg(not(test))]
-        return Ok(engine_failure(&self.manager, &BrowserError::ActionFailed("browser provider unavailable".into())));
+        return Ok(engine_failure(
+            &self.manager,
+            &BrowserError::ActionFailed("browser provider unavailable".into()),
+        ));
         #[cfg(test)]
         {
-        // ONE listing, like `make_backend_and_tab_guarded`: the tab QA vets
-        // and the tab QA reads come from one snapshot. An explicit `tab_id`
-        // skips the active-tab question but not the SSRF re-check — QA reads
-        // page content (console/network rings, evaluate probes), so it owes
-        // the read-time guard every content read performs.
-        let tabs = match backend.list_tabs().await {
-            Ok(tabs) => tabs,
-            Err(e) => return Ok(engine_failure(&self.manager, &e)),
-        };
-        let tab_id = match &args.tab_id {
-            Some(id) => id.clone(),
-            None => match tab_registry::active_tab_id(&tabs) {
-                Some(id) => id,
-                None => {
-                    return Ok(BrowserQaOutput::failed(
-                        "No tabs open. Use browser_open first.".into(),
-                    ));
-                }
-            },
-        };
-        if let Some(violation) = super::current_page_block(&self.manager, &tabs, &tab_id).await {
-            return Ok(engine_failure(
-                &self.manager,
-                &BrowserError::NavigationFailed(format!(
-                    "current page blocked by SSRF policy ({violation}); \
+            // ONE listing, like `make_backend_and_tab_guarded`: the tab QA vets
+            // and the tab QA reads come from one snapshot. An explicit `tab_id`
+            // skips the active-tab question but not the SSRF re-check — QA reads
+            // page content (console/network rings, evaluate probes), so it owes
+            // the read-time guard every content read performs.
+            let tabs = match backend.list_tabs().await {
+                Ok(tabs) => tabs,
+                Err(e) => return Ok(engine_failure(&self.manager, &e)),
+            };
+            let tab_id = match &args.tab_id {
+                Some(id) => id.clone(),
+                None => match tab_registry::active_tab_id(&tabs) {
+                    Some(id) => id,
+                    None => {
+                        return Ok(BrowserQaOutput::failed(
+                            "No tabs open. Use browser_open first.".into(),
+                        ));
+                    }
+                },
+            };
+            if let Some(violation) = super::current_page_block(&self.manager, &tabs, &tab_id).await
+            {
+                return Ok(engine_failure(
+                    &self.manager,
+                    &BrowserError::NavigationFailed(format!(
+                        "current page blocked by SSRF policy ({violation}); \
                      navigate to an allowed URL before reading page content"
-                )),
-            ));
-        }
-        self.manager.touch_tab(&key, &tab_id);
-        Ok(self
-            .qa_via(backend.as_ref(), &tab_id, &key, &validated)
-            .await)
+                    )),
+                ));
+            }
+            self.manager.touch_tab(&key, &tab_id);
+            Ok(self
+                .qa_via(backend.as_ref(), &tab_id, &key, &validated)
+                .await)
         }
     }
 }

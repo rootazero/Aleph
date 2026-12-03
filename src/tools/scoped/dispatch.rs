@@ -1082,6 +1082,24 @@ impl ScopedToolService {
                 reason: reason.into(),
             });
         }
+        // A parallel group was formed by the claim the live handler gave at
+        // scheduling. Only the captured handler, with the final input, decides
+        // what this call touches; if it now claims otherwise the grouping no
+        // longer holds, so the call does not run. The model reads a retryable
+        // not-executed error and decides whether to call again.
+        if let (Some(entry), Some(scheduled)) = (
+            captured.as_ref(),
+            crate::tools::concurrency::scheduled_claim(),
+        ) {
+            if entry.handler.concurrency_claim(&effective_input) != scheduled {
+                let reason =
+                    "call not executed — its concurrency claim changed after it was scheduled";
+                if let Some(ref l) = ledger {
+                    l.commit_refusal(&effective_input, reason).await;
+                }
+                return Err(ToolError::ClaimChanged { name: name.into() });
+            }
+        }
         *capture = Some(effective_input.clone());
         let admission = Arc::new(GateAdmissionToken::new(approved_by_operator_gate));
 
@@ -2728,7 +2746,7 @@ impl ScopedToolService {
         }
 
         let effective_input = hook_result.updated_input.unwrap_or_else(|| input.clone());
-        if crate::builtin_tools::bash_jsonl::is_private(name, &effective_input) {
+        if crate::tools::protected_input::is_protected(name, &effective_input) {
             return Err(ToolError::Refused {
                 name: name.to_string(),
                 by: RefusedBy::Hook,

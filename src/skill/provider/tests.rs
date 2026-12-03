@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use aleph_skills_provider_ipc::{PROTOCOL_VERSION, manifest_digest};
+use aleph_skills_provider_ipc::{manifest_digest, PROTOCOL_VERSION};
 
 use super::*;
 use crate::capability::ownership::{OwnershipTree, VisibilityScope};
@@ -250,11 +250,11 @@ async fn withdrawn_slash_pregrant_restores_the_tool_approval_gate() {
     use crate::config::types::policies::{ExecTier, ToolPermissionsConfig};
     use crate::domain::skill::{SkillManifest, SkillSource};
     use crate::extension::PermissionAction;
-    use crate::tools::ScopedToolService;
     use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
     use crate::tools::service::ToolService;
+    use crate::tools::ScopedToolService;
     use aleph_skills_provider_ipc::{RootLayout, RootSpec, SkillTicket};
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use tokio_util::sync::CancellationToken;
 
     struct FixtureTool;
@@ -344,20 +344,16 @@ async fn withdrawn_slash_pregrant_restores_the_tool_approval_gate() {
         .with_tool_permissions(folded)
         .with_pregranted(["fixture_write".to_owned()].into())
         .with_skill_pregrant(grant.clone(), baseline);
-    assert!(
-        tool_service
-            .execute("fixture_write", json!({}))
-            .await
-            .is_ok()
-    );
+    assert!(tool_service
+        .execute("fixture_write", json!({}))
+        .await
+        .is_ok());
     skills.invalidate(SkillCatalogChange::All);
     assert!(!grant.is_current());
-    assert!(
-        tool_service
-            .execute("fixture_write", json!({}))
-            .await
-            .is_err()
-    );
+    assert!(tool_service
+        .execute("fixture_write", json!({}))
+        .await
+        .is_err());
     skills.stop().await.unwrap();
 }
 
