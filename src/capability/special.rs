@@ -740,7 +740,7 @@ impl CapabilityHandlerRegistry {
             .get(&lease.descriptor.id)
             .ok_or(ResolveError::StaleProvider)?
             .capture;
-        if current != capture
+        if current.as_ref() != capture
             || !lease
                 .descriptor
                 .facets
