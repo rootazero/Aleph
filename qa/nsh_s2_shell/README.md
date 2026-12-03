@@ -59,6 +59,20 @@ uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
 
 Use a `node_modules` directory containing Playwright and its installed Chromium, or set `ALEPH_BROWSER_LIVE_CHROME_PATH` to a local Chrome executable. / `--node-modules` 指向含 Playwright 的目录并安装 Chromium，也可用 `ALEPH_BROWSER_LIVE_CHROME_PATH` 指定本机 Chrome。
 
+For the Linux native path, run in a graphical session with AT-SPI enabled. Use the distribution's Python and its PyGObject and PyAT-SPI packages, plus `websockets`. The driver opens the real GTK window, selects its controls through AT-SPI, and checks the same wakeup instance through Core after each operation. On Hyprland with `grim` it can also capture the foreground fixture window. / 在启用 AT-SPI 的 Linux 图形会话里运行，使用发行版 Python、PyGObject、PyAT-SPI 和 `websockets`。脚本通过 AT-SPI 操作真实 GTK 窗口，每步都从 Core 核对同一实例。Hyprland 与 `grim` 可另存前台测试窗口截图。
+
+```bash
+just panel-tsx-bundle
+cargo build --locked -p aleph-nsh-shell --features tsx-panel
+native_python=/usr/bin/python3
+native_site=$($native_python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+PYTHONPATH="$native_site" uv run --no-project --with websockets --python "$native_python" \
+  python qa/nsh_s2_shell/verify_loop_wakeups_native_linux.py \
+  --server "$server" --shell target/debug/aleph-nsh-shell --out /tmp/session-wakeup-native-qa
+```
+
+[macOS native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-macos.md) · [Windows native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-windows.md)
+
 ## Gateway Logs bookmark / Gateway 日志书签
 
 Add `--web-only --gateway-logs` to open `/v1/panel/#/dashboard/logs` in a fresh 390 px viewport. The driver checks zero log requests before pairing, the administrator's `daemon.logs` responses and rendered lines, level and line-count filters, reload, and fallback for an unknown fragment. It then pairs the same browser profile as an isolated Gateway member, checks the changed subject and Core error `-32000`, and confirms that the old log lines are absent. Repeat with `--reverse-proxy` in a fresh output directory.
