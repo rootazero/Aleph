@@ -2478,6 +2478,54 @@ test("previews independently and submits one exact guarded batch after review", 
   expect(rpcParams(app, "chat.send")[0]?.message).toBe("ordinary draft");
 });
 
+test("questionnaire refresh clears a read error when the request ends", async () => {
+  let failRead = true;
+  const { handlers } = chatGateway({
+    "clarification.pending": () => {
+      if (failRead) throw new Error("Snapshot temporarily unavailable");
+      return { pending: [] };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Could not refresh questions.");
+  failRead = false;
+  await app.host.send("aleph.event", {
+    topic: "stream.clarification_ended", data: { session_key: "s-1", request_id: "request-1" },
+  });
+  await app.waitFor("Could not refresh questions.", { state: "gone" });
+  expect(app.texts()).not.toContain("Refresh questions");
+  expect(questionnaireWrites(app)).toEqual([]);
+});
+
+test("questionnaire refresh restores unconfirmed write feedback after retry", async () => {
+  let failRead = false;
+  const { handlers } = chatGateway({
+    "clarification.pending": () => {
+      if (failRead) throw new Error("Snapshot temporarily unavailable");
+      return { pending: [pendingQuestionnaire("request-1", 2)] };
+    },
+    "clarification.resolve": () => {
+      failRead = true;
+      throw new Error("Connection lost before write acknowledgement");
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Enter the test value");
+  await app.type("label:Your answer", "draft answer");
+  await app.press("Review answers");
+  await app.press("Submit answers");
+  await app.waitFor("Could not refresh questions.");
+  failRead = false;
+  await app.press("Refresh questions");
+  await app.waitFor("Could not confirm the action. Check the current questionnaire before trying again.");
+  expect(app.texts()).not.toContain("Could not refresh questions.");
+  expect(app.texts()).toContain("Hidden answer");
+  expect(questionnaireWrites(app)).toEqual([{
+    session_key: "s-1", expected_request_id: "request-1", expected_question_id: "secret",
+    action: { kind: "submit", answers: [{ question_id: "secret", answer: { kind: "text", text: "draft answer" } }] },
+  }]);
+});
+
 test("rereads current guards after advance and ignores a late ask after reconnect", async () => {
   let pending = [pendingQuestionnaire()];
   const { handlers } = chatGateway({
