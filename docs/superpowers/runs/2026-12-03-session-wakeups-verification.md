@@ -40,8 +40,14 @@ Linux 隔离 HOME 启动真实 Gateway，使用本地可控模型、真实 Sandb
 
 新增撤销用例在旧 Gateway 上复现了一次错误唤醒。同一用例在发布版确认撤销之后的任务完成产生零次唤醒，重启后该订阅仍为 `source_withdrawn`。崩溃恢复用例与撤销用例分别使用各自的会话，以分别验证预算确认与来源租约。 / The previous Gateway wrongly admitted one wake in the withdrawal regression. The same test on the release Gateway observed zero wakes when the task completed after revocation. The subscription remained `source_withdrawn` after restart. The crash recovery and source withdrawal cases use separate sessions to exercise the budget confirmation and source lease independently.
 
+### Linux 原生窗口补测 / Linux native window follow-up
+
+Linux Wayland 会话中的 NSH 0.7.2 宿主打开真实 GTK 主窗口，通过同账户 Unix Desktop IPC 连接上文的发布版 Gateway。通过 AT-SPI 创建 `5m` 固定唤醒、编辑提示、刷新并重新打开详情，再暂停、恢复、停止。Core 回读保持同一实例 ID 和固定 cadence，修订号依次为 1 至 5，窗口最终显示 `Status · stopped`。回执与截图位于 `linux-native-wakeups-20261203-124709/`。宿主 SHA-256 为 `65c540f877a0afe5e23cd7d9508231f38380dfa13a2d20b7bd938b66297370b7`。 / The NSH 0.7.2 host opened a real GTK window in a Linux Wayland session and connected to the release Gateway above over same-account Unix Desktop IPC. AT-SPI created a fixed `5m` wakeup, edited its prompt, refreshed and reopened its details, paused, resumed, and stopped it. Core returned the same instance ID and cadence at revisions 1 through 5, and the window finally showed `Status · stopped`. The run directory contains the receipt and screenshot. The SHA-256 above identifies the host.
+
+[Linux 窗口测试脚本 / Linux window driver](../../../qa/nsh_s2_shell/verify_loop_wakeups_native_linux.py)
+
 ## 验收范围 / Verification scope
 
-实测覆盖 Linux Gateway、Chromium Web Panel 和 Linux Desktop V1 socket。原生桌面窗口、macOS 和 Windows 不在本轮实测范围。 / The live tests cover Linux Gateway, Chromium Web Panel and the Linux Desktop V1 socket. Native desktop windows, macOS and Windows fall outside this run.
+实测覆盖 Linux Gateway、Chromium Web Panel、Linux Desktop V1 socket 和 Linux GTK 原生窗口。macOS 与 Windows 各自使用对应的平台验收 prompt。 / The live tests cover Linux Gateway, Chromium Web Panel, the Linux Desktop V1 socket, and the Linux GTK window. macOS and Windows use their respective platform prompts. [macOS](../prompts/2026-12-03-session-wakeups-macos.md) · [Windows](../prompts/2026-12-03-session-wakeups-windows.md)
 
 事件源代次由当前 Gateway 持有。撤销一旦被协调器观察并写入 SQLite，关闭状态可跨重启保留。若进程在观察前退出，重启会重新解析已配置的运行时来源。 / Each Gateway owns its event-source generation. Withdrawal survives restart once the coordinator observes it and commits the closed state to SQLite. If the process exits before observation, startup resolves the configured runtime source afresh.
