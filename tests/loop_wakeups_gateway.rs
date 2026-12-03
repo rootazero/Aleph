@@ -12,7 +12,10 @@ use alephcore::{
             auth::TransportPolicy,
             connect::{handle_connect, ConnectContext},
         },
-        security::{store::install_users_store, DeviceTokenManager, SecurityStore, UserRole},
+        security::{
+            store::{install_users_store, UserRole},
+            DeviceTokenManager, SecurityStore,
+        },
         server::GatewayConfig,
         session_store::{
             file_backend::{FileSessionStore, FileSessionStoreConfig},

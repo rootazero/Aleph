@@ -429,9 +429,9 @@ async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
     receipt["retained_task_wake"] = wake["key"]
 
     # The fixture reports five tokens per response. The pacing tool adds one
-    # response to the first wake, so two wakes reach the fifteen-token cap.
+    # response to the first wake, so the second wake exceeds the 14-token cap.
     await manage("start", prompt="QA adaptive budget wake", trigger={"kind": "adaptive"},
-                 next_wake="2s", token_budget=15)
+                 next_wake="2s", token_budget=14)
     first = await wait_until(row, lambda current: (
         model.adaptive_updated and current["iterations_used"] == 1 and not current["cleanup_pending"]
         and current.get("next_wake_ms") is not None
@@ -445,6 +445,9 @@ async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
     spent = await wait_until(row, lambda current: current["status"] == "stopped" and not current["cleanup_pending"],
                              "Measured wake usage did not stop the token-bounded loop")
     assert spent["iterations_used"] == 2 and "token budget" in spent["stop_reason"], spent
+    with sqlite3.connect(root / "home/.aleph/data/loops.db") as store:
+        (saved,), = store.execute("SELECT state_json FROM session_loops WHERE session_id = ?", (session,))
+    assert json.loads(saved)["settled_tokens"] == 15, saved
     receipt["adaptive_budget"] = spent
 
     await manage("start", prompt="QA coalesced clock wake", max_iterations=1,
