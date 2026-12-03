@@ -66,6 +66,9 @@ function TranscriptItem(props: {
 export function TranscriptList(props: {
   keys: () => string[];
   groupRevision: () => number;
+  liveArrivals: () => number;
+  followRequest: () => number;
+  canJump: () => boolean;
   row: (key: string) => Signal<ChatRow> | undefined;
   session: () => string | null;
   revealPhase: (key: string) => RevealPhase;
@@ -84,6 +87,7 @@ export function TranscriptList(props: {
 }) {
   const open = signal(new Map<string, Reader>());
   const following = signal(true);
+  const newRows = signal(0);
   const layout = signal(groupToolCalls([], () => undefined));
   const expanded = signal(new Set<string>());
   const launchers = new Map<string, ViewRef>();
@@ -138,13 +142,16 @@ export function TranscriptList(props: {
     stop();
     follow.resume();
     following.set(true);
+    newRows.set(0);
     list?.scrollToEnd({ animated: false });
   };
   const observe = (event: ScrollEvent) => {
     follow.observe(event, allowResume);
     following.set(follow.following());
-    if (follow.following()) allowResume = false;
-    else stop();
+    if (follow.following()) {
+      allowResume = false;
+      newRows.set(0);
+    } else stop();
   };
   const tailLayout = (key: string, ref: ViewRef | undefined) => {
     if (key !== tail() || !ref || !list || !follow.following() || props.fullscreen()) return;
@@ -170,15 +177,33 @@ export function TranscriptList(props: {
   effect(() => {
     if (reduceMotion()) untracked(() => { if (frame !== undefined) jump(); });
   });
+  let session: string | null | undefined;
+  let seenArrivals = 0;
+  let seenFollowRequest = 0;
   effect(() => {
-    props.session();
+    const nextSession = props.session();
+    const arrivals = props.liveArrivals();
+    const requested = props.followRequest();
     untracked(() => {
-      stop();
-      follow.reset();
-      expanded.set(new Set());
-      following.set(true);
-      allowResume = false;
+      if (session !== nextSession) {
+        stop();
+        follow.reset();
+        expanded.set(new Set());
+        following.set(true);
+        newRows.set(0);
+        allowResume = false;
+      } else if (requested !== seenFollowRequest) {
+        jump();
+      } else if (!follow.following() && arrivals > seenArrivals) {
+        newRows.update((count) => count + arrivals - seenArrivals);
+      }
+      session = nextSession;
+      seenArrivals = arrivals;
+      seenFollowRequest = requested;
     });
+  });
+  effect(() => {
+    if (props.canJump()) cleanup(keymap.bind("ctrl+end", jump, { when: "always", overFocused: true }));
   });
 
   const close = (key: string) => {
@@ -316,10 +341,12 @@ export function TranscriptList(props: {
           </View>;
         }}
       </List>
-      <If when={!following()}>
+      <If when={!following() && props.canJump()}>
         <Button onPress={jump}
-          class="self-end rounded border border-border px-2 py-1 hover:bg-muted">
+          class="self-end flex-row items-center gap-2 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted">
           <Text>Jump to bottom</Text>
+          <If when={newRows() > 0}><Text accessibilityLiveRegion="polite">{newRows()} new</Text></If>
+          <Text class="text-muted-foreground">{keymap.label("ctrl+end")}</Text>
         </Button>
       </If>
     </View>

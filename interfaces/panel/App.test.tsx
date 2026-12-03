@@ -3541,21 +3541,39 @@ test("collapsed tool ignores a stale page and expiry discards earlier output", a
   expect(app.shows("fresh")).toBe(false);
 });
 
-test("scrolling up preserves the transcript anchor until jump to bottom", async () => {
+test("manual reading counts live arrivals, preserves the anchor and supports Ctrl+End", async () => {
   const earlier = Array.from({ length: 80 }, (_, index) => ({
-    role: "assistant", content: `History item ${index}`, timestamp: `t${index}`,
+    message_id: `history-${index}`, role: "assistant", content: `History item ${index}`, timestamp: `t${index}`,
   }));
   const { handlers } = chatGateway({
-    "chat.history": () => ({ session_key: "s-1", messages: [...earlier,
-      { role: "assistant", content: "Earlier answer", timestamp: "last" }], active_run: "r-1" }),
+    "chat.history": (params) => {
+      const before = (params as { scrollback?: { before?: string } }).scrollback?.before;
+      return before ? {
+        session_key: "s-1", messages: [{ message_id: "older", role: "user", content: "Older page", timestamp: "old" }],
+        scrollback: { requested_before: before, next_before: null, status: "ready" },
+      } : {
+        session_key: "s-1", messages: [...earlier, { message_id: "last", role: "assistant", content: "Earlier answer", timestamp: "last" }],
+        active_run: "r-1", scrollback: { requested_before: null, next_before: "older-boundary", status: "ready" },
+      };
+    },
   });
   const app = await openChat(handlers);
+  await app.host.send("aleph.event", chunk("Live tail", 1));
+  await app.waitFor("Live tail");
   await app.scroll("id:chat-transcript", -1600);
   await app.waitFor("Jump to bottom");
-  await app.host.send("aleph.event", chunk("Live tail while reading", 1));
+  await app.host.send("aleph.event", chunk(" while reading", 2));
+  await app.press("Load older messages");
+  await app.waitFor("No earlier messages");
+  expect(app.shows("1 new")).toBe(false);
+  await app.host.send("aleph.event", toolEvent(toolStart, 3));
+  await app.waitFor("1 new");
   expect(app.shows("Live tail while reading")).toBe(false);
-  await app.press("Jump to bottom");
+  await app.keyboard.press("ctrl+end");
   await app.waitFor("Live tail while reading");
+  await app.waitFor("Jump to bottom", { state: "gone" });
+  await app.scroll("id:chat-transcript", -1500);
+  await app.press("Jump to bottom");
   await app.waitFor("Jump to bottom", { state: "gone" });
 });
 
