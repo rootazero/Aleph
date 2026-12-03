@@ -1322,7 +1322,11 @@ impl SessionStore for FileSessionStore {
                     .custom
                     .insert("topic".to_string(), serde_json::json!(topic));
             });
-            guard.commit().await?;
+            // A rename is a title every open surface shows (the Sessions list,
+            // a subagent group named after its conversation): without a frame
+            // here, a second window kept the old title until it re-fetched.
+            let meta = guard.commit().await?;
+            self.emit_session_changed(&key_str, "topic", Some(&meta));
         }
         Ok(())
     }
@@ -2220,6 +2224,36 @@ mod default_backend_parity_guards {
             "the default (file) backend published nothing on the stream plane — \
              a delete/reset/patch/close never reaches a second tab until reload"
         );
+    }
+
+    /// A rename made in one window reaches every other open window: the topic
+    /// is the title the Sessions list and the subagent groups show, and before
+    /// this frame a second window kept the old title until it re-fetched.
+    #[tokio::test]
+    async fn a_rename_publishes_the_frame_clients_subscribe_to() {
+        let (store, _dir) = temp_store();
+        let bus = Arc::new(GatewayEventBus::new());
+        let key = SessionKey::from_key_string("agent:renamecheck:main").unwrap();
+        store.get_or_create(&key).await.unwrap();
+        let mut rx = bus.subscribe_typed();
+        let store = store.with_event_bus(bus);
+
+        store.set_topic(&key, "Ship notes").await.unwrap();
+
+        let mut announced = 0;
+        while let Ok(frame) = rx.try_recv() {
+            if let crate::gateway::events::GatewayEventFrame::SessionUpdated {
+                session_key,
+                origin_run_id,
+                ..
+            } = &frame
+            {
+                assert_eq!(session_key, &key.to_key_string());
+                assert_eq!(origin_run_id, &None, "a rename is not a run");
+                announced += 1;
+            }
+        }
+        assert_eq!(announced, 1, "a rename must announce itself exactly once");
     }
 
     /// The stamp's trait default writes nothing. On the DEFAULT backend that

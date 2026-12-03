@@ -1228,4 +1228,45 @@ mod tests {
             "an AlreadyStamped replay adds nothing and must not announce"
         );
     }
+
+    /// Parity with the file backend: a rename and a delete each reach every
+    /// other open window, and a rename of a missing row announces nothing.
+    #[tokio::test]
+    async fn rename_and_delete_publish_the_frame_clients_subscribe_to() {
+        let temp = tempdir().unwrap();
+        let key = SessionKey::from_key_string("agent:renamedelete:main").unwrap();
+        let missing = SessionKey::from_key_string("agent:renamedelete:gone").unwrap();
+        let store = store_with_row(&temp, &key).await;
+        let bus = std::sync::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+        let mut rx = bus.subscribe_typed();
+        let store = store.with_event_bus(bus);
+
+        let mut announced = |expected_key: &SessionKey| {
+            let mut count = 0;
+            while let Ok(frame) = rx.try_recv() {
+                if let crate::gateway::events::GatewayEventFrame::SessionUpdated {
+                    session_key,
+                    ..
+                } = &frame
+                {
+                    assert_eq!(session_key, &expected_key.to_key_string());
+                    count += 1;
+                }
+            }
+            count
+        };
+
+        SessionStore::set_topic(&store, &key, "Ship notes")
+            .await
+            .unwrap();
+        assert_eq!(announced(&key), 1, "a rename must announce itself once");
+
+        SessionStore::set_topic(&store, &missing, "Nobody")
+            .await
+            .unwrap();
+        assert_eq!(announced(&missing), 0, "renaming no row changed nothing");
+
+        SessionStore::delete_session(&store, &key).await.unwrap();
+        assert_eq!(announced(&key), 1, "a delete must announce itself once");
+    }
 }

@@ -62,7 +62,9 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   // Session key → its name in `sessions.list`. A session missing there (or a
   // list that could not be read) keeps its key as the group's name. Read on
   // every mount: the shell mounts one tab at a time, so returning here after a
-  // rename in Sessions or Chat reads the new title. Keep it per mount.
+  // rename in Sessions or Chat reads the new title. Keep it per mount. A
+  // rename or delete made elsewhere while this is open arrives as
+  // `stream.session_updated` (see `stopRenames`).
   const sessionNames = signal(new Map<string, string>());
   const sessionName = (key: string) => sessionNames().get(key) ?? key;
   let disposed = false;
@@ -106,10 +108,20 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   const stopGaps = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
+  // The Gateway announces a rename or delete with `stream.session_updated`
+  // and no `origin_run_id`; a frame that names a run is a turn finishing,
+  // which changes no title. Only a conversation shown here is worth a refetch.
+  const stopRenames = sdk.on("stream.session_updated", ({ data }) => {
+    const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
+    if (typeof update?.session_key !== "string" || update.origin_run_id) return;
+    const key = update.session_key;
+    if (snapshot()?.some((tree) => tree.session === key)) void refresh();
+  });
   cleanup(() => {
     disposed = true;
     stopTree();
     stopGaps();
+    stopRenames();
   });
   void refresh();
 

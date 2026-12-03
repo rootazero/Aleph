@@ -816,6 +816,12 @@ impl SessionManager {
 
         debug!("Deleted session: {}", key_str);
 
+        // Same frame the file backend publishes for a delete: every other
+        // window showing this conversation re-fetches and finds it gone.
+        if deleted > 0 {
+            self.emit_session_updated(&key_str);
+        }
+
         Ok(deleted > 0)
     }
 }
