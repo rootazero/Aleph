@@ -852,9 +852,10 @@ impl AgentHarness {
                     Some(identity),
                     ExecutionJournal::scope(journal, async move {
                         match private_input {
-                            Some(input) => {
-                                (tools.execute_shell_jsonl(&name, input, cancel).await, None)
-                            }
+                            Some(input) => (
+                                tools.execute_protected_input(&name, input, cancel).await,
+                                None,
+                            ),
                             None => {
                                 tools
                                     .execute_with_cancel_effective(&name, args, cancel)

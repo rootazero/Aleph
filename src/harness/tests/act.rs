@@ -241,7 +241,7 @@ impl ToolService for ScriptedTools {
         outcomes.remove(0)
     }
 
-    async fn execute_shell_jsonl(
+    async fn execute_protected_input(
         &self,
         name: &str,
         input: serde_json::Value,

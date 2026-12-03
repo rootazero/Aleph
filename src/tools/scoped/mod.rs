@@ -466,7 +466,7 @@ impl ToolService for ScopedToolService {
             .0
     }
 
-    async fn execute_shell_jsonl(
+    async fn execute_protected_input(
         &self,
         name: &str,
         input: Value,
@@ -490,7 +490,10 @@ impl ToolService for ScopedToolService {
         cancel: CancellationToken,
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
         if crate::tools::protected_input::is_protected(name, &input) {
-            return (self.execute_shell_jsonl(name, input, cancel).await, None);
+            return (
+                self.execute_protected_input(name, input, cancel).await,
+                None,
+            );
         }
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             let handler = async {
