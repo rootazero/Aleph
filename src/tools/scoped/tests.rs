@@ -4526,8 +4526,8 @@ fn a_side_question_refusal_names_itself_not_the_plan_handoff() {
 /// forwards or implements it (the trait default, the scoped service, the
 /// allowlist / MCP-scope decorators); ORIGINATORS only call it. The harness
 /// Act phase scopes both tracked and legacy dispatch directly. The MCP server
-/// face scopes dispatch through its execution journal. Paired desktop RPCs
-/// scope observations directly and actions through the execution journal.
+/// and `tools.invoke` group dispatch use an execution journal. Paired desktop
+/// RPCs scope observations directly and actions through the execution journal.
 /// Each scope installs a call identity before polling the dispatch future, so
 /// `session::call_log::emit_for_ambient_call` can count a missing identity as
 /// an anomaly (spec §6.2).
@@ -4565,6 +4565,17 @@ fn every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity()
                             .matches("ExecutionJournal::scope(Some(journal.clone()),service.execute_with_cancel(")
                             .count()
                 }
+                "src/gateway/handlers/tools_invoke.rs" => {
+                    // Count calls inside the journal's async block.
+                    let compact: String = code.chars().filter(|ch| !ch.is_whitespace()).collect();
+                    compact
+                        .split_once("ExecutionJournal::scope(Some(journal.clone()),async{")
+                        .and_then(|(_, body)| body.split_once("},).await?"))
+                        .map_or(0, |(body, _)| {
+                            body.matches(".execute_with_cancel(").count()
+                                + body.matches(".execute_with_cancel_effective(").count()
+                        })
+                }
                 "src/gateway/mcp_face/mod.rs" => journal_scopes,
                 _ => direct_scopes,
             };
@@ -4575,6 +4586,7 @@ fn every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity()
         originators.keys().collect::<Vec<_>>(),
         vec![
             "src/gateway/desktop_capability/dispatch.rs",
+            "src/gateway/handlers/tools_invoke.rs",
             "src/gateway/mcp_face/mod.rs",
             "src/harness/agent/act.rs",
         ],
