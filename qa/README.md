@@ -6,6 +6,10 @@ provider** and drive it through a real surface. They are not part of
 are timing-shaped. Run them by hand when a round's claim is about *runtime*
 behaviour that a unit test can only assert about a pure function.
 
+### Cold Gateway restart and native session deletion / Gateway 冷启动后的原生会话删除
+
+Run the [native NSH regression](nsh_s2_shell/README.md#native-restart-regression) on a logged-in macOS desktop. It restarts real Gateways and drives two Desktop IPC windows. A rename must update the other window's open Sessions list or Subagents group in place. A deletion after a separate cold restart must clear the other window's open chat and show the deletion notice. All three scenarios run against the file and SQLite stores. / 文件和 SQLite 后端都通过两个原生 NSH 窗口验证会话列表改名、子智能体分组改名和重启后直接删除。
+
 ### Skills provider lifecycle and memory / 技能提供者生命周期与内存
 
 Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. Choose an output directory whose ancestors satisfy the companion installation trust checks, such as a private directory under the user's cache. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。输出目录及其祖先目录须通过伴随程序的安装信任校验，例如用户缓存下的私有目录。

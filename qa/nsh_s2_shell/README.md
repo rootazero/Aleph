@@ -15,6 +15,27 @@ S2 外壳回执的复跑装置：一个隔离 Gateway 同时服务桌面嵌入�
 - `winlist.swift`: JSON lines for a process's windows, so `screencapture -l` can capture the shell window.
 - `evidence/`: the run the receipt cites.
 
+## Native restart regression
+
+在已登录的 macOS 桌面运行。需要 Python 3.11+、`swiftc` 和运行终端的 macOS「辅助功能」权限。夹具通过辅助功能树读取状态和点击按钮。改名场景会将窗口 A 置前，用原生键盘事件粘贴标题，随后恢复剪贴板。测试无需屏幕录制。先构建当前工作区的 Gateway 和嵌入 TSX 的 NSH Shell：
+
+```bash
+just panel-tsx-bundle
+cargo build --locked --bin aleph-server --bin aleph-subagents-provider
+cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel
+python3 qa/nsh_s2_shell/session_restart.py \
+  --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
+  --out target/qa-session-restart
+```
+
+默认在 `file` 和 `sqlite` 上各跑三个场景。用 `--backend file` 或 `--backend sqlite` 选择后端，用 `--scenario rename`、`--scenario subagents-rename` 或 `--scenario cold-delete` 选择场景。每次指定新的 `--out` 目录。每组在独立的临时目录通过 Desktop IPC 创建会话，再用同一数据目录和新 socket 重启真实 Gateway。子智能体场景默认使用 `--server` 同目录下的 `aleph-subagents-provider`，也可用 `--subagents-provider` 指定。若 macOS 在启动时始终未提供窗口辅助功能树，夹具会重新启动该窗口一次，并在报告中记录首次启动的进程号。操作和结果断言各执行一次。
+
+- **跨窗口改名**：A 在会话列表保存新标题，B 留在会话列表，必须自动显示新标题且旧标题消失。随后从 B 打开新标题对应的会话，验证仍是同一个会话、原消息仍在。
+- **子智能体分组跨窗口改名**：重启后通过本地脚本模型和真实 companion 创建一个子任务，等它进入终态。B 打开概览的子智能体列表，A 在会话列表保存新标题。B 必须原地更新分组标题、仍显示同一子任务，并能从新标题打开对应的会话。
+- **重启后直接删除**：B 打开旧聊天并确认消息已加载，A 直接删除会话。B 必须自动回到「New conversation」、移除旧消息和侧栏条目，并显示跨窗口删除提示。A 的会话列表也必须清空。单独启动这一组可避免改名事件预热归属缓存。
+
+`--out/<场景>/<后端>/` 下保存 `report.json`、Gateway 日志及两个窗口的辅助功能树，子智能体场景还有本地模型日志。任一场景失败时进程返回非零状态。此测试使用登录桌面，按需从真机 QA 运行。
+
 ## Replay / 复跑 (macOS arm64)
 
 ```bash
