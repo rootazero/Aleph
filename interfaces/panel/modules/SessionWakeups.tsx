@@ -21,7 +21,7 @@ import {
   type WakeupRow,
   type WakeupSession,
   waitingFor,
-} from "./sessionWakeups";
+} from "./sessionWakeupFields";
 
 function loadMessage(error: unknown, fallback: string): string {
   if (error instanceof RpcError && error.code === -32000) return "Session wakeups require permission for this session.";
