@@ -2864,6 +2864,20 @@ test("an open live Mermaid fence remains readable code", async () => {
   expect(app.shows("label:Mermaid flowchart: Live start, Live end")).toBe(false);
 });
 
+test("live answer reveals a prefix and stop brings the full received text forward", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  await app.type("label:Message", "Stream a burst");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const burst = `Live prefix ${"正文👩🏽‍💻 ".repeat(64)} newest marker`;
+  await app.host.send("aleph.event", chunk(burst));
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Live prefix")));
+  expect(app.texts().some((text) => text.includes("newest marker"))).toBe(false);
+  await app.press("Stop");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("newest marker")));
+});
+
 test("a session opens in chat and its reply streams in, then history takes over", async () => {
   const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);
@@ -2986,12 +3000,16 @@ test("an older unconfirmed preview does not retry an already stamped completion"
 
 test("text and authorized tool rows interleave without moving on finish", async () => {
   const { handlers, complete } = chatGateway();
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
   await app.type("label:Message", "edit the file");
   await app.press("Send");
   await app.waitFor("Stop");
-  await app.host.send("aleph.event", chunk("Before tool", 1));
+  const before = `Before tool ${"x".repeat(160)} prior text end`;
+  await app.host.send("aleph.event", chunk(before, 1));
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Before tool")));
+  expect(app.texts()).not.toContain(before);
   await app.host.send("aleph.event", toolEvent(toolStart, 3));
+  await app.waitFor("text:" + before);
   await app.host.send("aleph.event", chunk("After tool", 4));
   await app.waitFor("After tool");
   await app.waitFor("Running");
@@ -3001,13 +3019,14 @@ test("text and authorized tool rows interleave without moving on finish", async 
   const seen = app.texts();
   const title = "Edit · src/main.rs";
   expect(seen.filter((text) => text === title)).toHaveLength(1);
-  expect(seen.indexOf("Before tool")).toBeLessThan(seen.indexOf(title));
+  expect(seen.indexOf(before)).toBeLessThan(seen.indexOf(title));
   expect(seen.indexOf(title)).toBeLessThan(seen.indexOf("After tool"));
   complete("Committed answer");
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 9 } });
   await app.waitFor("Committed answer");
   expect(app.texts().filter((text) => text === title)).toHaveLength(1);
-  expect(app.shows("Before tool")).toBe(false);
+  expect(app.texts().filter((text) => text === "Committed answer")).toHaveLength(1);
+  expect(app.shows("text:" + before)).toBe(false);
 });
 
 test("edit card shows recorded diff, opens full screen and pages masked output", async () => {
