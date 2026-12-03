@@ -3726,7 +3726,7 @@ mod tests {
             report: &mut Report,
         ) -> Result<(), String> {
             // ---- subscribe exactly like the TUI does, then publish a fresh run ----
-            crate::tui::subscribe_browser_live_topics(client)
+            crate::tui::subscribe_tui_events(client)
                 .await
                 .map_err(|e| format!("events.subscribe: {}", clip(&e.to_string())))?;
 
