@@ -819,7 +819,8 @@ const BUDGETED: [&str; 12] = [
 /// 2026-12-03 — Stage 4 cancellation follow-up reuses the unexecuted turn
 /// metrics and shares the two Act cancellation messages. The same 12 files
 /// now measure 5085 lines.
-const CEILING: usize = 5085;
+/// Stage 5 removes concrete backend references from protected input handling.
+const CEILING: usize = 5083;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

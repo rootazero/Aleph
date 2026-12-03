@@ -181,10 +181,10 @@ pub trait ToolService: Send + Sync + 'static {
         self.execute(name, input).await
     }
 
-    /// Dispatch a protected Bash JSONL operation only on a service that owns
-    /// the live paired route. Other transports must never see the record.
+    /// Dispatch protected input through a service that owns the paired route.
+    /// Implementations must keep the raw input inside that route.
     #[doc(hidden)]
-    async fn execute_shell_jsonl(
+    async fn execute_protected_input(
         &self,
         name: &str,
         _input: serde_json::Value,
