@@ -1,7 +1,8 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
 // row opens that session in the Chat tab. Another module can hand over a
 // `session_key` intent (Overview's usage queue and subagents do) to show that
-// row selected and scrolled into view.
+// row selected and scrolled into view. A rename or delete made in another
+// window arrives as `stream.session_updated` and re-reads the list.
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
@@ -55,12 +56,20 @@ export function Sessions(props: {
     return index >= 0 ? index : undefined;
   };
   const loading = signal(false);
+  // Set when another window changed a listed conversation while a read was
+  // already in flight: that read may predate the change, so read again after.
+  let sessionsStale = false;
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
 
   async function load(teamDirectory = showTeams()) {
-    if (loading() || !active()) return;
+    if (!active()) return;
+    if (loading()) {
+      if (!teamDirectory) sessionsStale = true;
+      return;
+    }
+    if (!teamDirectory) sessionsStale = false;
     loading.set(true);
     error.set(null);
     try {
@@ -69,14 +78,43 @@ export function Sessions(props: {
         if (active()) teams.set(result?.teams ?? []);
       } else {
         const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
-        if (active()) sessions.set(result?.sessions ?? []);
+        if (active()) {
+          const rows = result?.sessions ?? [];
+          sessions.set(rows);
+          // A rename or delete form open on a conversation deleted elsewhere
+          // would only fail with "not found".
+          const edit = action();
+          if (edit && !updating() && !rows.some((row) => row.key === edit.key)) action.set(null);
+        }
       }
     } catch (failure) {
       if (active()) error.set((failure as Error).message);
     } finally {
-      if (active()) loading.set(false);
+      if (active()) {
+        loading.set(false);
+        if (sessionsStale) void load(false);
+      }
     }
   }
+
+  // The Gateway announces a rename or delete with `stream.session_updated`
+  // and no `origin_run_id`; a frame that names a run is a turn finishing,
+  // which renames nothing. Only a conversation this list shows is re-read.
+  const stopUpdates = props.sdk.on("stream.session_updated", ({ data }) => {
+    const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
+    if (typeof update?.session_key !== "string" || update.origin_run_id) return;
+    const key = update.session_key;
+    if (sessions()?.some((row) => row.key === key)) void load(false);
+  });
+  // Frames are not replayed: after a gap, a rename made meanwhile is only
+  // found by reading again.
+  const stopGaps = props.sdk.on("connection.", ({ topic }) => {
+    if ((topic === "connection.warning" || topic === "connection.stale") && sessions() !== null) void load(false);
+  });
+  cleanup(() => {
+    stopUpdates();
+    stopGaps();
+  });
   const actionDisabled = () => updating() || (props.workspace?.disabled() ?? false);
 
   async function save() {
