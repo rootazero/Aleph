@@ -545,7 +545,9 @@ async def browser_scenario(server, root, panel_dir, node_modules):
             assert browser.returncode == 0, f"Packaged Panel journey failed ({browser.returncode})"
             result = await rpc.result("loop.wakeup.manage", {"action": "status", "session": session})
             assert result["row"]["status"] == "stopped", result
-            return {"panel_wakeup": result["row"]["key"], "status": "stopped"}
+            assert result["row"]["prompt"] == "QA browser-edited wakeup", result
+            return {"panel_wakeup": result["row"]["key"], "status": "stopped",
+                    "prompt": result["row"]["prompt"]}
 
 
 def main():
@@ -567,7 +569,7 @@ def main():
         receipt = asyncio.run(browser_scenario(
             args.server.resolve(), root, args.panel_dir.resolve(), args.node_modules.resolve(),
         ))
-        message = "PASS packaged Web Panel create, pause, resume, and stop over V1"
+        message = "PASS packaged Web Panel create, edit, refresh, pause, resume, and stop over V1"
     else:
         receipt = asyncio.run(scenario(args.server.resolve(), root, extended=args.extended))
         message = "PASS real Gateway slash, same-session wake, scope, Cron and restart"

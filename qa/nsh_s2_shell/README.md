@@ -41,9 +41,9 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 ## Session Wakeups / 会话唤醒
 
-`verify_loop_wakeups.py --extended` exercises the real Gateway with an isolated model fixture. Its receipt covers same-session wakeups, scoped controls, independent Cron delivery, restart and interrupted-run settlement, typed task events, workflow, process monitoring, native batches, and Panel's Desktop IPC route. A separate invocation pairs the packaged Web Panel and exercises create, pause, resume, and stop over V1 with scope and commit notifications checked on the wire.
+`verify_loop_wakeups.py --extended` exercises the real Gateway with an isolated model fixture. Its receipt covers same-session wakeups, scoped controls, independent Cron delivery, restart and interrupted-run settlement, typed task events and source withdrawal, workflow, process monitoring, native batches, and Panel's Desktop IPC route. A separate invocation pairs the packaged Web Panel and exercises create, edit, refresh, pause, resume, and stop over V1 with scope and commit notifications checked on the wire.
 
-`verify_loop_wakeups.py --extended` 使用隔离模型和真实 Gateway，验证原会话唤醒、权限、独立 Cron 派发、重启与中断结算、类型化任务事件、工作流、进程监视、原生批次以及 Panel 的 Desktop IPC 路由。单独运行 Web 夹具可通过真实配对验证创建、暂停、恢复、停止，并检查 V1 的权限与提交通知。
+`verify_loop_wakeups.py --extended` 使用隔离模型和真实 Gateway，验证原会话唤醒、权限、独立 Cron 派发、重启与中断结算、类型化任务事件与来源撤销、工作流、进程监视、原生批次以及 Panel 的 Desktop IPC 路由。单独运行 Web 夹具可通过真实配对验证创建、编辑、刷新、暂停、恢复和停止，并检查 V1 的权限与提交通知。
 
 Use a trusted installation, such as an unpacked Aleph Desktop release, with the Sandbox and Subagents companions selected under its `aleph-providers` directory. For a development build, stage and select both companion manifests beside the Gateway using the same installer routines as the package. / 使用可信安装目录，例如解包后的 Aleph Desktop 发行包，并确认 `aleph-providers` 目录中的 Sandbox 和 Subagents 已选定版本。开发构建可沿用打包脚本的安装逻辑，在 Gateway 旁安装并选择两个 Provider 的 manifest。
 
