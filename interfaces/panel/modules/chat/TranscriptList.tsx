@@ -8,6 +8,7 @@ import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
 import { ToolCard } from "./ToolCard";
 import { createTranscriptFollow } from "./transcriptFollow";
+import { groupToolCalls } from "./toolGroups";
 
 type Reader = ReturnType<typeof outputReader>;
 
@@ -64,6 +65,7 @@ function TranscriptItem(props: {
 
 export function TranscriptList(props: {
   keys: () => string[];
+  groupRevision: () => number;
   row: (key: string) => Signal<ChatRow> | undefined;
   session: () => string | null;
   revealPhase: (key: string) => RevealPhase;
@@ -82,7 +84,27 @@ export function TranscriptList(props: {
 }) {
   const open = signal(new Map<string, Reader>());
   const following = signal(true);
+  const layout = signal(groupToolCalls([], () => undefined));
+  const expanded = signal(new Set<string>());
   const launchers = new Map<string, ViewRef>();
+  const groupOpen = (members: string[]) => members.some((key) => expanded().has(key));
+  const toggleGroup = (members: string[]) => {
+    const next = new Set(expanded());
+    const close = groupOpen(members);
+    for (const key of members) {
+      if (close) next.delete(key);
+      else next.add(key);
+    }
+    expanded.set(next);
+  };
+  effect(() => {
+    const keys = props.keys();
+    props.groupRevision();
+    layout.set(untracked(() => groupToolCalls(keys, (key) => {
+      const row = props.row(key)?.();
+      return row?.kind === "tool" && row.groupable ? row.run_id : undefined;
+    })));
+  });
   let list: ListRef | undefined;
   let restoreFocus: string | null = null;
   let frame: number | undefined;
@@ -91,7 +113,7 @@ export function TranscriptList(props: {
   let layoutGeneration = 0;
   let allowResume = false;
   const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
-  const tail = () => props.keys().at(-1);
+  const tail = () => layout().keys.at(-1);
   const animate = () => {
     if (frame !== undefined || !follow.following()) return;
     frame = requestAnimationFrame((now) => {
@@ -153,6 +175,7 @@ export function TranscriptList(props: {
     untracked(() => {
       stop();
       follow.reset();
+      expanded.set(new Set());
       following.set(true);
       allowResume = false;
     });
@@ -174,7 +197,7 @@ export function TranscriptList(props: {
     }
   };
   const position = (key: string) => {
-    const index = props.keys().indexOf(key);
+    const index = layout().keys.indexOf(layout().anchor.get(key) ?? key);
     if (index >= 0) {
       interrupt();
       list?.scrollToIndex({ index, animated: false, viewPosition: 0 });
@@ -184,10 +207,13 @@ export function TranscriptList(props: {
     const key = props.fullscreen();
     if (!key) return;
     props.setFullscreen(null);
-    const launcher = launchers.get(key);
-    if (launcher) requestAnimationFrame(() => { if (launchers.get(key) === launcher && !props.fullscreen()) launcher.focus(); });
+    const anchor = layout().anchor.get(key) ?? key;
+    const group = layout().groups.get(anchor);
+    const target = group && !groupOpen(group) ? `group/${anchor}` : key;
+    const launcher = launchers.get(target);
+    if (launcher) requestAnimationFrame(() => { if (launchers.get(target) === launcher && !props.fullscreen()) launcher.focus(); });
     else if (open().has(key) && props.keys().includes(key)) {
-      restoreFocus = key;
+      restoreFocus = target;
       position(key);
     }
   };
@@ -216,6 +242,10 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
+  const renderItem = (key: () => string) => <TranscriptItem row={() => props.row(key())?.()}
+    reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"}
+    reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
+    bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />;
   cleanup(() => {
     stop();
     for (const reader of open().values()) reader.reset();
@@ -255,7 +285,7 @@ export function TranscriptList(props: {
       </If>
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
-      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
+      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={layout().keys} keyExtractor={(key) => key}
         empty={<Text class="text-muted-foreground">No messages yet</Text>}
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
@@ -270,10 +300,19 @@ export function TranscriptList(props: {
         {(item) => {
           let ref: ViewRef | undefined;
           return <View ref={(node) => { ref = node; }} onLayout={() => tailLayout(item(), ref)}>
-            <TranscriptItem row={() => props.row(item())?.()}
-              reveal={() => following() && !reduceMotion() ? props.revealPhase(item()) : "immediate"}
-              reader={(key) => open().get(key)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-              bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />
+            <If when={layout().groups.get(item())} else={renderItem(item)}>
+              {(members) => <View class="gap-1 py-1">
+                <Button ref={(node) => bindLauncher(`group/${item()}`, node)}
+                  testID={`chat-tool-group-${item()}`}
+                  onPress={() => toggleGroup(members())}
+                  class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                  <Text>{groupOpen(members()) ? "▾" : "▸"} Explored {members().length} calls</Text>
+                </Button>
+                <If when={groupOpen(members()) || members().includes(props.fullscreen() ?? "")}>
+                  <Each of={members()} key={(key) => key}>{renderItem}</Each>
+                </If>
+              </View>}
+            </If>
           </View>;
         }}
       </List>

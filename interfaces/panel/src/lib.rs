@@ -240,7 +240,7 @@ impl ChatModel {
                         let spans: Vec<_> = line.spans.iter().map(|span| {
                             json!({"text": span.text, "emphasis": span.emphasis})
                         }).collect();
-                        json!({"old": line.old_no, "new": line.new_no, "tag": line.tag, "spans": spans})
+                        json!({"number": line.line_number(), "tag": line.tag, "spans": spans})
                     }).collect();
                     json!({"path": change.path, "label": label, "unavailable": null, "lines": lines, "hidden": body.hidden_rows})
                 }
