@@ -934,7 +934,7 @@ fn last_run_mark(last_run: &LastRunState) -> Option<&'static str> {
 /// so a spawn that raced ahead on the live topic survives.
 async fn execute_agents(state: &mut AppState, client: &AlephClient) {
     refresh_agents(state, client).await;
-    if state.agents.is_empty() {
+    if state.agents.nodes().is_empty() {
         state.add_system_message(
             "No background sub-agents in this session yet. They appear here (and in the \
              docked panel) when the agent delegates work with the `subagent` tool."
@@ -984,20 +984,13 @@ pub(super) async fn refresh_agents(state: &mut AppState, client: &AlephClient) {
     if state.session_key.is_empty() {
         return;
     }
+    let request = state.agents.begin_snapshot();
     let params = json!({ "root_session": state.session_key });
     match client.call::<_, Value>("subagent.tree", Some(params)).await {
         Ok(result) => {
-            let nodes: Vec<aleph_protocol::subagent_tree::SubagentNode> = result
-                .get("nodes")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            for node in nodes {
-                aleph_protocol::subagent_tree::apply_event(
-                    &mut state.agents,
-                    aleph_protocol::subagent_tree::SubagentTreeEvent::Spawned { node },
-                );
-            }
+            state
+                .agents
+                .merge_response(&state.session_key, request, result);
         }
         Err(e) => state.add_system_message(format!("Sub-agent tree error: {e}")),
     }

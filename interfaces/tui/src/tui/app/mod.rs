@@ -32,6 +32,7 @@ use aleph_protocol::{RunSummary, SessionSnapshot};
 use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
 use shared_ui_logic::state::{scroll_action, ListCursor, ScrollAction};
+use shared_ui_logic::subagent_tree::SubagentActivity;
 use shared_ui_logic::transcript::{Change, DetailLevel, Modality, Transcript};
 
 use super::btw_overlay::BtwOverlay;
@@ -979,7 +980,7 @@ pub struct AppState {
     /// Flat sub-agent nodes for THIS session — cold `subagent.tree` snapshot
     /// merged with live `run.subagent_tree` deltas via the shared protocol
     /// `apply_event` (the same algorithm the Panel runs).
-    pub agents: Vec<SubagentNode>,
+    pub agents: SubagentActivity,
     /// The `/agents` overlay, when open.
     pub agents_overlay: Option<AgentsOverlayState>,
     /// The `/context` overlay, when open: one `context.breakdown` snapshot
@@ -1099,7 +1100,7 @@ impl AppState {
 
             plan: None,
             tasks_panel_visible: true,
-            agents: Vec::new(),
+            agents: SubagentActivity::default(),
             agents_overlay: None,
             context_overlay: None,
 
@@ -1659,12 +1660,12 @@ impl AppState {
     /// this client consumes exactly the planes it renders.
     ///
     /// The subagent tree is the one agent-related topic rendered by this state.
-    pub fn handle_topic_event(&mut self, topic: &str, data: serde_json::Value) {
+    pub fn handle_topic_event(&mut self, topic: &str, data: serde_json::Value) -> bool {
         if topic == subagent_tree::TOPIC {
-            if let Ok(ev) = serde_json::from_value::<subagent_tree::SubagentTreeEvent>(data) {
-                self.apply_subagent_tree_event(ev);
-            }
-        } else if topic == aleph_protocol::browser_live::RESOURCE_TOPIC
+            return serde_json::from_value(data)
+                .is_ok_and(|event| self.apply_subagent_tree_event(event));
+        }
+        if topic == aleph_protocol::browser_live::RESOURCE_TOPIC
             || topic == aleph_protocol::browser_live::CLOSED_TOPIC
         {
             // Fail-closed inside the catalog: a malformed, stale or
@@ -1672,6 +1673,7 @@ impl AppState {
             // nothing renders this yet.
             let _ = self.browser_resources.apply_topic(topic, &data);
         }
+        false
     }
 
     /// Merge one `run.subagent_tree` event into this screen's flat node list.
@@ -1680,24 +1682,15 @@ impl AppState {
     /// delivery by what this caller may see, not by which conversation this
     /// screen currently shows, so an operator with two busy sessions receives
     /// both trees on one socket.
-    pub fn apply_subagent_tree_event(&mut self, ev: subagent_tree::SubagentTreeEvent) {
-        let root = match &ev {
-            subagent_tree::SubagentTreeEvent::Spawned { node } => node.root_session.as_str(),
-            subagent_tree::SubagentTreeEvent::Progress { root_session, .. }
-            | subagent_tree::SubagentTreeEvent::Settled { root_session, .. } => {
-                root_session.as_str()
-            }
-        };
-        if root != self.session_key {
-            return;
-        }
-        subagent_tree::apply_event(&mut self.agents, ev);
+    pub fn apply_subagent_tree_event(&mut self, ev: subagent_tree::SubagentTreeEvent) -> bool {
+        self.agents.accept(&self.session_key, ev).unwrap_or(false)
     }
 
     /// How many of this session's sub-agents are still running (status bar).
     #[must_use]
     pub fn running_agent_count(&self) -> usize {
         self.agents
+            .nodes()
             .iter()
             .filter(|n| n.lifecycle == NodeLifecycle::Running)
             .count()
@@ -1759,7 +1752,7 @@ impl AppState {
     #[must_use]
     pub fn selected_agent(&self) -> Option<&SubagentNode> {
         let overlay = self.agents_overlay.as_ref()?;
-        agent_display_order(&self.agents)
+        agent_display_order(self.agents.nodes())
             .get(overlay.selected)
             .copied()
     }

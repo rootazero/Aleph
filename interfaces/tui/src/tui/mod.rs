@@ -518,6 +518,8 @@ async fn main_loop<'c>(
     let mut run_probe_after = std::time::Instant::now();
     let mut pending_refresh_due = true;
     let mut pending_revision = 0_u64;
+    let mut children_refresh_due = true;
+    let mut children_request = None;
     let mut approval_revision = 0_u64;
     let mut observed_run = state.current_run.clone();
     let mut replay_sequence = 0_u64;
@@ -541,6 +543,8 @@ async fn main_loop<'c>(
             rpc_scope.generation = rpc_scope.generation.wrapping_add(1);
             pending_refresh_due = true;
             pending_refresh_after = std::time::Instant::now();
+            children_refresh_due = true;
+            children_request = None;
         }
         if modal_scope.as_ref() != Some(&rpc_scope) {
             state
@@ -684,12 +688,12 @@ async fn main_loop<'c>(
             }
             Some(topic) = next_topic_event(&mut topic_events) => {
                 needs_redraw = true;
-                state.handle_topic_event(&topic.topic, topic.data);
+                children_refresh_due |= state.handle_topic_event(&topic.topic, topic.data);
                 // Coalesce a burst the same way the gateway-event arm does.
                 for _ in 1..rpc_jobs::EVENT_BATCH {
                     let Some(rx) = topic_events.as_mut() else { break };
                     match rx.try_recv() {
-                        Ok(queued) => state.handle_topic_event(&queued.topic, queued.data),
+                        Ok(queued) => children_refresh_due |= state.handle_topic_event(&queued.topic, queued.data),
                         Err(_) => break,
                     }
                 }
@@ -714,6 +718,11 @@ async fn main_loop<'c>(
             completed = rpc_jobs.next() => {
                 if completed.tag.scope == rpc_scope {
                     match completed.tag.method {
+                        "subagent.tree" => {
+                            if let (Some(request), Ok(value)) = (children_request.take(), completed.result) {
+                                children_refresh_due |= state.agents.merge_response(&state.session_key, request, value).unwrap_or(false);
+                            }
+                        }
                         "session.snapshot" => {
                             recovery_after = std::time::Instant::now() + Duration::from_secs(5);
                             match completed.result.and_then(|v| serde_json::from_value(v).map_err(CliError::from)) {
@@ -859,6 +868,8 @@ async fn main_loop<'c>(
                     browser_subscribe_due = true;
                     side_recovery_due = true;
                     pending_refresh_due = true;
+                    children_refresh_due = true;
+                    children_request = None;
                 }
                 Err(e) => {
                     backoff = next_backoff(backoff);
@@ -918,6 +929,22 @@ async fn main_loop<'c>(
         {
             pending_refresh_due = false;
             pending_refresh_after = std::time::Instant::now() + Duration::from_secs(5);
+        }
+        if children_refresh_due
+            && state.is_connected
+            && !state.session_key.is_empty()
+            && rpc_jobs.enqueue(
+                client,
+                rpc_jobs::RpcTag {
+                    scope: rpc_scope.clone(),
+                    method: "subagent.tree",
+                    identity: String::new(),
+                },
+                Some(json!({"root_session": state.session_key})),
+            )
+        {
+            children_refresh_due = false;
+            children_request = Some(state.agents.begin_snapshot());
         }
         if side_recovery_due && state.is_connected {
             if let Some(run) = state.btw.active_run_id() {
@@ -1042,6 +1069,8 @@ async fn main_loop<'c>(
                     );
                     state.transcript_needs_resync = true;
                     pending_refresh_due = true;
+                    children_refresh_due = true;
+                    children_request = None;
                     recovery_after = std::time::Instant::now();
                 }
                 needs_redraw |= should_redraw_after_tick(
@@ -1344,7 +1373,7 @@ async fn main_loop<'c>(
                 }
             }
             Action::AgentsDown => {
-                let count = state.agents.len();
+                let count = state.agents.nodes().len();
                 if let Some(overlay) = &mut state.agents_overlay {
                     if overlay.selected + 1 < count {
                         overlay.selected += 1;
