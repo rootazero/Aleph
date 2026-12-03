@@ -59,7 +59,7 @@ pub(crate) fn is_continuation_driven_slash(name: &str) -> bool {
 /// request a channel's shared parser has already resolved must still be
 /// checked for `/btw`.
 pub(crate) fn stamp_btw(input: &str, metadata: &mut HashMap<String, String>) {
-    use crate::gateway::btw::{BtwTurn, BTW_METADATA_KEY, PROMOTE_STAMP};
+    use crate::gateway::btw::{BTW_METADATA_KEY, BtwTurn, PROMOTE_STAMP};
     if metadata.contains_key(BTW_METADATA_KEY) {
         return;
     }
@@ -442,29 +442,26 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let execution = async move {
-            let owner = crate::memory::runtime::carry(crate::tools::fs_scope::with_fs_scope(
-                Some(fs_scope),
-                async move {
-                    execution_journal
-                        .invoke_registry(registry.as_ref(), &name, arguments, || {
-                            if owner_cancel.is_cancelled() {
-                                return Err(crate::tools::service::ToolError::Cancelled {
-                                    name: name.clone(),
-                                });
-                            }
-                            Self::check_fast_path_capability(policy.as_deref(), &name).map_err(
-                                |reason| crate::tools::service::ToolError::PermissionDenied {
-                                    name: name.clone(),
-                                    reason,
-                                },
-                            )
-                        })
-                        .await
-                },
-            ));
+            let owner = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async move {
+                execution_journal
+                    .invoke_registry(registry.as_ref(), &name, arguments, || {
+                        if owner_cancel.is_cancelled() {
+                            return Err(crate::tools::service::ToolError::Cancelled {
+                                name: name.clone(),
+                            });
+                        }
+                        Self::check_fast_path_capability(policy.as_deref(), &name).map_err(
+                            |reason| crate::tools::service::ToolError::PermissionDenied {
+                                name: name.clone(),
+                                reason,
+                            },
+                        )
+                    })
+                    .await
+            });
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
-                tokio::spawn(async move {
+                tokio::spawn(crate::memory::runtime::carry(async move {
                     let root = request.workspace_path().map(std::path::Path::to_path_buf);
                     let workspace = request.workspace_override.clone();
                     super::run_loop::with_request_scope(
@@ -480,9 +477,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         ),
                     )
                     .await
-                })
+                }))
             } else {
-                tokio::spawn(owner)
+                tokio::spawn(crate::memory::runtime::carry(owner))
             };
             task.await.map_err(|_| {
                 ExecutionError::Failed(
@@ -1194,7 +1191,7 @@ mod arg_mapping_tests {
 
     #[test]
     fn cron_manage_keeps_action_with_named_create_fields() {
-        use crate::builtin_tools::{cron_manage::ScheduleInput, CronAction, CronManageArgs};
+        use crate::builtin_tools::{CronAction, CronManageArgs, cron_manage::ScheduleInput};
 
         let input = r#"create --name 'Nightly review' --prompt 'Review open tasks' --schedule '{"type":"every","every_ms":60000}'"#;
         let create = build_tool_arguments("cron_manage", input, "/cron manage create").unwrap();

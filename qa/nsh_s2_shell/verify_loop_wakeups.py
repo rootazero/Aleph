@@ -203,7 +203,7 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
             .replace("[memory]\nenabled = true", "[memory]\nenabled = false")
             .replace("timeout_seconds = 5\n", "timeout_seconds = 20\n", 1)
             .replace("[skills]\nenabled = false\n", "")
-            + '\n[policies.tool_permissions]\nbash = "allow"\nsubagent = "allow"\n',
+            + '\n[policies.tool_permissions.overrides]\nbash = "allow"\nsubagent = "allow"\n',
             encoding="utf-8",
         )
 
