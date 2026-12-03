@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use tracing::debug;
 
 use super::{
@@ -799,9 +799,19 @@ impl SessionManager {
             )
             .ok();
 
-            // Delete session
-            conn.execute("DELETE FROM sessions WHERE key = ?", params![&key_str])
-                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))
+            // Capture the deleted row's attribution atomically with deletion.
+            conn.query_row(
+                "DELETE FROM sessions WHERE key = ? RETURNING owner_user_id, scope_id",
+                params![&key_str],
+                |row| {
+                    Ok(crate::gateway::event_visibility::SessionOwnership {
+                        owner_user_id: row.get(0)?,
+                        scope_id: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))
         })
         .await?;
 
@@ -818,10 +828,11 @@ impl SessionManager {
 
         // Same frame the file backend publishes for a delete: every other
         // window showing this conversation re-fetches and finds it gone.
-        if deleted > 0 {
-            self.emit_session_updated(&key_str);
+        let existed = deleted.is_some();
+        if let (Some(bus), Some(ownership)) = (&self.event_bus, deleted) {
+            let _ = bus.publish_session_deleted(&key_str, ownership);
         }
 
-        Ok(deleted > 0)
+        Ok(existed)
     }
 }
