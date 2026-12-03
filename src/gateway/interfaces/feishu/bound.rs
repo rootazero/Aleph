@@ -3,9 +3,9 @@ use super::config::{FeishuConfig, GroupSessionScope};
 use super::process::{FeishuArtifact, FeishuArtifactIdentity, FeishuProcess};
 use crate::gateway::channel::*;
 use crate::gateway::channel_registry::binding::{
-    BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute,
     ingress::{BoundIngressAuthority, IngressRouteCompatibility, SelectedIngressAccount},
     reply_stream::*,
+    BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute,
 };
 use aleph_feishu_provider_ipc::{config as wire, *};
 use async_trait::async_trait;

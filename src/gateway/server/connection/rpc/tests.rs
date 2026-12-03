@@ -1149,7 +1149,7 @@ async fn project_select_executes_again_after_intervening_selection() {
     let selector = Arc::new(PanelProjectSelector::new(projects, security));
     let mut handlers = HandlerRegistry::new();
     let method = aleph_protocol::panel::PANEL_PROJECT_SELECT_METHOD;
-    handlers.register(method, handlers::panel_capabilities::handle_select);
+    handlers.register(method, handlers::panel_capabilities::handle_scoped);
     let mut executor = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
     executor.middleware = executor
         .middleware

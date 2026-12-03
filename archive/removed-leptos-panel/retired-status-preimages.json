@@ -1,0 +1,22 @@
+[
+  {
+    "revision": "9b450065f53849773ebdbcf6b39aa5f45604914f",
+    "removal_slice": "retired-status-observer",
+    "disposition": "preimage",
+    "replacement": "qa/nsh_panel_driver.js",
+    "paths": [
+      "desktop/nsh-shell/src/app.rs",
+      "desktop/nsh-shell/src/cli.rs",
+      "desktop/nsh-shell/src/launch.rs"
+    ]
+  },
+  {
+    "revision": "9b450065f53849773ebdbcf6b39aa5f45604914f",
+    "removal_slice": "retired-status-observer",
+    "disposition": "deleted",
+    "replacement": "qa/nsh_s2_shell/tls_query_handoff.py",
+    "paths": [
+      "qa/phase11_nsh_pairing.js"
+    ]
+  }
+]

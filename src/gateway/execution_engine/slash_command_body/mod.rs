@@ -52,15 +52,15 @@ use std::path::{Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
-use crate::extension::hooks::{INLINE_COMMAND_EVENT, ShellHookConsent};
+use crate::extension::hooks::{ShellHookConsent, INLINE_COMMAND_EVENT};
 use crate::extension::inline_shell::{
-    InlineConsent, NO_RUN_DIRECTORY, Withheld, run_inline_process, withheld,
+    run_inline_process, withheld, InlineConsent, Withheld, NO_RUN_DIRECTORY,
 };
 use crate::extension::plugin_secrets::SettingsForm;
 use crate::extension::visibility::ScopeKey;
 use crate::extension::{
-    ExtensionError, ExtensionManager, InlineArgs, InlineShell, InlineSite, PluginRecord,
-    PluginRegistry, SkillRegistration, SkillTemplate, SkillType, TemplateCtx, inline_shell_command,
+    inline_shell_command, ExtensionError, ExtensionManager, InlineArgs, InlineShell, InlineSite,
+    PluginRecord, PluginRegistry, SkillRegistration, SkillTemplate, SkillType, TemplateCtx,
 };
 use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
 use crate::gateway::model_override::ModelOverride;

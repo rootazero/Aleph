@@ -5,16 +5,16 @@ use std::time::Duration;
 
 use futures::Stream;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use url::Url;
 
 use crate::sse_stream::{parse_sse_frames, parse_sse_response};
 use aleph_a2a_wire::protocol::{decode_stream_result, decode_task, discover_urls, resolve_card};
-use aleph_a2a_wire::{A2AError, A2AMessage, A2ATask, AgentCard, UpdateEvent};
 use aleph_a2a_wire::{
-    A2AResult, ResolvedEndpoint, RpcProtocol, append_path, http_url, legacy_endpoint,
+    append_path, http_url, legacy_endpoint, A2AResult, ResolvedEndpoint, RpcProtocol,
 };
-use aleph_ssrf_connect::{SsrfPolicy, validate_url_with_pinned};
+use aleph_a2a_wire::{A2AError, A2AMessage, A2ATask, AgentCard, UpdateEvent};
+use aleph_ssrf_connect::{validate_url_with_pinned, SsrfPolicy};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);

@@ -3,9 +3,9 @@
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in Rust (`aleph/panel`, shared with the Leptos Panel); this file
 // only wires them.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { PanelModel } from "aleph/panel";
+import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
@@ -13,8 +13,10 @@ import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
+import { CommunityModule } from "../modules/CommunityModule";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
+import { Terminal } from "../modules/Terminal";
 import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { CommandPalette } from "./CommandPalette";
@@ -27,7 +29,7 @@ import { type CommandSpec, type ConnectionState, createSdk, type DashboardSectio
 import { isSettingsSection, Settings, type SettingsSection } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
-import { PhoneAlerts } from "./PhoneAlerts";
+import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
@@ -46,8 +48,12 @@ function readWebRoute(route: unknown): WebRoute | null {
   if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
     return { section: section as DashboardSection };
   }
+  const community = (route as { community?: unknown } | null)?.community;
+  if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const value = route as { module?: unknown; view?: unknown } | null;
-  if ((value?.module === "aleph:projects" || value?.module === "aleph:chat" || value?.module === "aleph:sessions") && value.view === undefined) {
+  if ((value?.module === "aleph:agents" || value?.module === "aleph:chat"
+    || value?.module === "aleph:projects" || value?.module === "aleph:sessions"
+    || value?.module === "aleph:teams" || value?.module === "aleph:terminal") && value.view === undefined) {
     return { module: value.module };
   }
   if (value?.module === "aleph:memory-nebula" && (value.view === undefined || value.view === "table")) {
@@ -63,9 +69,14 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
 export function Shell() {
   const connection = signal<ConnectionState>(INITIAL);
   const generation = signal(0);
+  let alertModel = new AlertModel();
+  const alerts = signal<SystemAlert[]>([]);
+  const publishAlerts = () => alerts.set(alertModel.visible() as SystemAlert[]);
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
+  const gatewayLanguage = signal<string | null>(null);
+  const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
@@ -90,6 +101,7 @@ export function Shell() {
   const sendUnknown = signal(false);
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
+    gatewayLanguage.set(null);
     intents.clear();
     observationPositions.clear();
     sendUnknown.set(false);
@@ -126,7 +138,13 @@ export function Shell() {
       webRoute.set(null);
       return false;
     }
+    const community = "community" in route ? PanelModel.communityKey(route.community) : undefined;
+    if ("community" in route && !view()?.tabs.some((tab) => tab.key === community && tab.renderer === "dom" && tab.status === "enabled")) {
+      notice.set("The community module is unavailable.");
+      return false;
+    }
     const target = "section" in route ? OVERVIEW
+      : "community" in route ? community ?? OVERVIEW
       : route.module === "aleph:sessions" && horizontalSizeClass() !== "compact" ? "aleph:chat"
       : route.module;
     const navigated = access.navigate(target, "section" in route ? route : undefined);
@@ -176,6 +194,8 @@ export function Shell() {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
+        alertModel = new AlertModel();
+        alerts.set([]);
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -226,7 +246,7 @@ export function Shell() {
       const route = webRoute();
       const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
         && current.layout.active === "aleph:sessions" && key === "aleph:chat"
-        && typeof intent?.session_key === "string";
+        && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
       if (intent) intents.set(key, intent);
       view.set(next);
       void Storage.setItem(storageKey, stored);
@@ -294,7 +314,9 @@ export function Shell() {
   };
 
   const applyEvent = (event: PanelEvent) => {
-    if (event.topic === "capabilities.changed" && connection().state === "connected") {
+    if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
+        alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
+    if (event?.topic === "capabilities.changed" && connection().state === "connected") {
       void load(generation());
     }
     for (const listener of [...eventListeners]) listener(event);
@@ -438,7 +460,47 @@ export function Shell() {
     const current = view();
     const active = current?.layout.active;
     const slot = active ? current?.slots.find((candidate) => candidate.key === active) : undefined;
-    return slot ? [{ slot, generation: generation() }] : [];
+    if (!current || !slot) return [];
+    const declaration = slot.renderer === "dom" ? `#${current.projectGeneration}#${current.revision}` : "";
+    const epoch = generation();
+    return [{ slot, generation: epoch, key: `${slot.key}#${slot.renderer}#${epoch}${declaration}` }];
+  });
+
+  effect(() => {
+    const selected = mounted()[0];
+    if (selected?.slot.renderer !== "dom") return;
+
+    // Match the published module's lifetime. An outstanding read cannot
+    // update the next tab or connection after this owner is disposed.
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        const next = await rpc("panel.capabilities.snapshot", {});
+        if (disposed || selected.generation !== generation()) return;
+        const current = view();
+        if (!current || current.layout.active !== selected.slot.key) return;
+        const made = PanelModel.view(next, current.stored) as PanelView;
+        if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError) {
+          snapshot = next;
+          view.set(made);
+          if (made.projectionError) notice.set(`Capabilities rejected: ${made.projectionError}`);
+        }
+      } catch (error) {
+        if (disposed || selected.generation !== generation()) return;
+        const current = view();
+        if (!current || current.layout.active !== selected.slot.key) return;
+        snapshot = null;
+        view.set(PanelModel.view(null, current.stored) as PanelView);
+        notice.set(`Capabilities unavailable: ${(error as Error).message}`);
+      }
+      if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
+    };
+    timer = setTimeout(() => void refresh(), 2_000);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
   });
 
   const phoneApprovals = signal<{
@@ -447,7 +509,8 @@ export function Shell() {
     sdk: PanelSdk;
   } | null>(null);
   const phoneApprovalCount = () => phoneApprovals()?.approvals.entries().length ?? 0;
-  const phoneApprovalsEnabled = computed(() => horizontalSizeClass() === "compact" &&
+  const phoneApprovalsEnabled = computed(() =>
+    (horizontalSizeClass() === "compact" || phoneOverlay() !== null) &&
     view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected");
   effect(() => {
     if (!phoneApprovalsEnabled()) {
@@ -492,6 +555,7 @@ export function Shell() {
               settingsOpen={settingsOpen}
               compact={() => horizontalSizeClass() === "compact"}
               density={() => current().density}
+              chinese={chinese}
               onOpen={openModule}
               onSettings={toggleSettings}
               onMore={() => showPhoneOverlay("more")}
@@ -507,12 +571,13 @@ export function Shell() {
               else={
                 <If when={connection().state === "connected"} else={<Offline connection={connection} />}>
                   <View class="flex-1">
-                    <Each of={mounted()} key={(item) => `${item.slot.key}#${item.slot.renderer}#${item.generation}`}>
+                    <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
                         const sdk = createSdk(item().slot.key, item().generation, access);
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
-                          route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
+                          revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
+                          appearance={() => prefs()?.appearance} route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
                       }}
                     </Each>
                   </View>
@@ -539,17 +604,20 @@ export function Shell() {
                 labelOf={labelOf}
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
+                onGatewayLanguage={(language) => gatewayLanguage.set(language)}
               />
             </If>
           </View>
-          <If when={phoneOverlay() === "more" && !readerMode() && horizontalSizeClass() === "compact"}>
+          <If when={phoneOverlay() === "more" && !readerMode()}>
             <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
-              pendingApprovals={phoneApprovalCount} close={() => showPhoneOverlay(null)} />
+              pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
               <Each of={[state()]} key={(item) => item.generation}>
-                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk}
+                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
+                  dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
+                  dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
                   back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
               </Each>
             )}
@@ -567,12 +635,16 @@ export function Shell() {
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
+  revision: number; projectGeneration: number;
+  appearance: () => Prefs["appearance"] | undefined;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
-    return <Unavailable title={tab?.label ?? slot.key} detail="This tab needs the classic Panel; it does not run in this renderer yet." />;
+    return tab && tab.integrity
+      ? <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration} appearance={props.appearance} />
+      : <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
   }
   switch (slot.key) {
     case OVERVIEW:
@@ -580,13 +652,16 @@ function ModuleSlot(props: {
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
-      return <Chat sdk={sdk} setReaderMode={props.setReaderMode} />;
+      return <Chat sdk={sdk} setReaderMode={props.setReaderMode}
+        showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
       return <Agents sdk={sdk} />;
     case "aleph:teams":
       return <Teams sdk={sdk} />;
     case "aleph:projects":
       return <Projects sdk={sdk} />;
+    case "aleph:terminal":
+      return <Terminal sdk={sdk} />;
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

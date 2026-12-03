@@ -2054,8 +2054,11 @@ impl SessionEventStore for SqliteEventStore {
                  ORDER BY seq ASC",
             )
             .map_err(recovery_sql_error)?;
-        fold_strict(query_decoded_rows(&mut stmt, params![session_key, through])?)
-            .map_err(SessionError::UndecodableRecord)
+        fold_strict(query_decoded_rows(
+            &mut stmt,
+            params![session_key, through],
+        )?)
+        .map_err(SessionError::UndecodableRecord)
     }
 
     async fn seed_source_run_id(
@@ -3242,7 +3245,9 @@ pub(crate) mod test_support {
             session_id: &SessionId,
             through: EventSeq,
         ) -> Result<Vec<SessionEventRecord>, SessionError> {
-            self.inner.load_seed_receipt_events(session_id, through).await
+            self.inner
+                .load_seed_receipt_events(session_id, through)
+                .await
         }
 
         async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError> {

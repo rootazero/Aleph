@@ -5,7 +5,7 @@
 //! binding, permission, generation, or active-tab guess grants authority here.
 
 use std::collections::{HashMap, HashSet};
-use std::future::{Future, poll_fn};
+use std::future::{poll_fn, Future};
 #[cfg(test)]
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,7 +17,7 @@ use aleph_protocol::browser_live::{
     HumanInputRequest, HumanInputResult, InputRejectReason, InterventionEnd, InterventionFacts,
     InterventionSummary, ViewerBinding, ViewerPermission,
 };
-use tokio::sync::{OwnedMutexGuard, watch};
+use tokio::sync::{watch, OwnedMutexGuard};
 use tokio::time::Instant;
 
 use crate::browser::error::BrowserError;

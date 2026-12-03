@@ -109,8 +109,9 @@ subagents_protocol="$(sed -n 's/^pub const SUBAGENTS_PROVIDER_PROTOCOL: u16 = \(
 sandbox_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-sandbox-provider-ipc/src/lib.rs")"
 mcp_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-mcp-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
+    bash "$root/scripts/nsh_web_package.sh" --stage-core
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version" \
-        build_release_binaries "$target" --manifest-path "$root/Cargo.toml"
+        build_release_binaries "$target" --features alephcore/bundled-web-panel --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
     target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |

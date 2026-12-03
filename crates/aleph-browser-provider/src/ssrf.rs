@@ -4,7 +4,7 @@ use url::Url;
 
 #[cfg(test)]
 pub(crate) use aleph_ssrf_connect::dns;
-pub use aleph_ssrf_connect::{SsrfError, policy::SsrfPolicy};
+pub use aleph_ssrf_connect::{policy::SsrfPolicy, SsrfError};
 
 pub async fn validate_url_with_pinned(
     url: &str,

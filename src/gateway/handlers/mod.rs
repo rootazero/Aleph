@@ -444,7 +444,11 @@ impl HandlerRegistry {
         );
 
         registry.register("panel.capabilities.snapshot", panel_capabilities::handle);
-        registry.register("panel.project.select", panel_capabilities::handle_select);
+        registry.register("panel.project.select", panel_capabilities::handle_scoped);
+        registry.register(
+            aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD,
+            panel_capabilities::handle_scoped,
+        );
 
         // Service handlers
         registry.register("services.start", services::handle_start);
@@ -970,6 +974,7 @@ impl HandlerRegistry {
             "canvas.delete",
             "canvas.asset.put",
             "canvas.asset.get",
+            "canvas.asset.read_chunk",
             "canvas.selection.set",
         ] {
             registry.register(method, |req| async move {
@@ -1423,6 +1428,13 @@ impl HandlerRegistry {
                     result,
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
                 );
+            }
+            if crate::gateway::caller_identity::current_caller_role().as_deref() == Some("operator")
+                && panel_capabilities::TERMINAL_PANEL_METHODS.iter().all(|method| {
+                    matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+                })
+            {
+                panel_capabilities::project_terminal(result);
             }
             if ["teams.list", "teams.list_tasks"].iter().all(|method| {
                 matches!(

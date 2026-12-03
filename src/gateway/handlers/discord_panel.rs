@@ -66,9 +66,10 @@ fn param_str<'a>(params: &'a serde_json::Map<String, Value>, key: &str) -> Optio
     params.get(key).and_then(|v| v.as_str())
 }
 
-/// Extract a u64 field from params.
+/// Extract an ID from legacy numeric or exact decimal-string parameters.
 fn param_u64(params: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
-    params.get(key).and_then(|v| v.as_u64())
+    let value = params.get(key)?;
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -166,7 +167,14 @@ pub async fn handle_list_guilds(
     let http = serenity::http::Http::new(&token);
     match api::list_guilds(&http).await {
         Ok(guilds) => {
-            let value = serde_json::to_value(&guilds).unwrap_or(json!([]));
+            let value: Vec<_> = guilds
+                .iter()
+                .map(|guild| {
+                    let mut row = json!(guild);
+                    row["guild_id_text"] = json!(guild.guild_id.to_string());
+                    row
+                })
+                .collect();
             JsonRpcResponse::success(request.id, json!({ "guilds": value }))
         }
         Err(e) => JsonRpcResponse::error(
@@ -233,7 +241,14 @@ pub async fn handle_list_channels(
     let http = serenity::http::Http::new(&token);
     match api::list_channels(&http, guild_id).await {
         Ok(channels) => {
-            let value = serde_json::to_value(&channels).unwrap_or(json!([]));
+            let value: Vec<_> = channels
+                .iter()
+                .map(|channel| {
+                    let mut row = json!(channel);
+                    row["channel_id_text"] = json!(channel.channel_id.to_string());
+                    row
+                })
+                .collect();
             JsonRpcResponse::success(request.id, json!({ "channels": value }))
         }
         Err(e) => JsonRpcResponse::error(
@@ -319,6 +334,15 @@ pub async fn handle_audit_permissions(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn discord_guild_ids_support_exact_decimal_strings_and_legacy_numbers() {
+        let params = json!({ "exact": "1234567890123456789", "legacy": 1234567890123456789_u64, "invalid": "1.2" });
+        let params = params.as_object().unwrap();
+        assert_eq!(param_u64(params, "exact"), Some(1234567890123456789));
+        assert_eq!(param_u64(params, "legacy"), Some(1234567890123456789));
+        assert_eq!(param_u64(params, "invalid"), None);
+    }
 
     fn make_request(method: &str, params: Value) -> JsonRpcRequest {
         JsonRpcRequest::with_id(method, Some(params), json!(1))

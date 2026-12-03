@@ -317,7 +317,8 @@ mod tests {
 
     #[test]
     fn test_parse_coordinator_plan_valid() {
-        let json = r#"{"respondents":[{"persona_id":"arch","order":1,"guidance":"Focus on tech"}]}"#;
+        let json =
+            r#"{"respondents":[{"persona_id":"arch","order":1,"guidance":"Focus on tech"}]}"#;
         let plan = parse_coordinator_plan(json).unwrap();
         assert_eq!(plan.respondents.len(), 1);
         assert_eq!(plan.respondents[0].persona_id, "arch");

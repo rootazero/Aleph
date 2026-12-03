@@ -10,7 +10,7 @@
 - 连接保存到 `~/.aleph/.desktop-shell-target`，切回 Local 时移除该文件。关闭窗口会隐藏窗口，托盘和快捷键可恢复。/ The saved connection is removed when switching to Local. Closing the window hides it until the tray or summon shortcut restores it.
 - [启动与切换 / Startup and switching](../../desktop/nsh-shell/src/local_service.rs) · [准入 / Admission](../../desktop/host/src/local_server/admission.rs) · [目标持久化 / Target storage](../../desktop/nsh-shell/src/target_store.rs)
 
-The Local shell consumes `/ready` after Gateway binds its listeners. In Local and Remote modes the shared Panel owns `/ws` reconnect, resubscription, and authorized history refresh for the selected session. / Local 宿主在 Gateway 完成监听绑定后读取 `/ready`。Local 与 Remote 共用同一份 Panel，由 Panel 处理 `/ws` 重连、重新订阅和当前会话授权历史刷新。[Gateway lifecycle and recovery](GATEWAY.md#serving-lifecycle--监听生命周期) · [Panel recovery](GATEWAY.md#panel-recovery--panel-恢复)
+The Local shell checks `/ready` after the Gateway binds. Native Local uses Desktop IPC, native Remote uses the Gateway client, and Windows Local WebView2 uses Web v1 over literal loopback. The shared Panel revalidates the selected session and reloads authorized history after reconnecting. / Local 宿主在 Gateway 完成监听绑定后读取 `/ready`。原生 Local 走 Desktop IPC，原生 Remote 走 Gateway 客户端，Windows Local WebView2 走明文回环 Web v1。共享 Panel 在重连后复核所选会话授权并读取历史。[Gateway lifecycle and recovery](GATEWAY.md#serving-lifecycle--监听生命周期) · [Panel recovery](GATEWAY.md#panel-recovery--panel-恢复)
 
 ## 系统集成 / Native integration
 
@@ -21,7 +21,7 @@ The Local shell consumes `/ready` after Gateway binds its listeners. In Local an
 | 通知与登录启动 / Notifications and login launch | Panel 经类型化桥转发通知及登录启动请求，NSH 调用平台接口。旧原生桥仍有独立的凭据服务；opt-in TSX Panel 不调用它，其 Remote token 按原 Tauri 方案存在 Panel Storage。 / The legacy native bridge retains its separate credential service; the opt-in TSX Panel does not call it and stores Remote tokens in Panel Storage. |
 | macOS 隐私授权 / macOS privacy grants | `perm_monitor.rs` 观察屏幕录制和输入监控授权，新授权时仅重启当前宿主为 Local 启动的随包子进程。 / The monitor watches for newly granted screen and input permissions and restarts the owned Local child. |
 
-共享契约在 [panel_shell.rs](../../shared/protocol/src/panel_shell.rs)，两端分别为 [NSH bridge](../../desktop/nsh-shell/src/panel_bridge.rs) 和 [Panel bridge](../../interfaces/webchat/src/app/shell_bridge.rs)。
+共享契约在 [panel_shell.rs](../../shared/protocol/src/panel_shell.rs)。原生 AppView 使用 [NSH host](../../desktop/nsh-shell/src/panel_host.rs)，Windows Local WebView2 使用 [NSH bridge](../../desktop/nsh-shell/src/panel_bridge.rs) 与 [Web host](../../interfaces/panel/web/host.js)。 / The AppView and WebView2 adapters connect the shared Panel to the desktop host.
 
 ## 构建与更新 / Build and update
 
@@ -31,15 +31,17 @@ NSH 0.7.2 在 `.nsh/rust` 生成独立 Cargo 工作区。桌面宿主目录的 C
 
 更新器在启动后延迟检查，托盘也可以手动检查。更新器先下载、校验签名和归档，再替换应用并重启。NSH 整包更新使用归档内的默认 Provider 版本。Windows NSH 0.6.0 逐项替换应用根目录，更新进程被强制终止后可能留下新旧混合目录。遇到这种情况，请停止由该应用启动的服务，再按已校验的完整包和回退流程恢复。 / Packaged updates use the NSH manifest and detached signature. A completed full-app update installs the provider revision shipped in that archive. On Windows, NSH 0.6.0 swaps individual entries at the application root. Abrupt interruption can leave a mixed installation. Stop the application-owned service before restoring from a verified full package. [Release assets and rollback](RELEASE.md) · [R7 cutover evidence](../superpowers/runs/2026-11-27-nsh-r7-cutover-receipt.md)
 
-## Panel ↔ Daemon 资源嵌入链与刷新
+## Panel ↔ Daemon 资源嵌入链与刷新 / Embedded assets and refresh
 
-`just wasm` 生成 `interfaces/webchat/dist`，`aleph-server` 构建时嵌入资源。安装包要显示新界面，需要依次重建 Panel、Core 和整包。/ Rebuild the embedded server after changing production Panel assets.
+`just panel-tsx-stage` 构建 NSH Web 并放入 `target/nsh-web-panel`。Core 通过 `bundled-web-panel` 内嵌，桌面整包再带入该 Core。改动 Panel 后依次重建资源、Core 和整包。 / Stage the NSH Web package, rebuild Core with `bundled-web-panel`, then rebuild the desktop package.
 
 ## NSH Panel migration / Panel 迁移
 
-发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS 或可信 TLS 反代上，将无查询参数的 `/` 和 Core 表内的精确书签重定向到 `/v1/panel/`。浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。`panel_web_root = false` 与 `panel_web_preview_bookmarks = false` 分别恢复旧首页和旧书签，`panel_web_dir` 可显式覆盖内嵌 NSH 资产。明文回环保留旧入口。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the queryless root and exact bookmarks to `/v1/panel/` over native TLS or trusted proxy TLS. Web pairing and RPC stay same-origin. Each flag can restore its legacy route independently. The external asset directory can override the embedded NSH assets. Plain loopback retains the old entry.
+发行脚本以 `--native-panel` 选择桌面构件。带 `bundled-web-panel` 的 Gateway 在原生 TLS、可信 TLS 反代及符合本机准入检查的独享明文回环上，将 `/` 和 Core 表内的精确书签分别重定向到 `/v1/panel/`。TLS 浏览器通过同源 `/v1/session` 与 `/v1/ws` 连接。Windows Local 的 WebView2 直接打开 `/v1/panel/`，使用本机身份。`panel_web_dir` 可显式覆盖内嵌 NSH 资产。 / Release packaging selects the native desktop Panel. A Gateway built with `bundled-web-panel` redirects the root and exact bookmarks to `/v1/panel/` over native TLS, trusted proxy TLS, or a dedicated plaintext listener that passes the local admission checks. TLS browsers pair and connect on the same origin. Windows Local WebView2 opens `/v1/panel/` directly with local authority. An external asset directory can override the embedded NSH assets.
 
-`/?panel=legacy`、Terminal、Viewer、独立 DOM 模块和台账中的其他兼容路径继续加载 Leptos/WASM。删除共享旧资源以前，需要验证最后一个消费者已迁移。 / The explicit legacy entry, Terminal, Viewer, modular DOM pages and other ledger entries keep using Leptos/WASM. Deleting the shared asset requires migration evidence for the final consumer. [入口台账 / Entry ledger](../superpowers/plans/2026-11-28-nsh-panel-production-entry-ledger.md#s6-入口处置--s6-entry-disposition) · [最终整包 / Final packages](../superpowers/runs/2026-12-01-nsh-s6-final-package-receipt.md)
+`panel_web_root` 控制 `/`，`panel_web_preview_bookmarks` 控制精确书签。显式 `false` 使对应入口返回 `404`。可直接打开 `/v1/panel/`，或将对应项设为 `true` 重新启用入口。`/?panel=legacy` 在根入口启用时进入 NSH，保留支持的 fragment 和同源旧票据接续。 / The root and bookmark flags control separate sets of entry points. An explicit `false` returns `404` for the corresponding entries. Use `/v1/panel/` directly or enable the appropriate flag. When the root is enabled, `/?panel=legacy` opens NSH and preserves supported fragments and same-origin ticket handoff. [本地入口回执 / Local entry receipt](../superpowers/runs/2026-12-02-nsh-leptos-retirement-local-entry.md)
+
+Terminal、Viewer 和社区 DOM 使用各自的 NSH 呈现入口。旧 `/ws` 客户端、Desktop IPC 和 Viewer 传输分别按各自契约接入。 / Terminal, Viewer and community DOM have NSH rendering entries. Legacy `/ws` clients, Desktop IPC and the Viewer transport follow their respective wire contracts. [入口台账 / Entry ledger](../superpowers/plans/2026-11-28-nsh-panel-production-entry-ledger.md#s6-入口处置--s6-entry-disposition) · [退役归档 / Retirement archive](../../archive/removed-leptos-panel/README.md)
 
 下列条目记录各迁移切片的早期门槛和实现。 / The milestone entries below record the original acceptance scope and implementation.
 

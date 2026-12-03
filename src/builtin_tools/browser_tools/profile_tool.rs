@@ -89,7 +89,8 @@ impl AlephTool for BrowserProfileTool {
                     Ok(profiles) => profiles,
                     Err(error) => return Ok(failed(&self.manager, &error)),
                 };
-                let profiles = profiles.into_iter()
+                let profiles = profiles
+                    .into_iter()
                     .map(|(name, active)| {
                         let driver = self
                             .manager
@@ -144,7 +145,10 @@ impl AlephTool for BrowserProfileTool {
     }
 }
 
-fn failed(manager: &ProfileManager, error: &crate::browser::error::BrowserError) -> BrowserProfileOutput {
+fn failed(
+    manager: &ProfileManager,
+    error: &crate::browser::error::BrowserError,
+) -> BrowserProfileOutput {
     BrowserProfileOutput {
         success: false,
         profiles: None,

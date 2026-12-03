@@ -121,7 +121,11 @@ impl AlephTool for BrowserTypeTool {
                     {
                         return Ok(BrowserTypeOutput {
                             success: false,
-                            message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
+                            message: Some(super::operation_error_text(
+                                &self.manager,
+                                Self::NAME,
+                                &e,
+                            )?),
                         });
                     }
                 }

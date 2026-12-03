@@ -212,7 +212,9 @@ DEFAULT OUTPUT: Use relative paths like \"article.pdf\" or \"translated.pdf\" fo
         args: &PdfGenerateArgs,
         output_path: &std::path::Path,
     ) -> std::result::Result<PdfGenerateOutput, ToolError> {
-        let provider = self.browser_provider.as_ref()
+        let provider = self
+            .browser_provider
+            .as_ref()
             .ok_or_else(|| ToolError::Execution("Browser Provider is unavailable".into()))?;
         browser_engine::generate(args, output_path, provider).await
     }
@@ -267,7 +269,11 @@ impl AlephTool for PdfGenerateTool {
             RenderEngine::Browser => self.run_browser(&args, &output_path).await,
             RenderEngine::Native => self.run_native(&args, output_path.clone()).await,
             RenderEngine::Auto => {
-                if self.browser_provider.as_ref().is_some_and(browser_engine::is_browser_engine_available) {
+                if self
+                    .browser_provider
+                    .as_ref()
+                    .is_some_and(browser_engine::is_browser_engine_available)
+                {
                     match self.run_browser(&args, &output_path).await {
                         Ok(output) => Ok(output),
                         Err(error @ ToolError::OutcomeUnknown { .. }) => Err(error),

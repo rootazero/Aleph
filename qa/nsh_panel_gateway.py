@@ -4,12 +4,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
 
@@ -19,19 +21,49 @@ def free_port():
         return listener.getsockname()[1]
 
 
+def panel_asset_names(index):
+    descriptor = re.search(rb'<script type="application/json" id="nsh-app">([^<]+)</script>', index)
+    if descriptor is None:
+        raise ValueError("panel_asset_missing_nsh_descriptor")
+    app = json.loads(descriptor[1])
+    wasm, code = app["wasm"], app["code"]
+    if (app.get("id") != "com.aleph.panel"
+            or not re.fullmatch(r"nsh\.[a-f0-9]+\.wasm", wasm)
+            or not re.fullmatch(r"app\.[a-f0-9]+\.js", code)):
+        raise ValueError("panel_asset_invalid_descriptor")
+    return "index.html", wasm, code
+
+
 def capture_panel_assets(url, output=None, *, open_url=urlopen):
-    """Bind debug HTTP bytes, which are not necessarily embedded in the binary."""
+    """Capture the canonical NSH entry, engine, and app code as served."""
+    base = urljoin(url, "/v1/panel/")
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
-    assets = {}
-    for name in ["index.html", "aleph_panel.js", "aleph_panel_bg.wasm", "tailwind.css"]:
+
+    def response_for(name):
+        return open_url(Request(base + name, headers={"Accept-Encoding": "identity"}), timeout=30)
+
+    def require_identity(response):
+        if response.headers.get("Content-Encoding", "identity") != "identity":
+            raise ValueError("panel_asset_identity_encoding_required")
+
+    with response_for("index.html") as response:
+        require_identity(response)
+        index = response.read(1048577)
+        if len(index) > 1048576:
+            raise ValueError("panel_asset_index_too_large")
+    entry, *resources = panel_asset_names(index)
+    assets = {entry: {"sha256": hashlib.sha256(index).hexdigest(), "bytes": len(index)}}
+    if output is not None:
+        (output / entry).write_bytes(index)
+        assets[entry]["capture"] = str(output / entry)
+    for name in resources:
         digest = hashlib.sha256()
         size = 0
         destination = (output / name).open("wb") if output is not None else None
         try:
-            with open_url(Request(url + name, headers={"Accept-Encoding": "identity"}), timeout=30) as response:
-                if response.headers.get("Content-Encoding", "identity") != "identity":
-                    raise ValueError("panel_asset_identity_encoding_required")
+            with response_for(name) as response:
+                require_identity(response)
                 while chunk := response.read(1048576):
                     digest.update(chunk)
                     size += len(chunk)
@@ -48,8 +80,8 @@ def capture_panel_assets(url, output=None, *, open_url=urlopen):
 
 def panel_assets_unchanged(url, before):
     after = capture_panel_assets(url)
-    return all(after[name] == {key: value for key, value in item.items() if key != "capture"}
-               for name, item in before.items())
+    return after == {name: {key: value for key, value in item.items() if key != "capture"}
+                     for name, item in before.items()}
 
 
 def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None):

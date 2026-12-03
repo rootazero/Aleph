@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "files": [
+    {
+      "path": "qa/memory_lifecycle/provider.py",
+      "source_commit": "624984fc462fdccf50a7116d3526c216bba88077",
+      "source_tree": "902e5dffebbe4cacca3e139fa39da636c54a24ce",
+      "git_mode": "100644",
+      "git_blob": "6bd91e3eb6887e95dcfe65a25ec26e6bddaf3562",
+      "size": 1973,
+      "removal_slice": "retained-protocol-fixtures",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/memory_lifecycle/provider_fixture.py",
+      "sha256": "463c467f1a61787e1cef66f5bd4c83e53ee174568a0cb0a8edfb451115a484e2"
+    },
+    {
+      "path": "qa/terminal/history_access.py",
+      "source_commit": "624984fc462fdccf50a7116d3526c216bba88077",
+      "source_tree": "902e5dffebbe4cacca3e139fa39da636c54a24ce",
+      "git_mode": "100644",
+      "git_blob": "da99870184377201e892f5358735cb700f860dfd",
+      "size": 8104,
+      "removal_slice": "retained-protocol-fixtures",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/terminal/gateway_fixture.py",
+      "sha256": "5060b996fb32e53e322b185ace0789addd43a321997a1788c278aac5446bcd0f"
+    },
+    {
+      "path": "qa/terminal/provider_lifecycle.py",
+      "source_commit": "624984fc462fdccf50a7116d3526c216bba88077",
+      "source_tree": "902e5dffebbe4cacca3e139fa39da636c54a24ce",
+      "git_mode": "100644",
+      "git_blob": "2f3dcfa93ab131757c4817646804a4889bd3124e",
+      "size": 38544,
+      "removal_slice": "retained-protocol-fixtures",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/terminal/gateway_fixture.py",
+      "sha256": "a2f91421a9a32685e5c3081072a9c26ac2449f4892c6da7aeee321aa202e9cb8"
+    }
+  ]
+}

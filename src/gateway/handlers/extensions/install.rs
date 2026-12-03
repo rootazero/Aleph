@@ -8,16 +8,16 @@
 
 use crate::extension::marketplace::MarketplaceManager;
 use crate::gateway::handlers::parse_params;
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
 use crate::hub::cache::{CatalogCache, CatalogFilter};
-use crate::hub::install::{InstallContext, InstallOutcome, run_install};
+use crate::hub::install::{run_install, InstallContext, InstallOutcome};
 use crate::hub::secrets::field_key;
 use crate::hub::trust::{build_disclosure, scan_for_injection};
 use crate::hub::types::{ExtensionEntry, InstallSpec};
 use crate::mcp::manager::McpManagerHandle;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 

@@ -500,51 +500,19 @@ fn real_tool_names() -> BTreeSet<String> {
 /// this side pins that the spelling names something that exists.
 #[test]
 fn every_tool_the_panel_canvas_templates_name_resolves_in_the_real_tool_table() {
-    let src =
-        read_source_without_comments("interfaces/webchat/src/platform/wide/views/canvas/ai.rs");
-    // Production prefix only: the `#[cfg(test)]` module's assertion strings
-    // quote the same names, and scanning them would let the guard pass on
-    // its own test fixtures after the templates stopped naming any tool.
+    let src = read_source_without_comments("shared/ui_logic/src/canvas_prompt.rs");
     let production = alephcore::utils::source_scan::production_prefix(&src);
-
-    // Non-vacuity: the two template functions must still exist — if the AI
-    // flow is redesigned, this guard has to follow it, not silently scan an
-    // empty set.
-    for template_fn in ["fn generation_message", "fn annotation_message"] {
-        assert!(
-            production.contains(template_fn),
-            "{template_fn} is gone from ai.rs — move this guard to wherever \
-             the model-facing canvas templates now live"
-        );
+    for template in ["fn generation_message", "fn annotation_message"] {
+        assert!(production.contains(template), "missing Canvas template {template}");
     }
 
     let mut named = backticked_tool_names(&production);
-    // The canvas tool's name reaches the templates through ONE constant —
-    // `views/canvas/mod.rs::CANVAS_TOOL` (the auto-reveal and the transcript
-    // card read the same one), so the prose no longer spells it in
-    // backticks. The constant's literal is read here from the same
-    // production source, so a rename of the real tool still fails by name.
-    let mod_src =
-        read_source_without_comments("interfaces/webchat/src/platform/wide/views/canvas/mod.rs");
-    let canvas_tool = alephcore::utils::source_scan::production_prefix(&mod_src)
-        .lines()
-        .find_map(|l| {
-            l.trim()
-                .strip_prefix("pub(crate) const CANVAS_TOOL: &str = \"")
-                .and_then(|rest| rest.split('"').next())
-                .map(str::to_string)
-        })
-        .expect("views/canvas/mod.rs declares `pub(crate) const CANVAS_TOOL: &str = \"…\"`");
-    assert!(
-        production.contains("super::CANVAS_TOOL"),
-        "the templates must name the canvas tool through the one constant"
-    );
-    named.insert(canvas_tool.clone());
+    let canvas_tool = shared_ui_logic::canvas_prompt::CANVAS_TOOL;
+    assert_eq!(production.matches("let tool = CANVAS_TOOL;").count(), 2);
+    named.insert(canvas_tool.to_owned());
     assert!(
         canvas_tool == "canvas" && named.contains("image_generate"),
-        "the templates are contracted (ai.rs module doc) to name `canvas` \
-         and `image_generate`; the scan extracted {named:?} — either the \
-         templates changed or the scanner went blind"
+        "the Canvas templates must name the canvas and image_generate tools: {named:?}"
     );
 
     let real = real_tool_names();
@@ -554,7 +522,7 @@ fn every_tool_the_panel_canvas_templates_name_resolves_in_the_real_tool_table() 
         "the Panel's canvas templates tell the model to call {unresolved:?}, \
          but no tool with those names is cataloged or registered — every \
          generation would cost a tool-not-found round-trip. Fix the template \
-         in interfaces/webchat/src/platform/wide/views/canvas/ai.rs or \
+         in shared/ui_logic/src/canvas_prompt.rs or \
          register the tool."
     );
 }

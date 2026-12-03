@@ -75,6 +75,7 @@ pub struct CanvasStore {
     /// second lock table would split the critical section in two.
     pub(super) root: PathBuf,
     pub(super) locks: DocLocks,
+    pub(super) uploads: std::sync::Mutex<super::assets::PendingAssetUploads>,
     event_bus: Option<Arc<GatewayEventBus>>,
 }
 
@@ -84,6 +85,7 @@ impl CanvasStore {
         Self {
             root,
             locks: DocLocks::new(),
+            uploads: std::sync::Mutex::default(),
             event_bus: None,
         }
     }

@@ -1,0 +1,57 @@
+{
+  "manifest_version": 1,
+  "files": [
+    {
+      "path": "desktop/nsh-shell/src/app.rs",
+      "source_commit": "9b450065f53849773ebdbcf6b39aa5f45604914f",
+      "source_tree": "1342a147021f5ccbdbef357d268bb18b4cf3ec59",
+      "git_mode": "100644",
+      "git_blob": "34b1a587b3d70cd2f1c5d9a5657d9c9e3b8dfeb2",
+      "size": 27050,
+      "removal_slice": "retired-status-observer",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_panel_driver.js",
+      "sha256": "f23a0875772bc7024447e1819fedc346f5d8a0ec25aa8b988c2d172221721ba2"
+    },
+    {
+      "path": "desktop/nsh-shell/src/cli.rs",
+      "source_commit": "9b450065f53849773ebdbcf6b39aa5f45604914f",
+      "source_tree": "1342a147021f5ccbdbef357d268bb18b4cf3ec59",
+      "git_mode": "100644",
+      "git_blob": "b083074d0cd0dd7cce38d6dad6360d7f2dc104db",
+      "size": 6365,
+      "removal_slice": "retired-status-observer",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_panel_driver.js",
+      "sha256": "fca7a29029172df58caf2d318703844a07eb8bcd49e843168a73a198cccb7910"
+    },
+    {
+      "path": "desktop/nsh-shell/src/launch.rs",
+      "source_commit": "9b450065f53849773ebdbcf6b39aa5f45604914f",
+      "source_tree": "1342a147021f5ccbdbef357d268bb18b4cf3ec59",
+      "git_mode": "100644",
+      "git_blob": "1732ee6fdc7a9b4f86fbe79b0788cf61de659a9c",
+      "size": 5772,
+      "removal_slice": "retired-status-observer",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_panel_driver.js",
+      "sha256": "4f18dc1b93922d21602417df605108ed3d6abce16ad6c5170c7099d6bf995736"
+    },
+    {
+      "path": "qa/phase11_nsh_pairing.js",
+      "source_commit": "9b450065f53849773ebdbcf6b39aa5f45604914f",
+      "source_tree": "1342a147021f5ccbdbef357d268bb18b4cf3ec59",
+      "git_mode": "100644",
+      "git_blob": "363ea9638269194933188c917b65897d7436e293",
+      "size": 7641,
+      "removal_slice": "retired-status-observer",
+      "disposition": "deleted",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_s2_shell/tls_query_handoff.py",
+      "sha256": "97f531d73dc2aa602aec0233207a316666b0a39467a1f1083dd63590ab492a33"
+    }
+  ]
+}

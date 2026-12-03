@@ -7,13 +7,13 @@ mod tests;
 use std::collections::HashSet;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{bail, ensure, Context, Result};
 use serde_json::{Map, Value as Json};
 
 use crate::extension::capability::{CapabilityDeclaration, CapabilitySource, SourceFormat};
 use crate::extension::manifest::adapter::{AdapterOutput, ImportDiagnostic, ManifestAdapter};
 use crate::extension::manifest::{
-    PluginManifest, inputs, parsers, sanitize_plugin_id, validate_plugin_id,
+    inputs, parsers, sanitize_plugin_id, validate_plugin_id, PluginManifest,
 };
 use crate::extension::mcp_config;
 use crate::extension::types::{PluginKind, PluginOrigin, SkillType};

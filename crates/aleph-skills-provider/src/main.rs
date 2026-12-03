@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use aleph_skills_provider::Catalog;
 use aleph_skills_provider_ipc::{
-    PROTOCOL_VERSION, PROVIDER_ID, ProviderReply, ProviderRequest, WireError, read_frame,
-    write_frame,
+    read_frame, write_frame, ProviderReply, ProviderRequest, WireError, PROTOCOL_VERSION,
+    PROVIDER_ID,
 };
 
 fn serve(mut input: impl io::BufRead, mut output: impl io::Write) -> Result<(), WireError> {

@@ -1,0 +1,13 @@
+[
+  {
+    "revision": "f9b5b0ce5ffad52f1e408bb0fb93881a33899107",
+    "removal_slice": "voice-qa-retirement",
+    "disposition": "preimage",
+    "replacement": "qa/nsh_voice/run.py",
+    "paths": [
+      "qa/nsh_voice/README.md",
+      "qa/nsh_voice/run.py",
+      "qa/nsh_voice/web.cjs"
+    ]
+  }
+]

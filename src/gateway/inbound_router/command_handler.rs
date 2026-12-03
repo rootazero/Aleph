@@ -8,8 +8,8 @@ use crate::gateway::router::SessionKey;
 use crate::providers::adapter::RequestPayload;
 use crate::providers::message::UnifiedMessage;
 
-use super::InboundMessageRouter;
 use super::types::RoutingError;
+use super::InboundMessageRouter;
 
 /// Outcome of a `/stop` cancellation attempt.
 ///
@@ -604,8 +604,8 @@ async fn generate_topic_background(
 #[cfg(test)]
 mod tests {
     use super::{
-        ClarificationCommand, ROUTER_OWNED_HELP_LINES, SpecialSlash,
-        classify_clarification_command, classify_special_slash,
+        classify_clarification_command, classify_special_slash, ClarificationCommand, SpecialSlash,
+        ROUTER_OWNED_HELP_LINES,
     };
 
     mod topic_generation_regression {

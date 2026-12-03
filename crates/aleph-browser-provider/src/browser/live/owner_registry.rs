@@ -329,7 +329,9 @@ mod tests {
             registry.lookup_exact(&b.binding()).unwrap().owner(),
             &ob
         ));
-        let repeated_a = registry.register_operation(&record(&oa, &ha, "T1")).unwrap();
+        let repeated_a = registry
+            .register_operation(&record(&oa, &ha, "T1"))
+            .unwrap();
         assert!(Arc::ptr_eq(repeated_a.owner(), &oa));
         b.validate().unwrap();
     }

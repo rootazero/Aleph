@@ -3,11 +3,11 @@ use serde_json::json;
 use aleph_protocol::plugins::{PluginListResult, PluginRow, PluginRuntimeStatus};
 
 use super::super::current_plugin_access;
-use super::super::types::{ToggleParams, UninstallParams, plugin_row};
+use super::super::types::{plugin_row, ToggleParams, UninstallParams};
 use crate::extension::plugin_target::{PluginTarget, PluginTargetError};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::handlers::plugins::handlers::get_extension_manager;
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 
 /// List all installed plugins
 pub async fn handle_list(request: JsonRpcRequest) -> JsonRpcResponse {

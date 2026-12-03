@@ -37,18 +37,21 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/usage", "usage"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
-const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory"];
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins"];
 const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
   section === "all" ? "#/settings" : `#/settings/${section}`, section,
 ]));
 const SETTINGS_PATHS = new Map([...SETTINGS_ROUTES].map(([path, section]) => [section, path]));
 const MODULE_ROUTES = new Map([
+  ["#/agents", { module: "aleph:agents" }],
   ["#/chat", { module: "aleph:chat" }],
   ["#/chat/history", { module: "aleph:sessions" }],
   ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
   ["#/memory", { module: "aleph:memory-nebula" }],
   ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],
   ["#/projects", { module: "aleph:projects" }],
+  ["#/teams", { module: "aleph:teams" }],
+  ["#/terminal", { module: "aleph:terminal" }],
 ]);
 const HEADER_BYTES = 4;
 // The Web v1 endpoint's cap; `system.hello` limits replace it once connected.
@@ -114,7 +117,124 @@ function voiceTurnKey(id) {
   return uuid.replace(/-/g, "").toLowerCase();
 }
 
+const VIEWER_ASSET_PATH = "/v1/panel/viewer.html";
+const VIEWER_PAGE_PATH = "/viewer/browser";
+
+function createViewerHost(player, env) {
+  const { location } = env;
+  const lifetime = new env.AbortController();
+  let socket = null;
+  let timer = null;
+  let initialized = false;
+  let streamed = false;
+
+  function stop(notify) {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    env.clearTimeout(timer);
+    if (socket) {
+      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+      socket.close();
+      socket = null;
+    }
+    if (notify) player.hostEvent("aleph.viewer.closed", null);
+  }
+  env.addEventListener("pagehide", () => stop(true), { once: true });
+
+  async function request({ url, body, timeout, limit }) {
+    const endpoint = new URL(url);
+    if (endpoint.origin !== location.origin || endpoint.search || endpoint.hash || endpoint.username || endpoint.password ||
+        ![`${VIEWER_PAGE_PATH}/consume`, `${VIEWER_PAGE_PATH}/exchange`].includes(endpoint.pathname)) {
+      throw new Error("invalid Viewer endpoint");
+    }
+    const deadline = env.AbortSignal.any([lifetime.signal, env.AbortSignal.timeout(timeout)]);
+    const response = await env.fetch(endpoint.href, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store", signal: deadline,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { status: response.status, body: "" };
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("missing Viewer response body");
+    const decoder = new env.TextDecoder("utf-8", { fatal: true });
+    let received = 0;
+    let text = "";
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return { status: response.status, body: text + decoder.decode() };
+        received += chunk.value.byteLength;
+        if (received > limit) {
+          await reader.cancel();
+          return { status: 413, body: "" };
+        }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  function stream({ url, hello, timeout, binaryLimit, textLimit }) {
+    if (streamed || lifetime.signal.aborted || url !== `${location.origin.replace(/^http/, "ws")}${VIEWER_PAGE_PATH}/ws`) {
+      throw new Error("invalid Viewer WebSocket");
+    }
+    streamed = true;
+    socket = new env.WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    timer = env.setTimeout(() => stop(true), timeout);
+    socket.onopen = () => {
+      try {
+        socket.send(hello);
+      } catch {
+        stop(true);
+      } finally {
+        hello = null;
+      }
+    };
+    socket.onclose = socket.onerror = () => stop(true);
+    socket.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        if (data.length > textLimit) stop(true);
+        else player.hostEvent("aleph.viewer.text", data);
+        return;
+      }
+      if (!(data instanceof env.ArrayBuffer) || data.byteLength === 0 || data.byteLength > binaryLimit) return;
+      const bytes = new Uint8Array(data);
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+      }
+      player.hostEvent("aleph.viewer.frame", env.btoa(binary));
+    };
+  }
+
+  return {
+    async call(name, data) {
+      switch (name) {
+        case "aleph.appSurface": return "viewer";
+        case "aleph.viewer.begin": {
+          if (initialized) return null;
+          initialized = true;
+          const fragment = location.search ? "" : location.hash;
+          env.history.replaceState(null, "", VIEWER_PAGE_PATH);
+          return { origin: location.origin, fragment };
+        }
+        case "aleph.viewer.request": return request(data);
+        case "aleph.viewer.stream": stream(data); return null;
+        case "aleph.viewer.authenticated": env.clearTimeout(timer); return null;
+        case "aleph.viewer.stop": stop(false); return null;
+        default: throw new Error(`no Viewer host function ${name}`);
+      }
+    },
+    post() {},
+  };
+}
+
 export async function createHost(player, env = globalThis) {
+  if (env.location?.pathname === VIEWER_ASSET_PATH) return createViewerHost(player, env);
   // Without a page origin or WebSocket (an embedding runtime that is not a
   // browser) the host loads, reports "unavailable" and never connects.
   const supported = typeof env.WebSocket === "function" && typeof env.location?.origin === "string";
@@ -127,12 +247,13 @@ export async function createHost(player, env = globalThis) {
     }
     if (location.hash === "#/more" || location.hash === "#/more/") return { overlay: "more" };
     if (location.hash === "#/more/alerts") return { overlay: "alerts" };
-    const settings = SETTINGS_ROUTES.get(location.hash);
+    const settings = SETTINGS_ROUTES.get(location.hash) ?? /^#\/settings\/(channels\/[a-z0-9_]+)$/.exec(location.hash)?.[1];
     if (settings) return { settings };
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
     const moduleRoute = MODULE_ROUTES.get(location.hash);
     if (moduleRoute) return moduleRoute;
+    if (location.hash.startsWith("#/panel/")) return { community: location.hash.slice(1) };
     // An ordinary entry without a fragment preserves the saved layout. An
     // explicit but unknown fragment falls back to Overview instead.
     return location.hash ? { section: "overview" } : null;
@@ -538,11 +659,39 @@ export async function createHost(player, env = globalThis) {
     return Promise.resolve(null);
   };
 
+  const openChat = (replace = false) => {
+    env.history?.[replace ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/#/chat");
+    player.hostEvent("aleph.route.changed", { module: "aleph:chat" });
+  };
   env.addEventListener?.("popstate", () => player.hostEvent("aleph.route.changed", currentRoute()));
+  const shell = env.__alephShellBridge;
+  const documentId = shell?.document;
+  if (typeof documentId === "string" && /^[a-f0-9]{32}$/.test(documentId)
+      && typeof shell.reply === "function") {
+    env.addEventListener?.("message", (event) => {
+      if (event.source !== null || event.origin !== ""
+          || typeof event.data !== "string" || event.data.length > 256) return;
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      const request = message?.request;
+      if (!Number.isInteger(request) || request < 0 || request > 0xffffffff) return;
+      const fields = Object.keys(message).length;
+      if (message.kind === "probe" && fields === 2) {
+        shell.reply(JSON.stringify({ kind: "ready", request, document: documentId }));
+      } else if (message.kind === "open-chat" && fields === 3 && message.document === documentId) {
+        if (location.hash !== "#/chat") openChat();
+        shell.reply(JSON.stringify({ kind: "chat-opened", request, document: documentId }));
+      }
+    });
+  }
 
   return {
     call(name, data) {
       switch (name) {
+        case "aleph.appSurface":
+          return Promise.resolve("panel");
+        case "aleph.canvasFrameOrigin":
+          return Promise.resolve(location.origin);
         case "aleph.rpc":
           return rpc(data);
         case "aleph.pair":
@@ -556,8 +705,7 @@ export async function createHost(player, env = globalThis) {
           return Promise.resolve(currentRoute());
         case "aleph.navigate": {
           if (data?.module === "aleph:chat") {
-            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/#/chat");
-            player.hostEvent("aleph.route.changed", { module: "aleph:chat" });
+            openChat(data.replace === true);
             return Promise.resolve({ result: null });
           }
           if (data?.overlay === "more" || data?.overlay === "alerts") {
@@ -567,7 +715,7 @@ export async function createHost(player, env = globalThis) {
             return Promise.resolve({ result: null });
           }
           if (data?.settings !== undefined) {
-            const path = SETTINGS_PATHS.get(data.settings);
+            const path = SETTINGS_PATHS.get(data.settings) ?? (/^channels\/[a-z0-9_]+$/.test(data.settings) ? `#/settings/${data.settings}` : null);
             if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel settings section"));
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
             player.hostEvent("aleph.route.changed", { settings: data.settings });
@@ -592,6 +740,7 @@ export async function createHost(player, env = globalThis) {
             fontScale: storage?.getItem("aleph-font-scale"),
             roundness: storage?.getItem("aleph-roundness"),
             density: storage?.getItem("aleph-density"),
+            pixelCompanion: storage?.getItem("aleph-pixel-companion"),
           });
         }
         case "aleph.fontScale":

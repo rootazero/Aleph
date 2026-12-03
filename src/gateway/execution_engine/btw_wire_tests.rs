@@ -1191,8 +1191,9 @@ impl ChannelRig {
 
         let adapter = Arc::new(CapturingAdapter::default());
         let execution: Arc<dyn ExecutionAdapter> = adapter.clone();
-        let pairing =
-            Arc::new(SqlitePairingStore::new(temp.path().join("pairing.db")).expect("pairing store"));
+        let pairing = Arc::new(
+            SqlitePairingStore::new(temp.path().join("pairing.db")).expect("pairing store"),
+        );
         let users = Arc::new(
             crate::gateway::security::SecurityStore::open(temp.path().join("security.db"))
                 .expect("security store"),
@@ -1568,10 +1569,10 @@ async fn a_channel_side_question_cannot_write_a_file() {
 
 #[tokio::test]
 async fn channel_ingress_carries_one_verified_identity_to_model_and_command_runs() {
-    use crate::gateway::PairingStore;
     use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
     use crate::gateway::security::store::{UserRole, UserStatus};
-    use crate::scope::{ScopeAttribution, scope_from_metadata};
+    use crate::gateway::PairingStore;
+    use crate::scope::{scope_from_metadata, ScopeAttribution};
 
     const USER: &str = "u-channel-rig";
     const COMMAND: &str = "/skills";
@@ -1613,7 +1614,10 @@ async fn channel_ingress_carries_one_verified_identity_to_model_and_command_runs
             Some(ScopeAttribution::personal(USER))
         );
         assert_eq!(
-            request.metadata.get(super::AUTHOR_USER_KEY).map(String::as_str),
+            request
+                .metadata
+                .get(super::AUTHOR_USER_KEY)
+                .map(String::as_str),
             Some(USER)
         );
     }
@@ -1640,7 +1644,9 @@ async fn channel_ingress_carries_one_verified_identity_to_model_and_command_runs
     assert!(rig.try_deliver("missing channel user").await.is_none());
     assert!(rig.try_deliver(COMMAND).await.is_none());
 
-    pairing_db.execute_batch("DROP TABLE approved_senders").unwrap();
+    pairing_db
+        .execute_batch("DROP TABLE approved_senders")
+        .unwrap();
     assert!(rig.try_deliver("unavailable pairing store").await.is_none());
     assert!(rig.try_deliver(COMMAND).await.is_none());
 }

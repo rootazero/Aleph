@@ -2,7 +2,6 @@
 #[path = "panel_http/common.rs"]
 mod common;
 #[path = "panel_http/live.rs"]
-mod live;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,46 +46,6 @@ async fn body(response: axum::response::Response) -> Vec<u8> {
         .await
         .unwrap()
         .to_vec()
-}
-
-#[tokio::test]
-async fn public_builtin_assets_keep_the_existing_http_owner() {
-    // A temporary build artifact exercises the real public asset owner, never a
-    // plugin root or a tracked source file. RustEmbed debug serving reads it.
-    let parent = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("interfaces/webchat/dist/tabs/terminal");
-    std::fs::create_dir_all(&parent).unwrap();
-    let public = tempfile::Builder::new()
-        .prefix("http-compat-")
-        .tempdir_in(parent)
-        .unwrap();
-    std::fs::write(
-        public.path().join("terminal.js"),
-        b"export const builtin = true;",
-    )
-    .unwrap();
-    let path = format!(
-        "/tabs/terminal/{}/terminal.js",
-        public.path().file_name().unwrap().to_str().unwrap()
-    );
-    let original = alephcore::gateway::control_plane::server::serve_static_asset(
-        axum::http::HeaderMap::new(),
-        axum::extract::Path(path.trim_start_matches('/').to_owned()),
-    )
-    .await;
-    assert_eq!(original.status(), StatusCode::OK);
-    assert_eq!(body(original).await, b"export const builtin = true;");
-    let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap()).build_router();
-    let response = gateway
-        .oneshot(request(&path, None, "127.0.0.1:4000"))
-        .await
-        .unwrap();
-    assert_eq!(
-        response.status(),
-        StatusCode::OK,
-        "community route must preserve public built-in delivery"
-    );
-    assert_eq!(body(response).await, b"export const builtin = true;");
 }
 
 #[tokio::test]

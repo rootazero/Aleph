@@ -152,7 +152,11 @@ impl AlephTool for BrowserFillFormTool {
             match super::make_backend_and_tab(&self.manager, &args.profile).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    return Ok(BrowserFillFormOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
+                    return Ok(BrowserFillFormOutput::failed(super::operation_error_text(
+                        &self.manager,
+                        Self::NAME,
+                        &e,
+                    )?));
                 }
             };
 
@@ -165,7 +169,11 @@ impl AlephTool for BrowserFillFormTool {
                     super::precheck_ref(&self.manager, &backend, &args.profile, &tab_id, ref_id)
                         .await
                 {
-                    return Ok(BrowserFillFormOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
+                    return Ok(BrowserFillFormOutput::failed(super::operation_error_text(
+                        &self.manager,
+                        Self::NAME,
+                        &e,
+                    )?));
                 }
             }
         }
