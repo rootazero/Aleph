@@ -463,6 +463,27 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   expect(rpcCalls(app, "subagent.tree")).toBe(3);
 });
 
+test("Dashboard subagents open Sessions with the subagents' conversation selected", async () => {
+  const node = {
+    node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Build notes", message_count: 5 },
+    ], count: 2 }),
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor(node.task);
+  await app.press("label:Show s-2 in Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
+  expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
+});
+
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
