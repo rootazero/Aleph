@@ -1,5 +1,6 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
-// row opens that session in the Chat tab.
+// row opens that session in the Chat tab. Another module can hand over a
+// `session_key` intent (Overview's usage queue does) to show that row selected.
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
@@ -37,6 +38,15 @@ export function Sessions(props: {
   const updating = signal(false);
   const error = signal<string | null>(null);
   const navigationFailed = signal(false);
+  // Chat's embedded list follows Chat's own conversation, so only the standalone
+  // list reads a handed-over session. The shell hands it over once per navigation.
+  const handedOver = props.workspace ? undefined : props.sdk.intent()?.session_key;
+  const target = signal(typeof handedOver === "string" ? handedOver : null);
+  const isSelected = (key: string) => props.workspace ? props.workspace.selected() === key : target() === key;
+  const targetMissing = () => {
+    const rows = sessions();
+    return target() !== null && rows !== null && !rows.some((row) => row.key === target());
+  };
   const loading = signal(false);
   let mounted = true;
   cleanup(() => { mounted = false; });
@@ -78,6 +88,7 @@ export function Sessions(props: {
       }
       if (!active()) return;
       if (edit.kind === "delete" && props.workspace?.selected() === edit.key) props.workspace.select(null);
+      if (edit.kind === "delete" && target() === edit.key) target.set(null);
       action.set(null);
       await load();
     } catch (failure) {
@@ -113,6 +124,9 @@ export function Sessions(props: {
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={navigationFailed()}>
         <Text class="text-destructive">Chat is hidden. Show it in Settings to open this conversation.</Text>
+      </If>
+      <If when={!showTeams() && targetMissing()}>
+        <Text class="text-muted-foreground">That conversation is no longer in your sessions.</Text>
       </If>
       <If when={action()}>{(edit) => (
         <View class="gap-2 rounded border border-input p-2">
@@ -156,7 +170,8 @@ export function Sessions(props: {
                     else navigationFailed.set(!props.sdk.navigate("aleph:chat", { session_key: row().key }));
                   }}
                   accessibilityLabel={`Open chat ${title(row())}`}
-                  class={props.workspace?.selected() === row().key
+                  selected={isSelected(row().key)}
+                  class={isSelected(row().key)
                     ? "flex-1 flex-row justify-between gap-2 rounded-(--radius) bg-muted px-2 py-2"
                     : "flex-1 flex-row justify-between gap-2 rounded-(--radius) px-2 py-2 active:bg-muted"}
                 >
