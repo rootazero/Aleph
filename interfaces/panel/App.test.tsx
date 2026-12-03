@@ -563,6 +563,44 @@ test("Dashboard subagents follow a rename made in another window while open", as
   expect(app.shows("Ship notes")).toBe(false);
 });
 
+test("Sessions follows a rename and a delete made in another window", async () => {
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  const listReads = rpcCalls(app, "sessions.list");
+
+  // A turn finishing, or a conversation this list does not show, renames nothing here.
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2", origin_channel: "gui:chat", origin_run_id: "r-1" } });
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-9" } });
+  expect(rpcCalls(app, "sessions.list")).toBe(listReads);
+
+  // Another window renames it; the Gateway announces it.
+  sessions[1].topic = "Ship notes";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitFor("label:Open chat Ship notes");
+  expect(app.shows("Build notes")).toBe(false);
+
+  // Deleted there while this window had it open for renaming: the row and the form go.
+  await app.press("label:Rename Ship notes");
+  await app.waitFor("label:Conversation title");
+  sessions.splice(1, 1);
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitUntil(() => !app.shows("label:Open chat Ship notes"));
+  expect(app.shows("label:Conversation title")).toBe(false);
+  expect(app.shows("label:Open chat Release notes")).toBe(true);
+});
+
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
