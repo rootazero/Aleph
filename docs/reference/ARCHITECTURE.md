@@ -706,7 +706,7 @@ test-helpers = []          # 集成测试工具
 
 ### Desktop host / 桌面宿主
 
-The NSH 0.7.2 host (`desktop/nsh-shell`) and the Gateway Web entry share `interfaces/panel`. Local mode manages the packaged Core on loopback. Windows Local opens the same Panel through WebView2. Remote connects to the selected Gateway. / 桌面和 Gateway Web 共用 NSH Panel。Windows Local 经 WebView2 打开同一呈现。Core 持有业务事实和授权。
+The NSH 0.8.0 host (`desktop/nsh-shell`) and the Gateway Web entry share `interfaces/panel`. Local mode manages the packaged Core on loopback. Windows Local opens the same Panel through WebView2. Remote connects to the selected Gateway. / 桌面和 Gateway Web 共用 NSH Panel。Windows Local 经 WebView2 打开同一呈现。Core 持有业务事实和授权。
 
 `shared/protocol/src/panel_shell.rs` defines the typed `ShellRequest` and `PanelReply` envelopes. `desktop/nsh-shell/src/panel_host.rs` supplies the native host interface. `desktop/nsh-shell/src/panel_bridge.rs` and `interfaces/panel/web/host.js` connect the Windows Local WebView2 surface. The host owns window, tray, OS integration and the bundled-server lifecycle. [Desktop shell](DESKTOP_SHELL.md) · [Release](RELEASE.md)
 
