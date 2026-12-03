@@ -11,8 +11,7 @@
 //! interactive session key — would never be found. Completion is decided
 //! solely by the model calling `goal(update, complete)` (read here as plain
 //! state — no judgment); iteration/token/deadline caps are structural
-//! backstops. Sibling of `looping::pursuit` (the clock-gated variant); never
-//! in `src/harness/` (R10 12-file redline).
+//! backstops.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -86,10 +85,7 @@ pub fn should_continue(goal: &Goal, tokens_now: u64, now_ms: u64) -> bool {
 /// may be *scheduled*, so `wait_minutes=180` under a 30-minute deadline runs a
 /// full LLM turn 150 minutes past the limit the user set.
 ///
-/// The tradeoff is deliberate and identical to the loop's
-/// (`looping::pursuit::fires_out_of_bounds`): the pursuit now stops at the
-/// last claim whose wake lands in-bounds — up to one park EARLY rather than
-/// arbitrarily late. A safety cap is an upper bound, not an approximation.
+/// The pursuit stops after the last claim whose wake fits the deadline.
 ///
 /// `now_ms == 0` (clock unavailable) fails open, matching [`should_continue`].
 #[must_use]
@@ -98,12 +94,10 @@ pub fn fires_out_of_bounds(goal: &Goal, wake_ms: u64, now_ms: u64) -> bool {
         .is_some_and(|deadline| now_ms != 0 && wake_ms > deadline)
 }
 
-/// The OTHER two structural budgets the loop silently enforces — the wall-clock
-/// deadline and the token budget — rendered as a remaining-quota clause for the
+/// Render the remaining wall-clock and token budgets for the
 /// continuation prompt. The iteration pace is already in the prompt's header, so
 /// this only adds what the model would otherwise be blind to: a goal cut off at
 /// its token budget used to just stop mid-work, the binding constraint invisible.
-/// Mirrors `looping::pursuit::tick_prompt`'s quota clause (loop hardening ⑧);
 /// `tokens_now` is the session's live cumulative total (0 = unavailable → the
 /// budget clause is omitted rather than lying about the remainder).
 fn render_quota(goal: &Goal, tokens_now: u64, now_ms: u64) -> String {
@@ -333,9 +327,7 @@ pub fn bound_transient_park_delay_ms(hint: Option<Duration>, fallback_ms: u64, m
 
 /// Pick the note that explains WHY autonomous pursuit stopped, from the three
 /// structural stops `should_continue` enforces (token budget / wall-clock
-/// deadline / iteration cap). Single source for the continuation hook, which
-/// previously hand-rolled this three-way choice inline — the same collapse
-/// `looping::pursuit::stop_reason_note` did for the loop (loop hardening ④ entropy reduction).
+/// deadline / iteration cap). The continuation hook uses the same reason here.
 #[must_use]
 pub fn stop_reason_note(goal: &Goal, tokens_now: u64, now_ms: u64) -> String {
     if goal.over_budget(tokens_now) {
