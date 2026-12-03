@@ -2359,13 +2359,12 @@ impl ZahirFacade {
         })
     }
 
-    pub(crate) fn with_subscription_binding<R>(
+    pub(crate) fn admit_subscription_notification(
         &self,
         lease: &BackendLease,
-        commit: impl FnOnce() -> R,
-    ) -> Result<R, ResolveError> {
+    ) -> Result<(), ResolveError> {
         self.specials
-            .with_subscription_binding(lease, &self.tree, commit)
+            .admit_subscription_notification(lease, &self.tree)
     }
 
     fn validate_special_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {

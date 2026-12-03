@@ -93,8 +93,8 @@ impl TaskSettlementLease {
         Ok(Self { facade, lease })
     }
 
-    pub(super) fn accept<R>(&self, commit: impl FnOnce() -> R) -> Result<R, ResolveError> {
-        self.facade.with_subscription_binding(&self.lease, commit)
+    pub(super) fn admit_notification(&self) -> Result<(), ResolveError> {
+        self.facade.admit_subscription_notification(&self.lease)
     }
 }
 

@@ -302,7 +302,7 @@ impl WakeupRuntime {
             };
             let source = self.tasks.as_ref().zip(self.task_source_lease.as_ref());
             let Some((tasks, source_lease)) =
-                source.filter(|(_, lease)| lease.accept(|| ()).is_ok())
+                source.filter(|(_, lease)| lease.admit_notification().is_ok())
             else {
                 if let Err(error) = self.registry.withdraw_task_source(&key, watch) {
                     tracing::warn!(%error, "Session wakeup task source withdrawal could not commit");
@@ -333,9 +333,11 @@ impl WakeupRuntime {
                 .await
             {
                 Ok(Some(observation)) => {
-                    let result = source_lease
-                        .accept(|| self.registry.observe_task(&key, watch, observation))
-                        .unwrap_or_else(|_| self.registry.withdraw_task_source(&key, watch));
+                    let result = if source_lease.admit_notification().is_ok() {
+                        self.registry.observe_task(&key, watch, observation)
+                    } else {
+                        self.registry.withdraw_task_source(&key, watch)
+                    };
                     if let Err(error) = result {
                         tracing::warn!(%error, "Session wakeup task observation could not commit");
                     }

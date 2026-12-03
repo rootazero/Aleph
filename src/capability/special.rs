@@ -716,15 +716,13 @@ impl CapabilityHandlerRegistry {
         })
     }
 
-    /// Accept a subscription notification only while its exact registration
-    /// and ownership binding remain current. The callback commits local
-    /// subscription state and must not re-enter Capability or invoke a handler.
-    pub(crate) fn with_subscription_binding<R>(
+    /// Admit a notification against its exact registration and owner binding.
+    /// The subscriber may commit admitted work after releasing these gates.
+    pub(crate) fn admit_subscription_notification(
         &self,
         lease: &crate::capability::facade::BackendLease,
         tree: &crate::capability::ownership::OwnershipTree,
-        commit: impl FnOnce() -> R,
-    ) -> Result<R, crate::capability::facade::ResolveError> {
+    ) -> Result<(), crate::capability::facade::ResolveError> {
         use crate::capability::facade::{BackendSourceEvidence, ResolveError};
         let BackendSourceEvidence::Special {
             capture,
@@ -760,13 +758,10 @@ impl CapabilityHandlerRegistry {
             &lease.owner,
             &lease.descriptor.lifetime,
             || {
-                // Admission linearizes against provider lifecycle transitions.
-                // Keep the registration and owner fenced through the local commit.
                 current
                     .provider
                     .acquire_call(*provider_generation)
-                    .map_err(|_| ResolveError::StaleProvider)?;
-                Ok(commit())
+                    .map_err(|_| ResolveError::StaleProvider)
             },
         )
         .map_err(|_| ResolveError::StaleOwner)?
