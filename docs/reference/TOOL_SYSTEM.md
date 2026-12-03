@@ -409,6 +409,8 @@ Plain `bash` waits for completion (default 60 s, ceiling 170 s). `background: tr
 
 Only the eligible Linux paired Gateway turn advertises this profile. The route requires a verified delegated cgroup and an attended operator. It refuses calls when a configured tool hook or tool-call guardrail would need the record. The same `process_id` is used for input, EOF and the existing lifecycle actions. `already_closed` confirms a prior explicit EOF for a still-authorized caller. Model-visible results contain fixed type/count lines and structural receipts. See [the sandbox prerequisites](SANDBOX.md#execution-pipeline--执行顺序).
 
+`src/tools/protected_input.rs` 统一识别和投影受保护调用。公开参数可含经过校验的操作字段和数字进程 ID，`record` 只经 `ToolService::execute_protected_input` 进入配对 scoped 路由。默认实现拒绝调用。 / The tools layer classifies and projects protected calls. Public arguments may include validated operation fields and a numeric process ID. The record reaches the paired scoped route through `ToolService::execute_protected_input`, which denies by default.
+
 ### Web & Search
 
 | Tool | Description | Args |

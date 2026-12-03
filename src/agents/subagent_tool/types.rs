@@ -1,5 +1,7 @@
 //! Input argument types parsed out of the subagent tool JSON payload.
 
+use crate::agents::subagent_spawner::CHILD_TIMEOUT_GRACE_SECS;
+
 /// A2 — default cap on concurrently-running subagent spawns per top-level
 /// agent run. Matches the deleted `Lane::Subagent` default, and is what
 /// `[execution] max_concurrent_subagents` defaults to (that key binds to this
@@ -217,11 +219,16 @@ pub(super) const BATCH_ABORT_DRAIN_SECS: u64 = 5;
 /// already held by this run's background children (which really do narrow this
 /// batch's concurrency) shorten the per-child share instead of being wished
 /// away.
+///
+/// A timed-out child may use [`CHILD_TIMEOUT_GRACE_SECS`] on top of its cap, so
+/// every wave's grace comes out of the share too.
 pub(super) fn wave_aware_child_timeout_cap(rows: usize, permits: usize) -> u64 {
     let rounds = u64::try_from(wave_count(rows, permits))
         .unwrap_or(u64::MAX)
         .max(1);
-    (max_run_timeout_secs() / rounds).max(1)
+    (max_run_timeout_secs() / rounds)
+        .saturating_sub(CHILD_TIMEOUT_GRACE_SECS)
+        .max(1)
 }
 
 /// How many serial waves a `rows`-wide fan-out takes through `permits`

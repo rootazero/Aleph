@@ -119,6 +119,17 @@ pub enum ToolError {
     #[error("tool {name} was cancelled — the run was stopped, this is not a verdict on the call")]
     Cancelled { name: String },
 
+    /// Dispatch held back a call of a parallel group: the handler it captured,
+    /// given the call's final input, no longer claims what the group was
+    /// formed by (a replaced handler, a hook rewrite). The call did not run.
+    /// Like `Cancelled`, nobody judged it, so it is retryable — the harness's
+    /// failure memo must not ban the identical call for the rest of the run.
+    #[error(
+        "tool {name} was not executed — its concurrency claim changed after it was scheduled; \
+         the same call may be made again"
+    )]
+    ClaimChanged { name: String },
+
     #[error("duplicate tool name: {name}")]
     Duplicate { name: String },
 
@@ -164,7 +175,9 @@ impl ToolError {
     /// - the harness's cross-batch failure memo (`agent/act.rs`) refuses to
     ///   *ban* a call whose error was retryable. An expired approval must not
     ///   be banned — the human was away, they did not refuse. Neither must a
-    ///   cancelled one: the user stopped the run, they did not judge the call.
+    ///   cancelled one: the user stopped the run, they did not judge the call,
+    ///   nor one held back because its claim changed (`ClaimChanged`, refused
+    ///   at dispatch above the retry layer).
     ///
     /// For richer, prompt-side classification (rate-limited,
     /// unauthorized, blocked-by-policy, …) see [`Self::kind`].
@@ -176,6 +189,7 @@ impl ToolError {
                 | Self::Transport { .. }
                 | Self::ApprovalExpired { .. }
                 | Self::Cancelled { .. }
+                | Self::ClaimChanged { .. }
         )
     }
 

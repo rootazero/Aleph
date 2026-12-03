@@ -71,24 +71,8 @@ The inner loop inside `AgentHarness`:
 
 **Location**: `src/harness/`
 
-The `AgentHarness` is the runtime that drives the Think → Act loop for all
-Gateway chat requests. It is constructed by the `Orchestrator` and receives
-pre-resolved deps (`SessionService`, `ToolService`, `Sandbox`, `AiProvider`).
+`AgentHarness` receives `HarnessDeps`, which supplies model, session, tool and context services. `AgentHarness::run` uses `NativeControl` to drive the shared runtime. A companion child enters Core through `serve_child_harness` and advances the same staged turn. / `AgentHarness` 通过 `HarnessDeps` 获取模型、会话、工具及上下文服务。原生入口由 `NativeControl` 驱动共享运行时，companion 子运行经 `serve_child_harness` 进入 Core，并推进同一分阶段回合。
 
-### Core Structure
-
-```rust
-pub struct AgentHarness {
-    provider: Arc<dyn AiProvider>,           // LLM provider
-    tool_service: Arc<dyn ToolService>,      // Tool catalog + execution
-    sandbox: Arc<dyn Sandbox>,              // Exec environment
-    session: Arc<dyn SessionService>,        // Append-only history
-    stop_hook: Arc<StopHookHandler>,         // Stop hooks
-    compaction_pipeline: CompactionPipeline, // Emergency compaction
-    preflight_pipeline: PreflightPipeline,  // Pre-flight context prep
-    config: HarnessConfig,                   // Loop configuration
-}
-```
 
 ### Key Components
 
@@ -106,80 +90,21 @@ pub struct AgentHarness {
 | `DeltaCollector` | `src/providers/delta.rs` | Streaming delta accumulation |
 | Tool admission | `src/tools/scoped/gate_chain.rs` | Permission enforcement |
 | `StopHookHandler` | `src/verification/stop_hooks.rs` | Stop hook execution |
-| Truncation recovery | `src/harness/agent/think.rs` | MaxTokens escalation recovery |
+| Truncation recovery | `src/harness/agent/think.rs`, `src/harness/agent/control.rs` | `MaxTokens` recovery and consecutive truncation bound |
 | `Orchestrator` | `src/orchestrator/` | AgentDef resolution + Harness construction |
 | `AgentRuntime` | `src/agents/runtime.rs` | Runtime context + model resolution |
 | `ToolService` | `src/tools/service.rs` | Tool definitions registry + execution |
 
-> **Migration complete**: The legacy `AgentLoop` module was deleted in
-> Phase 7 (2026-04-21). All agent execution — including SubagentTool — now routes
-> through Orchestrator → Harness.
+> The legacy `AgentLoop` was removed in Phase 7 (2026-04-21). Gateway and companion execution now use the shared Harness turn. / 旧 `AgentLoop` 于 Phase 7（2026-04-21）移除。Gateway 和 companion 共用 Harness 回合实现。
 
-### State Machine
+### State Machine / 回合状态
 
-```
-TurnState enum (5 states):
+`TurnStep` carries `TurnState::Continue` or `TurnState::Done` together with tool counts and truncation metadata. `run_turn_staged` assembles the turn, calls the model, applies guardrails and persists events before dispatching tools. The companion protocol uses `TurnPhase` for model and tool handoffs. / `TurnStep` 返回 `Continue` 或 `Done`，并携带工具计数和截断标记。`run_turn_staged` 组装回合、调用模型、应用 guardrail，持久化事件后再分派工具。companion 协议通过 `TurnPhase` 交接模型与工具阶段。
 
-┌─────────┐
-│ PREPARE │
-└────┬────┘
-     │ budget computed
-     ▼
-┌─────────┐     ┌─────────┐     ┌─────────┐
-│  THINK  │ ──▶ │ RESOLVE │ ──▶ │   ACT   │
-└─────────┘     └────┬────┘     └────┬────┘
-                     │               │
-                     │ EndTurn       │ tools complete
-                     │ no_action     │
-                     ▼               ▼
-               ┌─────────┐     ┌─────────┐
-               │FINALIZE │     │FINALIZE │
-               └────┬────┘     └────┬────┘
-                    │               │
-                    ▼               ▼
-              ContinueLoop      ExitLoop
+### Loop Events / 循环事件
 
-TurnAdvance enum:
-  • Next(TurnState)    — advance to next state
-  • ContinueLoop       — restart with new turn
-  • ExitLoop(decision) — terminate loop
-  • Cancelled          — cancelled by token
-```
+`src/harness/trace.rs::LoopTraceEvent` defines the observation events. `src/session/events.rs::SessionEvent` defines persisted conversation events and tool requests/results. / `LoopTraceEvent` 定义观察事件，`SessionEvent` 定义持久化的对话事件及工具请求和结果。
 
-### Turn Execution Flow
-
-```
-TurnExecution enum captures each state result:
-
-  Prepared(BudgetState)  ← TurnState::Prepare
-  Thought(ThinkTurnResult) ← TurnState::Think
-  Resolved(TurnResolve)    ← TurnState::Resolve
-    • Restart    — restart loop (error/nothing to do)
-    • Act(turn)  — proceed to tool execution
-    • Finalize(turn) — skip to finalize
-  Acted(TurnArtifacts) ← TurnState::Act
-  Finalized(LoopDecision) ← TurnState::Finalize
-    • Continue — loop again
-    • Exit(LoopExitDecision) — done
-```
-
-### Loop Events
-
-```rust
-pub enum LoopEvent {
-    Started { run_id: String },
-    ThinkingStarted,
-    ThinkingComplete { decision: Decision },
-    ToolExecutionStarted { tool_name: String },
-    ToolExecutionComplete { result: ToolResult },
-    StreamChunk { content: String },
-    OverflowDetected { tokens: usize },
-    CompressionStarted,
-    CompressionComplete,
-    Completed { response: String },
-    Error { error: String },
-}
-```
 
 ### Busy-Input Modes (message arrives mid-run)
 

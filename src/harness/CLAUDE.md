@@ -8,6 +8,8 @@
 - 顶层 (8)：`mod.rs` / `agent.rs` / `deps.rs` / `trait_def.rs` / `callback.rs` / `chain_context.rs` / `trace.rs` / `trace_sink.rs`
 - `agent/` 子目录 (4)：`think.rs` / `act.rs` / `guardrails.rs` / `prompt.rs`
 
+**当前基线 / Current baseline** — 子代理 worker 合并加入了 `agent/{control,phases,remote}.rs`，生产文件实测 15 个。文件守卫仍判红，原 12 个文件继续受 `CEILING` 约束。依赖守卫扫描全部生产文件，协议识别和投影由 `src/tools/protected_input.rs` 提供。 / The child-worker merge added `agent/{control,phases,remote}.rs`, bringing the production count to 15. The file-count guard still fails and `CEILING` still applies to the original 12. The dependency guard scans all production files. `src/tools/protected_input.rs` owns the tool input classification and projection interface.
+
 **新增文件须在 PR 描述说明为何无法装进现有 12 个文件之一。**
 
 **口径**：行数按"文件开头到该文件内第一个**顶层（第 0 列）** `#[cfg(test)]` 之前"计，内联测试不计入预算（超预算就把测试搬去 `src/harness/tests/`，而不是当作行数豁免的借口）。

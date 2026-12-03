@@ -361,7 +361,7 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                     reactivated.wait().await;
                 }
                 if mutation.is_none() {
-                    let refused = service.execute_shell_jsonl(
+                    let refused = service.execute_protected_input(
                         "bash",
                         json!({"process_action":"write_stdin", "process_id":id, "record":"OPERATOR_DENIED_CANARY"}),
                         ctx.cancel.clone(),

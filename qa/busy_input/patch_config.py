@@ -113,7 +113,8 @@ for section, key, value in extra + [
     ("acp", "enabled", "false"),
     ("evolution", "enabled", "false"),
     ("memory", "enabled", "false"),
-    ("skills", "enabled", "false"),
+    # Skills moved under `[skills.provider]`; `[skills]` rejects unknown keys.
+    ("skills.provider", "enabled", "false"),
 ]:
     src = set_key(src, section, key, value)
 

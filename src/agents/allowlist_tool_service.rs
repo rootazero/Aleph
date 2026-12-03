@@ -287,6 +287,32 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn protected_input_is_denied_by_services_without_a_paired_route() {
+        let direct = Arc::new(FakeTools);
+        let allowlist = AllowlistToolService::new(direct.clone(), agent_with_allowed(vec!["*"]));
+        let mcp_scope =
+            crate::tools::mcp_scope_view::McpScopedToolService::new(direct.clone(), vec![]);
+        let services: [&dyn ToolService; 3] = [direct.as_ref(), &allowlist, &mcp_scope];
+
+        for service in services {
+            let error = service
+                .execute_protected_input(
+                    "bash",
+                    json!({"process_action": "write_stdin", "process_id": 19, "record": "test"}),
+                    CancellationToken::new(),
+                )
+                .await
+                .expect_err("only the paired service accepts protected input");
+            assert!(matches!(
+                error,
+                ToolError::PermissionDenied { name, reason }
+                    if name == "bash"
+                        && reason == "fixed JSONL input requires an eligible paired Bash call"
+            ));
+        }
+    }
+
     /// A tool this agent may not call is no recovery handle for it, whatever
     /// the parent can dispatch: the wrapper narrows, it does not forward.
     #[test]

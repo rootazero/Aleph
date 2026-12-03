@@ -306,7 +306,7 @@ pub(crate) fn visible_tool_text(text: &str) -> std::borrow::Cow<'_, str> {
             // Its apparent prose suffix is untrusted too.
             let suffix = &payload[end + close.len()..];
             let next_open = next_markup(suffix).map_or(suffix.len(), |(at, _)| at);
-            if crate::builtin_tools::bash_jsonl::is_private(&call.name, &call.arguments)
+            if crate::tools::protected_input::is_protected(&call.name, &call.arguments)
                 || call.arguments.get("record").is_some()
                 || call.arguments.get("stdin_profile").is_some()
                 || find_ci(&suffix[..next_open], FUNCTION_CLOSE, 0).is_some()
