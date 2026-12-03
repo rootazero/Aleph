@@ -42,11 +42,16 @@ struct VisibleToggle {
     row_id: String,
 }
 
+use super::chat_reveal::{RowReveal, RowRevealPhase};
+
 /// Per-message rendered-line cache, owned by `AppState` across frames.
 /// Changes from the reducer explicitly evict affected Step rows; global
 /// changes to palette, detail and highlighting also invalidate rendered lines.
+
 #[derive(Debug, Default)]
 pub struct LineCache {
+    pub(crate) reveal: RowReveal,
+    last_live_layout: Option<LiveLayout>,
     entries: HashMap<usize, CachedEntry>,
     theme_name: Option<String>,
     /// Fine-grained incremental cache for the ONE currently-streaming
@@ -66,6 +71,27 @@ pub struct LineCache {
 }
 
 #[derive(Debug)]
+struct LiveLayout {
+    width: u16,
+    total: usize,
+    offset: usize,
+    top: Option<(String, usize)>,
+}
+
+fn entry_key(entry: &TranscriptEntry) -> Option<&str> {
+    match entry {
+        TranscriptEntry::UserText { id, .. }
+        | TranscriptEntry::AssistantText { id, .. }
+        | TranscriptEntry::Reasoning { id, .. }
+        | TranscriptEntry::SystemNotice { id, .. } => Some(id),
+        TranscriptEntry::Step(step) => Some(&step.id),
+        TranscriptEntry::Tool(tool) => Some(&tool.id),
+        TranscriptEntry::ToolGroup(group) => group.rows.first().map(|tool| tool.id.as_str()),
+        TranscriptEntry::TurnSummary(_) => None,
+    }
+}
+
+#[derive(Debug)]
 struct CachedEntry {
     kind: MessageKind,
     /// Full fingerprint for legacy text rows (see [`content_fingerprint`]);
@@ -81,6 +107,7 @@ struct CachedEntry {
     /// whichever state each message happened to be rendered in, and a reader
     /// gets a mix of highlighted and plain code blocks that never converges.
     highlight_generation: u64,
+    partial: bool,
     lines: Vec<Line<'static>>,
     /// Offsets into `lines` that toggle this entry's fold, from the renderer
     /// that emitted them. Cached beside the lines because they are only true
@@ -736,6 +763,25 @@ fn build_visible_lines_anchored(
         cache.streaming_message_idx = streaming_idx;
     }
 
+    let now = std::time::Instant::now();
+    let live_idx = messages.last().and_then(|message| match message {
+        TranscriptEntry::AssistantText {
+            streaming: true, ..
+        } => Some(messages.len() - 1),
+        TranscriptEntry::Step(step)
+            if step.status == StepStatus::Live && step.text.is_some() && step.tools.is_empty() =>
+        {
+            Some(messages.len() - 1)
+        }
+        _ => None,
+    });
+    let settling_id = cache.reveal.id().to_owned();
+    let settling = cache.reveal.is_settling(&settling_id);
+    let previous_layout = cache.last_live_layout.take();
+    let following = scroll_offset == 0;
+    if live_idx.is_none() && !settling {
+        cache.reveal.flush();
+    }
     // Pass 1: ensure lines exist, record heights (rendered lines + 1 blank
     // separator per message).
     let mut heights: Vec<usize> = Vec::with_capacity(messages.len());
@@ -747,7 +793,7 @@ fn build_visible_lines_anchored(
             // It no longer carries a "head" — reasoning and tool rows are
             // their own entries, each cached or re-rendered on its own terms.
             cache.entries.remove(&idx);
-            if let TranscriptEntry::AssistantText { markdown, .. } = message {
+            if let TranscriptEntry::AssistantText { id, markdown, .. } = message {
                 if !markdown.is_empty() {
                     streaming_content = Some(markdown_to_lines_incremental(
                         markdown,
@@ -758,6 +804,21 @@ fn build_visible_lines_anchored(
                 let content_rows = streaming_content
                     .as_ref()
                     .map_or(0, StreamLines::line_count);
+                let content_rows = if Some(idx) == live_idx {
+                    cache.reveal.advance(
+                        id,
+                        width,
+                        content_rows,
+                        if following {
+                            RowRevealPhase::Live
+                        } else {
+                            RowRevealPhase::Immediate
+                        },
+                        now,
+                    )
+                } else {
+                    content_rows
+                };
                 // +1 blank separator; streaming content has no transient rail
                 // or cursor glyph.
                 heights.push(content_rows + 1);
@@ -774,6 +835,18 @@ fn build_visible_lines_anchored(
             {
                 cache.entries.remove(&idx);
             }
+            let reveal = match message {
+                TranscriptEntry::Step(step) if Some(idx) == live_idx => {
+                    Some((step.id.as_str(), RowRevealPhase::Live))
+                }
+                TranscriptEntry::AssistantText { id, .. } if settling && id == &settling_id => {
+                    Some((id.as_str(), RowRevealPhase::Succeeded))
+                }
+                _ => None,
+            };
+            if reveal.is_some() {
+                cache.entries.remove(&idx);
+            }
             let (kind, mut fingerprint) = message_kind_and_fingerprint(message);
             if let TranscriptEntry::Step(step) = message {
                 fingerprint ^= u64::from(detail == DetailLevel::Full).rotate_left(3);
@@ -781,7 +854,8 @@ fn build_visible_lines_anchored(
             }
             let generation = crate::tui::highlight::generation();
             let hit = cache.entries.get(&idx).filter(|e| {
-                e.kind == kind
+                !e.partial
+                    && e.kind == kind
                     && e.fingerprint == fingerprint
                     && e.width == width
                     && e.highlight_generation == generation
@@ -798,6 +872,18 @@ fn build_visible_lines_anchored(
                         modality,
                         detail,
                         step_overrides,
+                        reveal.map(|(id, phase)| {
+                            (
+                                &mut cache.reveal,
+                                id,
+                                if following {
+                                    phase
+                                } else {
+                                    RowRevealPhase::Immediate
+                                },
+                                now,
+                            )
+                        }),
                         &mut buf,
                     );
                     heights.push(buf.len() + 1);
@@ -808,6 +894,7 @@ fn build_visible_lines_anchored(
                             fingerprint,
                             width,
                             highlight_generation: generation,
+                            partial: reveal.is_some() && cache.reveal.pending(),
                             lines: buf,
                             toggles,
                         },
@@ -821,6 +908,13 @@ fn build_visible_lines_anchored(
     cache.entries.retain(|idx, _| *idx < messages.len());
 
     let total_lines: usize = header_height + heights.iter().sum::<usize>();
+    let parked = previous_layout
+        .as_ref()
+        .filter(|last| !following && last.width == width);
+    let saved_top = parked
+        .filter(|last| last.offset == scroll_offset)
+        .and_then(|last| last.top.as_ref());
+    let mut resolved_top = None;
     let mut pos = header_height;
     let mut user_rows = Vec::new();
     for (entry, height) in messages.iter().zip(&heights) {
@@ -833,8 +927,28 @@ fn build_visible_lines_anchored(
                 },
             ));
         }
+        if let Some((key, intra)) = saved_top {
+            if entry_key(entry) == Some(key.as_str()) {
+                resolved_top = Some(pos + (*intra).min(height.saturating_sub(1)));
+            }
+        }
         pos += height;
     }
+    let scroll_offset = parked.map_or(scroll_offset, |last| {
+        resolved_top.map_or_else(
+            // Apply a fresh scroll input against the extent the reader just saw.
+            || {
+                scroll_offset
+                    .saturating_add(total_lines)
+                    .saturating_sub(last.total)
+            },
+            |top| {
+                total_lines
+                    .saturating_sub(visible_height)
+                    .saturating_sub(top)
+            },
+        )
+    });
     let scroll_offset = anchor
         .and_then(|(anchor, session)| {
             anchor.anchored_offset(session, &user_rows, total_lines, visible_height)
@@ -847,6 +961,7 @@ fn build_visible_lines_anchored(
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<VisibleToggle> = Vec::new();
     let mut pos = 0usize;
+    let mut top = None;
     // Same slice arithmetic as the message loop below, on a block that starts
     // at row 0: body rows occupy [0, header_height-1), the blank separator
     // sits at header_height-1.
@@ -863,7 +978,7 @@ fn build_visible_lines_anchored(
         }
     }
     pos += header_height;
-    for (idx, _message) in messages.iter().enumerate() {
+    for (idx, message) in messages.iter().enumerate() {
         let height = heights.get(idx).copied().unwrap_or(0);
         let mstart = pos;
         pos += height;
@@ -871,6 +986,9 @@ fn build_visible_lines_anchored(
             continue;
         }
         let lo = start.saturating_sub(mstart);
+        if mstart <= start && (live_idx.is_some() || settling) {
+            top = entry_key(message).map(|key| (key.to_owned(), lo));
+        }
         let hi = (end - mstart).min(height);
         // Body rows occupy [0, height-1); the blank separator sits at
         // height-1.
@@ -898,6 +1016,14 @@ fn build_visible_lines_anchored(
         if hi == height {
             out.push(Line::default());
         }
+    }
+    if live_idx.is_some() || settling {
+        cache.last_live_layout = Some(LiveLayout {
+            width,
+            total: total_lines,
+            offset: scroll_offset,
+            top,
+        });
     }
     ViewportLines {
         total: total_lines,
@@ -980,9 +1106,17 @@ fn render_settled_message(
         modality,
         DetailLevel::Brief,
         &HashSet::new(),
+        None,
         out,
     )
 }
+
+type RevealRows<'a> = (
+    &'a mut RowReveal,
+    &'a str,
+    RowRevealPhase,
+    std::time::Instant,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn render_settled_message_detail(
@@ -993,6 +1127,7 @@ fn render_settled_message_detail(
     modality: Modality,
     detail: DetailLevel,
     step_overrides: &HashSet<String>,
+    reveal: Option<RevealRows<'_>>,
     out: &mut Vec<Line<'static>>,
 ) -> Vec<(usize, String)> {
     let base = out.len();
@@ -1004,7 +1139,11 @@ fn render_settled_message_detail(
         }
         TranscriptEntry::AssistantText { markdown, .. } => {
             if !markdown.is_empty() {
-                out.extend(markdown_to_lines(markdown, width));
+                let mut lines = markdown_to_lines(markdown, width);
+                if let Some((reveal, id, phase, now)) = reveal {
+                    lines.truncate(reveal.advance(id, width, lines.len(), phase, now));
+                }
+                out.extend(lines);
             }
         }
         TranscriptEntry::Reasoning { text, .. } => {
@@ -1025,7 +1164,16 @@ fn render_settled_message_detail(
             out.extend(render_tool_group(group, now_ms, width, modality));
         }
         TranscriptEntry::Step(step) => {
-            return render_step(step, now_ms, width, modality, detail, step_overrides, out);
+            return render_step(
+                step,
+                now_ms,
+                width,
+                modality,
+                detail,
+                step_overrides,
+                reveal,
+                out,
+            );
         }
         TranscriptEntry::TurnSummary(summary) => {
             out.push(Line::from(Span::styled(
@@ -1042,6 +1190,7 @@ fn render_settled_message_detail(
 
 /// Render one reducer iteration. Tool rows remain independently toggleable
 /// even when nested under an open step; grouping is a paint-time projection.
+#[allow(clippy::too_many_arguments)]
 fn render_step(
     step: &StepEntry,
     now_ms: u64,
@@ -1049,6 +1198,7 @@ fn render_step(
     modality: Modality,
     detail: DetailLevel,
     overrides: &HashSet<String>,
+    reveal: Option<RevealRows<'_>>,
     out: &mut Vec<Line<'static>>,
 ) -> Vec<(usize, String)> {
     if step.is_empty() {
@@ -1103,7 +1253,11 @@ fn render_step(
         }
     }
     if let Some(text) = &step.text {
-        for line in markdown_to_lines(text, width.saturating_sub(2)) {
+        let mut lines = markdown_to_lines(text, width.saturating_sub(2));
+        if let Some((reveal, id, phase, now)) = reveal {
+            lines.truncate(reveal.advance(id, width, lines.len(), phase, now));
+        }
+        for line in lines {
             let mut spans = vec![Span::raw("  ")];
             spans.extend(line.spans);
             out.push(Line::from(spans));
@@ -1256,6 +1410,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resize_and_manual_scrollback_preserve_viewport_and_hit_rows() {
+        let mut messages: Vec<_> = (0..20)
+            .map(|index| TranscriptEntry::SystemNotice {
+                id: format!("notice-{index}"),
+                text: format!("History marker {index}"),
+            })
+            .collect();
+        let step = |repeat| {
+            TranscriptEntry::Step(StepEntry {
+                id: "live-step".into(),
+                iteration: Some(0),
+                thinking: None,
+                text: Some("这是需要重新换行的正文。\n\n".repeat(repeat)),
+                tools: vec![],
+                notes: vec![],
+                status: StepStatus::Live,
+                started_ms: None,
+                ended_ms: None,
+            })
+        };
+        let mut cache = LineCache::default();
+        let draw = |messages: &[TranscriptEntry], cache: &mut LineCache, width, offset, height| {
+            build_visible_lines_anchored(
+                &[],
+                messages,
+                false,
+                0,
+                width,
+                cache,
+                KEY_MODALITY,
+                offset,
+                height,
+                DetailLevel::Brief,
+                &HashSet::new(),
+                None,
+            )
+        };
+        messages.push(step(6));
+        let first = draw(&messages, &mut cache, 36, 0, 8);
+        assert!(first.hits.iter().any(|hit| hit.row_id == "live-step"));
+        assert!(cache.reveal.pending());
+        let parked = draw(&messages, &mut cache, 36, 7, 8);
+        assert!(!cache.reveal.pending());
+        *messages.last_mut().unwrap() = step(12);
+        let grown = draw(&messages, &mut cache, 36, parked.offset, 8);
+        assert_eq!(parked.lines, grown.lines);
+        let resized = draw(&messages, &mut cache, 17, 0, 100);
+        assert!(resized.total > grown.total);
+        let hit = resized
+            .hits
+            .iter()
+            .find(|hit| hit.row_id == "live-step")
+            .unwrap();
+        assert!(!resized.lines[hit.out_row].spans.is_empty());
+        assert!(!cache.reveal.pending());
+    }
+
+    #[test]
     fn welcome_to_first_message_clears_hero_without_a_scrollbar() {
         use ratatui::{backend::TestBackend, Terminal};
 
@@ -1382,6 +1594,7 @@ mod tests {
             KEY_MODALITY,
             DetailLevel::Brief,
             &HashSet::new(),
+            None,
             &mut lines,
         );
         let rendered: String = lines
