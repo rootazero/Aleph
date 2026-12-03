@@ -628,11 +628,19 @@ async fn exercise_desktop_cli_gateway() {
             ),
         )
         .await;
-        assert_eq!(
-            shot["result"]["data"]["image_base64"].is_string(),
-            supported,
-            "{shot}"
-        );
+        let payload = shot["result"]["data"]["image_base64"].as_str();
+        assert_eq!(payload.is_some(), supported, "{shot}");
+        if let Some(payload) = payload {
+            use base64::Engine as _;
+
+            assert!(payload.len() > 256, "fixture must exercise image hoisting");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .unwrap();
+            let png = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+            assert_eq!(png.width(), 16);
+            assert_eq!(png.height(), 16);
+        }
     }
     assert_eq!(fixture.captures(), (vec![42, 7], vec![(window_id, pid)], 0));
     fixture.hold_native_preflight();

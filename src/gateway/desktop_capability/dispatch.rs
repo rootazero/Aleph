@@ -19,7 +19,7 @@ use crate::tools::ToolHandlerRegistry;
 use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::runtime::LoopToolRegistry;
 use crate::tools::scoped::ScopedToolService;
-use crate::tools::service::{ToolError, ToolService, ToolSource};
+use crate::tools::service::{ToolError, ToolOutput, ToolService, ToolSource};
 
 use super::session::{
     DesktopActionAdmission, DesktopActionTicket, DesktopSession, DesktopSessions,
@@ -233,10 +233,18 @@ impl DesktopCapability {
                         json!({"action": "screenshot", "pid": pid, "window_id": window_id})
                     }
                 };
-                observation(
-                    self.observe(principal, Some(session), TOOLS[0], input)
-                        .await?,
-                )
+                let mut output = self
+                    .observe(principal, Some(session), TOOLS[0], input)
+                    .await?;
+                // A screenshot carries one image. Return the bytes that the
+                // scoped service moved into the model image channel.
+                if let ([image], Some(payload)) = (
+                    output.metadata.images.as_mut_slice(),
+                    output.value.pointer_mut("/data/image_base64"),
+                ) {
+                    *payload = Value::String(std::mem::take(&mut image.data));
+                }
+                observation(output)
             }
             _ => Err(DesktopErrorCode::InvalidInput),
         }
@@ -257,7 +265,7 @@ impl DesktopCapability {
         session: Option<DesktopSession>,
         tool: &str,
         input: Value,
-    ) -> Result<Value, DesktopErrorCode> {
+    ) -> Result<ToolOutput, DesktopErrorCode> {
         let cancel = session
             .as_ref()
             .map_or_else(CancellationToken::new, |session| {
@@ -281,7 +289,6 @@ impl DesktopCapability {
             service.execute_with_cancel(tool, input, cancel),
         )
         .await
-        .map(|out| out.value)
         .map_err(tool_error_code)
     }
 
@@ -447,9 +454,9 @@ fn success(data: impl Serialize) -> Result<DesktopResponse, DesktopErrorCode> {
     })
 }
 
-fn observation(output: Value) -> Result<DesktopResponse, DesktopErrorCode> {
+fn observation(output: ToolOutput) -> Result<DesktopResponse, DesktopErrorCode> {
     let output: DesktopOutput =
-        serde_json::from_value(output).map_err(|_| DesktopErrorCode::OperationFailed)?;
+        serde_json::from_value(output.value).map_err(|_| DesktopErrorCode::OperationFailed)?;
     Ok(DesktopResponse {
         error: (!output.success).then(|| command_error(output_code(&output))),
         data: output.data,
