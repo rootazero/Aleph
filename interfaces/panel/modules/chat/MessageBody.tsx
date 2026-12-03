@@ -1,4 +1,5 @@
-import { Canvas, openUrl, Scroll, Text, View } from "nsh";
+import { Canvas, cleanup, effect, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { createLiveTextReveal, type RevealPhase } from "./liveTextReveal";
 import { TextView, type TextViewCustomNode } from "nsh/base";
 
 type Node = { label: string; x: number; y: number; width: number; height: number };
@@ -50,7 +51,33 @@ function Flowchart(props: { scene: Scene }) {
   );
 }
 
-export function MessageBody(props: { text: string; streaming: boolean; layout: (source: string) => Diagram }) {
+export function MessageBody(props: {
+  text: string;
+  streaming: boolean;
+  reveal: RevealPhase;
+  layout: (source: string) => Diagram;
+}) {
+  const reveal = createLiveTextReveal();
+  const visible = signal({ text: props.text, pending: false });
+  let pendingFrame: number | undefined;
+  const draw = () => {
+    const view = reveal.frame(performance.now());
+    visible.set(view);
+    if (view.pending && pendingFrame === undefined) {
+      pendingFrame = requestAnimationFrame(() => {
+        pendingFrame = undefined;
+        draw();
+      });
+    }
+  };
+  effect(() => {
+    reveal.update(props.text, props.reveal, performance.now());
+    draw();
+  });
+  cleanup(() => {
+    if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+  });
+  const streaming = () => props.streaming || visible().pending;
   const renderDiagram = (node: TextViewCustomNode) => {
     const source = node.text ?? "";
     const result = props.layout(source);
@@ -63,11 +90,17 @@ export function MessageBody(props: { text: string; streaming: boolean; layout: (
     );
   };
   return (
-    <TextView markdown={props.text} options={{ html: false, mdx: false, alerts: true, streaming: props.streaming }}
-      extensions={props.streaming ? [] : MERMAID} renderCustom={renderDiagram} selectable
-      renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || "Image not loaded"}</Text>}
-      onLinkPress={({ url }) => {
-        if (/^https?:\/\/[^\s\\/]/i.test(url)) void openUrl(url).catch(() => undefined);
-      }} />
+    <View class="relative">
+      <TextView markdown={visible().text} options={{ html: false, mdx: false, alerts: true, streaming: streaming() }}
+        extensions={streaming() ? [] : MERMAID} renderCustom={renderDiagram} selectable
+        renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || "Image not loaded"}</Text>}
+        onLinkPress={({ url }) => {
+          if (/^https?:\/\/[^\s\\/]/i.test(url)) void openUrl(url).catch(() => undefined);
+        }} />
+      <If when={visible().pending}>
+        <View testID="chat-reveal-edge" class="absolute inset-x-0 bottom-0 h-4" accessibilityElementsHidden
+          style={{ pointerEvents: "none", backgroundImage: `linear-gradient(transparent, ${token("background")})` }} />
+      </If>
+    </View>
   );
 }

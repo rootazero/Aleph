@@ -1,17 +1,19 @@
-import { cleanup, effect, keymap, List, signal, Text, untracked, View, type ListRef, type Signal, type ViewRef } from "nsh";
+import { cleanup, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { PanelSdk } from "../../shell/sdk";
 import type { Change } from "./Diff";
 import { MessageBody, type Diagram } from "./MessageBody";
+import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
 import { ToolCard } from "./ToolCard";
+import { createTranscriptFollow } from "./transcriptFollow";
 
-const TAIL_DISTANCE = 72;
 type Reader = ReturnType<typeof outputReader>;
 
 function TranscriptItem(props: {
   row: () => ChatRow | undefined;
+  reveal: () => RevealPhase;
   reader: (key: string) => Reader | undefined;
   diagram: (source: string) => Diagram;
   diff: (key: string, expanded: boolean) => Change[];
@@ -40,7 +42,7 @@ function TranscriptItem(props: {
         <View class="gap-1 py-2">
           <Text class="text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
           <If when={body()?.role === "assistant"} else={<Text class="text-foreground">{body()?.text}</Text>}>
-            <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} layout={props.diagram} />
+            <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()} layout={props.diagram} />
             <If when={body()?.settled_run_id}>
               {(run) => <Button class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                 onPress={() => props.onThoughts(run())}><Text>Thought blocks</Text></Button>}
@@ -64,6 +66,7 @@ export function TranscriptList(props: {
   keys: () => string[];
   row: (key: string) => Signal<ChatRow> | undefined;
   session: () => string | null;
+  revealPhase: (key: string) => RevealPhase;
   sdk: PanelSdk;
   fullscreen: () => string | null;
   setFullscreen: (key: string | null) => void;
@@ -82,6 +85,73 @@ export function TranscriptList(props: {
   const launchers = new Map<string, ViewRef>();
   let list: ListRef | undefined;
   let restoreFocus: string | null = null;
+  let frame: number | undefined;
+  let layoutFrame: number | undefined;
+  let layoutGeneration = 0;
+  let allowResume = false;
+  const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
+  const tail = () => props.keys().at(-1);
+  const animate = () => {
+    if (frame !== undefined || !follow.following()) return;
+    frame = requestAnimationFrame((now) => {
+      frame = undefined;
+      if (follow.frame(now)) animate();
+    });
+  };
+  const stop = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (layoutFrame !== undefined) cancelAnimationFrame(layoutFrame);
+    frame = layoutFrame = undefined;
+    ++layoutGeneration;
+  };
+  const interrupt = () => {
+    allowResume = false;
+    follow.interrupt();
+    following.set(false);
+    stop();
+  };
+  const jump = () => {
+    stop();
+    follow.resume();
+    following.set(true);
+    list?.scrollToEnd({ animated: false });
+  };
+  const observe = (event: ScrollEvent) => {
+    follow.observe(event, allowResume);
+    following.set(follow.following());
+    if (follow.following()) allowResume = false;
+    else stop();
+  };
+  const tailLayout = (key: string, ref: ViewRef | undefined) => {
+    if (key !== tail() || !ref || !list || !follow.following() || props.fullscreen()) return;
+    if (layoutFrame !== undefined) return;
+    layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = undefined;
+      if (key !== tail() || !list || !follow.following()) return;
+      if (reduceMotion() || props.revealPhase(key) === "immediate") {
+        jump();
+        return;
+      }
+      const generation = ++layoutGeneration;
+      void Promise.all([list.measure(), ref.measure()]).then(([viewport, bottom]) => {
+        if (generation !== layoutGeneration || key !== tail() || !follow.following() || !viewport || !bottom) return;
+        follow.measure(bottom.pagePosition.y + bottom.bounds.size.height - viewport.pagePosition.y - viewport.bounds.size.height);
+        animate();
+      });
+    });
+  };
+  effect(() => {
+    if (reduceMotion()) untracked(() => { if (frame !== undefined) jump(); });
+  });
+  effect(() => {
+    props.session();
+    untracked(() => {
+      stop();
+      follow.reset();
+      following.set(true);
+      allowResume = false;
+    });
+  });
 
   const close = (key: string) => {
     const next = new Map(open());
@@ -100,7 +170,10 @@ export function TranscriptList(props: {
   };
   const position = (key: string) => {
     const index = props.keys().indexOf(key);
-    if (index >= 0) list?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+    if (index >= 0) {
+      interrupt();
+      list?.scrollToIndex({ index, animated: false, viewPosition: 0 });
+    }
   };
   const leaveFullscreen = () => {
     const key = props.fullscreen();
@@ -139,6 +212,7 @@ export function TranscriptList(props: {
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
   cleanup(() => {
+    stop();
     for (const reader of open().values()) reader.reset();
   });
 
@@ -179,15 +253,27 @@ export function TranscriptList(props: {
       <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
         empty={<Text class="text-muted-foreground">No messages yet</Text>}
         onLoadMoreAtStart={() => undefined}
-        initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: TAIL_DISTANCE }}
-        onScroll={({ offset, contentSize, size }) => following.set(contentSize.height - size.height - offset.y <= TAIL_DISTANCE)}
+        initialScrollAtEnd maintainVisibleContentPosition={{}}
+        onScroll={observe}
+        onWheel={({ delta }) => {
+          if (delta.y < 0) interrupt();
+          else if (delta.y > 0) allowResume = true;
+        }}
+        onScrollDragStart={interrupt}
+        onScrollDragEnd={() => { allowResume = true; }}
         class="flex-1">
-        {(item) => <TranscriptItem row={() => props.row(item())?.()}
-          reader={(key) => open().get(key)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-          bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />}
+        {(item) => {
+          let ref: ViewRef | undefined;
+          return <View ref={(node) => { ref = node; }} onLayout={() => tailLayout(item(), ref)}>
+            <TranscriptItem row={() => props.row(item())?.()}
+              reveal={() => following() && !reduceMotion() ? props.revealPhase(item()) : "immediate"}
+              reader={(key) => open().get(key)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
+              bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />
+          </View>;
+        }}
       </List>
       <If when={!following()}>
-        <Button onPress={() => list?.scrollToEnd({ animated: false })}
+        <Button onPress={jump}
           class="self-end rounded border border-border px-2 py-1 hover:bg-muted">
           <Text>Jump to bottom</Text>
         </Button>
