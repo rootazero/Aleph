@@ -2250,6 +2250,7 @@ async fn seed_unanswered_with_carrier(
             turn_id: bound.unwrap_or(tid),
             source_run_id: None,
             telecom_provenance,
+            loop_wakeup: None,
             at: at + 1,
         });
     }
@@ -2397,6 +2398,7 @@ async fn a_carrier_is_not_inherited_by_a_later_carrierless_message() {
             turn_id: tid,
             source_run_id: None,
             telecom_provenance: PersistedTelecomMarker::Ordinary,
+            loop_wakeup: None,
             at: at + 1,
         },
         seeded_user(tid, "first", at + 2),
