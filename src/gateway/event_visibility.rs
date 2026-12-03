@@ -3468,7 +3468,8 @@ mod tests {
                         SessionIdentity::BySessionKeyOrAdmin(session_key.clone())
                     }
                 }
-                GatewayEventFrame::SessionLifecycleChanged { session_key, .. } => {
+                GatewayEventFrame::SessionLifecycleChanged { session_key, .. }
+                | GatewayEventFrame::LoopWakeupChanged { session_key, .. } => {
                     SessionIdentity::BySessionKey(session_key.clone())
                 }
                 // Admin-gated family: the ids are what `method_admin.rs`
@@ -3742,6 +3743,10 @@ mod tests {
             GatewayEventFrame::CronJobChanged {
                 job_id: "j1".into(),
                 change: ChangeKind::Updated,
+            },
+            GatewayEventFrame::LoopWakeupChanged {
+                session_key: "agent:main:main".into(),
+                revision: 1,
             },
             GatewayEventFrame::HeartbeatTaskChanged {
                 task_id: "t1".into(),
