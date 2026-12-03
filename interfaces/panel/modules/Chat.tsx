@@ -5,6 +5,7 @@ import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
+import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
@@ -63,6 +64,7 @@ type Patch = RunState & {
   insertBefore?: string;
   reconcile: boolean;
   terminalRun?: string;
+  plan?: Plan;
   error: string | null;
 };
 export type Scrollback = {
@@ -76,7 +78,8 @@ const NO_SCROLLBACK: Scrollback = {
   scrollbackSupported: false, nextBefore: null, scrollbackReset: false,
   needsLatest: false, continuationUnavailable: false,
 };
-type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[] };
+type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[]; plan: Plan | null };
+type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
   sdk: PanelSdk;
@@ -116,6 +119,8 @@ export function Chat(props: {
   const historyFailed = signal(false);
   const recovering = signal(false);
   const activeRun = signal<string | null>(null);
+  const plan = signal<Plan | null>(null);
+  const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
   const immediateRow = signal<string | null>(null);
   const revealPhase = (key: string): RevealPhase => {
@@ -150,6 +155,8 @@ export function Chat(props: {
   let olderRequest = 0;
   let detailRequest = 0;
   let liveRevision = 0;
+  let planRevision = 0;
+  let childRequest: object | null = null;
   const detailOwners = new Map<string, number>();
   const resetWindowRequests = () => {
     ++historyEpoch;
@@ -172,7 +179,7 @@ export function Chat(props: {
     canResume.set(state.canResume);
   };
   const replace = (snapshot: Snapshot) => {
-    const { rows: committed, limited: detailLimited, unconfirmedRuns: _, ...state } = snapshot;
+    const { rows: committed, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
     const next = committed.map((row) => {
       upsert(row);
       return row.key;
@@ -183,6 +190,7 @@ export function Chat(props: {
       scrolling.set(state);
       keys.set(next);
       runState(state);
+      plan.set(snapshotPlan ?? null);
       limited.set(detailLimited);
     });
   };
@@ -190,11 +198,40 @@ export function Chat(props: {
     const error = failure as Error;
     if (error.message !== "disposed") notice.set(error.message);
   };
+  const clearActivity = () => {
+    childRequest = null;
+    plan.set(null);
+    children.set([]);
+  };
+  const loadChildren = async (key: string) => {
+    if (childRequest) return;
+    const owner = {};
+    childRequest = owner;
+    const request = model.beginChildSnapshot();
+    let retry = false;
+    try {
+      const result = await sdk.invoke("subagent.tree", { root_session: key });
+      if (!sdk.active() || key !== sessionKey() || childRequest !== owner) return;
+      const activity = model.mergeChildSnapshot(request, result) as ChildActivity | null;
+      if (activity) {
+        children.set(activity.nodes);
+        retry = activity.refresh;
+      }
+    } catch (failure) {
+      if (childRequest === owner && failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) children.set([]);
+    } finally {
+      if (childRequest === owner) {
+        childRequest = null;
+        if (retry) void loadChildren(key);
+      }
+    }
+  };
   const denyHistory = (key: string) => {
     sdk.rememberObservation(null);
     model.reset(key);
     hasSessionRecord = false;
     batch(() => {
+      clearActivity();
       reasoning.set(null);
       occupancy.set(null);
       waitingForAdmission.set(true);
@@ -241,6 +278,7 @@ export function Chat(props: {
     if (!key) return;
     const request = ++historyRequest;
     const revision = liveRevision;
+    const currentPlanRevision = planRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
     if (recovering() && historyFailed()) {
       notice.set(null);
@@ -266,7 +304,11 @@ export function Chat(props: {
       const messages = history.messages;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
-      const snapshot = model.replaceHistory({ ...history, live_status_stale: liveRevision !== revision }, null) as Snapshot | null;
+      const snapshot = model.replaceHistory({
+        ...history,
+        live_status_stale: liveRevision !== revision,
+        plan_status_stale: planRevision !== currentPlanRevision,
+      }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
@@ -286,7 +328,10 @@ export function Chat(props: {
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
-        if (recovered) flushReveal();
+        if (recovered) {
+          flushReveal();
+          void loadChildren(key);
+        }
       });
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
@@ -355,6 +400,10 @@ export function Chat(props: {
       });
     }
     runState(patch);
+    if (patch.plan !== undefined) {
+      ++planRevision;
+      plan.set(patch.plan);
+    }
     if (patch.error) notice.set(`The reply failed: ${patch.error}`);
     if (patch.reconcile) void load(patch.terminalRun);
   };
@@ -393,12 +442,22 @@ export function Chat(props: {
     });
   };
   sdk.on("stream.", onStream);
+  cleanup(sdk.on("run.subagent_tree", ({ data }) => {
+    const key = sessionKey();
+    if (!key || waitingForAdmission()) return;
+    const activity = model.acceptChildEvent(data) as ChildActivity | null;
+    if (activity) {
+      children.set(activity.nodes);
+      if (activity.refresh) void loadChildren(key);
+    }
+  }));
   sdk.on("approval.", ({ data }) => {
     const session = (data as { session_key?: string } | null)?.session_key;
     if (!session || session === sessionKey()) flushReveal();
   });
   sdk.on("connection.", (event) => {
     if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
+      childRequest = null;
       recovering.set(true);
       flushReveal();
       apply(model.interrupt() as Patch);
@@ -419,6 +478,7 @@ export function Chat(props: {
     hasSessionRecord = false;
     model.reset(key ?? "");
     batch(() => {
+      clearActivity();
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
@@ -549,6 +609,7 @@ export function Chat(props: {
       sessionKey.set(result.session_key);
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      if (key === null) void loadChildren(result.session_key);
       if (recovering()) void load();
       return "sent";
     } catch (failure) {
@@ -746,6 +807,9 @@ export function Chat(props: {
             </Each>
             <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
           </View>
+        </If>
+        <If when={!fullscreen() && !showFiles() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} openChild={switchConversation} />
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
           <If when={props.showPixelCompanion()}>

@@ -3,12 +3,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use aleph_protocol::chat_transcript::{ChatToolChange, ChatToolDelta, ChatTranscriptDetails};
+use aleph_protocol::plan::{snapshot_from_tool_output, PlanSnapshot};
 use aleph_protocol::session_thread::{
     ChatHistoryScrollbackResponse as ScrollbackPage, ScrollbackStatus,
 };
-use aleph_protocol::StreamEvent;
+use aleph_protocol::{AgentTraceEvent, AgentTraceToolResult, StreamEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use crate::subagent_tree::SubagentActivity;
 
 use super::{Change, RowBody, RowStatus, StepStatus, Transcript, TranscriptEntry};
 
@@ -31,6 +34,8 @@ pub struct ChatState {
     needs_latest: bool,
     scrollback_reset: bool,
     committed_diffs: HashMap<String, RowBody>,
+    plan: Option<PlanSnapshot>,
+    activity: SubagentActivity,
     generation: u64,
 }
 
@@ -40,6 +45,7 @@ struct LiveRun {
     text_keys: HashMap<String, String>,
     omitted: HashSet<String>,
     last_seq: Option<u64>,
+    last_plan_seq: Option<u64>,
     missing_prefix: bool,
     can_resume: bool,
     detached: bool,
@@ -71,6 +77,8 @@ struct History {
     scrollback: Option<ScrollbackPage>,
     #[serde(default)]
     live_status_stale: bool,
+    #[serde(default)]
+    plan_status_stale: bool,
 }
 
 #[derive(Deserialize)]
@@ -103,6 +111,10 @@ struct FrameData {
     change: Option<ChatToolChange>,
     error: Option<String>,
     joined_run_id: Option<String>,
+    event: Option<AgentTraceEvent>,
+    summary: Option<Value>,
+    #[serde(skip)]
+    plan_update: Option<(u64, PlanSnapshot)>,
     #[serde(default)]
     is_final: bool,
     #[serde(default)]
@@ -159,6 +171,8 @@ struct Patch {
     unconfirmed: bool,
     dropped_unconfirmed: bool,
     can_resume: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<PlanSnapshot>,
     error: Option<String>,
 }
 
@@ -187,6 +201,29 @@ impl ChatState {
             session,
             ..Self::default()
         };
+    }
+
+    pub fn begin_child_snapshot(&mut self) -> u32 {
+        self.activity.begin_snapshot()
+    }
+
+    pub fn merge_child_snapshot(&mut self, request: u32, result: Value) -> Value {
+        self.activity
+            .merge_response(&self.session, request, result)
+            .map_or(
+                Value::Null,
+                |refresh| json!({"nodes": self.activity.nodes(), "refresh": refresh}),
+            )
+    }
+
+    pub fn accept_child_event(&mut self, event: Value) -> Value {
+        let Ok(event) = serde_json::from_value(event) else {
+            return Value::Null;
+        };
+        self.activity.accept(&self.session, event).map_or(
+            Value::Null,
+            |refresh| json!({"nodes": self.activity.nodes(), "refresh": refresh}),
+        )
     }
 
     pub fn begin_send(&mut self, text: String, now_ms: u64) -> Value {
@@ -254,31 +291,60 @@ impl ChatState {
             }
         }
         patch.reconcile |= missing;
+        self.record_plan(&patch);
         self.finish_patch(&mut patch);
         encode(patch)
     }
 
     pub fn accept(&mut self, event: Value) -> Value {
+        let mut patch = self.patch();
+        let Some(topic) = event.get("topic").and_then(Value::as_str) else {
+            return encode(patch);
+        };
+        if !matches!(
+            topic,
+            "stream.response_chunk"
+                | "stream.chat_tool"
+                | "stream.run_complete"
+                | "stream.run_error"
+                | "stream.run_joined"
+                | "stream.agent_trace"
+        ) || (topic == "stream.agent_trace"
+            && event["data"]["event"]["call"]["tool_name"] != "scratchpad")
+        {
+            return encode(patch);
+        }
         let now_ms = event.get("nowMs").and_then(Value::as_u64).unwrap_or(0);
         let bytes = if self.pending.is_some() {
             serde_json::to_vec(&event).map_or(usize::MAX, |value| value.len())
         } else {
             0
         };
-        let mut patch = self.patch();
-        let Ok(frame) = serde_json::from_value::<ChatFrame>(event) else {
+        let Ok(mut frame) = serde_json::from_value::<ChatFrame>(event) else {
             return encode(patch);
         };
-        if !matches!(
-            frame.topic.as_str(),
-            "stream.response_chunk"
-                | "stream.chat_tool"
-                | "stream.run_complete"
-                | "stream.run_error"
-                | "stream.run_joined"
-        ) {
-            return encode(patch);
+        if frame.topic == "stream.agent_trace" {
+            let Some(AgentTraceEvent::ToolCallCompleted {
+                call,
+                result: AgentTraceToolResult::Success { output },
+                ..
+            }) = frame.data.event.take()
+            else {
+                return encode(patch);
+            };
+            let (Some(seq), Ok(Some(plan))) = (
+                call.scratchpad_completion_seq,
+                snapshot_from_tool_output(&output),
+            ) else {
+                return encode(patch);
+            };
+            frame.data.plan_update = Some((seq, plan));
         }
+        let detached_plan_owner = self.live.is_none()
+            && self
+                .sealed
+                .back()
+                .is_some_and(|run| run.id == frame.data.run_id);
         if self
             .live
             .as_ref()
@@ -293,6 +359,9 @@ impl ChatState {
             let anchor = run.last_row_key().map(str::to_owned);
             if Self::fold_frame(run, frame, now_ms, &mut patch) {
                 run.detached = false;
+            }
+            if !detached_plan_owner {
+                patch.plan = None;
             }
             if !patch.append_order.is_empty() {
                 patch.insert_after = anchor.or_else(|| Some(run.preview_key()));
@@ -318,8 +387,15 @@ impl ChatState {
                 pending.incomplete = true;
             }
         }
+        self.record_plan(&patch);
         self.finish_patch(&mut patch);
         encode(patch)
+    }
+
+    fn record_plan(&mut self, patch: &Patch) {
+        if let Some(plan) = &patch.plan {
+            self.plan = Some(plan.clone());
+        }
     }
 
     pub fn interrupt(&mut self) -> Value {
@@ -346,6 +422,9 @@ impl ChatState {
     }
 
     pub fn replace_history(&mut self, history: Value, details: Value) -> Value {
+        let plan = history
+            .get("plan")
+            .and_then(|value| serde_json::from_value::<Option<PlanSnapshot>>(value.clone()).ok());
         let Ok(history) = serde_json::from_value::<History>(history) else {
             return Value::Null;
         };
@@ -357,6 +436,9 @@ impl ChatState {
             })
         {
             return Value::Null;
+        }
+        if let Some(plan) = plan.filter(|_| !history.plan_status_stale) {
+            self.plan = plan;
         }
         let assistant_runs: HashSet<_> = history
             .messages
@@ -659,8 +741,11 @@ impl ChatState {
                 role: message.role.clone(),
                 text: message.content.clone(),
                 streaming: false,
-                settled_run_id: (message.role == "assistant" && group && !run.is_empty() && !provisional.contains(run))
-                    .then(|| run.to_owned()),
+                settled_run_id: (message.role == "assistant"
+                    && group
+                    && !run.is_empty()
+                    && !provisional.contains(run))
+                .then(|| run.to_owned()),
             });
             if message.role != "assistant" {
                 append_replay(replay, &mut rows, &mut self.committed_diffs);
@@ -676,7 +761,7 @@ impl ChatState {
         if let Some(run) = &self.live {
             rows.extend(run.rows());
         }
-        json!({"rows": rows, "activeRun": self.live.as_ref().map(|run| &run.id),
+        json!({"rows": rows, "activeRun": self.live.as_ref().map(|run| &run.id), "plan": self.plan,
             "missingPrefix": self.has_missing_prefix(), "unconfirmed": !self.sealed.is_empty(),
             "unconfirmedRuns": self.sealed.iter().map(|run| &run.id).collect::<Vec<_>>(),
             "droppedUnconfirmed": self.dropped_unconfirmed,
@@ -792,6 +877,23 @@ impl ChatState {
                     )
                 },
             ),
+            "stream.agent_trace" => {
+                if let Some((seq, plan)) = data.plan_update {
+                    if run.last_plan_seq.is_none_or(|last| seq > last) {
+                        run.last_plan_seq = Some(seq);
+                        patch.plan = Some(plan);
+                    }
+                }
+                Vec::new()
+            }
+            "stream.run_complete" => {
+                if let Some(plan) = data.summary.and_then(|summary| {
+                    serde_json::from_value::<PlanSnapshot>(summary.get("plan")?.clone()).ok()
+                }) {
+                    patch.plan = Some(plan);
+                }
+                Vec::new()
+            }
             "stream.run_error" => {
                 patch.error = Some(data.error.unwrap_or_else(|| "unknown error".into()));
                 Vec::new()
@@ -882,6 +984,7 @@ impl LiveRun {
             text_keys: HashMap::new(),
             omitted: HashSet::new(),
             last_seq: None,
+            last_plan_seq: None,
             missing_prefix,
             can_resume: false,
             detached: false,

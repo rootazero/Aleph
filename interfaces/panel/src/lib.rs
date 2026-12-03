@@ -105,6 +105,21 @@ impl ChatModel {
         self.state.reset(session);
     }
 
+    /// Starts a request for the selected conversation’s child tree.
+    pub fn begin_child_snapshot(&mut self) -> u32 {
+        self.state.begin_child_snapshot()
+    }
+
+    /// Reconciles an authorized child snapshot with live events.
+    pub fn merge_child_snapshot(&mut self, request: u32, result: JsonValue) -> JsonValue {
+        self.state.merge_child_snapshot(request, result)
+    }
+
+    /// Projects a child lifecycle event scoped to the selected conversation.
+    pub fn accept_child_event(&mut self, event: JsonValue) -> JsonValue {
+        self.state.accept_child_event(event)
+    }
+
     /// Adds the optimistic user row and opens the early-event buffer.
     pub fn begin_send(&mut self, text: String, now_ms: u64) -> JsonValue {
         self.state.begin_send(text, now_ms)
