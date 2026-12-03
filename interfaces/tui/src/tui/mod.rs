@@ -52,6 +52,7 @@ use aleph_protocol::browser_live::{
     CLOSED_TOPIC as BROWSER_LIVE_CLOSED_TOPIC, RESOURCE_TOPIC as BROWSER_LIVE_RESOURCE_TOPIC,
 };
 use aleph_protocol::providers::ProviderListResult;
+use aleph_protocol::subagent_tree::TOPIC as SUBAGENT_TREE_TOPIC;
 use aleph_protocol::{ClarificationActionResponse, PendingListResponse, StreamEvent};
 
 use aleph_client::{AlephClient, CliConfig, CliError, CliResult};
@@ -119,34 +120,24 @@ fn default_provider_model(result: &Value) -> Option<String> {
         .filter(|model| !model.is_empty())
 }
 
-/// Every subscription preserves the chat stream as well as both topic planes.
-/// The first explicit filter replaces the Gateway's receive-all default, so
-/// even a runtime-only retry must retain `stream.*` on a fresh connection.
+/// The first explicit filter replaces the Gateway's receive-all default.
+/// Keep every topic this TUI consumes in its startup and reconnect filter.
 fn tui_event_subscribe_params() -> Value {
     json!({ "topics": [
         "stream.*",
+        SUBAGENT_TREE_TOPIC,
         BROWSER_LIVE_RESOURCE_TOPIC,
         BROWSER_LIVE_CLOSED_TOPIC,
     ] })
 }
 
-/// Subscribe this connection to `browser.live.resource` / `browser.live.closed`
-/// so `AppState::handle_topic_event` can feed the browser resource catalog.
-///
-/// `events.subscribe` is PER-CONNECTION server state, so this is called once
-/// after startup and once after each reconnect success — never from the
-/// runtime-agents refetch tick. Fail-soft: the TUI works without browser
-/// topics, so a failure only emits a fixed warn line (no error text or
-/// payload, which could carry secrets) and is returned for the caller to drop.
-async fn subscribe_browser_live_topics(client: &AlephClient) -> CliResult<()> {
+/// Subscribe after connecting. Keep the response payload out of the warning.
+async fn subscribe_tui_events(client: &AlephClient) -> CliResult<()> {
     let result = client
         .call::<_, Value>("events.subscribe", Some(tui_event_subscribe_params()))
         .await;
     if result.is_err() {
-        tracing::warn!(
-            "events.subscribe for browser.live topics failed; \
-             browser resources unavailable on this connection"
-        );
+        tracing::warn!("events.subscribe for TUI topics failed");
     }
     result.map(|_| ())
 }
@@ -301,7 +292,7 @@ pub async fn run(
         );
     }
 
-    let _ = subscribe_browser_live_topics(&client).await;
+    let _ = subscribe_tui_events(&client).await;
 
     // 3c. Attach to the named conversation: transcript + the settings that
     // govern it (mode / tier / thinking depth / model / cumulative tokens /
@@ -526,7 +517,7 @@ async fn main_loop<'c>(
     let mut pending_refresh_after = std::time::Instant::now();
     let mut submissions = std::collections::HashMap::<String, interaction::Submission>::new();
     let mut modal_scope: Option<rpc_jobs::RpcScope> = None;
-    let mut browser_subscribe_due = false;
+    let mut event_subscribe_due = false;
     let mut side_recovery_due = false;
     let mut rpc_scope = rpc_jobs::RpcScope {
         session_key: state.session_key.clone(),
@@ -865,7 +856,7 @@ async fn main_loop<'c>(
                     // was away.
                     state.begin_reattach();
                     state.browser_resources.clear_for_reconnect();
-                    browser_subscribe_due = true;
+                    event_subscribe_due = true;
                     side_recovery_due = true;
                     pending_refresh_due = true;
                     children_refresh_due = true;
@@ -978,18 +969,18 @@ async fn main_loop<'c>(
                 }
             }
         }
-        if browser_subscribe_due
+        if event_subscribe_due
             && rpc_jobs.enqueue(
                 client,
                 rpc_jobs::RpcTag {
                     scope: rpc_scope.clone(),
                     method: "events.subscribe",
-                    identity: "browser-live".into(),
+                    identity: String::new(),
                 },
-                Some(json!({"topics": [BROWSER_LIVE_RESOURCE_TOPIC, BROWSER_LIVE_CLOSED_TOPIC]})),
+                Some(tui_event_subscribe_params()),
             )
         {
-            browser_subscribe_due = false;
+            event_subscribe_due = false;
         }
 
         // Execute action
@@ -1436,10 +1427,25 @@ mod theme_render_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{model_caption, should_redraw_after_tick, ModelCaption};
+    use super::{
+        model_caption, should_redraw_after_tick, tui_event_subscribe_params, ModelCaption,
+    };
     use aleph_client::CliError;
     use aleph_protocol::jsonrpc::{ADMIN_REQUIRED_MESSAGE, AUTH_REQUIRED};
     use aleph_protocol::providers::ProviderInfo;
+
+    #[test]
+    fn event_subscription_retains_the_rendered_topics() {
+        assert_eq!(
+            tui_event_subscribe_params(),
+            serde_json::json!({"topics": [
+                "stream.*",
+                "run.subagent_tree",
+                "browser.live.resource",
+                "browser.live.closed",
+            ]})
+        );
+    }
 
     /// Keep output-mode changes inside the alternate-screen lifetime, including
     /// setup failures and panics. This contract needs no live terminal.
