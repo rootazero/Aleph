@@ -113,6 +113,8 @@ export function Chat(props: {
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
   const groupRevision = signal(0);
+  const liveArrivals = signal(0);
+  const followRequest = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
@@ -392,7 +394,11 @@ export function Chat(props: {
     }
   };
 
-  const apply = (patch: Patch) => {
+  const apply = (patch: Patch, live = false) => {
+    if (live && patch.appendOrder.length > 0) {
+      const newRows = patch.appendOrder.filter((key) => !rows.has(key)).length;
+      if (newRows > 0) liveArrivals.update((count) => count + newRows);
+    }
     for (const row of patch.upsert) upsert(row);
     for (const key of patch.remove) rows.delete(key);
     if (patch.remove.length || patch.appendOrder.length) {
@@ -445,7 +451,7 @@ export function Chat(props: {
         if (key && !failed && revealPhase(key) === "live") settling.set({ key, run });
         else flushReveal();
       }
-      apply(patch);
+      apply(patch, true);
     });
   };
   sdk.on("stream.", onStream);
@@ -616,6 +622,7 @@ export function Chat(props: {
       sessionKey.set(result.session_key);
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      followRequest.update((revision) => revision + 1);
       if (key === null) void loadChildren(result.session_key);
       if (recovering()) void load();
       return "sent";
@@ -728,6 +735,8 @@ export function Chat(props: {
         <If when={!loading() && historyReady() && !showFiles()}>
           <TranscriptList keys={keys} groupRevision={groupRevision} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
+            liveArrivals={liveArrivals} followRequest={followRequest}
+            canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}
             onThoughts={(run) => {
               const session = sessionKey();
               if (session && sdk.active()) thoughtTarget.set({ session, run });
