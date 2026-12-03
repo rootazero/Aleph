@@ -492,6 +492,41 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   expect(app.shows("Queued messages · 3")).toBe(true);
 });
 
+const queuedSessions = (perSession: { session_key: string; depth: number }[]) => gateway({
+  "sessions.list": () => ({ sessions: [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ], count: 2 }),
+  "gateway.metrics.run_concurrency": () => ({
+    run_concurrency: { global_in_use: 1, global_total: 4, per_agent_cap: 2, waiting: 0 },
+    busy_queue: { total_waiting: perSession.length, per_session: perSession },
+  }),
+});
+
+test("Dashboard usage opens Sessions with the queued conversation selected once", async () => {
+  const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-2", depth: 2 }]) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.press("label:Show s-2 in Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
+  expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
+  // Opening Sessions again from the sidebar starts without the handed-over selection.
+  await app.press("label:Open Overview");
+  await app.press("label:Open Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(false);
+});
+
+test("Dashboard usage says when a queued conversation is not in Sessions", async () => {
+  const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-gone", depth: 1 }]) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.press("label:Show s-gone in Sessions");
+  await app.waitFor("That conversation is no longer in your sessions.");
+  expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
+});
+
 test("Dashboard team usage follows the selected team and clears withdrawn rows", async () => {
   let visible = true;
   const totals = { call_count: 1, input_tokens: 382, output_tokens: 176, cache_read_tokens: 7,
