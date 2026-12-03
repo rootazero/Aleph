@@ -1,12 +1,15 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
-// row opens that session in the Chat tab.
+// row opens that session in the Chat tab. Another module can hand over a
+// `session_key` intent (Overview's usage queue and subagents do) to show that
+// row selected and scrolled into view. A rename or delete made in another
+// window arrives as `stream.session_updated` and re-reads the list.
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
-type SessionRow = {
+export type SessionRow = {
   key: string;
   label?: string | null;
   topic?: string | null;
@@ -14,7 +17,8 @@ type SessionRow = {
   last_active_at?: string;
 };
 
-function title(row: SessionRow) {
+// The name a conversation goes by wherever the panel lists it.
+export function title(row: SessionRow) {
   return row.topic || row.label || row.key;
 }
 
@@ -37,13 +41,35 @@ export function Sessions(props: {
   const updating = signal(false);
   const error = signal<string | null>(null);
   const navigationFailed = signal(false);
+  // Chat's embedded list follows Chat's own conversation, so only the standalone
+  // list reads a handed-over session. The shell hands it over once per navigation.
+  const handedOver = props.workspace ? undefined : props.sdk.intent()?.session_key;
+  const target = signal(typeof handedOver === "string" ? handedOver : null);
+  const isSelected = (key: string) => props.workspace ? props.workspace.selected() === key : target() === key;
+  const targetMissing = () => {
+    const rows = sessions();
+    return target() !== null && rows !== null && !rows.some((row) => row.key === target());
+  };
+  // A long list opens on the handed-over row rather than its first rows.
+  const targetIndex = (rows: SessionRow[]) => {
+    const index = rows.findIndex((row) => row.key === target());
+    return index >= 0 ? index : undefined;
+  };
   const loading = signal(false);
+  // Set when another window changed a listed conversation while a read was
+  // already in flight: that read may predate the change, so read again after.
+  let sessionsStale = false;
   let mounted = true;
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
 
   async function load(teamDirectory = showTeams()) {
-    if (loading() || !active()) return;
+    if (!active()) return;
+    if (loading()) {
+      if (!teamDirectory) sessionsStale = true;
+      return;
+    }
+    if (!teamDirectory) sessionsStale = false;
     loading.set(true);
     error.set(null);
     try {
@@ -52,14 +78,43 @@ export function Sessions(props: {
         if (active()) teams.set(result?.teams ?? []);
       } else {
         const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
-        if (active()) sessions.set(result?.sessions ?? []);
+        if (active()) {
+          const rows = result?.sessions ?? [];
+          sessions.set(rows);
+          // A rename or delete form open on a conversation deleted elsewhere
+          // would only fail with "not found".
+          const edit = action();
+          if (edit && !updating() && !rows.some((row) => row.key === edit.key)) action.set(null);
+        }
       }
     } catch (failure) {
       if (active()) error.set((failure as Error).message);
     } finally {
-      if (active()) loading.set(false);
+      if (active()) {
+        loading.set(false);
+        if (sessionsStale) void load(false);
+      }
     }
   }
+
+  // The Gateway announces a rename or delete with `stream.session_updated`
+  // and no `origin_run_id`; a frame that names a run is a turn finishing,
+  // which renames nothing. Only a conversation this list shows is re-read.
+  const stopUpdates = props.sdk.on("stream.session_updated", ({ data }) => {
+    const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
+    if (typeof update?.session_key !== "string" || update.origin_run_id) return;
+    const key = update.session_key;
+    if (sessions()?.some((row) => row.key === key)) void load(false);
+  });
+  // Frames are not replayed: after a gap, a rename made meanwhile is only
+  // found by reading again.
+  const stopGaps = props.sdk.on("connection.", ({ topic }) => {
+    if ((topic === "connection.warning" || topic === "connection.stale") && sessions() !== null) void load(false);
+  });
+  cleanup(() => {
+    stopUpdates();
+    stopGaps();
+  });
   const actionDisabled = () => updating() || (props.workspace?.disabled() ?? false);
 
   async function save() {
@@ -78,6 +133,7 @@ export function Sessions(props: {
       }
       if (!active()) return;
       if (edit.kind === "delete" && props.workspace?.selected() === edit.key) props.workspace.select(null);
+      if (edit.kind === "delete" && target() === edit.key) target.set(null);
       action.set(null);
       await load();
     } catch (failure) {
@@ -114,6 +170,9 @@ export function Sessions(props: {
       <If when={navigationFailed()}>
         <Text class="text-destructive">Chat is hidden. Show it in Settings to open this conversation.</Text>
       </If>
+      <If when={!showTeams() && targetMissing()}>
+        <Text class="text-muted-foreground">That conversation is no longer in your sessions.</Text>
+      </If>
       <If when={action()}>{(edit) => (
         <View class="gap-2 rounded border border-input p-2">
           <If when={edit().kind === "rename"} else={<Text>Delete this conversation and its history?</Text>}>
@@ -144,6 +203,7 @@ export function Sessions(props: {
           <List
             each={rows()}
             keyExtractor={(row) => row.key}
+            initialScrollIndex={targetIndex(rows())}
             empty={<Text class="text-muted-foreground">{query().trim() ? "No matching conversations" : "No sessions yet"}</Text>}
             class="flex-1"
           >
@@ -156,7 +216,8 @@ export function Sessions(props: {
                     else navigationFailed.set(!props.sdk.navigate("aleph:chat", { session_key: row().key }));
                   }}
                   accessibilityLabel={`Open chat ${title(row())}`}
-                  class={props.workspace?.selected() === row().key
+                  selected={isSelected(row().key)}
+                  class={isSelected(row().key)
                     ? "flex-1 flex-row justify-between gap-2 rounded-(--radius) bg-muted px-2 py-2"
                     : "flex-1 flex-row justify-between gap-2 rounded-(--radius) px-2 py-2 active:bg-muted"}
                 >

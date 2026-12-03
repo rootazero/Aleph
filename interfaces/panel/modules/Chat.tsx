@@ -8,7 +8,7 @@ import { TranscriptList } from "./chat/TranscriptList";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
-import { Sessions } from "./Sessions";
+import { Sessions, type SessionRow } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
@@ -408,8 +408,8 @@ export function Chat(props: {
   void load();
 
   const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
-  const switchConversation = (key: string | null) => {
-    if (!canChangeConversation() || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return;
+  const switchConversation = (key: string | null, force = false) => {
+    if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     attachments.clear();
     companionComplete.set(false);
     composing = false;
@@ -446,7 +446,27 @@ export function Chat(props: {
       setFullscreen(null);
     });
     if (key !== null) void load();
+    return true;
   };
+
+  // Store-level updates cover both renames and deletes. Only a current
+  // conversation missing from a fresh, valid list proves that it was deleted.
+  const stopSessionUpdates = sdk.on("stream.session_updated", ({ data }) => {
+    const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
+    const key = sessionKey();
+    if (!key || update?.session_key !== key || update.origin_run_id) return;
+    void (async () => {
+      try {
+        const result = await sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
+        if (!sdk.active() || key !== sessionKey() || !Array.isArray(result?.sessions)) return;
+        if (result.sessions.some((row) => row.key === key)) return;
+        if (switchConversation(null, true)) notice.set("This conversation was deleted in another window.");
+      } catch {
+        // A failed existence check is not evidence that the conversation was deleted.
+      }
+    })();
+  });
+  cleanup(stopSessionUpdates);
 
   const selectReasoning = async (level: string | null) => {
     if (sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering()) return false;
@@ -488,6 +508,9 @@ export function Chat(props: {
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
     if (!text || !canSend()) return "refused";
     const key = sessionKey();
+    // Normally the composer prevents switching during a send. An external
+    // delete is the exception, so its late result must not reopen the old key.
+    const sendIsStale = () => key !== null && key !== sessionKey();
     const params: Record<string, unknown> = {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
@@ -519,6 +542,7 @@ export function Chat(props: {
     if (!canvasAttachments) draft.set("");
     try {
       const result = await sdk.sendChat(params);
+      if (sendIsStale()) return "refused";
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (!canvasAttachments) attachments.clear();
       ++historyRequest;
@@ -529,6 +553,7 @@ export function Chat(props: {
       return "sent";
     } catch (failure) {
       if (!sdk.active()) return "unknown";
+      if (sendIsStale()) return "refused";
       apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (failure.code === RESOURCE_NOT_FOUND && key) {
