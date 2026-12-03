@@ -21,7 +21,7 @@ import {
   type WakeupRow,
   type WakeupSession,
   type WakeupTrigger,
-} from "./sessionWakeups";
+} from "./sessionWakeupFields";
 
 const TRIGGERS = [
   { kind: "fixed", label: "Fixed interval" },
