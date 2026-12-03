@@ -60,7 +60,9 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   const loading = signal(false);
   const sessionsHidden = signal(false);
   // Session key → its name in `sessions.list`. A session missing there (or a
-  // list that could not be read) keeps its key as the group's name.
+  // list that could not be read) keeps its key as the group's name. Read on
+  // every mount: the shell mounts one tab at a time, so returning here after a
+  // rename in Sessions or Chat reads the new title. Keep it per mount.
   const sessionNames = signal(new Map<string, string>());
   const sessionName = (key: string) => sessionNames().get(key) ?? key;
   let disposed = false;

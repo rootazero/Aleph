@@ -488,6 +488,41 @@ test("Dashboard subagents open Sessions with the subagents' conversation selecte
   expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
 });
 
+test("Dashboard subagents name a conversation renamed in Sessions by its new title", async () => {
+  const node = {
+    node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "sessions.set_topic": (params) => {
+      const { session_key, topic } = params as { session_key: string; topic: string };
+      const row = sessions.find((candidate) => candidate.key === session_key);
+      if (row) row.topic = topic;
+      return { ok: true };
+    },
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor("label:Show Build notes in Sessions");
+  await app.press("label:Show Build notes in Sessions");
+  await app.press("label:Rename Build notes");
+  await app.clear("label:Conversation title");
+  await app.type("label:Conversation title", "Ship notes");
+  await app.press("Save conversation title");
+  await app.waitFor("label:Open chat Ship notes");
+  // Back on Overview, the subagents' group goes by the new title at once.
+  await app.press("label:Open Overview");
+  await app.press("Open subagents");
+  await app.waitFor("label:Show Ship notes in Sessions");
+  expect(app.shows("Build notes")).toBe(false);
+});
+
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
