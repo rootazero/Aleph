@@ -492,11 +492,11 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   expect(app.shows("Queued messages · 3")).toBe(true);
 });
 
-const queuedSessions = (perSession: { session_key: string; depth: number }[]) => gateway({
-  "sessions.list": () => ({ sessions: [
-    { key: "s-1", label: "Release notes", message_count: 3 },
-    { key: "s-2", label: "Build notes", message_count: 5 },
-  ], count: 2 }),
+const queuedSessions = (perSession: { session_key: string; depth: number }[], sessions = [
+  { key: "s-1", label: "Release notes", message_count: 3 },
+  { key: "s-2", label: "Build notes", message_count: 5 },
+]) => gateway({
+  "sessions.list": () => ({ sessions, count: sessions.length }),
   "gateway.metrics.run_concurrency": () => ({
     run_concurrency: { global_in_use: 1, global_total: 4, per_agent_cap: 2, waiting: 0 },
     busy_queue: { total_waiting: perSession.length, per_session: perSession },
@@ -516,6 +516,19 @@ test("Dashboard usage opens Sessions with the queued conversation selected once"
   await app.press("label:Open Sessions");
   await app.waitFor("label:Open chat Build notes");
   expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(false);
+});
+
+test("Dashboard usage scrolls a long Sessions list to the queued conversation", async () => {
+  const many = Array.from({ length: 60 }, (_, index) => ({ key: `s-${index + 1}`, label: `Notes ${index + 1}`, message_count: 1 }));
+  const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-55", depth: 1 }], many) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.press("label:Show s-55 in Sessions");
+  await app.waitFor("label:Open chat Notes 55");
+  const row = app.layout("label:Open chat Notes 55");
+  expect(row?.hidden).toBe(false);
+  expect(row?.clipped).toBe(false);
+  expect(app.accessibility("label:Open chat Notes 55")?.selected).toBe(true);
 });
 
 test("Dashboard usage says when a queued conversation is not in Sessions", async () => {

@@ -1,6 +1,7 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
 // row opens that session in the Chat tab. Another module can hand over a
-// `session_key` intent (Overview's usage queue does) to show that row selected.
+// `session_key` intent (Overview's usage queue does) to show that row selected
+// and scrolled into view.
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
@@ -46,6 +47,11 @@ export function Sessions(props: {
   const targetMissing = () => {
     const rows = sessions();
     return target() !== null && rows !== null && !rows.some((row) => row.key === target());
+  };
+  // A long list opens on the handed-over row rather than its first rows.
+  const targetIndex = (rows: SessionRow[]) => {
+    const index = rows.findIndex((row) => row.key === target());
+    return index >= 0 ? index : undefined;
   };
   const loading = signal(false);
   let mounted = true;
@@ -158,6 +164,7 @@ export function Sessions(props: {
           <List
             each={rows()}
             keyExtractor={(row) => row.key}
+            initialScrollIndex={targetIndex(rows())}
             empty={<Text class="text-muted-foreground">{query().trim() ? "No matching conversations" : "No sessions yet"}</Text>}
             class="flex-1"
           >
