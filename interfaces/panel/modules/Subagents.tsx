@@ -1,3 +1,5 @@
+// Subagent trees (`subagent.tree`), one group per root session. A group's
+// session opens in Sessions with that conversation selected.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
@@ -54,6 +56,7 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   });
   const error = signal<string | null>(null);
   const loading = signal(false);
+  const sessionsHidden = signal(false);
   let disposed = false;
   let pending = false;
 
@@ -121,6 +124,9 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
       <If when={error() ?? (nodes() !== null && snapshot() === null ? "Subagents could not be loaded." : null)}>
         {(message) => <Text class="text-destructive">{message()}</Text>}
       </If>
+      <If when={sessionsHidden()}>
+        <Text class="text-destructive">Sessions is hidden. Show it in Settings to open this conversation.</Text>
+      </If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-3">
           <If when={snapshot()?.length === 0}><Text class="text-muted-foreground">
@@ -128,7 +134,11 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
           </Text></If>
           <Each of={snapshot() ?? []} key={(tree) => tree.session}>
             {(tree) => <View class="gap-2">
-              <Text class="font-semibold text-foreground">{tree().session}</Text>
+              <Button class="justify-start rounded p-1 active:bg-muted"
+                accessibilityLabel={`Show ${tree().session} in Sessions`}
+                onPress={() => sessionsHidden.set(!sdk.navigate("aleph:sessions", { session_key: tree().session }))}>
+                <Text class="font-semibold text-foreground">{tree().session}</Text>
+              </Button>
               <Each of={tree().roots} key={(root) => root.node.node_id}>
                 {(root) => <SubagentBranch branch={root} />}
               </Each>

@@ -1,6 +1,6 @@
 // The caller's sessions (`sessions.list`, already scoped by the Gateway). A
 // row opens that session in the Chat tab. Another module can hand over a
-// `session_key` intent (Overview's usage queue does) to show that row selected
+// `session_key` intent (Overview's usage queue and subagents do) to show that row selected
 // and scrolled into view.
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
