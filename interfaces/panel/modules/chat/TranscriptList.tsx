@@ -104,11 +104,33 @@ export function TranscriptList(props: {
   effect(() => {
     const keys = props.keys();
     props.groupRevision();
-    layout.set(untracked(() => groupToolCalls(keys, (key) => {
-      const row = props.row(key)?.();
-      return row?.kind === "tool" && row.groupable ? row.run_id : undefined;
-    })));
+    untracked(() => {
+      const previous = layout();
+      const next = groupToolCalls(keys, (key) => {
+        const row = props.row(key)?.();
+        return row?.kind === "tool" && row.groupable ? row.run_id : undefined;
+      });
+      const readers = open();
+      const inherited = new Set(expanded());
+      for (const members of next.groups.values()) {
+        if (members.some((key) => previous.groups.has(key) || previous.anchor.has(key))) continue;
+        if (members.some((key) => readers.has(key))) {
+          for (const key of members) inherited.add(key);
+        }
+      }
+      if (inherited.size !== expanded().size) expanded.set(inherited);
+      layout.set(next);
+    });
   });
+  const groupStatus = (members: string[]) => {
+    const counts = { pending: 0, running: 0, ok: 0, error: 0 };
+    for (const key of members) {
+      const row = props.row(key)?.();
+      if (row?.kind === "tool") counts[row.status]++;
+    }
+    return [counts.error && `${counts.error} failed`, counts.pending && `${counts.pending} unknown`,
+      counts.running && `${counts.running} running`].filter(Boolean).join(" · ");
+  };
   let list: ListRef | undefined;
   let restoreFocus: string | null = null;
   let frame: number | undefined;
@@ -332,6 +354,7 @@ export function TranscriptList(props: {
                   onPress={() => toggleGroup(members())}
                   class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                   <Text>{groupOpen(members()) ? "▾" : "▸"} Explored {members().length} calls</Text>
+                  <If when={groupStatus(members())}>{(status) => <Text class="text-muted-foreground">{status()}</Text>}</If>
                 </Button>
                 <If when={groupOpen(members()) || members().includes(props.fullscreen() ?? "")}>
                   <Each of={members()} key={(key) => key}>{renderItem}</Each>
