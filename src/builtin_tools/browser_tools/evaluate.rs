@@ -143,7 +143,11 @@ impl AlephTool for BrowserEvaluateTool {
                     super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
-            Err(e) => Ok(BrowserEvaluateOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
+            Err(e) => Ok(BrowserEvaluateOutput::failed(super::operation_error_text(
+                &self.manager,
+                Self::NAME,
+                &e,
+            )?)),
         }
     }
 }

@@ -132,7 +132,10 @@ impl MarkdownSessionStore {
     }
 
     /// Read the first UTF-8 page of the stored archive transcript.
-    pub async fn read_transcript_preview(&self, session_id: &str) -> std::io::Result<(String, bool)> {
+    pub async fn read_transcript_preview(
+        &self,
+        session_id: &str,
+    ) -> std::io::Result<(String, bool)> {
         self.read_archive_preview(session_id, "transcript.md").await
     }
 
@@ -141,7 +144,8 @@ impl MarkdownSessionStore {
         &self,
         session_id: &str,
     ) -> std::io::Result<(String, bool)> {
-        self.read_archive_preview(session_id, "tool_outputs.md").await
+        self.read_archive_preview(session_id, "tool_outputs.md")
+            .await
     }
 
     async fn read_archive_preview(

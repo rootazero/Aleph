@@ -161,9 +161,11 @@ impl AlephTool for BrowserNavigateTool {
                             super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                     },
-                    Err(e) => {
-                        BrowserNavigateOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)
-                    }
+                    Err(e) => BrowserNavigateOutput::failed(super::operation_error_text(
+                        &self.manager,
+                        Self::NAME,
+                        &e,
+                    )?),
                 },
             );
         }
@@ -197,7 +199,11 @@ impl AlephTool for BrowserNavigateTool {
                     super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
-            Err(e) => Ok(BrowserNavigateOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
+            Err(e) => Ok(BrowserNavigateOutput::failed(super::operation_error_text(
+                &self.manager,
+                Self::NAME,
+                &e,
+            )?)),
         }
     }
 }

@@ -101,6 +101,7 @@ pub mod handlers;
 pub mod mcp_scope_view;
 pub mod null;
 pub mod probes;
+pub(crate) mod protected_input;
 pub mod registration_scope;
 pub mod registry;
 pub mod runtime_state;

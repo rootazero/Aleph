@@ -46,7 +46,7 @@ pub use constants::{
     VEO2_DURATION_RANGE, VEO3_DURATIONS,
 };
 pub use helpers::{
-    is_valid_veo_aspect_ratio, is_valid_resolution, is_valid_veo2_duration, is_valid_veo3_duration,
+    is_valid_resolution, is_valid_veo2_duration, is_valid_veo3_duration, is_valid_veo_aspect_ratio,
 };
 pub use provider::GoogleVeoProvider;
 pub use types::{

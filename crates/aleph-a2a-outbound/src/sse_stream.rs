@@ -239,7 +239,7 @@ fn parse_event(event_type: &str, data: &str) -> Result<Option<UpdateEvent>, A2AE
     }
 }
 
-pub use aleph_a2a_wire::{FoldedOutcome, artifact_text, fold_stream};
+pub use aleph_a2a_wire::{artifact_text, fold_stream, FoldedOutcome};
 
 #[cfg(test)]
 mod tests {

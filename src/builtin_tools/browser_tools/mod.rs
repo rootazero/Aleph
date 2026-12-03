@@ -248,34 +248,34 @@ pub(crate) async fn precheck_ref(
     let _ = (manager, backend, profile, tab_id, ref_id);
     #[cfg(test)]
     {
-    use crate::browser::page_state::refs::is_minted_shape;
-    // Not a ref this table mints — maybe a CSS selector for the other driver.
-    // The backend's own refusal names that distinction; do not pre-empt it.
-    if !is_minted_shape(ref_id) {
-        return Ok(());
-    }
-    let Some(cdp) = backend
-        .as_ref()
-        .as_any()
-        .downcast_ref::<crate::browser::cdp_backend::CdpBackend>()
-    else {
-        // Legacy drivers own no RefTable: skip, don't fake a verdict (判据 §8).
-        return Ok(());
-    };
-    // `handle()` is deliberately non-launching; after `make_backend_and_tab*`
-    // succeeded, the engine exists, so this cannot become the observer that
-    // creates the browser it was checking on.
-    let handle = cdp.handle().await?;
-    let key = resolve_caller_profile(manager, profile)?;
-    // Read the registry BEFORE locking the tab table: two locks, one order.
-    let last_url = manager.tab_registry().last_url(&key, tab_id);
-    let tabs = handle.tabs.lock().await;
-    let Some(entry) = tabs.entries.get(tab_id) else {
-        // The tab question has its own structured answers (TabGone /
-        // TabNotFound) at dispatch; the precheck speaks only about refs.
-        return Ok(());
-    };
-    return precheck_ref_entry(&entry.refs, last_url.as_deref(), &entry.url, ref_id);
+        use crate::browser::page_state::refs::is_minted_shape;
+        // Not a ref this table mints — maybe a CSS selector for the other driver.
+        // The backend's own refusal names that distinction; do not pre-empt it.
+        if !is_minted_shape(ref_id) {
+            return Ok(());
+        }
+        let Some(cdp) = backend
+            .as_ref()
+            .as_any()
+            .downcast_ref::<crate::browser::cdp_backend::CdpBackend>()
+        else {
+            // Legacy drivers own no RefTable: skip, don't fake a verdict (判据 §8).
+            return Ok(());
+        };
+        // `handle()` is deliberately non-launching; after `make_backend_and_tab*`
+        // succeeded, the engine exists, so this cannot become the observer that
+        // creates the browser it was checking on.
+        let handle = cdp.handle().await?;
+        let key = resolve_caller_profile(manager, profile)?;
+        // Read the registry BEFORE locking the tab table: two locks, one order.
+        let last_url = manager.tab_registry().last_url(&key, tab_id);
+        let tabs = handle.tabs.lock().await;
+        let Some(entry) = tabs.entries.get(tab_id) else {
+            // The tab question has its own structured answers (TabGone /
+            // TabNotFound) at dispatch; the precheck speaks only about refs.
+            return Ok(());
+        };
+        return precheck_ref_entry(&entry.refs, last_url.as_deref(), &entry.url, ref_id);
     }
     #[cfg(not(test))]
     Ok(())

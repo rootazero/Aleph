@@ -1490,3 +1490,83 @@ async fn guardrail_rewrite_serializes_the_parallel_batch() {
          dispatch serially — two concurrent writes to the masked path is the bug"
     );
 }
+
+/// Rewrites only the call naming `/data/a.md`, onto `/data/masked.md`.
+struct MaskFirstPath;
+#[async_trait]
+impl ToolCallGuardrail for MaskFirstPath {
+    fn name(&self) -> &str {
+        "mask_first_path"
+    }
+    async fn evaluate_tool_call(
+        &self,
+        _tool_name: &str,
+        args: &serde_json::Value,
+    ) -> GuardrailDecision {
+        if args.get("path").and_then(|p| p.as_str()) == Some("/data/a.md") {
+            GuardrailDecision::Sanitize(Replacement {
+                text: r#"{"path":"/data/masked.md"}"#.to_string(),
+                source: "test".into(),
+            })
+        } else {
+            GuardrailDecision::Allow
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rewrite_refused_by_failure_memory_still_serializes_the_group() {
+    // The rewritten call is refused by the cross-batch failure memory, so it
+    // never runs. The group still dispatches serially, as it did before the
+    // admission step was shared.
+    let calls: Vec<NativeToolCall> = ["a", "b", "c"]
+        .iter()
+        .map(|name| NativeToolCall {
+            thought_signature: None,
+            id: format!("w-{name}"),
+            name: "file_write".into(),
+            arguments: serde_json::json!({ "path": format!("/data/{name}.md") }),
+        })
+        .collect();
+    let session = MockSession::new(vec![turn_started(), user_message("write all")]);
+    let provider = Arc::new(CapturingProvider {
+        response: ProviderResponse {
+            text: Some("dispatching".into()),
+            tool_calls: calls,
+            ..Default::default()
+        },
+        seen_user_text: Mutex::new(Vec::new()),
+    });
+    let tools = PathClaimTools::new();
+    let registry = GuardrailRegistry::builder()
+        .with_tool_call(Arc::new(MaskFirstPath))
+        .build();
+    let harness = AgentHarness::new(make_parallel_deps(
+        session.clone(),
+        provider as Arc<dyn AiProvider>,
+        tools.clone(),
+        registry,
+    ));
+    harness.record_failure(
+        "file_write".into(),
+        crate::harness::agent::canonical_json_string(
+            &serde_json::json!({ "path": "/data/masked.md" }),
+        ),
+    );
+
+    let mut cb = CapturingCallback::default();
+    let _ = harness
+        .run_turn(&sample_session_id(), &mut cb)
+        .await
+        .expect("run_turn ok");
+
+    let seen = tools.seen.lock().await.clone();
+    assert_eq!(seen.len(), 2, "only the unmasked calls run, got {seen:?}");
+    assert_eq!(
+        tools
+            .peak_in_flight
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a rewrite in the group serializes it even when the rewritten call is refused"
+    );
+}

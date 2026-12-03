@@ -6,12 +6,12 @@ use super::{ExtensionManager, PluginStatus};
 use crate::sync_primitives::Arc;
 use futures::FutureExt;
 use std::sync::{
-    Mutex,
     atomic::{AtomicBool, Ordering},
+    Mutex,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::manifest::{PluginManifest, adapter::AdapterOutput};
+use super::manifest::{adapter::AdapterOutput, PluginManifest};
 use super::runtime::wasm::WasmMountIdentity;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::registry::{

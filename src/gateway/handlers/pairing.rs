@@ -447,13 +447,11 @@ mod tests {
         );
 
         // Verify approved
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_some());
         // ...and adopted by the owner, unchanged from before the parameter
         // existed.
         assert_eq!(
@@ -497,7 +495,9 @@ mod tests {
             .upsert("telegram", "tg-bob", HashMap::new())
             .await
             .unwrap();
-        let guard = super::super::users::role_update_guard("u-bob").lock_owned().await;
+        let guard = super::super::users::role_update_guard("u-bob")
+            .lock_owned()
+            .await;
         let approval = handle_approve(
             JsonRpcRequest::new(
                 "pairing.approve",
@@ -660,13 +660,11 @@ mod tests {
         assert!(response.error.unwrap().message.contains("no such user"));
 
         // And the request is untouched — a refused approval must not half-apply.
-        assert!(
-            store
-                .approved_sender("telegram", "tg-43")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(store
+            .approved_sender("telegram", "tg-43")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -691,13 +689,11 @@ mod tests {
         assert!(response.is_success());
 
         // Verify NOT approved
-        assert!(
-            store
-                .approved_sender("imessage", "+15551234567")
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(store
+            .approved_sender("imessage", "+15551234567")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     /// The startup banner claims these methods answer. This asserts they do.

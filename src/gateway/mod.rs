@@ -33,9 +33,9 @@ pub mod capability_events;
 mod capability_events_tests;
 #[cfg(test)]
 mod capability_terminal_tests;
-pub mod desktop_capability;
 pub mod credential_planner;
 pub mod data_url;
+pub mod desktop_capability;
 pub mod event_bus;
 pub mod event_emitter;
 pub mod events;
@@ -64,7 +64,6 @@ pub mod subagents;
 pub mod surface;
 pub mod tls;
 pub mod tool_display;
-
 
 // Phase 4: Multi-Agent & Dispatcher
 pub mod agent_binding;

@@ -370,13 +370,11 @@ mod tests {
     fn compound_command_does_not_steer_on_unrelated_skill_listing() {
         // End-to-end: `/etc/hosts` is filtered out before any FS classification,
         // so this is deterministic regardless of the machine's real skill dirs.
-        assert!(
-            skill_read_steer(
-                "bash",
-                &json!({"cmd": "ls ~/.aleph/skills/foo && cat /etc/hosts"})
-            )
-            .is_none()
-        );
+        assert!(skill_read_steer(
+            "bash",
+            &json!({"cmd": "ls ~/.aleph/skills/foo && cat /etc/hosts"})
+        )
+        .is_none());
     }
 
     #[test]

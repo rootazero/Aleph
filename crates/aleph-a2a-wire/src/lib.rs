@@ -87,4 +87,4 @@ pub fn append_path(base: &Url, suffix: &str) -> Url {
 mod delivery;
 mod stream_fold;
 pub use delivery::DeliveryStatus;
-pub use stream_fold::{FoldedOutcome, artifact_text, fold_stream};
+pub use stream_fold::{artifact_text, fold_stream, FoldedOutcome};

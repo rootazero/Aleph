@@ -401,9 +401,10 @@ impl AlephTool for BrowserSnapshotTool {
         };
 
         match super::make_backend_and_tab_guarded(&self.manager, &args.profile).await {
-            Ok((backend, tab_id)) => self
-                .snapshot_via(backend.as_ref(), &args.profile, &tab_id, max_chars, format)
-                .await,
+            Ok((backend, tab_id)) => {
+                self.snapshot_via(backend.as_ref(), &args.profile, &tab_id, max_chars, format)
+                    .await
+            }
             Err(e) => Ok(BrowserSnapshotOutput {
                 success: false,
                 snapshot: None,
@@ -870,7 +871,8 @@ mod tests {
         };
         let out = crate::approval::with_call_identity(Some(identity), async {
             tool.snapshot_via(&fake, "default", "1", max_chars, SnapshotFormat::Text)
-                .await.unwrap()
+                .await
+                .unwrap()
         })
         .await;
 
@@ -919,7 +921,8 @@ mod tests {
         let fake = FakeBackend::new(None).with_snapshot_text(tree);
         let out = tool
             .snapshot_via(&fake, "default", "1", 30_000, SnapshotFormat::Text)
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(out.success && !out.truncated, "{:?}", out.message);
         let fenced = crate::security::content_sanitizer::split_external_fence(
             out.snapshot.as_deref().unwrap(),
@@ -943,7 +946,8 @@ mod tests {
         let fake = FakeBackend::new(None).with_snapshot_text(&big);
         let out = tool
             .snapshot_via(&fake, "default", "1", 5_000, SnapshotFormat::Text)
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(out.truncated);
         let snapshot = out.snapshot.unwrap();
         let (cut, was_cut) = super::super::bound_content(&big, 5_000);

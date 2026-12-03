@@ -20,10 +20,10 @@ pub(crate) use aleph_ssrf_connect::ip;
 pub use aleph_ssrf_connect::policy;
 
 // Re-export public API for backward compatibility
-pub use fetch::{SafeFetchRequest, SafeFetchResponse, safe_fetch};
+pub use fetch::{safe_fetch, SafeFetchRequest, SafeFetchResponse};
 pub use policy::SsrfPolicy;
 
-pub use aleph_ssrf_connect::{SsrfError, validate_scheme};
+pub use aleph_ssrf_connect::{validate_scheme, SsrfError};
 use url::Url;
 /// Validates a URL with DNS resolution and returns the pinned `SocketAddr`.
 ///

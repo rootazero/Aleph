@@ -235,7 +235,9 @@ pub enum AlephError {
     Validation(String),
 
     /// The tool was dispatched and no definitive result was received.
-    #[error("The outcome of tool '{name}' is unknown. Check current state before attempting it again.")]
+    #[error(
+        "The outcome of tool '{name}' is unknown. Check current state before attempting it again."
+    )]
     ToolOutcomeUnknown { name: String },
 
     /// ACP harness operation failed with a classified reason.

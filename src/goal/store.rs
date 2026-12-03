@@ -1947,7 +1947,9 @@ mod tests {
             .register_budget_member("sess-tree", "sess-tree", 0, 4)
             .unwrap());
         // Unbudgeted goal → not enrolled.
-        store.put_without_origin(&Goal::new("sess-plain", "obj", 0, 1)).unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-plain", "obj", 0, 1))
+            .unwrap();
         assert!(!store
             .register_budget_member("sess-plain", "agent:child:main", 0, 5)
             .unwrap());
@@ -1996,10 +1998,18 @@ mod tests {
         let (store, _d) = temp_store();
         // The goal waits on task A, then is re-pointed at task B.
         store
-            .put_without_origin(&Goal::new("sess-1", "obj", 0, 0).with_wait_on_task("a".into(), None, 1))
+            .put_without_origin(&Goal::new("sess-1", "obj", 0, 0).with_wait_on_task(
+                "a".into(),
+                None,
+                1,
+            ))
             .unwrap();
         store
-            .put_without_origin(&Goal::new("sess-1", "obj", 0, 0).with_wait_on_task("b".into(), None, 1))
+            .put_without_origin(&Goal::new("sess-1", "obj", 0, 0).with_wait_on_task(
+                "b".into(),
+                None,
+                1,
+            ))
             .unwrap();
 
         // The stale wake (which observed task A) must not release task B.
@@ -2030,8 +2040,12 @@ mod tests {
     #[test]
     fn put_replaces_existing_for_same_session() {
         let (store, _d) = temp_store();
-        store.put_without_origin(&Goal::new("sess-1", "first", 0, 0)).unwrap();
-        store.put_without_origin(&Goal::new("sess-1", "second", 0, 0)).unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-1", "first", 0, 0))
+            .unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-1", "second", 0, 0))
+            .unwrap();
         let got = store.get("sess-1").unwrap().unwrap();
         assert_eq!(got.objective, "second", "one active goal per session");
     }
@@ -2045,7 +2059,9 @@ mod tests {
     #[test]
     fn delete_removes_row() {
         let (store, _d) = temp_store();
-        store.put_without_origin(&Goal::new("sess-1", "x", 0, 0)).unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-1", "x", 0, 0))
+            .unwrap();
         store.delete("sess-1").unwrap();
         assert!(store.get("sess-1").unwrap().is_none());
     }
@@ -2053,8 +2069,12 @@ mod tests {
     #[test]
     fn list_all_returns_every_session_goal() {
         let (store, _d) = temp_store();
-        store.put_without_origin(&Goal::new("sess-1", "a", 0, 0)).unwrap();
-        store.put_without_origin(&Goal::new("sess-2", "b", 0, 0)).unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-1", "a", 0, 0))
+            .unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-2", "b", 0, 0))
+            .unwrap();
         let all = store.list_all().unwrap();
         assert_eq!(all.len(), 2);
         let mut objs: Vec<&str> = all.iter().map(|g| g.objective.as_str()).collect();
@@ -2412,7 +2432,9 @@ mod tests {
             GoalStatus::Blocked
         );
         // A passive goal is never abandonable (its recovery is the user).
-        store.put_without_origin(&Goal::new("sess-passive", "obj", 0, 1)).unwrap();
+        store
+            .put_without_origin(&Goal::new("sess-passive", "obj", 0, 1))
+            .unwrap();
         assert!(!store
             .block_if_abandonable("sess-passive", "abandoned", 100)
             .unwrap());

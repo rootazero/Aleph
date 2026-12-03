@@ -302,6 +302,9 @@ pub enum DanglingProvenance {
     /// those the weaker claim is the honest one: an unknown provenance must
     /// not be read as "this restart".
     EarlierRun,
+    /// Left by a run that stopped early in THIS process. The reducer never
+    /// answers this: a log cannot show it, only the live repair path knows.
+    RunAborted,
 }
 
 /// A tool call that crossed the dispatch line and never got a receipt.

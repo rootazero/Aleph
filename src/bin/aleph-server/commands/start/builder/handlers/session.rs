@@ -1,5 +1,5 @@
 use super::{
-    Arc, ChannelRegistry, GatewayServer, channel_handlers, discord_panel_handlers, session_handlers,
+    channel_handlers, discord_panel_handlers, session_handlers, Arc, ChannelRegistry, GatewayServer,
 };
 
 // ─── register_session_handlers ───────────────────────────────────────────────

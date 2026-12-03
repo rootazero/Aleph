@@ -16,7 +16,7 @@ use crate::capability::descriptor::{
 use crate::capability::facade::Scope;
 use crate::capability::ownership::{LifetimeScope, OwnerRef, VisibilityScope};
 use crate::tools::descriptor::{
-    ReplayPolicy, ToolCapabilityDescriptor, ToolSource, canonicalize_json, canonicalize_services,
+    canonicalize_json, canonicalize_services, ReplayPolicy, ToolCapabilityDescriptor, ToolSource,
 };
 use sha2::{Digest, Sha256};
 

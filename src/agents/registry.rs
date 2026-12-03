@@ -838,11 +838,9 @@ mod tests {
     fn lookup_with_overlay_unknown_id_returns_none() {
         let registry = AgentRegistry::with_builtins();
         let project = tempfile::tempdir().unwrap();
-        assert!(
-            registry
-                .lookup_with_overlay("nonexistent_agent_id", Some(project.path()))
-                .is_none()
-        );
+        assert!(registry
+            .lookup_with_overlay("nonexistent_agent_id", Some(project.path()))
+            .is_none());
     }
 
     #[test]
@@ -1039,19 +1037,15 @@ mod tests {
 
         assert!(registry.resolve("p2-proj-agent", Some(p.path())).is_some());
         assert!(registry.resolve("p2-proj-agent", Some(q.path())).is_none());
-        assert!(
-            registry
-                .resolve("p2-global-agent", Some(q.path()))
-                .is_some()
-        );
+        assert!(registry
+            .resolve("p2-global-agent", Some(q.path()))
+            .is_some());
         // The Global-keyed agent is visible everywhere, including from the
         // project that owns the project-scoped one — `Global` is not merely
         // "the fallback outside `p`", it is unconditionally visible.
-        assert!(
-            registry
-                .resolve("p2-global-agent", Some(p.path()))
-                .is_some()
-        );
+        assert!(registry
+            .resolve("p2-global-agent", Some(p.path()))
+            .is_some());
 
         let in_p = registry.available_agent_ids(Some(p.path()));
         let in_q = registry.available_agent_ids(Some(q.path()));

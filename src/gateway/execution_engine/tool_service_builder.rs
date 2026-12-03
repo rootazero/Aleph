@@ -295,7 +295,7 @@ mod tests {
     use super::*;
     use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
     use async_trait::async_trait;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use tokio_util::sync::CancellationToken;
 
     /// See `session::service::tests::the_accessor_exposes_this_handle_to_the_roster`
@@ -504,7 +504,7 @@ mod progressive_tests {
     use super::*;
     use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
     use async_trait::async_trait;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use tokio_util::sync::CancellationToken;
 

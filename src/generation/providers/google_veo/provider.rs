@@ -5,7 +5,7 @@ use super::constants::{
     DEFAULT_RESOLUTION, DEFAULT_TIMEOUT_SECS, MAX_POLL_ATTEMPTS, POLL_INTERVAL_SECS,
     VEO2_DURATION_RANGE,
 };
-use super::helpers::{is_valid_veo_aspect_ratio, is_valid_veo3_duration, parse_error_response};
+use super::helpers::{is_valid_veo3_duration, is_valid_veo_aspect_ratio, parse_error_response};
 use super::types::{
     VeoInstance, VeoOperationResponse, VeoParameters, VeoPredictResponse, VeoRequest,
 };

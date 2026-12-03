@@ -31,7 +31,7 @@ fn dash_if_empty(value: &str) -> String {
 /// (not a filesystem path), so the same call works whether the daemon is local
 /// or remote. Keeping the encoding here keeps the interface a pure I/O shim (R4).
 fn zip_install_params(zip_path: &std::path::Path) -> CliResult<Value> {
-    use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
     let bytes = fs::read(zip_path).map_err(|e| {
         CliError::Other(format!("Failed to read zip '{}': {e}", zip_path.display()))
     })?;

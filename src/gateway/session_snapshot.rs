@@ -271,7 +271,9 @@ fn dangling_view(call: &crate::session::reduction::DanglingCall) -> DanglingCall
         tool_name: call.tool_name.clone(),
         provenance: match call.provenance {
             DanglingProvenance::ThisRestart => DanglingCallView::THIS_RESTART,
-            DanglingProvenance::EarlierRun => DanglingCallView::EARLIER_RUN,
+            DanglingProvenance::EarlierRun | DanglingProvenance::RunAborted => {
+                DanglingCallView::EARLIER_RUN
+            }
         }
         .to_string(),
         denied: call.denied,

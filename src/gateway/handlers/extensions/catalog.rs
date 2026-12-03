@@ -3,7 +3,7 @@
 //! across MCP / plugins / skills).
 
 use crate::gateway::handlers::parse_params;
-use crate::gateway::protocol::{INTERNAL_ERROR, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR};
 use crate::hub::cache::{CatalogCache, CatalogFilter};
 use crate::hub::reconcile::{collect_installed, mark_installed_state};
 use crate::hub::types::{ExtensionCategory, ExtensionEntry, ExtensionKind};

@@ -149,7 +149,11 @@ impl AlephTool for BrowserTabsTool {
         let (profile, backend) = match resolved {
             Ok(pair) => pair,
             Err(e) => {
-                return Ok(BrowserTabsOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
+                return Ok(BrowserTabsOutput::failed(super::operation_error_text(
+                    &self.manager,
+                    Self::NAME,
+                    &e,
+                )?));
             }
         };
 
@@ -201,7 +205,7 @@ impl AlephTool for BrowserTabsTool {
                     // explicitly closed kept its entry for the life of the
                     // process.
                     #[cfg(test)]
-                            self.manager.forget_fixture_tab(&profile, &tab_id);
+                    self.manager.forget_fixture_tab(&profile, &tab_id);
                     Ok(BrowserTabsOutput {
                         success: true,
                         tabs: None,

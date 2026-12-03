@@ -59,7 +59,9 @@ pub struct AlertModel {
 impl AlertModel {
     /// Constructs an empty connection-local projection.
     pub fn new() -> Self {
-        Self { state: Default::default() }
+        Self {
+            state: Default::default(),
+        }
     }
 
     /// Records an admitted Gateway notification and reports a change.
@@ -495,45 +497,63 @@ pub struct PanelModel;
 impl PanelModel {
     /// Decode the canonical paired-device roster before rendering any row.
     pub fn paired_devices(result: JsonValue) -> Option<JsonValue> {
-        let roster = serde_json::from_value::<aleph_protocol::devices::PairedDeviceList>(result).ok()?;
-        Some(serde_json::Value::Array(roster.devices.iter().map(|device| serde_json::json!({
-            "device_id": device.device_id,
-            "device_name": device.device_name,
-            "connected": device.connected,
-            "last_seen_at": device.last_seen_at,
-            "connected_since": device.connected_since,
-            "owner": device.owner_label(),
-        })).collect()))
+        let roster =
+            serde_json::from_value::<aleph_protocol::devices::PairedDeviceList>(result).ok()?;
+        Some(serde_json::Value::Array(
+            roster
+                .devices
+                .iter()
+                .map(|device| {
+                    serde_json::json!({
+                        "device_id": device.device_id,
+                        "device_name": device.device_name,
+                        "connected": device.connected,
+                        "last_seen_at": device.last_seen_at,
+                        "connected_since": device.connected_since,
+                        "owner": device.owner_label(),
+                    })
+                })
+                .collect(),
+        ))
     }
 
     /// Driver spellings accepted by the Gateway Browser settings handler.
     pub fn browser_drivers() -> Vec<String> {
-        aleph_protocol::browser::BROWSER_DRIVER_WIRE.map(str::to_owned).to_vec()
+        aleph_protocol::browser::BROWSER_DRIVER_WIRE
+            .map(str::to_owned)
+            .to_vec()
     }
 
     /// Metadata for the shared messaging channel forms.
     pub fn channel_settings() -> JsonValue {
-        use shared_ui_logic::channels::{ALL_CHANNELS, FieldKind};
+        use shared_ui_logic::channels::{FieldKind, ALL_CHANNELS};
 
-        let platforms: Vec<_> = ALL_CHANNELS.iter().map(|channel| {
-            let fields: Vec<_> = channel.fields.iter().map(|field| {
-                let (kind, min, max) = match field.kind {
-                    FieldKind::Text => ("text", None, None),
-                    FieldKind::Secret => ("secret", None, None),
-                    FieldKind::Url => ("url", None, None),
-                    FieldKind::Number { min, max } => ("number", Some(min), Some(max)),
-                    FieldKind::Toggle => ("toggle", None, None),
-                    FieldKind::TagList => ("tags", None, None),
-                    FieldKind::Select => ("select", None, None),
-                };
-                json!({"key": field.key, "label": field.label, "kind": kind,
+        let platforms: Vec<_> = ALL_CHANNELS
+            .iter()
+            .map(|channel| {
+                let fields: Vec<_> = channel
+                    .fields
+                    .iter()
+                    .map(|field| {
+                        let (kind, min, max) = match field.kind {
+                            FieldKind::Text => ("text", None, None),
+                            FieldKind::Secret => ("secret", None, None),
+                            FieldKind::Url => ("url", None, None),
+                            FieldKind::Number { min, max } => ("number", Some(min), Some(max)),
+                            FieldKind::Toggle => ("toggle", None, None),
+                            FieldKind::TagList => ("tags", None, None),
+                            FieldKind::Select => ("select", None, None),
+                        };
+                        json!({"key": field.key, "label": field.label, "kind": kind,
                     "placeholder": field.placeholder, "help": field.help,
                     "required": field.required, "default_value": field.default_value,
                     "options": field.options, "min": min, "max": max})
-            }).collect();
-            json!({"id": channel.id, "name": channel.name,
+                    })
+                    .collect();
+                json!({"id": channel.id, "name": channel.name,
                 "description": channel.description, "fields": fields})
-        }).collect();
+            })
+            .collect();
         json!(platforms)
     }
 
@@ -554,18 +574,22 @@ impl PanelModel {
     pub fn search_presets() -> JsonValue {
         let rows: Vec<_> = aleph_protocol::search::CONFIGURABLE_SEARCH_PROVIDERS
             .iter()
-            .map(|preset| json!({
-                "name": preset.name,
-                "label": preset.display_name,
-                "defaultBaseUrl": preset.default_base_url,
-            }))
+            .map(|preset| {
+                json!({
+                    "name": preset.name,
+                    "label": preset.display_name,
+                    "defaultBaseUrl": preset.default_base_url,
+                })
+            })
             .collect();
         json!(rows)
     }
 
     /// Runtime dependencies associated with a configured browser driver.
     pub fn browser_required_runtimes(driver: String) -> JsonValue {
-        json!(shared_ui_logic::browser_settings::required_runtimes(&driver))
+        json!(shared_ui_logic::browser_settings::required_runtimes(
+            &driver
+        ))
     }
 
     /// Encodes the optional archived-workspace filter.
@@ -597,7 +621,12 @@ impl PanelModel {
         description: Option<String>,
         icon: Option<String>,
     ) -> JsonValue {
-        json!(aleph_protocol::workspace::WorkspaceCreateParams { id, name, description, icon })
+        json!(aleph_protocol::workspace::WorkspaceCreateParams {
+            id,
+            name,
+            description,
+            icon
+        })
     }
 
     /// Encodes only the supplied workspace edits.
@@ -607,7 +636,12 @@ impl PanelModel {
         description: Option<String>,
         icon: Option<String>,
     ) -> JsonValue {
-        json!(aleph_protocol::workspace::WorkspaceUpdateParams { id, name, description, icon })
+        json!(aleph_protocol::workspace::WorkspaceUpdateParams {
+            id,
+            name,
+            description,
+            icon
+        })
     }
 
     pub fn native_artifact_save_available() -> bool {
@@ -635,8 +669,8 @@ impl PanelModel {
     /// Project admitted live and replay trace entries with the shared Panel preset.
     pub fn trace_rows(entries: JsonValue) -> JsonValue {
         use aleph_protocol::{
-            AgentTracePresentationPreset, AgentTraceReplayEntry,
-            present_agent_trace_event_with_preset,
+            present_agent_trace_event_with_preset, AgentTracePresentationPreset,
+            AgentTraceReplayEntry,
         };
 
         let Ok(entries) = serde_json::from_value::<Vec<AgentTraceReplayEntry>>(entries) else {
@@ -658,13 +692,15 @@ impl PanelModel {
 
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue, sort: String, filter: String) -> JsonValue {
-        use aleph_protocol::subagent_tree::{SubagentNode, build_tree};
-        use shared_ui_logic::subagent_tree::{FilterMode, SortMode, arrange};
+        use aleph_protocol::subagent_tree::{build_tree, SubagentNode};
+        use shared_ui_logic::subagent_tree::{arrange, FilterMode, SortMode};
         use std::collections::BTreeMap;
 
         let (Some(sort), Some(filter)) = (
             SortMode::ALL.into_iter().find(|mode| mode.label() == sort),
-            FilterMode::ALL.into_iter().find(|mode| mode.label() == filter),
+            FilterMode::ALL
+                .into_iter()
+                .find(|mode| mode.label() == filter),
         ) else {
             return JsonValue::Null;
         };
@@ -673,10 +709,14 @@ impl PanelModel {
         };
         let mut sessions: BTreeMap<String, Vec<SubagentNode>> = BTreeMap::new();
         for node in nodes {
-            sessions.entry(node.root_session.clone()).or_default().push(node);
+            sessions
+                .entry(node.root_session.clone())
+                .or_default()
+                .push(node);
         }
         JsonValue::Array(
-            sessions.into_iter()
+            sessions
+                .into_iter()
                 .filter_map(|(session, nodes)| {
                     let roots = arrange(build_tree(&nodes), sort, filter);
                     (!roots.is_empty()).then(|| json!({ "session": session, "roots": roots }))

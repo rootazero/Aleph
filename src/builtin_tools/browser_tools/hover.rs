@@ -122,7 +122,11 @@ impl AlephTool for BrowserHoverTool {
                     {
                         return Ok(BrowserHoverOutput {
                             success: false,
-                            message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
+                            message: Some(super::operation_error_text(
+                                &self.manager,
+                                Self::NAME,
+                                &e,
+                            )?),
                         });
                     }
                 }
