@@ -13,7 +13,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 use tokio::time::{timeout, Duration};
 
 use crate::session::actor::{ActorCommand, SessionActor, DEFAULT_IDLE_TIMEOUT};
-use crate::session::events::{now_ms, EventSeq, Retire, SessionEvent, SessionEventRecord};
+use crate::session::events::{now_ms, EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::service::{SessionError, SessionHandle, SessionId, SessionService};
 use crate::session::store::SessionEventStore;
 
@@ -350,6 +350,27 @@ impl SessionService for InProcessActorSessionService {
         })?
     }
 
+    async fn repair_tool_calls(
+        &self,
+        id: &SessionId,
+        turn_id: TurnId,
+        call_ids: &[String],
+    ) -> Result<usize, SessionError> {
+        let sender = self.writer_for(id).await?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(ActorCommand::RepairToolCalls {
+                turn_id,
+                call_ids: call_ids.to_vec(),
+                reply: tx,
+            })
+            .await
+            .map_err(|_| SessionError::ActorShutdown)?;
+        rx.await.map_err(|_| {
+            SessionError::AppendOutcomeUnknown("tool call repair reply dropped".into())
+        })?
+    }
+
     async fn emit_batch(
         &self,
         id: &SessionId,
@@ -552,8 +573,12 @@ pub(crate) fn install_test_session_service() -> Arc<InProcessActorSessionService
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::descriptor::CapabilityId;
     use crate::session::events::{ApprovalSource, MessageContent, RunOutcome, TurnTrigger};
     use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+    use crate::session::tool_execution::{
+        ToolExecutionAttempt, ToolExecutionInputEvidence, ToolExecutionKey, ToolExecutionSettlement,
+    };
 
     async fn test_store() -> Arc<dyn SessionEventStore> {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -1256,5 +1281,255 @@ mod tests {
             !broadcasters.contains_key(&id),
             "broadcasters map must be pruned after actor exit"
         );
+    }
+
+    // -- In-process repair of an aborted turn's tool calls --------------------
+
+    fn execution_key(turn_id: uuid::Uuid, call_id: &str) -> ToolExecutionKey {
+        ToolExecutionKey {
+            turn_id,
+            call_id: call_id.to_owned(),
+        }
+    }
+
+    /// Request a call under the protected boundary, as the harness does.
+    async fn request_call(
+        svc: &InProcessActorSessionService,
+        id: &SessionId,
+        turn_id: uuid::Uuid,
+        call_id: &str,
+    ) {
+        svc.emit_batch(
+            id,
+            vec![
+                SessionEvent::tool_call_requested(
+                    turn_id,
+                    call_id.to_owned(),
+                    "bash".into(),
+                    serde_json::json!({}),
+                    None,
+                ),
+                SessionEvent::ToolExecutionTracked {
+                    key: execution_key(turn_id, call_id),
+                    parent: None,
+                    operation_owner_user_id: None,
+                    at: now_ms(),
+                },
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    /// Admit a requested call without a receipt: its outcome is unknown.
+    async fn admit_call(
+        svc: &InProcessActorSessionService,
+        id: &SessionId,
+        turn_id: uuid::Uuid,
+        call_id: &str,
+    ) -> uuid::Uuid {
+        let attempt_id = uuid::Uuid::new_v4();
+        svc.commit_tool_execution(
+            id,
+            SessionEvent::ToolExecutionAdmitted {
+                key: execution_key(turn_id, call_id),
+                attempt: ToolExecutionAttempt {
+                    attempt_id,
+                    target: CapabilityId {
+                        namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                        name: "bash".into(),
+                    },
+                    input: ToolExecutionInputEvidence::Withheld,
+                    owner_generation: None,
+                },
+                at: now_ms(),
+            },
+        )
+        .await
+        .unwrap();
+        attempt_id
+    }
+
+    /// `(call_id, error, delivery_unavailable)` of every `ToolError` in the log.
+    async fn tool_errors(
+        svc: &InProcessActorSessionService,
+        id: &SessionId,
+    ) -> Vec<(String, String, bool)> {
+        svc.get_events(id, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|record| match record.event {
+                SessionEvent::ToolError {
+                    call_id,
+                    error,
+                    delivery_unavailable,
+                    ..
+                } => Some((call_id, error, delivery_unavailable)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn running_turn(label: &str) -> (InProcessActorSessionService, SessionId, uuid::Uuid) {
+        let svc = fresh_service().await;
+        let id = sample_id(label);
+        let turn_id = uuid::Uuid::new_v4();
+        svc.emit_batch(
+            &id,
+            vec![
+                run_started("r1"),
+                turn_started(turn_id),
+                user_msg(turn_id, "go"),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        (svc, id, turn_id)
+    }
+
+    #[tokio::test]
+    async fn repair_answers_only_the_named_calls() {
+        let (svc, id, turn_id) = running_turn("repair-named").await;
+        request_call(&svc, &id, turn_id, "a").await;
+        request_call(&svc, &id, turn_id, "b").await;
+
+        let other_turn = uuid::Uuid::new_v4();
+        assert_eq!(
+            svc.repair_tool_calls(&id, other_turn, &["a".to_string()])
+                .await
+                .unwrap(),
+            0,
+            "a call is named by its turn as well as its id"
+        );
+        assert_eq!(
+            svc.repair_tool_calls(&id, turn_id, &["a".to_string()])
+                .await
+                .unwrap(),
+            1
+        );
+
+        let snapshot = svc.store.load_recovery_events(&id).await.unwrap();
+        let reduction = crate::session::reduction::reduce_recovery_run(&snapshot).unwrap();
+        let dangling: Vec<&str> = reduction
+            .dangling
+            .iter()
+            .map(|call| call.call_id.as_str())
+            .collect();
+        assert_eq!(dangling, vec!["b"]);
+    }
+
+    #[tokio::test]
+    async fn repair_tells_unadmitted_from_unknown() {
+        let (svc, id, turn_id) = running_turn("repair-text").await;
+        request_call(&svc, &id, turn_id, "unadmitted").await;
+        request_call(&svc, &id, turn_id, "unknown").await;
+        admit_call(&svc, &id, turn_id, "unknown").await;
+
+        let ids = ["unadmitted".to_string(), "unknown".to_string()];
+        assert_eq!(svc.repair_tool_calls(&id, turn_id, &ids).await.unwrap(), 2);
+
+        let errors = tool_errors(&svc, &id).await;
+        assert_eq!(errors.len(), 2);
+        let text_of = |call_id: &str| {
+            errors
+                .iter()
+                .find(|(id, ..)| id == call_id)
+                .map(|(_, error, _)| error.as_str())
+                .unwrap()
+        };
+        assert!(text_of("unadmitted").starts_with("NOT EXECUTED"));
+        assert!(text_of("unknown").starts_with("OUTCOME UNKNOWN"));
+        assert!(text_of("unknown").contains("the run stopped before"));
+        for (call_id, error, delivery_unavailable) in &errors {
+            assert!(delivery_unavailable, "{call_id}");
+            assert!(!error.contains("server restarted"), "{call_id}: {error}");
+            assert!(!error.contains("earlier run"), "{call_id}: {error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn repair_leaves_a_delivered_call_alone() {
+        let (svc, id, turn_id) = running_turn("repair-delivered").await;
+        request_call(&svc, &id, turn_id, "done").await;
+        svc.emit_event(
+            &id,
+            SessionEvent::ToolError {
+                turn_id,
+                call_id: "done".into(),
+                error: "already answered".into(),
+                delivery_unavailable: false,
+                at: now_ms(),
+            },
+        )
+        .await
+        .unwrap();
+        let before = svc.get_events(&id, None, None).await.unwrap().len();
+
+        assert_eq!(
+            svc.repair_tool_calls(&id, turn_id, &["done".to_string()])
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(svc.get_events(&id, None, None).await.unwrap().len(), before);
+    }
+
+    #[tokio::test]
+    async fn repair_is_broadcast_in_sequence() {
+        let (svc, id, turn_id) = running_turn("repair-broadcast").await;
+        request_call(&svc, &id, turn_id, "a").await;
+        let mut rx = svc.subscribe(&id).await.unwrap();
+
+        svc.repair_tool_calls(&id, turn_id, &["a".to_string()])
+            .await
+            .unwrap();
+        let repaired = timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .expect("the repair must be broadcast")
+            .unwrap();
+        assert!(matches!(
+            &repaired.event,
+            SessionEvent::ToolError { call_id, .. } if call_id == "a"
+        ));
+
+        let next = svc.emit_event(&id, run_finished("r1")).await.unwrap();
+        assert_eq!(next, repaired.seq + 1);
+    }
+
+    #[tokio::test]
+    async fn late_receipt_after_repair_is_accepted() {
+        let (svc, id, turn_id) = running_turn("repair-late").await;
+        request_call(&svc, &id, turn_id, "late").await;
+        let attempt_id = admit_call(&svc, &id, turn_id, "late").await;
+        svc.repair_tool_calls(&id, turn_id, &["late".to_string()])
+            .await
+            .unwrap();
+
+        svc.commit_tool_execution(
+            &id,
+            SessionEvent::ToolExecutionSettled {
+                key: execution_key(turn_id, "late"),
+                attempt_id,
+                settlement: ToolExecutionSettlement::Succeeded,
+                at: now_ms(),
+            },
+        )
+        .await
+        .expect("the execution owner may still report what it observed");
+
+        let snapshot = svc.store.load_recovery_events(&id).await.unwrap();
+        let reduction = crate::session::reduction::reduce_recovery_run(&snapshot).unwrap();
+        let report = crate::session::boundary_repair::repair_boundary(
+            svc.store.as_ref(),
+            &id,
+            &reduction,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.appended, 0, "a repaired call is answered once");
     }
 }

@@ -84,7 +84,12 @@ impl HarnessLoop {
                     counts.iterations = counts.iterations.saturating_add(1);
                     counts.tool_calls = counts.tool_calls.saturating_add(executed);
                     if !vetoed && !split {
-                        let errors = ports.tool_errors_in_turn(&session).await?;
+                        // An unreadable tail ends the run, but through the
+                        // outcome: the caller still settles and reports it.
+                        let errors = match ports.tool_errors_in_turn(&session).await {
+                            Ok(errors) => errors,
+                            Err(error) => break Err(error),
+                        };
                         match counts.observe_tool_errors(
                             errors,
                             executed,

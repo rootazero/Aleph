@@ -10,13 +10,15 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::{Duration, Instant};
 
+use crate::session::boundary_repair::repair_event;
 use crate::session::events::{
-    batch_durability, now_ms, EventSeq, Retire, SessionEvent, SessionEventRecord,
+    batch_durability, now_ms, EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId,
 };
 use crate::session::observer::SessionEventObserver;
+use crate::session::reduction::{reduce_recovery_run, DanglingProvenance};
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::{SessionEventStore, ToolExecutionAppend};
-use crate::session::tool_execution::ToolExecutionCommit;
+use crate::session::tool_execution::{ToolExecutionCommit, ToolExecutionState};
 
 /// How long an idle actor survives before self-terminating.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -35,6 +37,13 @@ pub enum ActorCommand {
     CommitToolExecution {
         event: SessionEvent,
         reply: oneshot::Sender<Result<ToolExecutionCommit, SessionError>>,
+    },
+    /// Answer the named, still unanswered calls of one turn. Replies with how
+    /// many answers landed.
+    RepairToolCalls {
+        turn_id: TurnId,
+        call_ids: Vec<String>,
+        reply: oneshot::Sender<Result<usize, SessionError>>,
     },
     GetEvents {
         from: Option<EventSeq>,
@@ -220,6 +229,60 @@ impl SessionActor {
         wrote
     }
 
+    /// `RepairToolCalls` handler shared by the hot arm and the idle-drain arm.
+    async fn handle_repair_tool_calls(
+        &mut self,
+        turn_id: TurnId,
+        call_ids: &[String],
+        reply: oneshot::Sender<Result<usize, SessionError>>,
+    ) -> bool {
+        let result = self.repair_tool_calls(turn_id, call_ids).await;
+        let wrote = matches!(result, Ok(appended) if appended > 0);
+        let _ = reply.send(result);
+        wrote
+    }
+
+    /// One call's refused answer does not withhold the others; the first
+    /// refusal is reported after every call was tried.
+    async fn repair_tool_calls(
+        &mut self,
+        turn_id: TurnId,
+        call_ids: &[String],
+    ) -> Result<usize, SessionError> {
+        let snapshot = self.store.load_recovery_events(&self.id).await?;
+        let reduction =
+            reduce_recovery_run(&snapshot).map_err(|c| SessionError::Other(c.to_string()))?;
+        let mut appended = 0usize;
+        let mut first_error = None;
+        for mut call in reduction.dangling {
+            // A legacy request carries no execution facts to answer from.
+            if call.turn_id != turn_id
+                || !call_ids.contains(&call.call_id)
+                || call.execution == ToolExecutionState::Legacy
+            {
+                continue;
+            }
+            call.provenance = DanglingProvenance::RunAborted;
+            let at = now_ms();
+            let event = repair_event(&call, None, None, at);
+            match self
+                .store
+                .append_tool_execution_repair(&self.id, call.seq, call.execution, &event, at)
+                .await
+            {
+                Ok(Some(seq)) => {
+                    self.finish_emitted(seq, event, at);
+                    appended += 1;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        first_error.map_or(Ok(appended), Err)
+    }
+
     /// Common post-append success path, once per appended row, in seq order:
     /// `head_seq`, the observer, the broadcast. The reply is the handler's
     /// job: a batch replies once for all its rows.
@@ -281,6 +344,11 @@ impl SessionActor {
                             idle_deadline = Instant::now() + self.idle_timeout;
                         }
                     }
+                    Some(ActorCommand::RepairToolCalls { turn_id, call_ids, reply }) => {
+                        if self.handle_repair_tool_calls(turn_id, &call_ids, reply).await {
+                            idle_deadline = Instant::now() + self.idle_timeout;
+                        }
+                    }
                     Some(ActorCommand::GetEvents { from, to, reply }) => {
                         let result = self.store.load_events_range(&self.id, from, to).await;
                         let _ = reply.send(result);
@@ -322,6 +390,9 @@ impl SessionActor {
                             }
                             ActorCommand::CommitToolExecution { event, reply } => {
                                 self.handle_commit_tool_execution(event, reply).await;
+                            }
+                            ActorCommand::RepairToolCalls { turn_id, call_ids, reply } => {
+                                self.handle_repair_tool_calls(turn_id, &call_ids, reply).await;
                             }
                             ActorCommand::GetEvents { from, to, reply } => {
                                 let result =

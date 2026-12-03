@@ -3,12 +3,13 @@
 use crate::sync_primitives::Ordering;
 use tokio_util::sync::CancellationToken;
 
+use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
 use crate::context::budget::pressure::estimate_tokens_aware;
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::guardrails::SessionInputScreen;
 use crate::harness::callback::HarnessCallback;
-use crate::harness::trait_def::{HarnessError, TurnState, TurnStep};
+use crate::harness::trait_def::{HarnessError, TurnStep};
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
 use crate::providers::message::UnifiedMessage;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
@@ -123,7 +124,7 @@ const EMPTY_RESPONSE_RETRIES: u32 = 2;
 /// `MAX_OUTPUT_TOKENS_RECOVERY_LIMIT` (query.ts:164). The retry appends
 /// the partial assistant output and a "resume directly" nudge so the
 /// model continues mid-thought rather than restarting.
-const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT: u32 = 3;
+pub(crate) const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT: u32 = 3;
 
 /// Why a grace turn is being fired. Selects the nudge text; otherwise
 /// the call path is identical.
@@ -477,7 +478,7 @@ fn promote_text_tool_calls(
         .enumerate()
         .map(|(i, c)| NativeToolCall {
             id: format!("promoted_{i}_{nonce}"),
-            arguments: crate::builtin_tools::bash_jsonl::project_arguments(&c.name, &c.arguments)
+            arguments: crate::tools::protected_input::project_arguments(&c.name, &c.arguments)
                 .unwrap_or(c.arguments),
             name: c.name,
             thought_signature: None,
@@ -494,6 +495,28 @@ fn promote_text_tool_calls(
     };
     response.stop_reason = StopReason::ToolUse;
     count
+}
+
+/// The `ToolError` that closes call `call_id`, which will never run.
+fn unexecuted_tool_error(turn_id: TurnId, call_id: &str, reason: &str) -> SessionEvent {
+    SessionEvent::ToolError {
+        turn_id,
+        call_id: call_id.to_owned(),
+        error: format!("call not executed — {reason}"),
+        delivery_unavailable: false,
+        at: crate::session::events::now_ms(),
+    }
+}
+
+/// The response that survived `AgentHarness::call_model`, with what its
+/// recovery left behind for the rest of the turn.
+struct ModelReply {
+    response: ProviderResponse,
+    /// Leading bytes of the reply already sent live as stream deltas.
+    streamed_bytes: usize,
+    /// Partial text from `max_output_tokens` resumes, prepended to the reply.
+    carried: String,
+    max_tokens_retries: u32,
 }
 
 impl AgentHarness {
@@ -569,7 +592,7 @@ impl AgentHarness {
         tool_calls_made: usize,
         tool_history: &mut std::collections::VecDeque<ToolCallSummary>,
         parent_cancel: &CancellationToken,
-        gate: Option<&super::phases::PhaseGate>,
+        gate: Option<&PhaseGate>,
     ) -> Result<TurnStep, HarnessError> {
         // Hold a sleep-inhibit assertion for the duration of this turn so a long
         // Think→Act cycle does not get cut off by macOS idle sleep. Drop happens
@@ -709,10 +732,8 @@ impl AgentHarness {
                 }
                 crate::context::compact::directive::DirectiveOutcome::SplitTo(child) => {
                     return Ok(TurnStep {
-                        state: TurnState::Continue,
-                        executed: 0,
-                        vetoed: false,
                         split_child: Some(child),
+                        ..TurnStep::cont(0)
                     });
                 }
                 crate::context::compact::directive::DirectiveOutcome::FellThrough => {}
@@ -786,19 +807,6 @@ impl AgentHarness {
             }
         }
 
-        // 2d. Derive the optional tool-schema reference for the request payload
-        // from the metadata tools fetched above (Stage 2). Cache invalidation
-        // is owned by `ToolService` impls; see `to_metadata_form`.
-        let tools_ref: Option<&[crate::tool_metadata::ToolDefinition]> =
-            (!metadata_tools.is_empty()).then(|| metadata_tools.as_ref());
-
-        // The request payload is rebuilt fresh on each call — H3's
-        // empty-response retry re-issues it, and the rescue helper may
-        // mutate `messages` via the compactor between calls. The dedicated
-        // `build_request_payload` free function (above) avoids the
-        // closure-borrows-messages NLL conflict that would otherwise block
-        // `&mut messages` inside `rescue::try_reactive_compact_and_retry`.
-
         self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
             iteration: iterations,
             state: crate::harness::trace::LoopTraceState::Think,
@@ -806,8 +814,7 @@ impl AgentHarness {
 
         // Keep native prompt state local until the worker admits the model phase.
         if let Some(gate) = gate {
-            gate.wait(super::phases::TurnPhase::Model, parent_cancel)
-                .await?;
+            gate.wait(TurnPhase::Model, parent_cancel).await?;
         }
         // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
         // failover — the ordered chain, model-level fallback, and the circuit
@@ -816,243 +823,36 @@ impl AgentHarness {
         let started = std::time::Instant::now();
         // Data seam for the reactive-compaction rescue (`context::compact::rescue`).
         // Built AFTER `started` so the rescue's retries race the SAME turn budget
-        // as the primary call rather than a fresh one.
+        // as the primary call rather than a fresh one. Cache invalidation of
+        // the tool schema is owned by `ToolService` impls; see `to_metadata_form`.
         let rescue_cx = RescueCx {
             session_id,
             system_prompt,
-            tools: tools_ref,
+            tools: (!metadata_tools.is_empty()).then(|| metadata_tools.as_ref()),
             budget_tool_tokens,
             transient_tail,
             started,
             fabric: self.deps.context_fabric.as_deref(),
             budget: self.deps.context_budget.as_ref(),
         };
-        let payload = build_request_payload(
-            self.deps.system_prompt.as_deref(),
-            self.deps.system_prompt_parts.as_deref(),
-            &messages,
-            tools_ref,
-            session_id,
-        );
-        // Streaming gate: live token deltas require an HTTP provider seam and
-        // no *output* guardrail. The output guardrail (Stage 5a below) sanitises
-        // the FINAL assembled text, which cannot be applied retroactively to an
-        // already-emitted incremental stream — so a turn whose registry carries
-        // an output guardrail keeps the one-shot emit. A registry with only
-        // input / tool-call guardrails has a no-op output stage
-        // (`evaluate_output` short-circuits on an empty output vec), so it now
-        // streams normally instead of paying a blanket suppression for an
-        // unrelated surface — restoring live streaming for the common
-        // PII/secrets-input + tool-call-arg-guard deployment. Mock/non-HTTP
-        // providers also fall through. The streaming path previews prose up
-        // to a possible tool envelope and leaves the remaining text for the
-        // completed response to project.
-        let provider_streams = may_stream_deltas(
-            self.deps.guardrails.as_deref(),
-            self.deps.llm.supports_streaming(),
-        );
-        let (primary_call, preview_bytes) = if provider_streams {
-            self.stream_llm_call(payload, callback, parent_cancel, started)
-                .await?
-        } else {
-            (
-                self.race_llm_call(self.deps.llm.process(payload), parent_cancel, started)
-                    .await?,
-                0,
-            )
-        };
-        // Whether the SURVIVING `response` was produced by the live streaming
-        // call. Every retry/rescue below re-issues the request through the
-        // non-streaming `race_llm_call`, so its text was never delta-streamed
-        // and must keep the one-shot `on_delta` emit further down — otherwise
-        // recovered text silently never reaches live stream consumers
-        // (BroadcastCallback → FlowStreamEvent::Delta has no other source).
-        let mut response_was_streamed = provider_streams;
-        let mut response = match primary_call {
-            Ok(r) => r,
-            Err(primary_err) => {
-                response_was_streamed = false;
-                // Reactive-compaction rescue (Phase A): when the classifier
-                // tags the error as `CompactAndRetry`, summarise `messages`
-                // and retry once. Returns `Err(HarnessError::Llm)` when the
-                // verdict is anything else (transparent passthrough).
-                rescue::try_reactive_compact_and_retry(
-                    self,
-                    primary_err,
-                    &rescue_cx,
-                    &mut messages,
-                    parent_cancel,
-                )
-                .await?
-            }
-        };
-
-        // Overflow drain (claude-code parity; explicit ContextWindowExceeded +
-        // pi-Case-3 silent truncated overflow). Runs BEFORE the empty-response
-        // and resume-nudge loops: those append/re-issue against an already-full
-        // prompt, while the drain compacts first. Bounded by the rescue's
-        // one-shot cap. See `rescue::drain_context_overflow`.
-        rescue::drain_context_overflow(
-            self,
-            &mut response,
-            &mut response_was_streamed,
-            &rescue_cx,
-            &mut messages,
-            parent_cancel,
-        )
-        .await?;
-
-        // 3a. Empty-response guard (H3). A response with no text, no
-        // tool_calls and no thinking is a provider failure mode, not a
-        // terminal turn — left unchecked it is misreported to the user as a
-        // clean completion. Re-issue the call up to EMPTY_RESPONSE_RETRIES
-        // times (pure round scheduling, no reasoning). If still empty after
-        // retries, a distinct terminate reason keeps the trace honest.
-        let mut empty_retries = 0u32;
-        while is_empty_response(&response) && empty_retries < EMPTY_RESPONSE_RETRIES {
-            empty_retries += 1;
-            // The retry below replaces `response` via the non-streaming path.
-            response_was_streamed = false;
-            // Count the empty call we are about to discard — it was still a
-            // billed round-trip (input tokens), and the final once-per-turn
-            // accounting below only sees the surviving response.
-            self.account_intermediate_tokens(&response);
-            tracing::warn!(
-                ?session_id,
-                empty_retries,
-                "provider returned an empty response; retrying",
-            );
-            let retry_payload = build_request_payload(
-                self.deps.system_prompt.as_deref(),
-                self.deps.system_prompt_parts.as_deref(),
-                &messages,
-                tools_ref,
-                session_id,
-            );
-            response = match self
-                .race_llm_call(self.deps.llm.process(retry_payload), parent_cancel, started)
-                .await?
-            {
-                Ok(r) => r,
-                Err(primary_err) => {
-                    rescue::try_reactive_compact_and_retry(
-                        self,
-                        primary_err,
-                        &rescue_cx,
-                        &mut messages,
-                        parent_cancel,
-                    )
-                    .await?
-                }
-            };
-        }
-        // 3b. max_output_tokens recovery (claude-code parity, query.ts:1188).
-        // When the provider hits its output-token cap mid-stream we get
-        // `stop_reason == MaxTokens` plus whatever partial text it managed
-        // to emit. A clean reissue with the same messages would re-prompt
-        // from scratch (model re-doing work). Instead append the partial
-        // assistant text + a meta "resume directly" user nudge to the
-        // local message vec and retry up to MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
-        // times. The nudge text mirrors claude-code's wording so model
-        // behaviour transfers across harnesses. R10-safe: pure round
-        // scheduling around a specific provider failure mode, no policy.
-        // `messages` is local (never persisted), so each partial is ALSO kept in
-        // `carried` and concatenated with the continuation BEFORE the output
-        // guardrail below — else the persisted answer, and the next turn's prompt
-        // rebuilt from it, both start mid-sentence.
-        let mut carried = String::new();
-        let mut streamed_prefix_len = 0usize;
-        let mut max_tokens_retries = 0u32;
-        while response.stop_reason == StopReason::MaxTokens
-            && max_tokens_retries < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
-        {
-            let partial = response.text_content();
-            let carried_len = carried.len();
-            if !partial.trim().is_empty() {
-                carried.push_str(&partial);
-            }
-            // Check across response boundaries before replay. A prior partial
-            // may have ended inside the opening marker of this envelope.
-            if visible_tool_text(&carried) != carried {
-                carried.truncate(carried_len);
-                break;
-            }
-            max_tokens_retries += 1;
-            // The once-per-turn accounting sees only the surviving response.
-            self.account_intermediate_tokens(&response);
-            if carried.len() != carried_len {
-                messages.push(UnifiedMessage::assistant(partial));
-            }
-            // Nothing is emitted here — a delta would bypass the Stage-5a output
-            // guardrail. A streaming primary call already sent this partial live.
-            if response_was_streamed {
-                streamed_prefix_len = preview_bytes;
-            }
-            response_was_streamed = false;
-            tracing::warn!(
-                ?session_id,
-                max_tokens_retries,
-                "provider hit max_output_tokens; retrying with resume nudge",
-            );
-            messages.push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
-            let payload = build_request_payload(
-                self.deps.system_prompt.as_deref(),
-                self.deps.system_prompt_parts.as_deref(),
-                &messages,
-                tools_ref,
-                session_id,
-            );
-            response = match self
-                .race_llm_call(self.deps.llm.process(payload), parent_cancel, started)
-                .await?
-            {
-                Ok(r) => r,
-                Err(primary_err) => {
-                    // Even mid-recovery, a `prompt_too_long` may slip
-                    // through after the resume nudge — rescue applies the
-                    // same way; on non-overflow errors the helper returns
-                    // the wrapped error unchanged.
-                    rescue::try_reactive_compact_and_retry(
-                        self,
-                        primary_err,
-                        &rescue_cx,
-                        &mut messages,
-                        parent_cancel,
-                    )
-                    .await?
-                }
-            };
-        }
-        // 3b-post. The 3b resume loop appends a partial + nudge to `messages`
-        // and re-issues; that larger request can itself overflow the *context
-        // window*, yielding a `ContextWindowExceeded` (or silent-overflow)
-        // response that the pre-3a drain already passed. Drain it again here so
-        // a post-resume overflow is recovered instead of slipping through as a
-        // degraded terminal turn. The same one-shot reactive-compact cap bounds
-        // both drains jointly — a second overflow after the cap is spent
-        // surfaces the error rather than spinning. No-op (zero LLM cost) on the
-        // common path where 3b did not run or left a non-overflow response.
-        rescue::drain_context_overflow(
-            self,
-            &mut response,
-            &mut response_was_streamed,
-            &rescue_cx,
-            &mut messages,
-            parent_cancel,
-        )
-        .await?;
-
+        let ModelReply {
+            mut response,
+            streamed_bytes,
+            mut carried,
+            max_tokens_retries,
+        } = self
+            .call_model(&rescue_cx, &mut messages, callback, parent_cancel)
+            .await?;
         // Provenance of the ONE LLM call that produced the surviving response:
         // read the live wrapper's last-request target NOW, immediately after the
         // final retry/drain future completed, before any further `await` could
         // interleave another `deps.llm` call. `None` when the provider cannot
         // prove which model served (plain adapters / no session wrapper).
-        let last_target = self.deps.llm.last_request_target();
-        let (serving_model, serving_provider, serving_generation) = match last_target {
-            Some(t) => (Some(t.model), Some(t.provider), Some(t.generation)),
-            None => (None, None, None),
-        };
-
+        let (serving_model, serving_provider, serving_generation) =
+            match self.deps.llm.last_request_target() {
+                Some(t) => (Some(t.model), Some(t.provider), Some(t.generation)),
+                None => (None, None, None),
+            };
         // Exit-point reason fidelity. Capture the surviving response's
         // degradation verdicts here — after every bounded recovery loop has
         // had its chance to replace `response`, and before tool-call
@@ -1188,12 +988,7 @@ impl AgentHarness {
         if !text.is_empty() {
             // A live preview stops before a possible tool envelope. Release
             // projected trailing prose once, including after a resume retry.
-            let sent = if response_was_streamed {
-                preview_bytes
-            } else {
-                streamed_prefix_len
-            };
-            if let Some(rest) = text.get(sent..).filter(|rest| !rest.is_empty()) {
+            if let Some(rest) = text.get(streamed_bytes..).filter(|rest| !rest.is_empty()) {
                 callback.on_delta(rest);
             }
         }
@@ -1228,13 +1023,45 @@ impl AgentHarness {
 
         // Record activity after Think completes so a long Think doesn't
         // falsely trip the stall detector on the next iteration.
-        if let Some(ref tracker) = self.stall_tracker {
-            tracker.record_activity().await;
+        self.record_activity().await;
+
+        // Non-executing turns still report all requested calls.
+        let verdict_metrics = crate::harness::trace::LoopTraceTurnMetrics {
+            requested_tool_calls: response.tool_calls.len(),
+            executed_tool_calls: 0,
+            productive: false,
+            total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
+        };
+        // A response that did not finish cannot vouch for its tool calls: an
+        // argument may have been cut where it still parses. Nothing runs, so
+        // there is nothing to verify and no tool history to record.
+        if max_tokens_after_recovery && verdict_metrics.requested_tool_calls > 0 {
+            let call_ids = response
+                .tool_calls
+                .into_iter()
+                .map(|call| call.id)
+                .collect();
+            self.close_unexecuted_tool_uses(
+                session_id,
+                turn_id,
+                call_ids,
+                "the response did not finish, so its tool calls were not run",
+            )
+            .await;
+            self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
+                iteration: iterations,
+                outcome: crate::harness::trace::LoopTraceTurnOutcome::Continue,
+                metrics: verdict_metrics,
+            });
+            return Ok(TurnStep {
+                truncated: true,
+                ..TurnStep::cont(0)
+            });
         }
 
-        // 5. Stage 6a (#10): VerifierChain runs every turn — StopHook + ToolLoop.
+        // 5. Stage 6a (#10): VerifierChain runs on every finished turn — StopHook + ToolLoop.
         for tc in &response.tool_calls {
-            if crate::builtin_tools::bash_jsonl::is_private(&tc.name, &tc.arguments) {
+            if crate::tools::protected_input::is_protected(&tc.name, &tc.arguments) {
                 continue;
             }
             if tool_history.len() == TOOL_HISTORY_WINDOW {
@@ -1259,22 +1086,8 @@ impl AgentHarness {
                 parent_cancel,
             )
             .await;
-        // Metrics for the non-executing verdict turns (verifier Halt / Veto and
-        // the empty-tool-call Stop). `executed`/`productive` are genuinely zero
-        // — nothing ran — but the model still *requested* tool calls on a
-        // Halt/Veto turn (the verifier rejected them). Reporting `requested: 0`
-        // there silently erased the attempt from trace telemetry. The Stop
-        // branch naturally lands `len() == 0` since its tool list is empty.
-        let verdict_metrics = crate::harness::trace::LoopTraceTurnMetrics {
-            requested_tool_calls: response.tool_calls.len(),
-            executed_tool_calls: 0,
-            productive: false,
-            total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
-        };
-        let outcome_for_trace;
-        let metrics_for_trace;
-        let result;
-        if let VerifierVerdict::Halt { reason, .. } = verdict {
+        use crate::harness::trace::LoopTraceTurnOutcome::{Continue, Stop};
+        let (outcome, metrics, step) = if let VerifierVerdict::Halt { reason, .. } = verdict {
             tracing::info!(?session_id, reason = %reason, "verifier halted loop");
             // Persist the halt reason as a UserMessage event so transcript
             // consumers see the same termination message claude-code's
@@ -1282,21 +1095,23 @@ impl AgentHarness {
             // difference is we set TerminateReason::StopHookHalt and exit
             // immediately (no further turns).
             let new_turn = uuid::Uuid::new_v4();
-            let halt_event =
-                SessionEvent::synthetic_user(new_turn, format!("[stop hook halt] {reason}"));
-            self.deps.session.emit_event(session_id, halt_event).await?;
+            let mut close_out = vec![SessionEvent::synthetic_user(
+                new_turn,
+                format!("[stop hook halt] {reason}"),
+            )];
             // ② Close the tool_use blocks this halted turn emitted but never ran
             // — otherwise the prompt builder drops them as orphans and erases the
-            // turn's context from the salvage prompt below.
-            let pending_tool_use_ids: Vec<String> =
-                response.tool_calls.iter().map(|c| c.id.clone()).collect();
-            self.close_unexecuted_tool_uses(
-                session_id,
-                turn_id,
-                &pending_tool_use_ids,
-                "tool-loop halt",
-            )
-            .await;
+            // turn's context from the salvage prompt below. One write: the
+            // message and its closings land together or not at all.
+            let closings = response
+                .tool_calls
+                .iter()
+                .map(|call| unexecuted_tool_error(turn_id, &call.id, "tool-loop halt"));
+            close_out.extend(closings);
+            self.deps
+                .session
+                .emit_batch(session_id, close_out, None)
+                .await?;
             // ① Salvage: turn the dead halt into a final deliverable built from
             // what was already gathered, so the user gets an answer instead of
             // only the "stop hook" apology. Skips itself if the turn already has
@@ -1314,51 +1129,41 @@ impl AgentHarness {
                     reason: reason.clone(),
                 },
             );
-            self.hit_limit.store(true, Ordering::Relaxed);
-            self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
-                iteration: iterations,
-                outcome: crate::harness::trace::LoopTraceTurnOutcome::Stop,
-                metrics: verdict_metrics,
-            });
-            return Ok(TurnStep::done());
+            (Stop, verdict_metrics, TurnStep::done())
         } else if let VerifierVerdict::Veto { reason, .. } = verdict {
             tracing::info!(?session_id, reason = %reason, "verifier vetoed; forcing continue");
+            let new_turn = uuid::Uuid::new_v4();
+            let mut close_out = vec![SessionEvent::synthetic_user(
+                new_turn,
+                format!("[verifier veto] {reason}"),
+            )];
+            // ② A vetoed turn re-enters the loop without executing its tool
+            // calls, so close them out — an orphaned tool_use would be dropped
+            // by the next prompt build, taking this turn's context (and the veto
+            // feedback's pairing) with it. Written with the message, as one.
+            let closings = response
+                .tool_calls
+                .iter()
+                .map(|call| unexecuted_tool_error(turn_id, &call.id, "verifier veto"));
+            close_out.extend(closings);
+            self.deps
+                .session
+                .emit_batch(session_id, close_out, None)
+                .await?;
             // Surface the interception reason on the user-facing trace stream
             // (Panel / CLI follow / channel push), not just the model-facing
-            // synthetic `[verifier veto]` message below. Pure observability —
-            // mirrors an already-computed reason, adds no loop cognition.
+            // synthetic `[verifier veto]` message. Pure observability, sent
+            // only once the close-out landed, so it never announces a turn
+            // that ended in a storage error.
             self.emit(|| crate::harness::trace::LoopTraceEvent::VerifierVeto {
                 iteration: iterations,
                 reason: reason.clone(),
             });
-            let new_turn = uuid::Uuid::new_v4();
-            let block_event =
-                SessionEvent::synthetic_user(new_turn, format!("[verifier veto] {reason}"));
-            self.deps
-                .session
-                .emit_event(session_id, block_event)
-                .await?;
-            // ② A vetoed turn re-enters the loop without executing its tool
-            // calls, so close them out — an orphaned tool_use would be dropped
-            // by the next prompt build, taking this turn's context (and the veto
-            // feedback's pairing) with it.
-            let pending_tool_use_ids: Vec<String> =
-                response.tool_calls.iter().map(|c| c.id.clone()).collect();
-            self.close_unexecuted_tool_uses(
-                session_id,
-                turn_id,
-                &pending_tool_use_ids,
-                "verifier veto",
-            )
-            .await;
-            outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Continue;
-            metrics_for_trace = verdict_metrics;
-            result = Ok(TurnStep {
-                state: TurnState::Continue,
-                executed: 0,
+            let step = TurnStep {
                 vetoed: true,
-                split_child: None,
-            });
+                ..TurnStep::cont(0)
+            };
+            (Continue, verdict_metrics, step)
         } else if response.tool_calls.is_empty() {
             // This turn ends the run, so a degraded final response IS the
             // loop-exit cause. Both flags were captured right after their
@@ -1373,19 +1178,25 @@ impl AgentHarness {
                     crate::orchestrator::dispatch::TerminateReason::EmptyResponseExhausted,
                 );
             }
-            outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Stop;
-            metrics_for_trace = verdict_metrics;
-            result = Ok(TurnStep::done());
+            (Stop, verdict_metrics, TurnStep::done())
         } else {
             if let Some(gate) = gate {
-                gate.wait(super::phases::TurnPhase::Tools, parent_cancel)
-                    .await?;
+                if let Err(error) = gate.wait(TurnPhase::Tools, parent_cancel).await {
+                    let pending = response
+                        .tool_calls
+                        .into_iter()
+                        .map(|call| call.id)
+                        .collect();
+                    let reason = "the tool phase ended before this call started";
+                    self.close_unexecuted_tool_uses(session_id, turn_id, pending, reason)
+                        .await;
+                    return Err(error);
+                }
             }
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
                 iteration: iterations,
                 state: crate::harness::trace::LoopTraceState::Act,
             });
-            let requested = response.tool_calls.len();
             let executed = self
                 .act(
                     session_id,
@@ -1396,22 +1207,233 @@ impl AgentHarness {
                     parent_cancel,
                 )
                 .await?;
-            outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Continue;
-            metrics_for_trace = crate::harness::trace::LoopTraceTurnMetrics {
-                requested_tool_calls: requested,
+            let metrics = crate::harness::trace::LoopTraceTurnMetrics {
                 executed_tool_calls: executed,
                 productive: executed > 0,
-                total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
+                ..verdict_metrics
             };
-            result = Ok(TurnStep::cont(executed));
-        }
+            (Continue, metrics, TurnStep::cont(executed))
+        };
 
         self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
             iteration: iterations,
-            outcome: outcome_for_trace,
-            metrics: metrics_for_trace,
+            outcome,
+            metrics,
         });
-        result
+        Ok(step)
+    }
+
+    /// Step 3 of a turn: call the model, then run every bounded recovery
+    /// (reactive compaction, overflow drain, empty-response retry,
+    /// `max_output_tokens` resume) until one response survives.
+    async fn call_model(
+        &self,
+        rescue_cx: &RescueCx<'_>,
+        messages: &mut Vec<UnifiedMessage>,
+        callback: &mut dyn HarnessCallback,
+        parent_cancel: &CancellationToken,
+    ) -> Result<ModelReply, HarnessError> {
+        let session_id = rescue_cx.session_id;
+        // Streaming gate: live token deltas require an HTTP provider seam and
+        // no *output* guardrail. The output guardrail (Stage 5a below) sanitises
+        // the FINAL assembled text, which cannot be applied retroactively to an
+        // already-emitted incremental stream — so a turn whose registry carries
+        // an output guardrail keeps the one-shot emit. A registry with only
+        // input / tool-call guardrails has a no-op output stage
+        // (`evaluate_output` short-circuits on an empty output vec), so it now
+        // streams normally instead of paying a blanket suppression for an
+        // unrelated surface — restoring live streaming for the common
+        // PII/secrets-input + tool-call-arg-guard deployment. Mock/non-HTTP
+        // providers also fall through. The streaming path previews prose up
+        // to a possible tool envelope and leaves the remaining text for the
+        // completed response to project.
+        let provider_streams = may_stream_deltas(
+            self.deps.guardrails.as_deref(),
+            self.deps.llm.supports_streaming(),
+        );
+        let (call, preview_bytes) = if provider_streams {
+            let payload = build_request_payload(
+                self.deps.system_prompt.as_deref(),
+                self.deps.system_prompt_parts.as_deref(),
+                messages,
+                rescue_cx.tools,
+                session_id,
+            );
+            self.stream_llm_call(payload, callback, parent_cancel, rescue_cx.started)
+                .await?
+        } else {
+            (self.call_llm(rescue_cx, messages, parent_cancel).await?, 0)
+        };
+        // Whether the SURVIVING `response` was produced by the live streaming
+        // call. Every retry/rescue below re-issues the request through the
+        // non-streaming `race_llm_call`, so its text was never delta-streamed
+        // and must keep the one-shot `on_delta` emit further down — otherwise
+        // recovered text silently never reaches live stream consumers
+        // (BroadcastCallback → FlowStreamEvent::Delta has no other source).
+        let mut response_was_streamed = provider_streams && call.is_ok();
+        let mut response = match call {
+            Ok(response) => response,
+            Err(error) => {
+                rescue::try_reactive_compact_and_retry(
+                    self,
+                    error,
+                    rescue_cx,
+                    messages,
+                    parent_cancel,
+                )
+                .await?
+            }
+        };
+
+        // Overflow drain (claude-code parity; explicit ContextWindowExceeded +
+        // pi-Case-3 silent truncated overflow). Runs BEFORE the empty-response
+        // and resume-nudge loops: those append/re-issue against an already-full
+        // prompt, while the drain compacts first. Bounded by the rescue's
+        // one-shot cap. See `rescue::drain_context_overflow`.
+        rescue::drain_context_overflow(
+            self,
+            &mut response,
+            &mut response_was_streamed,
+            rescue_cx,
+            messages,
+            parent_cancel,
+        )
+        .await?;
+
+        // 3a. Empty-response guard (H3). A response with no text, no
+        // tool_calls and no thinking is a provider failure mode, not a
+        // terminal turn — left unchecked it is misreported to the user as a
+        // clean completion. Re-issue the call up to EMPTY_RESPONSE_RETRIES
+        // times (pure round scheduling, no reasoning). If still empty after
+        // retries, a distinct terminate reason keeps the trace honest.
+        let mut empty_retries = 0u32;
+        while is_empty_response(&response) && empty_retries < EMPTY_RESPONSE_RETRIES {
+            empty_retries += 1;
+            // The retry below replaces `response` via the non-streaming path.
+            response_was_streamed = false;
+            // Count the empty call we are about to discard — it was still a
+            // billed round-trip (input tokens), and the final once-per-turn
+            // accounting below only sees the surviving response.
+            self.account_intermediate_tokens(&response);
+            tracing::warn!(
+                ?session_id,
+                empty_retries,
+                "provider returned an empty response; retrying",
+            );
+            response = self
+                .call_with_rescue(rescue_cx, messages, parent_cancel)
+                .await?;
+        }
+        // 3b. max_output_tokens recovery (claude-code parity, query.ts:1188).
+        // When the provider hits its output-token cap mid-stream we get
+        // `stop_reason == MaxTokens` plus whatever partial text it managed
+        // to emit. A clean reissue with the same messages would re-prompt
+        // from scratch (model re-doing work). Instead append the partial
+        // assistant text + a meta "resume directly" user nudge to the
+        // local message vec and retry up to MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
+        // times. The nudge text mirrors claude-code's wording so model
+        // behaviour transfers across harnesses. R10-safe: pure round
+        // scheduling around a specific provider failure mode, no policy.
+        // `messages` is local (never persisted), so each partial is ALSO kept in
+        // `carried` and concatenated with the continuation BEFORE the output
+        // guardrail below — else the persisted answer, and the next turn's prompt
+        // rebuilt from it, both start mid-sentence.
+        let mut carried = String::new();
+        let mut streamed_prefix_len = 0usize;
+        let mut max_tokens_retries = 0u32;
+        while response.stop_reason == StopReason::MaxTokens
+            && response.tool_calls.is_empty()
+            && max_tokens_retries < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
+        {
+            let partial = response.text_content();
+            let carried_len = carried.len();
+            if !partial.trim().is_empty() {
+                carried.push_str(&partial);
+            }
+            // Check across response boundaries before replay. A prior partial
+            // may have ended inside the opening marker of this envelope.
+            if visible_tool_text(&carried) != carried {
+                carried.truncate(carried_len);
+                break;
+            }
+            max_tokens_retries += 1;
+            // The once-per-turn accounting sees only the surviving response.
+            self.account_intermediate_tokens(&response);
+            if carried.len() != carried_len {
+                messages.push(UnifiedMessage::assistant(partial));
+            }
+            // Nothing is emitted here — a delta would bypass the Stage-5a output
+            // guardrail. A streaming primary call already sent this partial live.
+            if response_was_streamed {
+                streamed_prefix_len = preview_bytes;
+            }
+            response_was_streamed = false;
+            tracing::warn!(
+                ?session_id,
+                max_tokens_retries,
+                "provider hit max_output_tokens; retrying with resume nudge",
+            );
+            messages.push(UnifiedMessage::user(MAX_OUTPUT_TOKENS_RESUME_NUDGE));
+            // Even mid-recovery, a `prompt_too_long` may slip through after
+            // the resume nudge; the rescue applies the same way.
+            response = self
+                .call_with_rescue(rescue_cx, messages, parent_cancel)
+                .await?;
+        }
+        // 3b-post. The 3b resume loop appends a partial + nudge to `messages`
+        // and re-issues; that larger request can itself overflow the *context
+        // window*, yielding a `ContextWindowExceeded` (or silent-overflow)
+        // response that the pre-3a drain already passed. Drain it again here so
+        // a post-resume overflow is recovered instead of slipping through as a
+        // degraded terminal turn. The same one-shot reactive-compact cap bounds
+        // both drains jointly — a second overflow after the cap is spent
+        // surfaces the error rather than spinning. No-op (zero LLM cost) on the
+        // common path where 3b did not run or left a non-overflow response.
+        rescue::drain_context_overflow(
+            self,
+            &mut response,
+            &mut response_was_streamed,
+            rescue_cx,
+            messages,
+            parent_cancel,
+        )
+        .await?;
+
+        let streamed_bytes = if response_was_streamed {
+            preview_bytes
+        } else {
+            streamed_prefix_len
+        };
+        Ok(ModelReply {
+            response,
+            streamed_bytes,
+            carried,
+            max_tokens_retries,
+        })
+    }
+
+    /// Issue the turn's request without streaming. On a context overflow the
+    /// reactive-compaction rescue summarises `messages` and retries once; any
+    /// other error passes through unchanged.
+    async fn call_with_rescue(
+        &self,
+        rescue_cx: &RescueCx<'_>,
+        messages: &mut Vec<UnifiedMessage>,
+        parent_cancel: &CancellationToken,
+    ) -> Result<ProviderResponse, HarnessError> {
+        match self.call_llm(rescue_cx, messages, parent_cancel).await? {
+            Ok(response) => Ok(response),
+            Err(error) => {
+                rescue::try_reactive_compact_and_retry(
+                    self,
+                    error,
+                    rescue_cx,
+                    messages,
+                    parent_cancel,
+                )
+                .await
+            }
+        }
     }
 
     /// Race a single LLM call against `parent_cancel` and the optional
@@ -1672,29 +1694,23 @@ impl AgentHarness {
         self.emit_reasoning(iterations, resp.thinking.as_deref());
     }
 
-    /// Close out `tool_use` blocks the model emitted on a turn the verifier then
-    /// vetoed/halted. Those calls are never executed (Act is skipped on a
-    /// non-Continue verdict), so without a matching result the prompt builder
-    /// drops the orphaned `tool_use` block to avoid an Anthropic 400 — which
-    /// silently erases the whole assistant turn (text + remaining context) from
-    /// the next prompt. Emitting a synthetic `ToolError` per call preserves the
-    /// `tool_use↔result` invariant and lets the model see *why* the call did not
-    /// run. Fail-soft: a failed emit logs at WARN and continues.
+    /// Close out `tool_use` blocks that will never be executed: an aborted
+    /// batch left them unstarted, or the response did not finish. Without a
+    /// matching result the prompt builder drops the orphaned `tool_use` block to
+    /// avoid an Anthropic 400 — which silently erases the whole assistant turn
+    /// (text + remaining context) from the next prompt. Emitting a synthetic
+    /// `ToolError` per call preserves the `tool_use↔result` invariant and lets
+    /// the model see *why* the call did not run. Fail-soft: a failed emit logs at
+    /// WARN and continues.
     pub(super) async fn close_unexecuted_tool_uses(
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
-        call_ids: &[String],
+        call_ids: Vec<String>,
         reason: &str,
     ) {
         for id in call_ids {
-            let event = SessionEvent::ToolError {
-                turn_id,
-                call_id: id.clone(),
-                error: format!("call not executed — {reason}"),
-                delivery_unavailable: false,
-                at: crate::session::events::now_ms(),
-            };
+            let event = unexecuted_tool_error(turn_id, &id, reason);
             if let Err(e) = self.deps.session.emit_event(session_id, event).await {
                 tracing::warn!(?session_id, ?e, "close_unexecuted_tool_uses emit failed");
             }

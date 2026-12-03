@@ -11,7 +11,7 @@
 //!
 //! Task 10 (Phase 6b) additionally consumes the optional triad on
 //! `HarnessDeps`:
-//!   * `context_budget.before_turn(...)` — drives compaction / `hit_limit`.
+//!   * `context_budget.before_turn(...)` — drives compaction / session split.
 //!   * `context_compactor.compact(...)` — fires when budget directs warning.
 //!   * `verifier_chain` — consulted between Think and Act every turn;
 //!     a blocking verdict forces one more `Continue` so the model reacts.
@@ -22,14 +22,15 @@
 //!   * `guardrails.rs` — `apply_tool_call_guardrail`
 //!   * `prompt.rs` — `build_prompt` (sync per-turn message assembler)
 
-use crate::sync_primitives::{AtomicBool, AtomicU32, AtomicU64, Mutex, Ordering};
+use crate::sync_primitives::{AtomicU32, AtomicU64, Mutex, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use aleph_harness_runtime::{Completion, HarnessLoop, HarnessOutcome, HarnessRunRequest};
+use aleph_harness_runtime::{HarnessLoop, HarnessOutcome, HarnessRunRequest};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::harness::agent::think::GraceReason;
 use crate::harness::callback::HarnessCallback;
 use crate::harness::deps::HarnessDeps;
 use crate::harness::trait_def::HarnessError;
@@ -65,22 +66,14 @@ pub struct AgentHarness {
     /// Tracks agent activity for stall detection. `None` when stall detection
     /// is disabled (no `stall_config` in deps).
     pub(crate) stall_tracker: Option<crate::harness::deps::StallTracker>,
-    /// Historically set when `context_budget.before_turn` returned
-    /// `FinalReply`; that path now escalates through `SplitSession` →
-    /// `CompactToFit`'s deterministic truncation floor instead (never a hard
-    /// stop). Surfaced through [`AgentHarness::hit_limit`] so the
-    /// orchestrator bridge can populate `FlowOutcome::hit_limit`.
-    hit_limit: AtomicBool,
     /// Cumulative provider-reported token usage across every LLM call in
     /// this run (`input + output + cache_read + cache_creation`). Read after
     /// the run via [`AgentHarness::total_tokens`] by the orchestrator bridge
     /// and subagent spawner. A harness instance serves a single run, so the
     /// counter is never reset.
     total_tokens: AtomicU64,
-    /// Precise loop-exit cause. Defaults to `Completed` and is overwritten
-    /// at each cap site inside `run()`. Granular complement to
-    /// [`hit_limit`]; read after the run via [`AgentHarness::terminate_reason`].
-    /// One run per harness instance — never reset.
+    /// The one record of why the run ended; [`AgentHarness::hit_limit`] and the
+    /// trace outcome are derived from it. Defaults to `Completed`.
     terminate_reason: Mutex<TerminateReason>,
     /// One push per `ToolCallCompleted` trace event so the timeline carries
     /// the same metadata trace consumers see (name, duration, success). Read
@@ -163,7 +156,6 @@ impl AgentHarness {
         Self {
             deps,
             stall_tracker,
-            hit_limit: AtomicBool::new(false),
             total_tokens: AtomicU64::new(0),
             terminate_reason: Mutex::new(TerminateReason::Completed),
             tool_timeline: Mutex::new(Vec::new()),
@@ -234,10 +226,16 @@ impl AgentHarness {
             .clear();
     }
 
-    /// `true` if a budget directive forced an early exit during this run.
-    /// A harness instance serves exactly one run, so this flag is never reset.
+    /// Feed the stall watchdog, when one is configured.
+    pub(super) async fn record_activity(&self) {
+        if let Some(ref tracker) = self.stall_tracker {
+            tracker.record_activity().await;
+        }
+    }
+
+    /// `true` if the loop forced this run to stop.
     pub fn hit_limit(&self) -> bool {
-        self.hit_limit.load(Ordering::Relaxed)
+        self.terminate_reason().is_forced_stop()
     }
 
     /// The session id at the end of the most recent `run()`. `None` when
@@ -347,10 +345,7 @@ impl AgentHarness {
         });
     }
 
-    /// Set the `TerminateReason` for the run. Called at each cap site in
-    /// `run()` (stall, turn timeout, consecutive-failure, verifier-veto,
-    /// max-iter) and at cancellation. Last writer wins — the loop is
-    /// single-threaded and only writes once per run anyway.
+    /// Record why the run is ending. The last writer wins.
     pub(crate) fn set_terminate_reason(&self, reason: TerminateReason) {
         *self
             .terminate_reason
@@ -358,35 +353,38 @@ impl AgentHarness {
             .unwrap_or_else(|e| e.into_inner()) = reason;
     }
 
-    /// Cap-site helper for the timeout-driven caps (`StallTimeout` and
-    /// `TurnTimeout`): record `hit_limit`, set the terminate reason, and run
-    /// the boundary grace turn under [`GRACE_TIMEOUT_BUDGET`] — a per-turn /
-    /// stall timeout means the underlying step is likely slow or hung, so the
-    /// salvage call must not itself wait another full `turn_timeout`. The
-    /// other cap sites use [`Self::force_done_with_grace`] (no timeout wrap)
-    /// because they already have their own bail-out path.
-    async fn force_done_with_timeout(
+    /// Forget a recorded reason: a follow-up message reopened the run, so the
+    /// degraded turn before it is not how the run ended.
+    pub(super) fn clear_terminate_reason(&self) {
+        *self
+            .terminate_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = TerminateReason::default();
+    }
+
+    /// Record why the loop is stopping the run and fire the boundary grace turn.
+    ///
+    /// After a timeout the underlying step is likely slow or hung, so that grace
+    /// turn runs under [`GRACE_TIMEOUT_BUDGET`] as a whole.
+    pub(super) async fn force_done(
         &self,
         session: &SessionId,
         callback: &mut dyn HarnessCallback,
         iterations: usize,
         reason: TerminateReason,
+        grace_reason: GraceReason,
         cancel: &CancellationToken,
     ) {
-        self.hit_limit.store(true, Ordering::Relaxed);
         self.set_terminate_reason(reason);
-        if tokio::time::timeout(
-            GRACE_TIMEOUT_BUDGET,
-            self.fire_boundary_grace_turn(
-                session,
-                callback,
-                iterations,
-                crate::harness::agent::think::GraceReason::Timeout,
-                cancel,
-            ),
-        )
-        .await
-        .is_err()
+        let grace_turn =
+            self.fire_boundary_grace_turn(session, callback, iterations, grace_reason, cancel);
+        if grace_reason != GraceReason::Timeout {
+            grace_turn.await;
+            return;
+        }
+        if tokio::time::timeout(GRACE_TIMEOUT_BUDGET, grace_turn)
+            .await
+            .is_err()
         {
             tracing::warn!(
                 ?session,
@@ -395,27 +393,6 @@ impl AgentHarness {
                  terminal summary may be incomplete",
             );
         }
-    }
-
-    /// Cap-site helper for the non-timeout caps (`ConsecutiveFailureCap`,
-    /// `VerifierVeto`, `HitMaxIterations` — including the follow-up
-    /// continuation re-check that bumps `iterations` past `max_iterations`):
-    /// record `hit_limit`, set the terminate reason, and run the boundary
-    /// grace turn unguarded. The timeout-driven caps use
-    /// [`Self::force_done_with_timeout`] instead.
-    async fn force_done_with_grace(
-        &self,
-        session: &SessionId,
-        callback: &mut dyn HarnessCallback,
-        iterations: usize,
-        reason: TerminateReason,
-        grace_reason: crate::harness::agent::think::GraceReason,
-        cancel: &CancellationToken,
-    ) {
-        self.hit_limit.store(true, Ordering::Relaxed);
-        self.set_terminate_reason(reason);
-        self.fire_boundary_grace_turn(session, callback, iterations, grace_reason, cancel)
-            .await;
     }
 
     /// Fold one provider `TokenUsage` into the accumulated breakdown.
@@ -572,19 +549,19 @@ impl AgentHarness {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(current_session.clone());
 
-        let terminate_reason = Some(self.terminate_reason());
+        let terminate_reason = self.terminate_reason();
         let duration_ms = Some(self.duration_ms());
         let token_breakdown = Some(self.token_breakdown());
         let tool_timeline = self.tool_timeline();
 
         let (outcome, hit_limit) = match &result {
-            Ok(Completion::Completed) => (
-                crate::harness::trace::LoopTraceSessionOutcome::Completed,
-                false,
-            ),
-            Ok(Completion::HitLimit) => (
+            Ok(_) if terminate_reason.is_hit_limit() => (
                 crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
                 true,
+            ),
+            Ok(_) => (
+                crate::harness::trace::LoopTraceSessionOutcome::Completed,
+                false,
             ),
             Err(e) => {
                 tracing::warn!(
@@ -612,7 +589,7 @@ impl AgentHarness {
                 .unwrap_or(usize::MAX),
             hit_limit,
             final_text: final_text.clone(),
-            terminate_reason,
+            terminate_reason: Some(terminate_reason),
             duration_ms,
             token_breakdown,
             tool_timeline,
@@ -640,8 +617,7 @@ pub(crate) fn tool_use_blocks(tool_calls: &[NativeToolCall]) -> Vec<Value> {
     tool_calls
         .iter()
         .map(|c| {
-            let projected =
-                crate::builtin_tools::bash_jsonl::project_arguments(&c.name, &c.arguments);
+            let projected = crate::tools::protected_input::project_arguments(&c.name, &c.arguments);
             let mut block = json!({
                 "type": "tool_use",
                 "id": c.id,

@@ -17,6 +17,7 @@ struct Script {
     resets: usize,
     warnings: usize,
     followup: bool,
+    unreadable_tail: bool,
 }
 
 #[async_trait]
@@ -52,6 +53,9 @@ impl HarnessPorts for Script {
 
     async fn tool_errors_in_turn(&mut self, session: &&'static str) -> Result<usize, Self::Error> {
         self.reads.push(*session);
+        if self.unreadable_tail {
+            return Err("tail unreadable");
+        }
         Ok(self
             .errors
             .pop_front()
@@ -161,4 +165,22 @@ async fn pending_followup_counts_towards_limit_and_cancel_stops_before_turn() {
         .await
         .unwrap();
     assert_eq!(outcome.result, Err("cancelled"));
+}
+
+#[tokio::test]
+async fn an_unreadable_turn_tail_still_returns_the_outcome() {
+    let mut script = Script {
+        turns: VecDeque::from([next(1, false, None)]),
+        unreadable_tail: true,
+        ..Script::default()
+    };
+
+    let outcome = HarnessLoop
+        .run(request(), &mut script, &CancellationToken::new())
+        .await
+        .expect("the run's outcome reaches the caller");
+
+    assert_eq!(outcome.result, Err("tail unreadable"));
+    assert_eq!(outcome.iterations, 1);
+    assert_eq!(outcome.reply_boundary, Some(17));
 }
