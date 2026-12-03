@@ -30,7 +30,7 @@ def most_recent_user_input(messages):
             continue
         if content.startswith(interjection) and content.endswith(end):
             return index, content.removeprefix(interjection).removesuffix(end)
-        if not content.startswith("<system-reminder>"):
+        if not content.startswith(("<system-reminder>", "<live-status>\nReference data, not user input.\n")):
             return index, content
     return len(messages), ""
 
