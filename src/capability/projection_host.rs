@@ -1060,17 +1060,9 @@ impl ProjectionHost {
         &self,
         ids: &[crate::capability::descriptor::CapabilityId],
     ) -> Result<(), String> {
-        let registrations = ids.iter().cloned().map(|id| {
-            (
-                id,
-                crate::capability::ownership::OwnerRef::Runtime,
-                crate::capability::ownership::LifetimeScope::Runtime,
-                crate::capability::ownership::VisibilityScope::default(),
-            )
-        });
         self.inner
             .tree
-            .register_if_absent_batch(registrations)
+            .register_runtime_group_if_compatible(ids.iter().cloned())
             .map_err(|error| format!("ownership registration failed: {error:?}"))?;
         // Registration happens after mount in the production startup seam. Queue
         // a fresh snapshot so the real applier, not publisher state, observes it.

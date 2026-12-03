@@ -267,6 +267,14 @@ pub enum RegisterError {
     Disposed,
 }
 
+/// Why a runtime-owned group could not be bound atomically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum RuntimeGroupBindingError {
+    #[error("runtime group registration refused: {0:?}")]
+    Registration(RegisterError),
+    #[error("runtime group conflicts with an incompatible incumbent")]
+    IncompatibleIncumbent,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BindingKey {
     capability: CapabilityId,
@@ -463,6 +471,72 @@ impl OwnershipTree {
     ) -> Result<Option<RegistrationToken>, RegisterError> {
         self.register_if_absent_batch(std::iter::once((capability, owner, lifetime, visibility)))
             .map(|mut tokens| tokens.pop())
+    }
+
+    /// Atomically bind a runtime group, accepting only live incumbents that
+    /// already have the exact Runtime owner and lifetime. Newly inserted
+    /// bindings are returned as incarnation tokens; compatible incumbents are
+    /// left untouched, including their generations and claims.
+    pub(crate) fn register_runtime_group_if_compatible(
+        &self,
+        capabilities: impl IntoIterator<Item = CapabilityId>,
+    ) -> Result<Vec<RegistrationToken>, RuntimeGroupBindingError> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut pending = Vec::new();
+        let mut seen = HashSet::new();
+        for capability in capabilities {
+            Self::guard(&inner, &capability, LifetimeScope::Runtime)
+                .map_err(RuntimeGroupBindingError::Registration)?;
+            let key = Self::key(&capability, &VisibilityScope::default());
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Some(binding) = inner.bindings.get(&key) {
+                if binding.owner != OwnerRef::Runtime || binding.lifetime != LifetimeScope::Runtime
+                {
+                    return Err(RuntimeGroupBindingError::IncompatibleIncumbent);
+                }
+            } else {
+                pending.push(capability);
+            }
+        }
+        if inner.generation_nonce == u64::MAX && !pending.is_empty() {
+            return Err(RuntimeGroupBindingError::Registration(
+                RegisterError::GenerationExhausted,
+            ));
+        }
+        let missing = pending.len() as u64;
+        if inner.binding_nonce.checked_add(missing).is_none() {
+            return Err(RuntimeGroupBindingError::Registration(
+                RegisterError::GenerationExhausted,
+            ));
+        }
+        let generation = OwnerGeneration(inner.generation_nonce);
+        let mut tokens = Vec::with_capacity(pending.len());
+        for capability in pending {
+            let binding_nonce = inner.binding_nonce;
+            inner.binding_nonce += 1;
+            let visibility = VisibilityScope::default();
+            inner.bindings.insert(
+                Self::key(&capability, &visibility),
+                Binding {
+                    owner: OwnerRef::Runtime,
+                    lifetime: LifetimeScope::Runtime,
+                    generation,
+                    binding_nonce,
+                    claims: HashMap::new(),
+                },
+            );
+            tokens.push(RegistrationToken {
+                capability,
+                visibility,
+                owner: OwnerRef::Runtime,
+                lifetime: LifetimeScope::Runtime,
+                generation,
+                binding_nonce,
+            });
+        }
+        Ok(tokens)
     }
 
     /// Atomically insert every absent binding after validating every refusal gate.
@@ -1109,6 +1183,94 @@ mod tests {
             workspace: Some(workspace.to_string()),
             ..VisibilityScope::default()
         }
+    }
+
+    #[test]
+    fn runtime_group_binding_rejects_conflicts_without_partial_registration() {
+        let tree = OwnershipTree::new();
+        let absent = cap_id("group-absent");
+        let conflict = cap_id("group-conflict");
+        tree.register(
+            conflict.clone(),
+            OwnerRef::Session(SessionKey::new("test", ".")),
+            LifetimeScope::Session,
+            full_vis(),
+        )
+        .unwrap();
+        let incumbent_generation = tree.generation(&conflict, &full_vis()).unwrap();
+
+        assert_eq!(
+            tree.register_runtime_group_if_compatible([absent.clone(), conflict.clone()]),
+            Err(RuntimeGroupBindingError::IncompatibleIncumbent)
+        );
+        assert_eq!(tree.generation(&absent, &full_vis()), None);
+        assert_eq!(
+            tree.generation(&conflict, &full_vis()),
+            Some(incumbent_generation)
+        );
+    }
+
+    #[test]
+    fn runtime_group_binding_rejects_revoked_and_disposed_ids_atomically() {
+        let revoked_tree = OwnershipTree::new();
+        let absent = cap_id("group-before-revoked");
+        let revoked = cap_id("group-revoked");
+        revoked_tree.revoke(&revoked);
+        assert_eq!(
+            revoked_tree.register_runtime_group_if_compatible([absent.clone(), revoked.clone()]),
+            Err(RuntimeGroupBindingError::Registration(
+                RegisterError::Revoked
+            ))
+        );
+        assert_eq!(revoked_tree.generation(&absent, &full_vis()), None);
+
+        let disposed_tree = OwnershipTree::new();
+        disposed_tree.dispose(LifetimeScope::Runtime);
+        let disposed_absent = cap_id("group-before-disposed");
+        assert_eq!(
+            disposed_tree.register_runtime_group_if_compatible([disposed_absent.clone()]),
+            Err(RuntimeGroupBindingError::Registration(
+                RegisterError::Disposed
+            ))
+        );
+        assert_eq!(
+            disposed_tree.generation(&disposed_absent, &full_vis()),
+            None
+        );
+    }
+
+    #[test]
+    fn runtime_group_binding_accepts_live_runtime_incumbents_and_adds_missing_ids() {
+        let tree = OwnershipTree::new();
+        let incumbent = cap_id("group-incumbent");
+        let added = cap_id("group-added");
+        tree.register(
+            incumbent.clone(),
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            full_vis(),
+        )
+        .unwrap();
+        let incumbent_generation = tree.generation(&incumbent, &full_vis()).unwrap();
+
+        let tokens = tree
+            .register_runtime_group_if_compatible([incumbent.clone(), added.clone()])
+            .unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].capability(), &added);
+        assert_eq!(
+            tree.generation(&incumbent, &full_vis()),
+            Some(incumbent_generation)
+        );
+        assert!(tree.generation(&added, &full_vis()).is_some());
+        assert!(tree
+            .register_runtime_group_if_compatible([incumbent.clone(), added.clone()])
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            tree.generation(&incumbent, &full_vis()),
+            Some(incumbent_generation)
+        );
     }
 
     #[test]
