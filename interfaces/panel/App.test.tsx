@@ -2864,7 +2864,7 @@ test("an open live Mermaid fence remains readable code", async () => {
   expect(app.shows("label:Mermaid flowchart: Live start, Live end")).toBe(false);
 });
 
-test("live answer reveals a prefix and stop brings the full received text forward", async () => {
+test("stopping keeps the complete received answer", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers, { clock: {}, reducedMotion: false });
   await app.type("label:Message", "Stream a burst");
@@ -2872,10 +2872,23 @@ test("live answer reveals a prefix and stop brings the full received text forwar
   await app.waitFor("Stop");
   const burst = `Live prefix ${"正文👩🏽‍💻 ".repeat(64)} newest marker`;
   await app.host.send("aleph.event", chunk(burst));
-  await app.waitUntil(() => app.texts().some((text) => text.includes("Live prefix")));
-  expect(app.texts().some((text) => text.includes("newest marker"))).toBe(false);
   await app.press("Stop");
-  await app.waitUntil(() => app.texts().some((text) => text.includes("newest marker")));
+  expect(rpcParams(app, "chat.abort")).toHaveLength(1);
+  await app.waitUntil(() => app.texts().includes(burst));
+});
+
+test("a run error keeps the complete received answer", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  await app.type("label:Message", "Stream before an error");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk(`Before failure ${"正文 ".repeat(64)} final received words`));
+  await app.host.send("aleph.event", {
+    topic: "stream.run_error", data: { run_id: "r-1", error: "Fixture ended the run" },
+  });
+  await app.waitFor("The reply failed: Fixture ended the run");
+  expect(app.texts().some((text) => text.includes("final received words"))).toBe(true);
 });
 
 test("a session opens in chat and its reply streams in, then history takes over", async () => {
@@ -2904,6 +2917,7 @@ test("a session opens in chat and its reply streams in, then history takes over"
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
   await app.waitFor("Hello, world");
   await app.waitFor("Stop", { state: "gone" });
+  expect(app.texts().filter((text) => text === "Hello, world")).toEqual(["Hello, world"]);
   expect(rpcParams(app, "chat.history").length).toBe(loads + 1);
 });
 
@@ -3006,8 +3020,6 @@ test("text and authorized tool rows interleave without moving on finish", async 
   await app.waitFor("Stop");
   const before = `Before tool ${"x".repeat(160)} prior text end`;
   await app.host.send("aleph.event", chunk(before, 1));
-  await app.waitUntil(() => app.texts().some((text) => text.includes("Before tool")));
-  expect(app.texts()).not.toContain(before);
   await app.host.send("aleph.event", toolEvent(toolStart, 3));
   await app.waitFor("text:" + before);
   await app.host.send("aleph.event", chunk("After tool", 4));

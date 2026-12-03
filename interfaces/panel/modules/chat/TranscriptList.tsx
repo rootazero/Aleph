@@ -87,6 +87,7 @@ export function TranscriptList(props: {
   let restoreFocus: string | null = null;
   let frame: number | undefined;
   let layoutFrame: number | undefined;
+  let pendingTailLayout: { key: string; ref: ViewRef } | undefined;
   let layoutGeneration = 0;
   let allowResume = false;
   const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
@@ -102,6 +103,7 @@ export function TranscriptList(props: {
     if (frame !== undefined) cancelAnimationFrame(frame);
     if (layoutFrame !== undefined) cancelAnimationFrame(layoutFrame);
     frame = layoutFrame = undefined;
+    pendingTailLayout = undefined;
     ++layoutGeneration;
   };
   const interrupt = () => {
@@ -124,17 +126,20 @@ export function TranscriptList(props: {
   };
   const tailLayout = (key: string, ref: ViewRef | undefined) => {
     if (key !== tail() || !ref || !list || !follow.following() || props.fullscreen()) return;
+    pendingTailLayout = { key, ref };
     if (layoutFrame !== undefined) return;
     layoutFrame = requestAnimationFrame(() => {
       layoutFrame = undefined;
-      if (key !== tail() || !list || !follow.following()) return;
-      if (reduceMotion() || props.revealPhase(key) === "immediate") {
+      const layout = pendingTailLayout;
+      pendingTailLayout = undefined;
+      if (!layout || layout.key !== tail() || !list || !follow.following() || props.fullscreen()) return;
+      if (reduceMotion() || props.revealPhase(layout.key) === "immediate") {
         jump();
         return;
       }
       const generation = ++layoutGeneration;
-      void Promise.all([list.measure(), ref.measure()]).then(([viewport, bottom]) => {
-        if (generation !== layoutGeneration || key !== tail() || !follow.following() || !viewport || !bottom) return;
+      void Promise.all([list.measure(), layout.ref.measure()]).then(([viewport, bottom]) => {
+        if (generation !== layoutGeneration || layout.key !== tail() || !follow.following() || !viewport || !bottom) return;
         follow.measure(bottom.pagePosition.y + bottom.bounds.size.height - viewport.pagePosition.y - viewport.bounds.size.height);
         animate();
       });
