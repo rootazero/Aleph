@@ -624,6 +624,10 @@ Rule of thumb: `ctx_search` = "what did that tool print?", `recall_events` =
 
 Each choice accepts a string or an object with `label`, optional `description`, and optional `preview`. The TSX Panel expands Markdown previews on demand. Nonblank previews share a 16 KiB UTF-8 limit per call. Whitespace-only previews are omitted.
 
+TSX Panel 通过 `clarification.pending` 恢复当前问卷。快照读取恢复时，Panel 撤下读错提示，继续显示结果未确认的提交或取消，由用户发起下一次写入。
+
+The TSX Panel recovers the current questionnaire through `clarification.pending`. A successful read clears the refresh error and preserves feedback about an unconfirmed submit or cancel. The user initiates any subsequent write.
+
 ---
 
 ## Tool Definition
