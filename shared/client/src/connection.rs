@@ -359,12 +359,9 @@ fn classify_value(value: Value) -> Inbound {
                 id: id.clone(),
             };
         }
-        // These exact Panel notifications are exempt from StreamEvent in the
-        // gateway frame census. They are not lost transcript events.
-        if matches!(
-            method,
-            "stream.session_updated" | "stream.running_set_changed"
-        ) {
+        // Running-set invalidation has no typed consumer here. Session updates
+        // continue to the typed decoder for Sessions, Subagents and Chat.
+        if method == "stream.running_set_changed" {
             return Inbound::Unrecognized;
         }
         let Some(params) = value.get("params") else {
@@ -2223,26 +2220,27 @@ mod wire_contract {
         }
     }
 
-    /// Panel invalidation notifications do not contain transcript events.
+    /// Session edits are live Panel events, not transcript frames or noise.
     #[test]
-    fn panel_notifications_do_not_request_stream_recovery() {
-        for (method, params) in [
-            (
-                "stream.session_updated",
-                json!({"type": "session_updated", "session_key": "s"}),
-            ),
-            (
-                "stream.session_updated",
-                json!({"session_key": "s", "topic": "title"}),
-            ),
-            (
-                "stream.running_set_changed",
-                json!({"type": "running_set_changed", "sessions": []}),
-            ),
-        ] {
-            let text = json!({"method": method, "params": params}).to_string();
-            assert!(matches!(classify_frame(&text), Inbound::Unrecognized));
+    fn panel_session_updates_decode_without_requesting_stream_recovery() {
+        let text = json!({
+            "method": "stream.session_updated",
+            "params": {"type": "session_updated", "session_key": "s"},
+        })
+        .to_string();
+        match classify_frame(&text) {
+            Inbound::Event(event) => assert!(matches!(
+                *event,
+                StreamEvent::SessionUpdated { ref session_key, .. } if session_key == "s"
+            )),
+            other => panic!("expected a live session update: {other:?}"),
         }
+        let running = json!({
+            "method": "stream.running_set_changed",
+            "params": {"type": "running_set_changed", "sessions": []},
+        })
+        .to_string();
+        assert!(matches!(classify_frame(&running), Inbound::Unrecognized));
         let malformed = json!({"method": "stream.run_complete", "params": {}}).to_string();
         assert!(matches!(
             classify_frame(&malformed),

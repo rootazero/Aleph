@@ -1,6 +1,6 @@
 # 桌面宿主 / Desktop shell
 
-`desktop/nsh-shell`（`aleph-nsh-shell`）使用 NSH 0.7.2。发行包在 macOS 和 Linux 支持原生 Local，三平台均支持原生 Remote。Windows Local 使用 WebView2；Core 决定授权、会话历史、群组和实时运行状态。 / The NSH package provides native Local on macOS and Linux, native Remote on all three platforms, and WebView2 for Windows Local. Core owns authorization and business state.
+`desktop/nsh-shell`（`aleph-nsh-shell`）使用 NSH 0.8.0。发行包在 macOS 和 Linux 支持原生 Local，三平台均支持原生 Remote。Windows Local 使用 WebView2；Core 决定授权、会话历史、群组和实时运行状态。 / The NSH package provides native Local on macOS and Linux, native Remote on all three platforms, and WebView2 for Windows Local. Core owns authorization and business state.
 
 ## 连接与服务 / Connection and service
 
@@ -27,7 +27,7 @@ The Local shell checks `/ready` after the Gateway binds. Native Local uses Deskt
 
 `just shell-dev` 启动本机 NSH 开发入口。`just shell-build` 构建 Panel、Core 和各伴随进程，再通过官方 `nsh package` 生成整包。`scripts/nsh_package.sh` 为各 Provider 写入带摘要的版本目录，并为使用独立修订号的 Provider 写入 `default-revision`。A2A 与 Core 同版本，安装在 `aleph-providers/a2a/<release>/`，不随包预启动，只在获准的出站委派、显式添加或显式刷新 peer 时按需拉起。macOS 的 Computer Use 版本目录包含单独签名的 Swift helper，最终还会验证完整 bundle。Local 由随包 Core 按需启动 provider，Remote 使用所连接 Gateway 的安装。macOS 最低版本为 14。 / The native release matrix covers macOS arm64, Windows x64, and Linux x64. Local starts the bundled Core, which activates providers as needed. Remote uses the installations on its connected Gateway. The A2A provider ships with the Core release into `aleph-providers/a2a/<release>/` and starts on demand rather than at boot. On macOS, Computer Use owns the signed helper in its revision directory. The Terminal provider fails closed when the platform lacks identity-bound cleanup. Sandbox 在首次获准执行时启动。 / Sandbox starts on its first admitted execution. [Sandbox](SANDBOX.md) · [Terminal lifecycle](TERMINAL_RUNTIME.md#provider-lifecycle--provider-生命周期) · [Computer Use lifecycle](DESKTOP_BRIDGE.md)
 
-NSH 0.7.2 在 `.nsh/rust` 生成独立 Cargo 工作区。桌面宿主目录的 Cargo 配置为该工作区选用与根清单相同的三份 AppView 回移修订。更新 NSH 平台依赖时同步这两处路径。 / NSH 0.7.2 generates a separate Cargo workspace under `.nsh/rust`. The shell's Cargo configuration selects the same three AppView backports as the repository manifest. Keep both path declarations in sync when updating NSH. [桌面 Cargo 配置 / Shell Cargo configuration](../../desktop/nsh-shell/.cargo/config.toml)
+NSH 0.8.0 在 `.nsh/rust` 生成独立 Cargo 工作区。桌面宿主目录的 Cargo 配置和根清单都选用 Linux、Windows 的 AppView 回补。更新 NSH 平台依赖时同步这两处路径。 / NSH 0.8.0 generates a separate Cargo workspace under `.nsh/rust`. Both the shell's Cargo configuration and the repository manifest select the Linux and Windows AppView backports. Keep both path declarations in sync when updating NSH. [桌面 Cargo 配置 / Shell Cargo configuration](../../desktop/nsh-shell/.cargo/config.toml)
 
 更新器在启动后延迟检查，托盘也可以手动检查。更新器先下载、校验签名和归档，再替换应用并重启。NSH 整包更新使用归档内的默认 Provider 版本。Windows NSH 0.6.0 逐项替换应用根目录，更新进程被强制终止后可能留下新旧混合目录。遇到这种情况，请停止由该应用启动的服务，再按已校验的完整包和回退流程恢复。 / Packaged updates use the NSH manifest and detached signature. A completed full-app update installs the provider revision shipped in that archive. On Windows, NSH 0.6.0 swaps individual entries at the application root. Abrupt interruption can leave a mixed installation. Stop the application-owned service before restoring from a verified full package. [Release assets and rollback](RELEASE.md) · [R7 cutover evidence](../superpowers/runs/2026-11-27-nsh-r7-cutover-receipt.md)
 
@@ -45,7 +45,7 @@ Terminal、Viewer 和社区 DOM 使用各自的 NSH 呈现入口。旧 `/ws` 客
 
 下列条目记录各迁移切片的早期门槛和实现。 / The milestone entries below record the original acceptance scope and implementation.
 
-Aleph 在 NSH 0.7.2 上回补了 macOS、Linux、Windows 的 `AppView` 内联挂载修复，使桌面 TSX 留在 Aleph 主窗口里。 / Aleph backports the `AppView` inline mounting fix to the three desktop hosts. [macOS backport](../../vendor/nsh-platform-macos/ALEPH.md) · [Linux backport](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows backport](../../vendor/nsh-platform-windows/ALEPH.md)
+NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留回补，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph carries the fix for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux backport](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows backport](../../vendor/nsh-platform-windows/ALEPH.md)
 
 - **兼容聊天呈现 / Compatibility chat presentation:** The retained Leptos bundle includes optical Chat, the measured-context vial, the optional wide-layout pixel companion and the thought reader. The reader uses the authenticated legacy WebSocket transport and Core's scoped translation handlers. / 旧 Chat 的水瓶、像素伙伴和思考阅读器入口见 [FEATURE_LOCATOR §6.12](FEATURE_LOCATOR.md#612-光学聊天上下文水瓶与思考阅读--optical-chat-context-vial-and-thought-reading)。
 - **S0 基础 / Foundation:** [Gateway `system.hello`](../../src/gateway/handlers/system_hello.rs) on the legacy `/ws` path follows `connect`; it selects a compatible minor and advertises only implemented features. Its legacy limits are compatibility hints, not enforced bounds. / 旧入口的协商值不等于准入，也不代表旧 WS 已部署 IPC 帧上限。

@@ -759,6 +759,16 @@ mod tests {
                 "type": "run_accepted", "run_id": "r-1", "session_key": "k", "accepted_at": "t"
             } })
         );
+        let session: StreamEvent = serde_json::from_value(json!({
+            "type": "session_updated", "session_key": "k"
+        }))
+        .unwrap();
+        assert_eq!(
+            stream_event_payload(&session).unwrap(),
+            json!({ "topic": "stream.session_updated", "data": {
+                "type": "session_updated", "session_key": "k"
+            } })
+        );
         let warning = TopicEvent {
             topic: "connection.warning".into(),
             data: json!({ "reason": "events_overflow" }),

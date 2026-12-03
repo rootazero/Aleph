@@ -46,6 +46,12 @@
 mod video;
 #[cfg(feature = "webview")]
 mod web;
+#[cfg(feature = "webview")]
+mod web_evaluation;
+#[cfg(feature = "webview")]
+mod web_input;
+#[cfg(feature = "webview")]
+mod web_scheme;
 
 use std::{
     cell::{Cell, RefCell},
@@ -577,6 +583,30 @@ pub(crate) fn deleted(surface: &Rc<Surface>, view: &NshView) {
     drop(host);
 }
 
+/// The surface's color scheme changed (`crate::system::environment_applied`):
+/// every live web view updates its profile's preferred color scheme.
+pub(crate) fn appearance_changed(surface: &Surface) {
+    #[cfg(feature = "webview")]
+    {
+        let Ok(hosts) = surface.native.hosts.try_borrow() else {
+            return;
+        };
+        let webs: Vec<_> = hosts
+            .values()
+            .filter_map(|host| match host {
+                Host::Web(w) => Some(w.clone()),
+                _ => None,
+            })
+            .collect();
+        drop(hosts);
+        for web in webs {
+            web.apply_color_scheme();
+        }
+    }
+    #[cfg(not(feature = "webview"))]
+    let _ = surface;
+}
+
 /// The view's frame changed: its item fills it again.
 pub(crate) fn resized(view: &NshView) {
     let mut s = view.state_mut();
@@ -627,7 +657,9 @@ pub(crate) fn component(surface: &Rc<Surface>, view: &NshView, name: &Arc<str>) 
         initial_parent: parent.0 as isize,
     });
     if let Some(hwnd) = made.window() {
-        // It moves with the view to another window ([`ComponentItem::placed`]).
+        // A child of the window its view shows in (it moves with the view
+        // to another window, [`ComponentItem::placed`]).
+        let parent = crate::app_window::hwnd_showing(surface, view);
         adopt(parent, hwnd);
         item.window.set(Some(hwnd));
         item.parent.set(Some(parent));

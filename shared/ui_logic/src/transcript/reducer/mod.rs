@@ -299,6 +299,7 @@ impl Transcript {
             | StreamEvent::ModelResolved { .. }
             | StreamEvent::ContextGauge { .. }
             | StreamEvent::SessionUserMessage { .. }
+            | StreamEvent::SessionUpdated { .. }
             | StreamEvent::ChatTool { .. } => Vec::new(),
         }
     }

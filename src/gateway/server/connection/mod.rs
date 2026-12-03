@@ -434,6 +434,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "stream.run_accepted",
     "stream.response_chunk",
     "stream.context_gauge",
+    "stream.session_updated",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into

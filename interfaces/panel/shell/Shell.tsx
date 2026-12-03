@@ -263,8 +263,9 @@ export function Shell() {
     intent(key) {
       if (connection().state !== "connected") return null;
       const intent = intents.get(key) ?? null;
-      // Overview consumes its initial section once. Chat retains its session target.
-      if (key === OVERVIEW) intents.delete(key);
+      // Overview consumes its initial section once and Sessions its handed-over
+      // selection, so a later visit starts plain. Chat retains its session target.
+      if (key === OVERVIEW || key === "aleph:sessions") intents.delete(key);
       return intent;
     },
     rememberChat(sessionKey) {
