@@ -281,11 +281,9 @@ mod tests {
         assert!(!result.is_eligible());
         match result {
             EligibilityResult::Ineligible(reasons) => {
-                assert!(
-                    reasons
-                        .iter()
-                        .any(|r| matches!(r, IneligibilityReason::MissingAnyBinary(..)))
-                );
+                assert!(reasons
+                    .iter()
+                    .any(|r| matches!(r, IneligibilityReason::MissingAnyBinary(..))));
             }
             _ => panic!("expected Ineligible"),
         }
@@ -307,12 +305,11 @@ mod tests {
             }
             _ => panic!("expected Ineligible"),
         }
-        assert!(
-            svc.evaluate_spec_with_env(m.eligibility(), &serde_json::json!({}), |name| {
+        assert!(svc
+            .evaluate_spec_with_env(m.eligibility(), &serde_json::json!({}), |name| {
                 name == "ALEPH_NONEXISTENT_ENV_VAR_12345"
             })
-            .is_eligible()
-        );
+            .is_eligible());
     }
 
     #[test]

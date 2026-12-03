@@ -1210,7 +1210,9 @@ mod tests {
         // this very test must not satisfy the census.
         let fake_prod = crate::utils::source_scan::production_prefix(&fake_src);
 
-        let (trait_decl, _) = trait_src.split_once("pub(crate) async fn get_active_tab").unwrap();
+        let (trait_decl, _) = trait_src
+            .split_once("pub(crate) async fn get_active_tab")
+            .unwrap();
         let methods: Vec<String> = trait_decl
             .match_indices("async fn ")
             .filter_map(|(idx, _)| {

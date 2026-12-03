@@ -1,22 +1,22 @@
 use std::path::{Path, PathBuf};
 
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::json;
 
 use aleph_protocol::plugins::{PluginRow, PluginRuntimeStatus};
 
 use super::super::access::current_plugin_access;
-use super::super::types::{InstallFromZipParams, InstallParams, plugin_row};
-use crate::extension::PluginScope;
+use super::super::types::{plugin_row, InstallFromZipParams, InstallParams};
 use crate::extension::marketplace::installer::{
     copy_dir_recursive, new_install_staging, publish_install,
 };
 use crate::extension::plugin_target::PluginTarget;
 use crate::extension::validation::validate_install_candidate;
-use crate::extension::visibility::{PluginInstanceKey, ScopeKey, scope_install_dir};
+use crate::extension::visibility::{scope_install_dir, PluginInstanceKey, ScopeKey};
+use crate::extension::PluginScope;
 use crate::gateway::handlers::parse_params;
 use crate::gateway::handlers::plugins::handlers::get_extension_manager;
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 
 fn install_destination(scope: Option<&str>) -> Result<(ScopeKey, PathBuf), String> {
     let scope = match scope {

@@ -556,6 +556,8 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   await app.waitFor("Gateway: healthy");
   await app.press("Open subagents");
   await app.waitFor("Check nested work");
+  // A session missing from `sessions.list` keeps its key as the group's name.
+  expect(app.shows("text:agent:main:qa")).toBe(true);
   const displayed = app.texts();
   expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(child.task));
   expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(completed.task));
@@ -578,6 +580,142 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   await app.waitFor("No subagents in visible sessions.");
   expect(app.shows(root.task)).toBe(false);
   expect(rpcCalls(app, "subagent.tree")).toBe(3);
+});
+
+test("Dashboard subagents open Sessions with the subagents' conversation selected", async () => {
+  const node = {
+    node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Build notes", message_count: 5 },
+    ], count: 2 }),
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor(node.task);
+  await app.waitFor("Build notes");
+  expect(app.shows("s-2")).toBe(false);
+  await app.press("label:Show Build notes in Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
+  expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
+});
+
+test("Dashboard subagents name a conversation renamed in Sessions by its new title", async () => {
+  const node = {
+    node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "sessions.set_topic": (params) => {
+      const { session_key, topic } = params as { session_key: string; topic: string };
+      const row = sessions.find((candidate) => candidate.key === session_key);
+      if (row) row.topic = topic;
+      return { ok: true };
+    },
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor("label:Show Build notes in Sessions");
+  await app.press("label:Show Build notes in Sessions");
+  await app.press("label:Rename Build notes");
+  await app.clear("label:Conversation title");
+  await app.type("label:Conversation title", "Ship notes");
+  await app.press("Save conversation title");
+  await app.waitFor("label:Open chat Ship notes");
+  // Back on Overview, the subagents' group goes by the new title at once.
+  await app.press("label:Open Overview");
+  await app.press("Open subagents");
+  await app.waitFor("label:Show Ship notes in Sessions");
+  expect(app.shows("Build notes")).toBe(false);
+});
+
+test("Dashboard subagents follow a rename made in another window while open", async () => {
+  const node = {
+    node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor("label:Show Build notes in Sessions");
+  const listReads = rpcCalls(app, "sessions.list");
+
+  // A turn finishing, or a change to a conversation not shown here, renames nothing.
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2", origin_channel: "gui:chat", origin_run_id: "r-1" } });
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  expect(rpcCalls(app, "sessions.list")).toBe(listReads);
+
+  // Another window renames the subagents' conversation; the Gateway announces it.
+  sessions[1].topic = "Ship notes";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitFor("label:Show Ship notes in Sessions");
+  expect(app.shows("Build notes")).toBe(false);
+
+  // Deleted there too: the group falls back to its key instead of a stale title.
+  sessions.splice(1, 1);
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitFor("label:Show s-2 in Sessions");
+  expect(app.shows("Ship notes")).toBe(false);
+});
+
+test("Sessions follows a rename and a delete made in another window", async () => {
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  const listReads = rpcCalls(app, "sessions.list");
+
+  // A turn finishing, or a conversation this list does not show, renames nothing here.
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2", origin_channel: "gui:chat", origin_run_id: "r-1" } });
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-9" } });
+  expect(rpcCalls(app, "sessions.list")).toBe(listReads);
+
+  // Another window renames it; the Gateway announces it.
+  sessions[1].topic = "Ship notes";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitFor("label:Open chat Ship notes");
+  expect(app.shows("Build notes")).toBe(false);
+
+  // Deleted there while this window had it open for renaming: the row and the form go.
+  await app.press("label:Rename Ship notes");
+  await app.waitFor("label:Conversation title");
+  sessions.splice(1, 1);
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitUntil(() => !app.shows("label:Open chat Ship notes"));
+  expect(app.shows("label:Conversation title")).toBe(false);
+  expect(app.shows("label:Open chat Release notes")).toBe(true);
 });
 
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
@@ -607,6 +745,54 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   await app.waitFor("This Gateway does not report run-slot limits.");
   expect(app.shows("0 / 0 slots in use")).toBe(false);
   expect(app.shows("Queued messages · 3")).toBe(true);
+});
+
+const queuedSessions = (perSession: { session_key: string; depth: number }[], sessions = [
+  { key: "s-1", label: "Release notes", message_count: 3 },
+  { key: "s-2", label: "Build notes", message_count: 5 },
+]) => gateway({
+  "sessions.list": () => ({ sessions, count: sessions.length }),
+  "gateway.metrics.run_concurrency": () => ({
+    run_concurrency: { global_in_use: 1, global_total: 4, per_agent_cap: 2, waiting: 0 },
+    busy_queue: { total_waiting: perSession.length, per_session: perSession },
+  }),
+});
+
+test("Dashboard usage opens Sessions with the queued conversation selected once", async () => {
+  const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-2", depth: 2 }]) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.press("label:Show s-2 in Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
+  expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
+  // Opening Sessions again from the sidebar starts without the handed-over selection.
+  await app.press("label:Open Overview");
+  await app.press("label:Open Sessions");
+  await app.waitFor("label:Open chat Build notes");
+  expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(false);
+});
+
+test("Dashboard usage scrolls a long Sessions list to the queued conversation", async () => {
+  const many = Array.from({ length: 60 }, (_, index) => ({ key: `s-${index + 1}`, label: `Notes ${index + 1}`, message_count: 1 }));
+  const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-55", depth: 1 }], many) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.press("label:Show s-55 in Sessions");
+  await app.waitFor("label:Open chat Notes 55");
+  const row = app.layout("label:Open chat Notes 55");
+  expect(row?.hidden).toBe(false);
+  expect(row?.clipped).toBe(false);
+  expect(app.accessibility("label:Open chat Notes 55")?.selected).toBe(true);
+});
+
+test("Dashboard usage says when a queued conversation is not in Sessions", async () => {
+  const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-gone", depth: 1 }]) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.press("label:Show s-gone in Sessions");
+  await app.waitFor("That conversation is no longer in your sessions.");
+  expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
 });
 
 test("Dashboard team usage follows the selected team and clears withdrawn rows", async () => {
@@ -2595,6 +2781,54 @@ test("previews independently and submits one exact guarded batch after review", 
   expect(rpcParams(app, "chat.send")[0]?.message).toBe("ordinary draft");
 });
 
+test("questionnaire refresh clears a read error when the request ends", async () => {
+  let failRead = true;
+  const { handlers } = chatGateway({
+    "clarification.pending": () => {
+      if (failRead) throw new Error("Snapshot temporarily unavailable");
+      return { pending: [] };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Could not refresh questions.");
+  failRead = false;
+  await app.host.send("aleph.event", {
+    topic: "stream.clarification_ended", data: { session_key: "s-1", request_id: "request-1" },
+  });
+  await app.waitFor("Could not refresh questions.", { state: "gone" });
+  expect(app.texts()).not.toContain("Refresh questions");
+  expect(questionnaireWrites(app)).toEqual([]);
+});
+
+test("questionnaire refresh restores unconfirmed write feedback after retry", async () => {
+  let failRead = false;
+  const { handlers } = chatGateway({
+    "clarification.pending": () => {
+      if (failRead) throw new Error("Snapshot temporarily unavailable");
+      return { pending: [pendingQuestionnaire("request-1", 2)] };
+    },
+    "clarification.resolve": () => {
+      failRead = true;
+      throw new Error("Connection lost before write acknowledgement");
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Enter the test value");
+  await app.type("label:Your answer", "draft answer");
+  await app.press("Review answers");
+  await app.press("Submit answers");
+  await app.waitFor("Could not refresh questions.");
+  failRead = false;
+  await app.press("Refresh questions");
+  await app.waitFor("Could not confirm the action. Check the current questionnaire before trying again.");
+  expect(app.texts()).not.toContain("Could not refresh questions.");
+  expect(app.texts()).toContain("Hidden answer");
+  expect(questionnaireWrites(app)).toEqual([{
+    session_key: "s-1", expected_request_id: "request-1", expected_question_id: "secret",
+    action: { kind: "submit", answers: [{ question_id: "secret", answer: { kind: "text", text: "draft answer" } }] },
+  }]);
+});
+
 test("rereads current guards after advance and ignores a late ask after reconnect", async () => {
   let pending = [pendingQuestionnaire()];
   const { handlers } = chatGateway({
@@ -2811,6 +3045,78 @@ test("a denied selected session cannot receive a send until explicitly starting 
   expect(rpcParams(app, "chat.abort").length).toBe(0);
 });
 
+test("Chat follows a rename but leaves a conversation deleted in another window", async () => {
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+  });
+  const app = await openChat(handlers);
+
+  // A store-level rename is not a deletion: keep the open transcript.
+  sessions[0].topic = "Renamed notes";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("label:Open chat Renamed notes");
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.shows("This conversation was deleted in another window.")).toBe(false);
+
+  sessions.splice(0, 1);
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("This conversation was deleted in another window.");
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("label:Start new conversation")).toBe(false);
+  const historyReads = rpcParams(app, "chat.history").length;
+
+  // The shell must forget the deleted key too, not just clear this mount.
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("New conversation");
+  expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
+});
+
+test("Chat leaves a deleted conversation while its send is in flight and ignores the late acknowledgement", async () => {
+  let acknowledge!: () => void;
+  const held = new Promise<void>((resolve) => { acknowledge = resolve; });
+  const sessions = [{ key: "s-1", label: "Release notes", message_count: 3 }];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "chat.send": async () => {
+      await held;
+      return { run_id: "late", session_key: "s-1", streaming: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "send before deletion");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    sessions.splice(0, 1);
+    await app.host.send("aleph.event", { topic: "stream.session_updated",
+      data: { type: "session_updated", session_key: "s-1" } });
+    await app.waitFor("This conversation was deleted in another window.");
+    expect(app.shows("Earlier answer")).toBe(false);
+  } finally {
+    acknowledge();
+    await submitted;
+  }
+
+  // A late send result belongs to the deleted conversation, not the new one.
+  expect(app.shows("This conversation was deleted in another window.")).toBe(true);
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("label:Start new conversation")).toBe(false);
+
+  // The late acknowledgement must not linger in the shell's next-mount intent.
+  const historyReads = rpcParams(app, "chat.history").length;
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("New conversation");
+  expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
+});
+
 test("an abandoned send shows a notice on remount without adopting its late key", async () => {
   let acknowledge!: () => void;
   const held = new Promise<void>((resolve) => { acknowledge = resolve; });
@@ -2981,6 +3287,33 @@ test("an open live Mermaid fence remains readable code", async () => {
   expect(app.shows("label:Mermaid flowchart: Live start, Live end")).toBe(false);
 });
 
+test("stopping keeps the complete received answer", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  await app.type("label:Message", "Stream a burst");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  const burst = `Live prefix ${"正文👩🏽‍💻 ".repeat(64)} newest marker`;
+  await app.host.send("aleph.event", chunk(burst));
+  await app.press("Stop");
+  expect(rpcParams(app, "chat.abort")).toHaveLength(1);
+  await app.waitUntil(() => app.texts().includes(burst));
+});
+
+test("a run error keeps the complete received answer", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  await app.type("label:Message", "Stream before an error");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk(`Before failure ${"正文 ".repeat(64)} final received words`));
+  await app.host.send("aleph.event", {
+    topic: "stream.run_error", data: { run_id: "r-1", error: "Fixture ended the run" },
+  });
+  await app.waitFor("The reply failed: Fixture ended the run");
+  expect(app.texts().some((text) => text.includes("final received words"))).toBe(true);
+});
+
 test("a session opens in chat and its reply streams in, then history takes over", async () => {
   const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);
@@ -3007,6 +3340,7 @@ test("a session opens in chat and its reply streams in, then history takes over"
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
   await app.waitFor("Hello, world");
   await app.waitFor("Stop", { state: "gone" });
+  expect(app.texts().filter((text) => text === "Hello, world")).toEqual(["Hello, world"]);
   expect(rpcParams(app, "chat.history").length).toBe(loads + 1);
 });
 
@@ -3103,12 +3437,14 @@ test("an older unconfirmed preview does not retry an already stamped completion"
 
 test("text and authorized tool rows interleave without moving on finish", async () => {
   const { handlers, complete } = chatGateway();
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
   await app.type("label:Message", "edit the file");
   await app.press("Send");
   await app.waitFor("Stop");
-  await app.host.send("aleph.event", chunk("Before tool", 1));
+  const before = `Before tool ${"x".repeat(160)} prior text end`;
+  await app.host.send("aleph.event", chunk(before, 1));
   await app.host.send("aleph.event", toolEvent(toolStart, 3));
+  await app.waitFor("text:" + before);
   await app.host.send("aleph.event", chunk("After tool", 4));
   await app.waitFor("After tool");
   await app.waitFor("Running");
@@ -3118,13 +3454,14 @@ test("text and authorized tool rows interleave without moving on finish", async 
   const seen = app.texts();
   const title = "Edit · src/main.rs";
   expect(seen.filter((text) => text === title)).toHaveLength(1);
-  expect(seen.indexOf("Before tool")).toBeLessThan(seen.indexOf(title));
+  expect(seen.indexOf(before)).toBeLessThan(seen.indexOf(title));
   expect(seen.indexOf(title)).toBeLessThan(seen.indexOf("After tool"));
   complete("Committed answer");
   await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 9 } });
   await app.waitFor("Committed answer");
   expect(app.texts().filter((text) => text === title)).toHaveLength(1);
-  expect(app.shows("Before tool")).toBe(false);
+  expect(app.texts().filter((text) => text === "Committed answer")).toHaveLength(1);
+  expect(app.shows("text:" + before)).toBe(false);
 });
 
 test("edit card shows recorded diff, opens full screen and pages masked output", async () => {

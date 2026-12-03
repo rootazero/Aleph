@@ -11,7 +11,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, timeout};
+use tokio::time::{timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::gateway::channel::{ChannelError, ChannelResult};

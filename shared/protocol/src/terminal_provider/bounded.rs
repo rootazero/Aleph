@@ -258,19 +258,38 @@ pub(super) struct SpawnParams {
 }
 
 pub(super) fn validate_spawn_params(params: &PtySpawnParams) -> Result<(), &'static str> {
-    let strings = params.command.iter().chain(&params.cwd).chain(&params.args)
+    let strings = params
+        .command
+        .iter()
+        .chain(&params.cwd)
+        .chain(&params.args)
         .chain(params.env.iter().flat_map(|(key, value)| [key, value]));
-    if strings.into_iter().any(|value| value.len() > SPAWN_FIELD || value.contains('\0')) {
+    if strings
+        .into_iter()
+        .any(|value| value.len() > SPAWN_FIELD || value.contains('\0'))
+    {
         return Err("invalid terminal spawn text");
     }
-    if params.env.keys().any(|key| key.is_empty() || key.contains('=')) {
+    if params
+        .env
+        .keys()
+        .any(|key| key.is_empty() || key.contains('='))
+    {
         return Err("invalid terminal environment name");
     }
-    if params.args.len() > SPAWN_ITEMS || params.args.iter().map(String::len).sum::<usize>() > SPAWN_TEXT {
+    if params.args.len() > SPAWN_ITEMS
+        || params.args.iter().map(String::len).sum::<usize>() > SPAWN_TEXT
+    {
         return Err("terminal argument limit exceeded");
     }
     if params.env.len() > SPAWN_ITEMS / 2
-        || params.env.iter().map(|(key, value)| key.len() + value.len()).sum::<usize>() > SPAWN_TEXT {
+        || params
+            .env
+            .iter()
+            .map(|(key, value)| key.len() + value.len())
+            .sum::<usize>()
+            > SPAWN_TEXT
+    {
         return Err("terminal environment limit exceeded");
     }
     Ok(())

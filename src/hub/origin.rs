@@ -19,7 +19,7 @@
 //! following this module pair's existing shape — pure free functions over a
 //! `&Connection` here, thin async wrappers on `CatalogCache`.
 
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::hub::types::{ExtensionEntry, ExtensionKind, InstallSpec};

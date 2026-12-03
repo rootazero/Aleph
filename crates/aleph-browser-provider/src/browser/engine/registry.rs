@@ -2182,7 +2182,11 @@ mod tests {
         )
         .await;
         assert!(outer.is_err(), "the peer must not have answered that fast");
-        assert_eq!(conn.pending_len(), 0, "cancelling a CDP reply must reclaim its slot");
+        assert_eq!(
+            conn.pending_len(),
+            0,
+            "cancelling a CDP reply must reclaim its slot"
+        );
         drop(conn);
         slow.shutdown().await;
 

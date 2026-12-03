@@ -241,7 +241,7 @@ impl ToolService for ScriptedTools {
         outcomes.remove(0)
     }
 
-    async fn execute_shell_jsonl(
+    async fn execute_protected_input(
         &self,
         name: &str,
         input: serde_json::Value,
@@ -3232,5 +3232,1352 @@ async fn layer3_spill_leaves_an_already_persisted_marker_alone() {
     assert_eq!(
         text, original,
         "a persisted marker must pass Layer 3 untouched"
+    );
+}
+
+// =============================================================================
+// Every call of an aborted or cancelled group gets an outcome
+// =============================================================================
+
+/// What happened to a write the caller saw fail.
+#[derive(Clone, Copy, PartialEq)]
+enum WriteFault {
+    /// Refused before the store saw it.
+    Refused,
+    /// The outcome is unknown, and nothing was stored.
+    UnknownNotStored,
+    /// The outcome is unknown, and the event was stored.
+    UnknownStored,
+}
+
+/// A durable session whose writes of chosen events fail.
+struct FaultSession {
+    inner: Arc<crate::session::InProcessActorSessionService>,
+    fails_on: fn(&SessionEvent) -> bool,
+    fault: WriteFault,
+    repair_fails: bool,
+    ranged_reads_fail: bool,
+    repairs: std::sync::atomic::AtomicUsize,
+}
+
+impl FaultSession {
+    async fn build(fails_on: fn(&SessionEvent) -> bool) -> Self {
+        Self {
+            inner: durable_session().await,
+            fails_on,
+            fault: WriteFault::Refused,
+            repair_fails: false,
+            ranged_reads_fail: false,
+            repairs: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    async fn new(fails_on: fn(&SessionEvent) -> bool) -> Arc<Self> {
+        Arc::new(Self::build(fails_on).await)
+    }
+
+    async fn with_fault(fails_on: fn(&SessionEvent) -> bool, fault: WriteFault) -> Arc<Self> {
+        Arc::new(Self {
+            fault,
+            ..Self::build(fails_on).await
+        })
+    }
+
+    /// The fault for a write of `events`, or `None` to pass it through.
+    fn fault_for(&self, events: &[SessionEvent]) -> Option<SessionError> {
+        let text = || "simulated storage failure".to_string();
+        events.iter().any(self.fails_on).then(|| match self.fault {
+            WriteFault::Refused => SessionError::Storage(text()),
+            _ => SessionError::AppendOutcomeUnknown(text()),
+        })
+    }
+
+    async fn log(&self) -> Vec<SessionEvent> {
+        self.inner
+            .get_events(&sample_session_id(), None, None)
+            .await
+            .expect("read the log")
+            .into_iter()
+            .map(|record| record.event)
+            .collect()
+    }
+
+    /// Every answer recorded for `call_id`: a `ToolError` text, or `"result"`.
+    async fn answers(&self, call_id: &str) -> Vec<String> {
+        self.log()
+            .await
+            .into_iter()
+            .filter_map(|event| match event {
+                SessionEvent::ToolError {
+                    call_id: id, error, ..
+                } if id == call_id => Some(error),
+                SessionEvent::ToolResult { call_id: id, .. } if id == call_id => {
+                    Some("result".into())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn only_answer(&self, call_id: &str) -> String {
+        let answers = self.answers(call_id).await;
+        assert_eq!(answers.len(), 1, "{call_id} needs one answer: {answers:?}");
+        answers[0].clone()
+    }
+}
+
+#[async_trait]
+impl SessionService for FaultSession {
+    async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.attach(id).await
+    }
+
+    async fn get_events(
+        &self,
+        id: &SessionId,
+        from: Option<EventSeq>,
+        to: Option<EventSeq>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        if self.ranged_reads_fail && from.is_some() {
+            return Err(SessionError::Storage("simulated read failure".into()));
+        }
+        self.inner.get_events(id, from, to).await
+    }
+
+    async fn emit_event(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventSeq, SessionError> {
+        let fault = self.fault_for(std::slice::from_ref(&event));
+        if fault.is_none() || self.fault == WriteFault::UnknownStored {
+            let seq = self.inner.emit_event(id, event).await?;
+            return fault.map_or(Ok(seq), Err);
+        }
+        Err(fault.expect("checked above"))
+    }
+
+    async fn emit_batch(
+        &self,
+        id: &SessionId,
+        events: Vec<SessionEvent>,
+        retire: Option<crate::session::events::Retire>,
+    ) -> Result<Vec<EventSeq>, SessionError> {
+        let fault = self.fault_for(&events);
+        if fault.is_none() || self.fault == WriteFault::UnknownStored {
+            let seqs = self.inner.emit_batch(id, events, retire).await?;
+            return fault.map_or(Ok(seqs), Err);
+        }
+        Err(fault.expect("checked above"))
+    }
+
+    async fn commit_tool_execution(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<crate::session::ToolExecutionCommit, SessionError> {
+        self.inner.commit_tool_execution(id, event).await
+    }
+
+    async fn repair_tool_calls(
+        &self,
+        id: &SessionId,
+        turn_id: crate::session::events::TurnId,
+        call_ids: &[String],
+    ) -> Result<usize, SessionError> {
+        self.repairs
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.repair_fails {
+            return Err(SessionError::Other("simulated repair failure".into()));
+        }
+        self.inner.repair_tool_calls(id, turn_id, call_ids).await
+    }
+
+    async fn subscribe(
+        &self,
+        id: &SessionId,
+    ) -> Result<broadcast::Receiver<SessionEventRecord>, SessionError> {
+        self.inner.subscribe(id).await
+    }
+
+    async fn wake(&self, id: &SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.wake(id).await
+    }
+
+    async fn detach(&self, id: &SessionId) -> Result<(), SessionError> {
+        self.inner.detach(id).await
+    }
+}
+
+/// Sleeps for its `ms` argument without listening to cancellation, and records
+/// the `id` argument of every call that reached the handler.
+struct GroupTool {
+    concurrent_safe: bool,
+    entered: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Cancelled by a call that carries `cancel_run: true`.
+    run_cancel: tokio_util::sync::CancellationToken,
+}
+
+#[async_trait]
+impl crate::tools::runtime::LoopTool for GroupTool {
+    fn name(&self) -> &str {
+        "group_tool"
+    }
+    fn description(&self) -> &str {
+        "sleeps for the given time"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> crate::tools::runtime::ToolResult {
+        let id = input["id"].as_str().unwrap_or_default().to_owned();
+        self.entered.lock().unwrap().push(id);
+        if input["cancel_run"] == true {
+            self.run_cancel.cancel();
+        }
+        let ms = input["ms"].as_u64().unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        crate::tools::runtime::ToolResult::Success {
+            output: serde_json::json!("ok"),
+        }
+    }
+    fn is_concurrent_safe(&self, _input: &serde_json::Value) -> bool {
+        self.concurrent_safe
+    }
+    fn max_duration_ms(&self) -> Option<u64> {
+        Some(600_000)
+    }
+}
+
+struct GroupRun {
+    result: Result<usize, crate::harness::HarnessError>,
+    entered: Vec<String>,
+    done: Vec<String>,
+    elapsed: std::time::Duration,
+}
+
+fn group_call(id: &str, mut arguments: serde_json::Value) -> NativeToolCall {
+    arguments["id"] = id.into();
+    NativeToolCall {
+        thought_signature: None,
+        id: id.into(),
+        name: "group_tool".into(),
+        arguments,
+    }
+}
+
+fn sleeping_call(id: &str, ms: u64) -> NativeToolCall {
+    group_call(id, serde_json::json!({ "ms": ms }))
+}
+
+/// Run one batch of `group_tool` calls. `concurrency` of `None` is serial.
+async fn run_group_calls(
+    session: &Arc<FaultSession>,
+    calls: Vec<NativeToolCall>,
+    concurrency: Option<usize>,
+) -> GroupRun {
+    let entered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let run_cancel = tokio_util::sync::CancellationToken::new();
+    let mut registry = crate::tools::runtime::LoopToolRegistry::new();
+    registry.register(Box::new(GroupTool {
+        concurrent_safe: concurrency.is_some(),
+        entered: entered.clone(),
+        run_cancel: run_cancel.clone(),
+    }));
+    let tools: Arc<dyn ToolService> = Arc::new(crate::tools::ScopedToolService::new(
+        Arc::new(registry),
+        std::collections::BTreeSet::new(),
+    ));
+    let harness = AgentHarness::new(HarnessDeps {
+        parallel_tool_concurrency: concurrency,
+        ..scoped_deps(session.clone(), tools)
+    });
+    // The prompt covered the two events `durable_session` seeds.
+    harness
+        .last_prompt_seq
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let mut callback = DoneOrderCallback::default();
+    let started = tokio::time::Instant::now();
+    let result = harness
+        .act(
+            &sample_session_id(),
+            uuid::Uuid::new_v4(),
+            calls,
+            &mut callback,
+            0,
+            &run_cancel,
+        )
+        .await;
+    let entered = entered.lock().unwrap().clone();
+    GroupRun {
+        result,
+        entered,
+        done: callback.done.into_iter().map(|(id, _)| id).collect(),
+        elapsed: started.elapsed(),
+    }
+}
+
+fn result_of_a(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolResult { call_id, .. } if call_id == "a")
+}
+
+fn request_of_b(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolCallRequested { call_id, .. } if call_id == "b")
+}
+
+fn assert_original_error(result: &Result<usize, crate::harness::HarnessError>) {
+    let error = result.as_ref().expect_err("the storage failure must abort");
+    assert!(
+        error.to_string().contains("simulated storage failure"),
+        "{error}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_abort_persists_a_sibling_that_finishes_in_time() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 500)];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(session.only_answer("b").await, "result");
+    assert_eq!(run.done, ["b"]);
+    // The owner saw `a` succeed; only its output could not be stored.
+    assert!(session
+        .only_answer("a")
+        .await
+        .starts_with("SETTLEMENT RECORDED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_abort_records_an_unfinished_sibling_as_unknown() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 60_000)];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert!(
+        run.elapsed < std::time::Duration::from_secs(6),
+        "the wait is bounded: {:?}",
+        run.elapsed
+    );
+    assert!(session
+        .only_answer("b")
+        .await
+        .starts_with("OUTCOME UNKNOWN"));
+    assert!(
+        run.done.is_empty(),
+        "an unknown outcome is not a completion"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_abort_does_not_start_queued_calls() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![
+        sleeping_call("a", 0),
+        sleeping_call("b", 500),
+        sleeping_call("c", 1),
+    ];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(run.entered, ["a", "b"]);
+    assert!(session.only_answer("c").await.starts_with("NOT EXECUTED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_abort_answers_every_call_in_the_group() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![
+        sleeping_call("a", 0),
+        sleeping_call("b", 1),
+        sleeping_call("c", 2),
+    ];
+    let run = run_group_calls(&session, calls, None).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(run.entered, ["a"]);
+    assert!(session
+        .only_answer("a")
+        .await
+        .starts_with("SETTLEMENT RECORDED"));
+    for id in ["b", "c"] {
+        let answer = session.only_answer(id).await;
+        assert!(answer.contains("call not executed"), "{answer}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_failure_closes_the_calls_never_requested() {
+    let session = FaultSession::new(request_of_b).await;
+    let calls = vec![
+        sleeping_call("a", 0),
+        sleeping_call("b", 1),
+        sleeping_call("c", 2),
+    ];
+    let run = run_group_calls(&session, calls, Some(4)).await;
+
+    assert_original_error(&run.result);
+    assert!(run.entered.is_empty());
+    assert!(session.only_answer("a").await.starts_with("NOT EXECUTED"));
+    for id in ["b", "c"] {
+        let answer = session.only_answer(id).await;
+        assert!(answer.contains("call not executed"), "{answer}");
+    }
+}
+
+/// A request whose commit outcome is unknown: the log decides its answer.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_request_that_was_not_stored_is_closed() {
+    for concurrency in [None, Some(4)] {
+        let session = FaultSession::with_fault(request_of_b, WriteFault::UnknownNotStored).await;
+        let calls = vec![
+            sleeping_call("a", 0),
+            sleeping_call("b", 1),
+            sleeping_call("c", 2),
+        ];
+        let run = run_group_calls(&session, calls, concurrency).await;
+
+        assert_original_error(&run.result);
+        session.only_answer("a").await;
+        for id in ["b", "c"] {
+            let answer = session.only_answer(id).await;
+            assert!(answer.contains("call not executed"), "{answer}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_request_that_was_stored_is_repaired() {
+    let session = FaultSession::with_fault(request_of_b, WriteFault::UnknownStored).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+    let run = run_group_calls(&session, calls, Some(4)).await;
+
+    assert_original_error(&run.result);
+    assert!(session.only_answer("b").await.starts_with("NOT EXECUTED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_result_without_acknowledgement_is_not_answered_again() {
+    for concurrency in [None, Some(2)] {
+        let session = FaultSession::with_fault(result_of_a, WriteFault::UnknownStored).await;
+        let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+        let run = run_group_calls(&session, calls, concurrency).await;
+
+        assert_original_error(&run.result);
+        assert_eq!(session.only_answer("a").await, "result");
+        session.only_answer("b").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_deferral_without_acknowledgement_is_not_answered_again() {
+    let session = FaultSession::with_fault(result_of_a, WriteFault::UnknownStored).await;
+    session
+        .emit_event(&sample_session_id(), user_message_event("actually, wait"))
+        .await
+        .expect("steer");
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+    let run = run_group_calls(&session, calls, None).await;
+
+    assert_original_error(&run.result);
+    assert!(run.entered.is_empty(), "the batch was deferred");
+    assert_eq!(session.only_answer("a").await, "result");
+    let answer = session.only_answer("b").await;
+    assert!(answer.contains("call not executed"), "{answer}");
+}
+
+/// Listing tools may wait on health probes; a steer that lands meanwhile must
+/// still defer the serial group.
+struct SteeredWhileListing {
+    session: Arc<MockSession>,
+}
+
+#[async_trait]
+impl ToolService for SteeredWhileListing {
+    async fn execute(
+        &self,
+        name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        panic!("tool {name} must be deferred")
+    }
+
+    async fn list(&self) -> Vec<ToolDefinition> {
+        self.session
+            .emit_event(&sample_session_id(), user_message_event("actually, wait"))
+            .await
+            .expect("steer");
+        Vec::new()
+    }
+
+    async fn describe(&self, _name: &str) -> Option<ToolDefinition> {
+        None
+    }
+
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from([])
+    }
+}
+
+#[tokio::test]
+async fn a_steer_that_lands_while_listing_tools_defers_the_serial_group() {
+    let session = MockSession::new(vec![
+        user_message_event("original request"),
+        assistant_message_event("working on it"),
+    ]);
+    let tools = Arc::new(SteeredWhileListing {
+        session: session.clone(),
+    });
+    let harness = AgentHarness::new(scoped_deps(session.clone(), tools));
+    harness
+        .last_prompt_seq
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let executed = harness
+        .act(
+            &sample_session_id(),
+            uuid::Uuid::new_v4(),
+            vec![read_call("c1", "a"), read_call("c2", "b")],
+            &mut NoopHarnessCallback,
+            0,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("act should succeed");
+
+    assert_eq!(executed, 0);
+    let requested = session
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|record| matches!(record.event, SessionEvent::ToolCallRequested { .. }))
+        .count();
+    assert_eq!(requested, 0, "a deferred call is not requested");
+}
+
+/// A failed log read after a turn must end the run through its one exit.
+#[tokio::test]
+async fn a_failed_tail_read_still_reports_the_end_of_the_run() {
+    let session = Arc::new(FaultSession {
+        ranged_reads_fail: true,
+        ..FaultSession::build(|_| false).await
+    });
+    let (sink, events) = super::stability::RecordingTraceSink::new();
+    let harness = AgentHarness::new(HarnessDeps {
+        llm: CapturingProvider::with_tool_calls("", one_call("a", "any_tool")),
+        trace_sink: Some(sink),
+        ..scoped_deps(
+            session,
+            ScriptedTools::new(vec![Ok(ToolOutput {
+                value: serde_json::json!("ok"),
+                metadata: Default::default(),
+            })]),
+        )
+    });
+    let error = harness
+        .run(
+            &sample_session_id(),
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect_err("the read failure ends the run");
+    assert!(
+        error.to_string().contains("simulated read failure"),
+        "{error}"
+    );
+
+    let events = events.lock().unwrap_or_else(|e| e.into_inner());
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            crate::harness::trace::LoopTraceEvent::SessionCompleted { outcome, .. } => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [crate::harness::trace::LoopTraceSessionOutcome::Failed]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_group_stops_at_the_next_call_when_cancelled() {
+    let session = FaultSession::new(|_| false).await;
+    let calls = vec![
+        group_call("a", serde_json::json!({ "cancel_run": true })),
+        sleeping_call("b", 1),
+        sleeping_call("c", 2),
+    ];
+    let run = run_group_calls(&session, calls, None).await;
+
+    run.result.expect("a cancelled batch is not an error");
+    assert_eq!(run.entered, ["a"]);
+    for id in ["b", "c"] {
+        let answer = session.only_answer(id).await;
+        assert!(answer.contains("cancelled"), "{answer}");
+    }
+    let requested = session
+        .log()
+        .await
+        .into_iter()
+        .filter(|event| matches!(event, SessionEvent::ToolCallRequested { .. }))
+        .count();
+    assert_eq!(requested, 1, "a call that never started was not requested");
+}
+
+#[tokio::test(start_paused = true)]
+async fn repair_failure_keeps_the_original_error() {
+    let session = Arc::new(FaultSession {
+        repair_fails: true,
+        ..FaultSession::build(result_of_a).await
+    });
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(
+        session.repairs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the repair must have been tried"
+    );
+}
+
+#[tokio::test]
+async fn a_service_without_repair_refuses() {
+    let session = MockSession::new(vec![turn_started_event()]);
+    let refused = session
+        .repair_tool_calls(&sample_session_id(), uuid::Uuid::new_v4(), &["a".into()])
+        .await;
+    assert!(refused.is_err());
+}
+
+// =============================================================================
+// Stage 2: one commit path for serial and parallel calls
+// =============================================================================
+
+/// Large output, safe to run in parallel.
+struct ChattyParallelTools;
+
+#[async_trait]
+impl ToolService for ChattyParallelTools {
+    async fn execute(
+        &self,
+        _name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        Ok(ok_output(serde_json::Value::String(chatty_text())))
+    }
+
+    async fn list(&self) -> Vec<ToolDefinition> {
+        Vec::new()
+    }
+
+    async fn describe(&self, _name: &str) -> Option<ToolDefinition> {
+        None
+    }
+
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from([])
+    }
+
+    async fn call_concurrency_claim(
+        &self,
+        _name: &str,
+        _input: &serde_json::Value,
+    ) -> crate::tools::concurrency::ConcurrencyClaim {
+        crate::tools::concurrency::ConcurrencyClaim::Shared
+    }
+}
+
+/// Records the model-facing text of every successful live completion.
+#[derive(Default)]
+struct DoneTextCallback {
+    texts: Vec<(String, String)>,
+}
+
+impl crate::harness::HarnessCallback for DoneTextCallback {
+    fn on_tool_call_done(
+        &mut self,
+        id: &str,
+        result: Option<&crate::session::events::ToolOutput>,
+        _error: Option<&str>,
+        _duration_ms: u64,
+    ) {
+        if let Some(output) = result {
+            let text = crate::providers::message::value_as_model_text(&output.value).into_owned();
+            self.texts.push((id.to_string(), text));
+        }
+    }
+}
+
+/// Model-facing text of each persisted `ToolResult`, keyed by call id.
+fn persisted_result_texts(
+    events: &[crate::session::events::SessionEventRecord],
+) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolResult {
+                call_id, output, ..
+            } => Some((
+                call_id.clone(),
+                crate::providers::message::value_as_model_text(&output.value).into_owned(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The live completion shows what the model will read. A parallel result the
+/// Layer-3 budget spilled reaches the callback as the same marker the session
+/// log stores, exactly as on the serial path.
+#[tokio::test]
+async fn parallel_done_callback_sees_the_budgeted_output() {
+    let (_scratch, store) = scratch_store();
+    let calls: Vec<NativeToolCall> = (0..2)
+        .map(|index| NativeToolCall {
+            thought_signature: None,
+            id: format!("chatty-{index}"),
+            name: "chatty".into(),
+            arguments: serde_json::json!({ "part": index }),
+        })
+        .collect();
+    let session = durable_session().await;
+    let mut deps = scoped_deps(session.clone(), Arc::new(ChattyParallelTools));
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.turn_budget = Some(Arc::new(crate::tools::turn_budget::TurnResultBudget::new(
+        10,
+    )));
+    deps.result_store = Some(store);
+    deps.parallel_tool_concurrency = Some(4);
+
+    let mut callback = DoneTextCallback::default();
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut callback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    let events = session
+        .get_events(&sample_session_id(), None, None)
+        .await
+        .unwrap();
+    let mut persisted = persisted_result_texts(&events);
+    persisted.sort();
+    let mut live = callback.texts;
+    live.sort();
+    assert_eq!(persisted.len(), 2, "one ToolResult per call");
+    assert!(
+        persisted
+            .iter()
+            .any(|(_, text)| text.contains("[Full output persisted: ")),
+        "precondition: the budget spilled a result:\n{persisted:?}"
+    );
+    assert_eq!(
+        live, persisted,
+        "the live completion must carry the stored text"
+    );
+}
+
+/// Private JSONL input never reaches the Layer-3 budget: neither the stored
+/// result nor the live completion is replaced by a spill marker.
+#[tokio::test]
+async fn private_input_result_is_never_spilled() {
+    let (_scratch, store) = scratch_store();
+    let call = NativeToolCall {
+        id: "jsonl-0".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({
+            "process_action": "write_stdin",
+            "process_id": 19,
+            "record": "RECORD"
+        }),
+        thought_signature: None,
+    };
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("write")]);
+    let tools = ScriptedTools::new_capturing(vec![Ok(ok_output(serde_json::Value::String(
+        chatty_text(),
+    )))]);
+    let mut deps = capturing_deps(session.clone(), tools, vec![call]);
+    deps.turn_budget = Some(Arc::new(crate::tools::turn_budget::TurnResultBudget::new(
+        10,
+    )));
+    deps.result_store = Some(store);
+
+    let mut callback = DoneTextCallback::default();
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut callback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    let persisted = persisted_result_texts(&session.snapshot().await);
+    assert_eq!(persisted, vec![("jsonl-0".to_string(), chatty_text())]);
+    assert_eq!(callback.texts, persisted);
+}
+
+// =============================================================================
+// Stage 2: one admission path for serial and parallel calls
+// =============================================================================
+
+/// Offers one parallel-safe tool, `sleep_tool`. Any other name is unknown and
+/// gets the `Global` claim, as in the scoped service.
+#[derive(Default)]
+struct RepairableSleepTools {
+    names: Mutex<Vec<String>>,
+    /// The scheduled claim each execution saw.
+    scheduled: Mutex<Vec<Option<crate::tools::concurrency::ConcurrencyClaim>>>,
+}
+
+#[async_trait]
+impl ToolService for RepairableSleepTools {
+    async fn execute(&self, name: &str, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        self.names.lock().await.push(name.to_string());
+        self.scheduled
+            .lock()
+            .await
+            .push(crate::tools::concurrency::scheduled_claim());
+        if name != "sleep_tool" {
+            return Err(ToolError::NotFound { name: name.into() });
+        }
+        let ms = input
+            .get("delay_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        Ok(ok_output(serde_json::json!({ "slept_ms": ms })))
+    }
+
+    async fn list(&self) -> Vec<ToolDefinition> {
+        vec![ToolDefinition {
+            name: "sleep_tool".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
+            source: crate::tools::service::ToolSource::Builtin,
+            metadata: Default::default(),
+        }]
+    }
+
+    async fn describe(&self, name: &str) -> Option<ToolDefinition> {
+        self.list().await.into_iter().find(|def| def.name == name)
+    }
+
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from([])
+    }
+
+    async fn call_concurrency_claim(
+        &self,
+        name: &str,
+        _input: &serde_json::Value,
+    ) -> crate::tools::concurrency::ConcurrencyClaim {
+        if name == "sleep_tool" {
+            crate::tools::concurrency::ConcurrencyClaim::Shared
+        } else {
+            crate::tools::concurrency::ConcurrencyClaim::global()
+        }
+    }
+}
+
+/// Name repair runs before grouping, so a call whose name only needed
+/// repair is scheduled with the claim of the tool it actually reaches.
+#[tokio::test]
+async fn a_repaired_name_joins_the_parallel_group() {
+    let calls = vec![
+        NativeToolCall {
+            thought_signature: None,
+            id: "r-0".into(),
+            name: "Sleep_Tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 200 }),
+        },
+        NativeToolCall {
+            thought_signature: None,
+            id: "r-1".into(),
+            name: "sleep_tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 200, "part": 1 }),
+        },
+    ];
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let tools = Arc::new(RepairableSleepTools::default());
+    let mut deps = scoped_deps(session.clone(), tools.clone());
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.parallel_tool_concurrency = Some(4);
+
+    let started = std::time::Instant::now();
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+    let elapsed = started.elapsed();
+
+    assert_eq!(
+        *tools.names.lock().await,
+        vec!["sleep_tool".to_string(), "sleep_tool".to_string()]
+    );
+    let requested: Vec<String> = session
+        .snapshot()
+        .await
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolCallRequested { name, .. } => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(requested, vec!["sleep_tool", "sleep_tool"]);
+    assert!(
+        elapsed < std::time::Duration::from_millis(350),
+        "the repaired call must run beside its sibling, took {elapsed:?}"
+    );
+}
+
+/// Two identical calls in one batch execute once; the second answer is the
+/// first result with zero latency. The tool claims `Shared`, so only the
+/// duplicate check keeps the batch off the parallel path.
+#[tokio::test]
+async fn duplicate_calls_in_one_batch_run_once() {
+    let calls: Vec<NativeToolCall> = ["dup-0", "dup-1"]
+        .iter()
+        .map(|id| NativeToolCall {
+            thought_signature: None,
+            id: (*id).into(),
+            name: "sleep_tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 0 }),
+        })
+        .collect();
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let tools = Arc::new(RepairableSleepTools::default());
+    let mut deps = scoped_deps(session.clone(), tools.clone());
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.parallel_tool_concurrency = Some(4);
+
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    assert_eq!(
+        tools.names.lock().await.len(),
+        1,
+        "the duplicate must not execute"
+    );
+    let results: Vec<(String, u64)> = session
+        .snapshot()
+        .await
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolResult {
+                call_id, output, ..
+            } => Some((call_id.clone(), output.metadata.latency_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results.len(), 2, "both calls are answered");
+    assert_eq!(results[1], ("dup-1".to_string(), 0));
+}
+
+// =============================================================================
+// Stage 2: one execution future for serial and parallel calls
+// =============================================================================
+
+/// Delays every `ToolCallRequested` write by 150 ms.
+struct SlowRequestSession {
+    inner: Arc<MockSession>,
+}
+
+#[async_trait]
+impl SessionService for SlowRequestSession {
+    async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.attach(id).await
+    }
+
+    async fn get_events(
+        &self,
+        id: &SessionId,
+        from: Option<EventSeq>,
+        to: Option<EventSeq>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        self.inner.get_events(id, from, to).await
+    }
+
+    async fn emit_event(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventSeq, SessionError> {
+        if matches!(event, SessionEvent::ToolCallRequested { .. }) {
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        }
+        self.inner.emit_event(id, event).await
+    }
+
+    async fn subscribe(
+        &self,
+        id: &SessionId,
+    ) -> Result<broadcast::Receiver<SessionEventRecord>, SessionError> {
+        self.inner.subscribe(id).await
+    }
+
+    async fn wake(&self, id: &SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.wake(id).await
+    }
+
+    async fn detach(&self, id: &SessionId) -> Result<(), SessionError> {
+        self.inner.detach(id).await
+    }
+}
+
+/// A serial call's duration is its execution, not the bookkeeping before it,
+/// matching the parallel path.
+#[tokio::test]
+async fn serial_call_is_timed_from_its_own_start() {
+    let call = NativeToolCall {
+        thought_signature: None,
+        id: "s-0".into(),
+        name: "sleep_tool".into(),
+        arguments: serde_json::json!({ "delay_ms": 10 }),
+    };
+    let inner = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let session = Arc::new(SlowRequestSession {
+        inner: inner.clone(),
+    });
+    let mut deps = scoped_deps(session, Arc::new(DelayByArgTools));
+    deps.llm = CapturingProvider::with_tool_calls("calling…", vec![call]);
+
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+
+    let latency = inner
+        .snapshot()
+        .await
+        .iter()
+        .find_map(|record| match &record.event {
+            SessionEvent::ToolResult { output, .. } => Some(output.metadata.latency_ms),
+            _ => None,
+        })
+        .expect("one ToolResult");
+    assert!(
+        latency < 100,
+        "latency {latency} ms includes the request write"
+    );
+}
+
+// =============================================================================
+// Stage 3: a halted or vetoed turn's close-out is one write
+// =============================================================================
+
+/// Halts (`"policy stop"`) or vetoes (`"keep going"`) every turn.
+struct FixedVerdict {
+    halt: bool,
+}
+
+#[async_trait]
+impl crate::verification::TurnVerifier for FixedVerdict {
+    async fn verify(
+        &self,
+        _ctx: &crate::verification::TurnVerifyContext<'_>,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> crate::verification::VerifierVerdict {
+        if self.halt {
+            crate::verification::VerifierVerdict::Halt {
+                reason: "policy stop".into(),
+            }
+        } else {
+            crate::verification::VerifierVerdict::Veto {
+                reason: "keep going".into(),
+            }
+        }
+    }
+}
+
+fn closing_of_c2(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolError { call_id, .. } if call_id == "c2")
+}
+
+/// One turn that asks for `c1` and `c2` and meets a fixed verdict. Returns
+/// the turn's result and how many model calls the run made.
+async fn verdict_turn(
+    session: &Arc<FaultSession>,
+    halt: bool,
+) -> (Result<TurnState, crate::harness::HarnessError>, usize) {
+    let provider =
+        CapturingProvider::with_tool_calls("", vec![read_call("c1", "a"), read_call("c2", "b")]);
+    let chain = crate::verification::VerifierChain::builder()
+        .with(Arc::new(FixedVerdict { halt }))
+        .build();
+    let harness = AgentHarness::new(HarnessDeps {
+        llm: provider.clone(),
+        verifier_chain: Some(Arc::new(chain)),
+        ..scoped_deps(session.clone(), ScriptedTools::new(vec![]))
+    });
+    let result = harness
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await;
+    let calls = provider.captured.lock().await.len();
+    (result, calls)
+}
+
+/// The verdict message and the closings it wrote, in log order.
+async fn close_out(session: &FaultSession) -> Vec<String> {
+    session
+        .log()
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::UserMessage {
+                content,
+                synthetic: true,
+                ..
+            } if content.text.starts_with('[') => Some(content.text),
+            SessionEvent::ToolError { call_id, error, .. }
+                if error.starts_with("call not executed") =>
+            {
+                Some(call_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the closings carry the turn of the reply whose calls they close,
+/// while the verdict message has a turn of its own.
+async fn closings_keep_the_reply_turn(session: &FaultSession) -> bool {
+    let log = session.log().await;
+    let reply_turn = log.iter().find_map(|event| match event {
+        SessionEvent::AssistantMessage { turn_id, .. } => Some(*turn_id),
+        _ => None,
+    });
+    let message_turn = log.iter().find_map(|event| match event {
+        SessionEvent::UserMessage {
+            turn_id,
+            synthetic: true,
+            ..
+        } => Some(*turn_id),
+        _ => None,
+    });
+    let closing_turns: Vec<_> = log
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::ToolError { turn_id, .. } => Some(*turn_id),
+            _ => None,
+        })
+        .collect();
+    closing_turns.len() == 2
+        && closing_turns.iter().all(|turn| Some(*turn) == reply_turn)
+        && message_turn.is_some()
+        && message_turn != reply_turn
+}
+
+#[tokio::test]
+async fn halt_close_out_lands_in_one_batch() {
+    let session = FaultSession::new(|_| false).await;
+    let (result, _) = verdict_turn(&session, true).await;
+    assert_eq!(result.expect("a halted turn ends cleanly"), TurnState::Done);
+    assert_eq!(
+        close_out(&session).await,
+        ["[stop hook halt] policy stop", "c1", "c2"]
+    );
+    assert!(closings_keep_the_reply_turn(&session).await);
+
+    let session = FaultSession::new(closing_of_c2).await;
+    let (result, _) = verdict_turn(&session, true).await;
+    assert!(result.is_err(), "a refused close-out is reported");
+    assert_eq!(
+        close_out(&session).await,
+        Vec::<String>::new(),
+        "a refused closing takes the halt message and the other closing with it"
+    );
+}
+
+#[tokio::test]
+async fn veto_close_out_lands_in_one_batch() {
+    let session = FaultSession::new(|_| false).await;
+    let (result, _) = verdict_turn(&session, false).await;
+    assert_eq!(
+        result.expect("a vetoed turn continues"),
+        TurnState::Continue
+    );
+    assert_eq!(
+        close_out(&session).await,
+        ["[verifier veto] keep going", "c1", "c2"]
+    );
+    assert!(closings_keep_the_reply_turn(&session).await);
+
+    let session = FaultSession::new(closing_of_c2).await;
+    let (result, _) = verdict_turn(&session, false).await;
+    assert!(result.is_err(), "a refused close-out is reported");
+    assert_eq!(
+        close_out(&session).await,
+        Vec::<String>::new(),
+        "a refused closing takes the veto message and the other closing with it"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_halt_batch_ends_the_turn_with_the_error() {
+    let session = FaultSession::new(closing_of_c2).await;
+    let (result, model_calls) = verdict_turn(&session, true).await;
+
+    let error = result.expect_err("a refused close-out ends the turn");
+    assert!(
+        error.to_string().contains("simulated storage failure"),
+        "{error}"
+    );
+    assert_eq!(
+        model_calls, 1,
+        "no salvage turn runs after a failed close-out"
+    );
+}
+
+/// Run two distinct `sleep_tool` calls in one batch and return the scheduled
+/// claim each execution saw, in execution order.
+async fn scheduled_claims_seen(
+    concurrency: Option<usize>,
+) -> Vec<Option<crate::tools::concurrency::ConcurrencyClaim>> {
+    let calls = (0..2)
+        .map(|part| NativeToolCall {
+            thought_signature: None,
+            id: format!("s-{part}"),
+            name: "sleep_tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 0, "part": part }),
+        })
+        .collect();
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let tools = Arc::new(RepairableSleepTools::default());
+    let mut deps = scoped_deps(session, tools.clone());
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.parallel_tool_concurrency = concurrency;
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+    let seen = tools.scheduled.lock().await.clone();
+    seen
+}
+
+/// A parallel group hands dispatch the claim it was grouped by, so dispatch
+/// can refuse a call whose claim changed. Serial calls carry none.
+#[tokio::test]
+async fn parallel_calls_carry_their_scheduled_claim() {
+    use crate::tools::concurrency::ConcurrencyClaim;
+    assert_eq!(
+        scheduled_claims_seen(Some(4)).await,
+        vec![Some(ConcurrencyClaim::Shared), Some(ConcurrencyClaim::Shared)]
+    );
+    assert_eq!(scheduled_claims_seen(None).await, vec![None, None]);
+}
+
+/// A canonical handler that sleeps for its `ms` argument and claims `Shared`.
+struct CanonicalSleep;
+
+#[async_trait]
+impl crate::tools::handlers::ToolHandler for CanonicalSleep {
+    async fn invoke(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        let ms = input["ms"].as_u64().unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        Ok(ok_output(serde_json::json!("ok")))
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "canonical_sleep".into(),
+            description: "sleeps for the given time".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            source: crate::tools::service::ToolSource::Builtin,
+            metadata: crate::tools::service::ToolDefinitionMetadata {
+                concurrent_safe: true,
+                idempotent: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn concurrency_claim(
+        &self,
+        _input: &serde_json::Value,
+    ) -> crate::tools::concurrency::ConcurrencyClaim {
+        crate::tools::concurrency::ConcurrencyClaim::Shared
+    }
+}
+
+/// The production shape: a scoped service bound to the canonical registry.
+/// Two read calls of one canonical tool overlap instead of running in turn.
+#[tokio::test]
+async fn canonical_reads_overlap_on_the_scoped_service() {
+    let registry = Arc::new(crate::tools::registry::ToolHandlerRegistry::new());
+    let definition = crate::tools::handlers::ToolHandler::definition(&CanonicalSleep);
+    registry
+        .register(
+            crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(&definition, 0),
+            Arc::new(CanonicalSleep),
+        )
+        .unwrap();
+    let mut inner = crate::tools::runtime::LoopToolRegistry::new();
+    inner.bind_canonical_registry(Arc::clone(&registry), Arc::new(|_| true));
+    assert!(
+        inner.bind_canonical_facade(crate::capability::zahir_facade::ZahirFacade::new(
+            registry.as_ref().clone(),
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        ))
+    );
+    let entry = registry.resolve_entry("canonical_sleep").unwrap();
+    inner.register(Box::new(
+        crate::tools::adapters::McpRegistryTool::from_registry_entry(
+            Arc::clone(&entry.handler),
+            &entry.descriptor,
+        ),
+    ));
+    let tools: Arc<dyn ToolService> = Arc::new(crate::tools::ScopedToolService::new(
+        Arc::new(inner),
+        std::collections::BTreeSet::new(),
+    ));
+    let session = FaultSession::new(|_| false).await;
+    let harness = AgentHarness::new(HarnessDeps {
+        parallel_tool_concurrency: Some(4),
+        ..scoped_deps(session.clone(), tools)
+    });
+    // The prompt covered the two events `durable_session` seeds.
+    harness
+        .last_prompt_seq
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let calls = ["a", "b"]
+        .into_iter()
+        .map(|id| NativeToolCall {
+            thought_signature: None,
+            id: id.into(),
+            name: "canonical_sleep".into(),
+            arguments: serde_json::json!({ "ms": 300, "id": id }),
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let executed = harness
+        .act(
+            &sample_session_id(),
+            uuid::Uuid::new_v4(),
+            calls,
+            &mut NoopHarnessCallback,
+            0,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("both reads run");
+    let elapsed = started.elapsed();
+    assert_eq!(executed, 2);
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "two 300 ms reads must overlap, took {elapsed:?}"
     );
 }

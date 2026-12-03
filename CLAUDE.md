@@ -50,7 +50,7 @@
 
 ## 🛠 Tech Stack & Do NOT introduce
 
-**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆 SQLite + sqlite-vec · 接口 JSON Schema (schemars) · NSH 0.7.2 桌面宿主与共享 TSX Panel。桌面和 Gateway Web 共用 `interfaces/panel`。 / Desktop and Gateway Web share the NSH Panel in `interfaces/panel`. [Panel migration](docs/reference/DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移)
+**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆 SQLite + sqlite-vec · 接口 JSON Schema (schemars) · NSH 0.8.0 桌面宿主与共享 TSX Panel。桌面和 Gateway Web 共用 `interfaces/panel`。 / Desktop and Gateway Web share the NSH Panel in `interfaces/panel`. [Panel migration](docs/reference/DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移)
 
 **Do NOT introduce**（基于 R1/R3/R7 推导，违者不得合入）→ [REDLINES.md](docs/reference/REDLINES.md)
 

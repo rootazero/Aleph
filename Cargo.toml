@@ -756,8 +756,7 @@ strip = true
 [patch.crates-io]
 whatsapp-rust-sqlite-storage = { path = "vendor/whatsapp-rust-sqlite-storage" }
 proc-macro-error2 = { path = "vendor/proc-macro-error2" }
-# Keep NSH 0.7.2 while backporting the embedded AppView inline root fixes.
+# Carry the embedded AppView fixes missing from the NSH 0.8.0 Linux and Windows releases.
 # Keep the generated runner's patches in desktop/nsh-shell/.cargo/config.toml in sync.
-nsh-platform-macos = { path = "vendor/nsh-platform-macos" }
 nsh-platform-linux = { path = "vendor/nsh-platform-linux" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }

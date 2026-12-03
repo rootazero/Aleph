@@ -23,6 +23,8 @@ use super::{
     ConnectionContext,
 };
 
+use crate::gateway::event_bus::DELETED_SESSION_OWNERSHIP;
+use crate::gateway::event_visibility::SessionOwnership;
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
 
 /// What a connection does with one bus frame.
@@ -93,16 +95,33 @@ async fn admit_with_presentation(
     // it used to be parsed a second time purely to decide
     // whether to wrap, which is what paid for the payload
     // projection now folded in here.
-    let parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
+    let mut parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
+    let deleted_ownership = parsed
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|frame| frame.remove(DELETED_SESSION_OWNERSHIP));
+    let deleted_ownership = match deleted_ownership {
+        Some(ownership) => match serde_json::from_value::<SessionOwnership>(ownership) {
+            Ok(ownership) => Some(ownership),
+            Err(_) => return EventVerdict::Skip,
+        },
+        None => None,
+    };
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
+        if deleted_ownership.is_some() && topic != "stream.session_updated" {
+            return EventVerdict::Skip;
+        }
         let presenting_tool = chat_transcript && is_tool_source_topic(topic);
         // A tool presentation is produced here, never by the process-wide bus.
         if topic == CHAT_TOOL_TOPIC || (presenting_tool && ctx.session_store.is_none()) {
             return EventVerdict::Skip;
         }
-        if !ctx.event_visibility.terminal_frame_admits(topic, event_data) {
+        if !ctx
+            .event_visibility
+            .terminal_frame_admits(topic, event_data)
+        {
             return EventVerdict::Skip;
         }
         // The event bus is process-wide; enforce UI ownership at
@@ -175,8 +194,11 @@ async fn admit_with_presentation(
                 .subscription_manager
                 .should_receive(conn_id, topic, event_data)
                 .await
-            && match ctx.session_store.as_ref() {
-                Some(store) => {
+            && match (deleted_ownership.as_ref(), ctx.session_store.as_ref()) {
+                (Some(ownership), _) => event_caller_user
+                    .as_deref()
+                    .is_some_and(|caller| ownership.visible_to(caller)),
+                (None, Some(store)) => {
                     ctx.event_visibility
                         .event_admits_for(
                             topic,
@@ -189,21 +211,23 @@ async fn admit_with_presentation(
                         .await
                 }
                 // Operator-only events need the connection role but no store lookup.
-                None if crate::gateway::event_visibility::session_identity_of(
-                    topic,
-                    visibility_payload,
-                ) == crate::gateway::event_visibility::SessionIdentity::OperatorOnly =>
+                (None, None)
+                    if crate::gateway::event_visibility::session_identity_of(
+                        topic,
+                        visibility_payload,
+                    ) == crate::gateway::event_visibility::SessionIdentity::OperatorOnly =>
                 {
                     crate::tools::turn_context::role_is_operator(Some(event_caller_role.as_str()))
                 }
                 // Keep the existing storeless behavior for other event classes.
-                None => !matches!(
+                (None, None) => !matches!(
                     topic,
                     "capability.event" | "capability.event.status" | "capabilities.ui.display"
                 ),
             };
         if admits
-            && (presenting_tool
+            && (deleted_ownership.is_some()
+                || presenting_tool
                 || topic == THOUGHT_TRANSLATION_TOPIC
                 || matches!(
                     topic,
@@ -288,7 +312,14 @@ async fn admit_with_presentation(
     // Apply the projection (if any) and wrap the bare
     // TopicEvent form — see `event_wire_form`.
     EventVerdict::Send(match parsed {
-        Some(event_obj) => event_wire_form(event_obj, projected_payload, event_json),
+        Some(event_obj) => {
+            let original = if deleted_ownership.is_some() {
+                event_obj.to_string()
+            } else {
+                event_json
+            };
+            event_wire_form(event_obj, projected_payload, original)
+        }
         None => event_json,
     })
 }
@@ -448,15 +479,28 @@ mod tests {
 
     /// Two members, `alice` and `bob`, each on a connection named after them.
     fn fixture(client_is_local: bool) -> Fixture {
+        fixture_with_store(client_is_local, |root, bus| {
+            Arc::new(
+                FileSessionStore::new(FileSessionStoreConfig {
+                    base_dir: root.path().join("sessions"),
+                    ..Default::default()
+                })
+                .unwrap()
+                .with_event_bus(bus),
+            )
+        })
+    }
+
+    fn fixture_with_store(
+        client_is_local: bool,
+        store: impl FnOnce(
+            &TempDir,
+            Arc<crate::gateway::event_bus::GatewayEventBus>,
+        ) -> Arc<dyn SessionStore>,
+    ) -> Fixture {
         let root = TempDir::new().unwrap();
-        let store: Arc<dyn SessionStore> = Arc::new(
-            FileSessionStore::new(FileSessionStoreConfig {
-                base_dir: root.path().join("sessions"),
-                ..Default::default()
-            })
-            .unwrap(),
-        );
         let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let store = store(&root, gateway.event_bus.clone());
         let connections = Arc::new(RwLock::new(HashMap::from([
             ("alice".to_owned(), member("alice")),
             ("bob".to_owned(), member("bob")),
@@ -617,7 +661,10 @@ mod tests {
             let frame = stream(topic, json!({"session_key": "session"}));
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
-        for topic in [aleph_protocol::pty::PTY_SCREEN_TOPIC, aleph_protocol::pty::PTY_EXIT_TOPIC] {
+        for topic in [
+            aleph_protocol::pty::PTY_SCREEN_TOPIC,
+            aleph_protocol::pty::PTY_EXIT_TOPIC,
+        ] {
             let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "data": {}}});
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
@@ -647,6 +694,114 @@ mod tests {
             let frame = stream("stream.agent_trace", payload);
             assert!(!v1_event_admitted(&frame.to_string(), true));
         }
+    }
+
+    #[tokio::test]
+    async fn v1_session_updates_reach_the_session_owner_only() {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::system_hello::Feature;
+
+        let fixture = fixture(false);
+        let key = SessionKey::main("rename-from-another-window");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            fixture.store.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+        let frame = stream(
+            "stream.session_updated",
+            json!({"type": "session_updated", "session_key": key.to_key_string()}),
+        )
+        .to_string();
+
+        let mut alice = V1EventFeed::subscribe(
+            &fixture.ctx,
+            "alice".into(),
+            Some("device-alice".into()),
+            64 * 1024,
+            &[Feature::LiveEvents],
+        );
+        let mut bob = V1EventFeed::subscribe(
+            &fixture.ctx,
+            "bob".into(),
+            Some("device-bob".into()),
+            64 * 1024,
+            &[Feature::LiveEvents],
+        );
+        let event = alice.admit(&fixture.ctx, Ok(frame.clone())).await;
+        assert!(matches!(event, Some(V1Event::Send(wire)) if wire == frame));
+        assert!(bob.admit(&fixture.ctx, Ok(frame)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn cold_file_session_delete_reaches_only_its_owner_without_exposing_attribution() {
+        assert_cold_session_delete_visibility(fixture(false)).await;
+    }
+
+    #[tokio::test]
+    async fn cold_sqlite_session_delete_reaches_only_its_owner_without_exposing_attribution() {
+        use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+
+        let fixture = fixture_with_store(false, |root, bus| {
+            Arc::new(
+                SessionManager::new(SessionManagerConfig {
+                    db_path: root.path().join("sessions.db"),
+                    ..Default::default()
+                })
+                .unwrap()
+                .with_event_bus(bus),
+            )
+        });
+        assert_cold_session_delete_visibility(fixture).await;
+    }
+
+    async fn assert_cold_session_delete_visibility(fixture: Fixture) {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::system_hello::Feature;
+
+        let key = SessionKey::main("old-conversation");
+        crate::scope::with_scope(
+            Some(crate::scope::ScopeAttribution::personal("alice")),
+            fixture.store.get_or_create(&key),
+        )
+        .await
+        .unwrap();
+
+        // Start both feeds after creating the session. The visibility index
+        // has never processed a frame for this key, as after a restart.
+        let subscribe = |user: &str| {
+            V1EventFeed::subscribe(
+                &fixture.ctx,
+                user.into(),
+                Some(format!("device-{user}")),
+                64 * 1024,
+                &[Feature::LiveEvents],
+            )
+        };
+        let mut alice = subscribe("alice");
+        let mut bob = subscribe("bob");
+        assert!(fixture.store.delete_session(&key).await.unwrap().deleted);
+        assert!(fixture.store.get_metadata(&key).await.unwrap().is_none());
+
+        let expected = stream(
+            "stream.session_updated",
+            json!({"type": "session_updated", "session_key": key.to_key_string()}),
+        );
+        let deleted = |frames: &mut tokio::sync::broadcast::Receiver<String>| loop {
+            let frame = frames.try_recv().unwrap();
+            let parsed: Value = serde_json::from_str(&frame).unwrap();
+            if parsed["method"] == "stream.session_updated" {
+                break frame;
+            }
+        };
+        let bob_frame = deleted(&mut bob.receiver);
+        let alice_frame = deleted(&mut alice.receiver);
+        assert!(bob.admit(&fixture.ctx, Ok(bob_frame)).await.is_none());
+        let Some(V1Event::Send(wire)) = alice.admit(&fixture.ctx, Ok(alice_frame)).await else {
+            panic!("the owner did not receive the delete notification");
+        };
+        assert_eq!(serde_json::from_str::<Value>(&wire).unwrap(), expected);
     }
 
     #[tokio::test]
@@ -689,10 +844,7 @@ mod tests {
         let mut foreign = feed("bob", &features);
         let mut old_client = feed("alice", &features[..1]);
         let trace = stream("stream.agent_trace", json!({"run_id":"run", "seq":7})).to_string();
-        assert_eq!(
-            foreign.admit(&fixture.ctx, Ok(trace.clone())).await,
-            None
-        );
+        assert_eq!(foreign.admit(&fixture.ctx, Ok(trace.clone())).await, None);
         assert_eq!(
             owner.admit(&fixture.ctx, Ok(trace.clone())).await,
             Some(super::V1Event::Send(trace))

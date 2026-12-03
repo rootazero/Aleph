@@ -11,6 +11,7 @@ use crate::agents::background_tracker::{
 };
 use crate::agents::progress::SubagentProgress;
 use crate::agents::runtime::{AgentIdentity, AgentRuntimeConfig, Lifecycle, SpawnOverride};
+use crate::agents::subagent_spawner::CHILD_TIMEOUT_GRACE_SECS;
 use crate::agents::AgentDef;
 use crate::teams::messages::router::SendRequest;
 use crate::teams::messages::types::MessageType;
@@ -978,6 +979,7 @@ impl LoopTool for SubagentTool {
                 let fanout_deadline = tokio::time::Instant::now()
                     + std::time::Duration::from_secs(
                         child_cap_secs
+                            .saturating_add(CHILD_TIMEOUT_GRACE_SECS)
                             .saturating_mul(waves)
                             .saturating_add(BATCH_FANOUT_SLACK_SECS),
                     );

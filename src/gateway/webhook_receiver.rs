@@ -36,14 +36,14 @@
 
 use crate::sync_primitives::Arc;
 use axum::{
-    Router,
     body::Bytes,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
+    Router,
 };
-use hmac::{Hmac, Mac, digest::KeyInit};
+use hmac::{digest::KeyInit, Hmac, Mac};
 use sha2::Sha256;
 use std::collections::HashMap;
 use tokio::sync::RwLock;
@@ -53,7 +53,7 @@ use super::channel::{ChannelId, ChannelResult, ChannelStatus, InboundMessageSend
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub use aleph_slot_api::webhook::{WEBHOOK_ROUTE_PREFIX, WebhookHandler};
+pub use aleph_slot_api::webhook::{WebhookHandler, WEBHOOK_ROUTE_PREFIX};
 
 /// One webhook handler mounted at its own path, paired with the inbound sink
 /// of the channel that owns it.
@@ -174,14 +174,21 @@ impl WebhookMountTable {
         }
         let mounts = self.mounts.read().await;
         let mut reservations = self.reservations.lock().unwrap();
-        if mounts.get(path).is_some_and(|mount| &mount.channel_id != channel_id)
+        if mounts
+            .get(path)
+            .is_some_and(|mount| &mount.channel_id != channel_id)
             || reservations.contains_key(path)
             || reservations.values().any(|owner| owner == channel_id)
         {
-            return Err(ChannelError::Busy(format!("Webhook route {path} is in use")));
+            return Err(ChannelError::Busy(format!(
+                "Webhook route {path} is in use"
+            )));
         }
         reservations.insert(path.to_owned(), channel_id.clone());
-        Ok(WebhookRouteReservation { table: self.clone(), path: path.to_owned() })
+        Ok(WebhookRouteReservation {
+            table: self.clone(),
+            path: path.to_owned(),
+        })
     }
     #[must_use]
     pub fn new() -> Self {
@@ -270,7 +277,11 @@ impl WebhookMountTable {
         }
 
         let mut mounts = self.mounts.write().await;
-        if self.reservations.lock().unwrap().get(&path)
+        if self
+            .reservations
+            .lock()
+            .unwrap()
+            .get(&path)
             .is_some_and(|owner| owner != &mount.channel_id)
         {
             warn!(path = %path, channel_id = %mount.channel_id, "webhook route is reserved");

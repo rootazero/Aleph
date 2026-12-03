@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use tokio::sync::{Notify, TryLockError, broadcast};
+use tokio::sync::{broadcast, Notify, TryLockError};
 use tokio::sync::{RwLock, RwLockReadGuard};
 
 use super::{HookExecutor, HookInventoryEntry};
@@ -19,7 +19,7 @@ use crate::capability::ownership::{
 };
 use crate::capability::versioned_registry::{VersionedRegistry, VersionedSnapshot};
 use crate::extension::types::{HookConfig, HookPriority, PluginRecord};
-use crate::extension::visibility::{ScopeKey, canonical_root};
+use crate::extension::visibility::{canonical_root, ScopeKey};
 use crate::sync_primitives::Arc;
 
 /// Logical content identity, independent of registration order or multiplicity.

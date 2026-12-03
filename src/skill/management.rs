@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use aleph_skills_provider_ipc::{MAX_MANIFEST_BYTES, RootLayout, manifest_digest};
+use aleph_skills_provider_ipc::{manifest_digest, RootLayout, MAX_MANIFEST_BYTES};
 
 use crate::domain::skill::{SkillContent, SkillManifest, SkillSource};
 use crate::gateway::security::SharedTokenManager;
@@ -13,8 +13,8 @@ use super::provider::{
     SkillAccess, SkillCatalogChange, SkillContext, SkillEntry, SkillProviderError, SkillsProvider,
 };
 use super::{
-    CoOccurrenceLog, InstallResult, SkillConfigUpdate, SkillStatusEntry, UsageStore,
-    shared_skill_system,
+    shared_skill_system, CoOccurrenceLog, InstallResult, SkillConfigUpdate, SkillStatusEntry,
+    UsageStore,
 };
 
 #[derive(Debug, thiserror::Error)]

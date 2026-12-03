@@ -51,15 +51,15 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use crate::extension::hooks::{SKILL_INLINE_EVENT, ShellHookConsent, USER_SKILL_OWNER};
+use crate::extension::hooks::{ShellHookConsent, SKILL_INLINE_EVENT, USER_SKILL_OWNER};
 use crate::extension::inline_shell::{
-    InlineConsent, NO_RUN_DIRECTORY, Withheld, run_inline_process, withheld,
+    run_inline_process, withheld, InlineConsent, Withheld, NO_RUN_DIRECTORY,
 };
 use crate::extension::plugin_secrets::SettingsForm;
 use crate::extension::visibility::ScopeKey;
 use crate::extension::{
-    InlineArgs, InlineShell, InlineSite, SKILL_DIR_TOKEN, TemplateCtx, inline_commands,
-    inline_shell_command, run_inline,
+    inline_commands, inline_shell_command, run_inline, InlineArgs, InlineShell, InlineSite,
+    TemplateCtx, SKILL_DIR_TOKEN,
 };
 use crate::sync_primitives::Arc;
 
@@ -186,7 +186,7 @@ pub async fn preprocess_skill_content(
 /// regardless of the skill's install provenance: snippet stdout is no more
 /// trustworthy than community content even when the skill itself is bundled.
 fn guard_expanded_body(body: &str) -> Result<(), PreprocessError> {
-    use crate::skill::guard::{TrustLevel, install_allowed, scan_content};
+    use crate::skill::guard::{install_allowed, scan_content, TrustLevel};
 
     let verdict = scan_content("inline-shell-expanded body", body.as_bytes());
     if !install_allowed(verdict.level, TrustLevel::Community) {

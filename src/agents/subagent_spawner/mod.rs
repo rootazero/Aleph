@@ -28,12 +28,17 @@ use crate::harness::chain_context::ChainContext;
 use crate::harness::deps::HarnessDeps;
 use crate::memory::extensions::MemoryExtensionRegistry;
 use crate::memory::store::raw_memory::RawMemoryStore;
+use crate::orchestrator::dispatch::TerminateReason;
 use crate::providers::AiProvider;
 use crate::routing::session_key::SessionKey;
 use crate::session::events::{now_ms, MessageContent, SessionEvent, TurnTrigger};
 use crate::session::service::{SessionId, SessionService};
 use crate::thinker::prompt_builder::{PromptBuilder, PromptConfig};
 use crate::tools::service::ToolService;
+
+/// How long a timed-out child may take to close its in-flight calls before its
+/// run is dropped. Longer than the harness's own wait for an aborting group.
+pub(crate) const CHILD_TIMEOUT_GRACE_SECS: u64 = 10;
 
 /// Shared infrastructure shared by all sub-agent spawns in a given
 /// orchestration context (session actor, parent tool service,
@@ -950,7 +955,9 @@ pub(crate) async fn spawn_with_provider(
         //    async closure completes — this lets us query `hit_limit()`
         //    directly instead of reconstructing it from the event log.
         let timeout = std::time::Duration::from_secs(req.timeout_secs);
-        let cancel = req.cancel.clone();
+        // A child token: this child's timeout must not cancel its parent.
+        let child_cancel = req.cancel.child_token();
+        let run_cancel = child_cancel.clone();
         let sid = child_id.clone();
         let harness_for_run = harness.clone();
         let request = &req;
@@ -961,7 +968,7 @@ pub(crate) async fn spawn_with_provider(
                     &harness_for_run,
                     sid,
                     &mut cb,
-                    &cancel,
+                    &run_cancel,
                     remote,
                     base.provider.as_ref(),
                     request,
@@ -970,12 +977,27 @@ pub(crate) async fn spawn_with_provider(
                 .map_err(|fault| terminal_error(fault, request.timeout_secs))
             } else {
                 harness_for_run
-                    .run(&sid, &mut cb, &cancel)
+                    .run(&sid, &mut cb, &run_cancel)
                     .await
                     .map_err(|error| format!("sub-agent failed: {error}"))
             }
         };
-        let outcome = tokio::time::timeout(timeout, AssertUnwindSafe(run_fut).catch_unwind()).await;
+        // Scoped so the child future is dropped before the cleanup below.
+        let outcome = {
+            let run_fut = AssertUnwindSafe(run_fut).catch_unwind();
+            tokio::pin!(run_fut);
+            let outcome = tokio::time::timeout(timeout, &mut run_fut).await;
+            if outcome.is_err() {
+                // Let the child close its in-flight calls. Whatever it returns
+                // in the grace, the run stays timed out.
+                child_cancel.cancel();
+                let grace = std::time::Duration::from_secs(CHILD_TIMEOUT_GRACE_SECS);
+                if tokio::time::timeout(grace, &mut run_fut).await.is_err() {
+                    tracing::warn!(child = ?child_id, "timed-out sub-agent ignored its cancel");
+                }
+            }
+            outcome
+        };
 
         match outcome {
             Err(_elapsed) => Err(format!("Sub-agent timed out after {}s", req.timeout_secs)),
@@ -1008,17 +1030,22 @@ pub(crate) async fn spawn_with_provider(
                 // to say", while the truth is "the sub-agent ended without
                 // producing an answer" — the recovery face that replays this
                 // event would otherwise present a missing answer as a
-                // finished one. The marker is self-describing, and names the
-                // iteration limit when that is what ended the child.
+                // finished one. The marker is self-describing, and names what
+                // stopped the child.
                 let summary = match result.final_text.clone() {
                     Some(text) if !text.trim().is_empty() => text,
-                    _ if hit_limit => {
-                        "[no final response: the sub-agent stopped at its iteration limit]"
-                            .to_string()
-                    }
-                    _ => {
-                        "[no final response: the sub-agent ended without producing one]".to_string()
-                    }
+                    _ => match harness.terminate_reason() {
+                        TerminateReason::HitMaxIterations { .. } => {
+                            "[no final response: the sub-agent stopped at its iteration limit]"
+                                .to_string()
+                        }
+                        reason if reason.is_forced_stop() => format!(
+                            "[no final response: the sub-agent was stopped ({})]",
+                            reason.as_static_str()
+                        ),
+                        _ => "[no final response: the sub-agent ended without producing one]"
+                            .to_string(),
+                    },
                 };
                 let parent = base.parent_session_id.clone();
                 let parent_agent = base

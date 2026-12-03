@@ -1575,11 +1575,9 @@ mod tests {
             err.to_string().contains("`mode:` is not supported"),
             "the error must name the rejected key: {err}"
         );
-        assert!(
-            parse_agents_dir(dir.path(), "agents", "plug")
-                .unwrap()
-                .is_empty()
-        );
+        assert!(parse_agents_dir(dir.path(), "agents", "plug")
+            .unwrap()
+            .is_empty());
     }
 
     /// 24 of 28 marketplace agents write `tools: Read, Grep, Bash` — the comma
@@ -2262,16 +2260,12 @@ mod tests {
             .filter(|l| l.contains("hook matcher"))
             .collect();
         assert_eq!(notices.len(), 2, "{logged}");
-        assert!(
-            notices
-                .iter()
-                .any(|l| l.contains("`resume`") && l.contains("never fires"))
-        );
-        assert!(
-            notices
-                .iter()
-                .any(|l| l.contains("`x`") && l.contains("ignored"))
-        );
+        assert!(notices
+            .iter()
+            .any(|l| l.contains("`resume`") && l.contains("never fires")));
+        assert!(notices
+            .iter()
+            .any(|l| l.contains("`x`") && l.contains("ignored")));
     }
 
     /// The third reader of a matcher, `aleph.plugin.toml`'s `[[hooks]]

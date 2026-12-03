@@ -23,7 +23,9 @@ export function useClarification(sdk: PanelSdk, session: () => string | null) {
   const cursor = signal(0);
   const ready = signal(false);
   const writing = signal(false);
-  const message = signal<string | undefined>(undefined);
+  const refreshFailed = signal(false);
+  const writeMessage = signal<string | undefined>(undefined);
+  const message = () => refreshFailed() ? "Could not refresh questions." : writeMessage();
   let read = 0;
   let disposed = false;
 
@@ -60,17 +62,22 @@ export function useClarification(sdk: PanelSdk, session: () => string | null) {
           }
           pending.set(next);
         }
+        refreshFailed.set(false);
         ready.set(true);
       });
     } catch {
-      if (current()) message.set("Could not refresh questions.");
+      if (current()) refreshFailed.set(true);
     }
   }
 
   effect(() => {
     session();
     untracked(() => {
-      batch(() => { clear(); message.set(undefined); });
+      batch(() => {
+        clear();
+        refreshFailed.set(false);
+        writeMessage.set(undefined);
+      });
       void refresh();
     });
   });
@@ -121,7 +128,7 @@ export function useClarification(sdk: PanelSdk, session: () => string | null) {
     if (!target || blocked() || disposed || !sdk.active() || session() !== target.session_key ||
       sdk.connection().state !== "connected") return;
     const stillHere = () => !disposed && sdk.active() && session() === target.session_key;
-    batch(() => { writing.set(true); message.set(undefined); });
+    batch(() => { writing.set(true); writeMessage.set(undefined); });
     try {
       const response = await sdk.invoke("clarification.resolve", {
         session_key: target.session_key,
@@ -134,10 +141,10 @@ export function useClarification(sdk: PanelSdk, session: () => string | null) {
       if (response?.status === (action.kind === "submit" ? "answered" : "cancelled")) {
         if (pending()?.request_id === target.request_id) clear();
       } else {
-        message.set("Questions changed. Check the current questionnaire before trying again.");
+        writeMessage.set("Questions changed. Check the current questionnaire before trying again.");
       }
     } catch {
-      if (stillHere()) message.set("Could not confirm the action. Check the current questionnaire before trying again.");
+      if (stillHere()) writeMessage.set("Could not confirm the action. Check the current questionnaire before trying again.");
     } finally {
       if (stillHere()) {
         await refresh();
@@ -156,7 +163,7 @@ export function useClarification(sdk: PanelSdk, session: () => string | null) {
 
   return { pending, blocked, cursor, question, answer, setAnswer, canContinue, advance, back,
     review, canSubmit, submit, cancel: () => void write({ kind: "cancel" }), message, ready,
-    refresh: () => { message.set(undefined); void refresh(); } };
+    refresh: () => void refresh() };
 }
 
 export type Clarification = ReturnType<typeof useClarification>;

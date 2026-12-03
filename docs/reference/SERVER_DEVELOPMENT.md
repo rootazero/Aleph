@@ -17,9 +17,9 @@
 
 ### 1. 依赖安装
 
-使用仓库锁定的 Rust 工具链。构建 Web Panel 时，按发行工作流安装 NSH 0.7.2 和与 `Cargo.lock` 一致的 `wasm-bindgen-cli`。
+使用仓库锁定的 Rust 工具链。构建 Web Panel 时，按发行工作流安装 NSH 0.8.0 和与 `Cargo.lock` 一致的 `wasm-bindgen-cli`。
 
-Use the repository's pinned Rust toolchain. For Web Panel builds, install NSH 0.7.2 and the `wasm-bindgen-cli` version selected by `Cargo.lock`, as shown in the [release workflow](../../.github/workflows/aleph-app-release.yml).
+Use the repository's pinned Rust toolchain. For Web Panel builds, install NSH 0.8.0 and the `wasm-bindgen-cli` version selected by `Cargo.lock`, as shown in the [release workflow](../../.github/workflows/aleph-app-release.yml).
 
 ```sh
 rustup target add wasm32-unknown-unknown

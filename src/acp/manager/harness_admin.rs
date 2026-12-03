@@ -112,7 +112,12 @@ impl AcpAdapterManager {
         let agents = state
             .registrations
             .keys()
-            .filter_map(|id| Some((id.clone(), Self::admitted_registration(&state, id).ok()?.clone())))
+            .filter_map(|id| {
+                Some((
+                    id.clone(),
+                    Self::admitted_registration(&state, id).ok()?.clone(),
+                ))
+            })
             .collect();
         let revision = *state.registration_changes.borrow();
         Some((revision, agents))

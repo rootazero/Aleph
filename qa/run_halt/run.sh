@@ -5,6 +5,10 @@
 #   ./qa/run_halt/run.sh cap      # max_iterations trips -> the SUCCESS arm + detail
 #   ./qa/run_halt/run.sh receipt  # a capped run through real `aleph ask`, once per
 #                                 # LC_ALL, against a real server
+#   ./qa/run_halt/run.sh truncated # calls of an unfinished response never run
+#   ./qa/run_halt/run.sh stop     # an abort answers the calls it did not start
+#   ./qa/run_halt/run.sh steer    # a message sent mid-call reaches the next turn
+#   ./qa/run_halt/run.sh overlap  # two read-only calls of one turn run at the same time
 #   KEEP=1 ./qa/run_halt/run.sh crash   # keep the scratch dir for post-mortem
 #
 # Exit code = number of failed claims.
@@ -139,8 +143,8 @@ MAX_ITERATIONS="${MAX_ITERATIONS:-3}"
 BURN_TURNS="${BURN_TURNS:-2}"
 
 case "$SCENARIO" in
-  crash|cap|receipt) ;;
-  *) echo "unknown scenario: $SCENARIO (crash|cap|receipt)" >&2; exit 64 ;;
+  crash|cap|receipt|truncated|stop|steer|overlap) ;;
+  *) echo "unknown scenario: $SCENARIO (crash|cap|receipt|truncated|stop|steer|overlap)" >&2; exit 64 ;;
 esac
 
 . "$HERE/../lib/scratch_home.sh"
@@ -228,7 +232,30 @@ python3 "$PLANH/add_overrides.py" "$CONFIG" bash=allow || exit 1
 # terminates, and it additionally proves the detail-beats-reason precedence on
 # the real binary (the umbrella token must NOT be what gets printed).
 MOCK_PLAN="crash"
-case "$SCENARIO" in cap|receipt) MOCK_PLAN="cap" ;; esac
+case "$SCENARIO" in
+  cap|receipt) MOCK_PLAN="cap" ;;
+  truncated|stop|steer|overlap) MOCK_PLAN="$SCENARIO" ;;
+esac
+say "start mock provider (plan $MOCK_PLAN)"
+python3 "$HERE/mock_halt.py" "$MOCK_PORT" "$MOCK_PLAN" "$OBS" "$BURN_TURNS" \
+  >"$QA_ROOT/mock.log" 2>&1 &
+MOCK_PID=$!
+# Prove it bound before going any further. A mock that lost the port to a
+# leftover from a previous run (`Address already in use`) leaves the scenario
+# looking EXACTLY like a product failure: the server dials, gets nothing, and
+# every claim fails for a reason that has nothing to do with the code. The
+# instrument has to fail loudly and by name.
+for _ in $(seq 1 20); do
+  curl -sf -o /dev/null -m 1 -X POST -d '{}' "http://127.0.0.1:$MOCK_PORT/v1/messages" 2>/dev/null && break
+  kill -0 "$MOCK_PID" 2>/dev/null || break
+  sleep 0.5
+done
+if ! kill -0 "$MOCK_PID" 2>/dev/null; then
+  echo "mock provider died on startup — is port $MOCK_PORT already taken?" >&2
+  tail -5 "$QA_ROOT/mock.log" >&2
+  exit 70
+fi
+
 say "start server"
 # stdout is not a TTY here, so tracing goes to $ALEPH_HOME/logs/ — the redirect
 # below catches only the startup banner. "No output" is not "nothing happened".
@@ -246,6 +273,12 @@ case "$SCENARIO" in
   crash|cap)
     say "drive: $SCENARIO"
     python3 "$HERE/drive_halt.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$SCENARIO" || RC=$?
+    ;;
+
+  truncated|stop|steer|overlap)
+    say "drive: $SCENARIO"
+    python3 "$HERE/drive_calls.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$SCENARIO" \
+      "$ALEPH_HOME/data/sessions.db" "$OBS" "$QA_ROOT" || RC=$?
     ;;
 
   receipt)

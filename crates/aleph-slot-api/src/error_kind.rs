@@ -66,8 +66,9 @@ pub enum ToolErrorKind {
     ToolNotFound,
     /// Aleph-internal: duplicate registration (developer error).
     Duplicate,
-    /// Aleph-internal: the run was stopped while the call was in flight.
-    /// Says nothing about the call — the user did not judge it.
+    /// Aleph-internal: the run was stopped while the call was in flight, or
+    /// dispatch held the call back because its concurrency claim changed after
+    /// it was scheduled. Says nothing about the call — nobody judged it.
     Cancelled,
     /// The harness refused an identical repeat of a call that already failed
     /// with a non-retryable error this run (`CROSS_BATCH_REFUSED_CAUSE`); the
@@ -194,6 +195,7 @@ fn kind_from_head(lower: &str) -> Option<ToolErrorKind> {
         ("timed out after ", ToolErrorKind::Timeout),
         ("transport error: ", ToolErrorKind::Transport),
         ("was cancelled — ", ToolErrorKind::Cancelled),
+        ("was not executed — ", ToolErrorKind::Cancelled),
         (
             "returned, but authorization changed",
             ToolErrorKind::Permission,
@@ -386,7 +388,7 @@ pub fn classify_tool_error(err: &ToolError) -> ToolErrorKind {
         // is whatever the tool happened to be saying when the run stopped, and
         // classifying *that* would hand the model a routing hint about a
         // failure that never happened.
-        ToolError::Cancelled { .. } => ToolErrorKind::Cancelled,
+        ToolError::Cancelled { .. } | ToolError::ClaimChanged { .. } => ToolErrorKind::Cancelled,
         ToolError::OutcomeUnknown { .. } => ToolErrorKind::Execution,
         ToolError::OutputWithheld { .. } => ToolErrorKind::Permission,
         // For Execution / Other, fall through to string-based scan: the
@@ -494,6 +496,7 @@ mod tests {
                 cause: "reset".into(),
             },
             ToolError::Cancelled { name: "t".into() },
+            ToolError::ClaimChanged { name: "t".into() },
             ToolError::Duplicate { name: "t".into() },
             ToolError::InvalidDescriptor {
                 name: "t".into(),
@@ -566,6 +569,7 @@ mod tests {
                 cause: prose.into(),
             },
             ToolError::Cancelled { name: t() },
+            ToolError::ClaimChanged { name: t() },
             ToolError::OutcomeUnknown { name: t() },
             ToolError::OutputWithheld { name: t() },
             ToolError::Duplicate { name: t() },
@@ -601,6 +605,7 @@ mod tests {
                 | ToolError::ApprovalExpired { .. }
                 | ToolError::Transport { .. }
                 | ToolError::Cancelled { .. }
+                | ToolError::ClaimChanged { .. }
                 | ToolError::OutcomeUnknown { .. }
                 | ToolError::OutputWithheld { .. }
                 | ToolError::Duplicate { .. }

@@ -428,10 +428,7 @@ fn validate_name(name: &str) -> Result<(), String> {
         return Err(format!("reserved theme command name {name:?}"));
     }
     let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 64
-        || !bytes.first().is_some_and(u8::is_ascii_lowercase)
-    {
+    if bytes.is_empty() || bytes.len() > 64 || !bytes.first().is_some_and(u8::is_ascii_lowercase) {
         return Err("theme names must match [a-z][a-z0-9-]{0,63}".to_owned());
     }
     if !bytes

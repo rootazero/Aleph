@@ -20,12 +20,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::error::{CdpError, CloseReason, Result};
-use crate::events::{CdpEvent, EVENT_CHANNEL_CAPACITY, EventStream};
+use crate::events::{CdpEvent, EventStream, EVENT_CHANNEL_CAPACITY};
 use crate::ids::SessionId;
 
 /// Per-command budget when the caller does not name one.

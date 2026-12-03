@@ -493,7 +493,8 @@ pub async fn handle_unbind(
     let owner = if let Some(project_id) = expected {
         Some(project_id.to_owned())
     } else {
-        match store.project_for_conversation(&params.channel_id, params.peer_kind, &params.peer_id) {
+        match store.project_for_conversation(&params.channel_id, params.peer_kind, &params.peer_id)
+        {
             Ok(owner) => owner,
             Err(error) => {
                 tracing::warn!(

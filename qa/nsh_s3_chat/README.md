@@ -96,6 +96,64 @@ NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
 
 运行器用独立 HOME、D-Bus 会话及临时证书，通过非 loopback LAN 地址按原 Tauri TokenWall 验证 ticket 交换、共享 token、NSH Storage 自动复连、流式会话、托盘切换和按保存目标重启；不使用 GNOME Keyring。另一个空存储客户端通过 `127.0.0.1` 验证免 token 连接。最后核对 Core `security.db` 中只有一个 64 位哈希设备 token。 / The runner uses a private home, D-Bus session and temporary certificate to verify the original Tauri TokenWall over a non-loopback LAN address, automatic reconnect from NSH Storage, streaming Chat, tray switching and saved-target relaunch without GNOME Keyring. A separate empty-storage client verifies credential-free loopback. It also checks that Core SQLite holds exactly one 64-character hexadecimal device-token hash.
 
+## Streaming motion / 流式出字与跟随
+
+Build the Web Panel with `just panel-tsx-web`. The isolated fixture serves the same six bursts and 48 numbered rows to the Panel and TUI. Start a separate fixture for each surface when comparing traces. / 使用 `just panel-tsx-web` 构建 Web Panel。隔离夹具给 Panel 和 TUI 发送相同的六批、共 48 个编号段落。对比回放时，每端启动独立夹具。
+
+```sh
+python3 qa/nsh_s3_chat/motion_gateway.py target/debug/aleph-server \
+  'interfaces/panel/out-web/Aleph Panel' /tmp/aleph-motion-web --tls
+```
+
+In another terminal, install `playwright-core` in a disposable prefix and set `ALEPH_BROWSER_LIVE_CHROME_PATH` to the installed Chrome executable. / 在另一终端把 `playwright-core` 安装到临时目录，并把 `ALEPH_BROWSER_LIVE_CHROME_PATH` 设为本机 Chrome 可执行文件。
+
+```sh
+npm install --prefix /tmp/aleph-motion-deps --no-audit --no-fund playwright-core@1.58.2
+export NODE_PATH=/tmp/aleph-motion-deps/node_modules
+export ALEPH_CHAT_MOTION_CERT=/tmp/aleph-motion-web/certificate
+node qa/nsh_s3_chat/panel-motion.cjs \
+  "https://127.0.0.1:$(< /tmp/aleph-motion-web/port)/v1/panel/" \
+  /tmp/aleph-motion-web/ticket /tmp/aleph-motion-web/capture
+```
+
+For Windows Local, start the loopback fixture with `--port 18790` in a fresh directory. Launch the debug shell with scratch `ALEPH_HOME`, `APPDATA`, `LOCALAPPDATA`, and `WEBVIEW2_USER_DATA_FOLDER` paths. Set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to `--remote-debugging-address=127.0.0.1 --remote-debugging-port=18265`. Run the same capture against `http://127.0.0.1:18790/`, pass `-` for the ticket, and append `http://127.0.0.1:18265` for CDP. / Windows Local 使用全新的夹具目录，启动时传 `--port 18790`。用临时 Aleph 与 WebView2 配置和上述回环调试参数启动调试壳。回放使用 `http://127.0.0.1:18790/`，票据参数传 `-`，最后传入 CDP 地址。
+
+For the TUI, start a fresh loopback fixture without `--tls`. Install `node-pty@1.1.0` and `@xterm/headless@5.5.0` in the disposable prefix. Pass the fixture port and profile to the PTY runner. / TUI 使用不带 `--tls` 的新回环夹具。在同一临时依赖目录安装这两个 PTY 包，再向回放脚本传入夹具的端口和配置目录。
+
+```sh
+node qa/browser_live/tui-chat-motion.cjs target/debug/aleph-tui \
+  "ws://127.0.0.1:$(< /tmp/aleph-motion-tui/port)/ws" \
+  "$(< /tmp/aleph-motion-tui/profile)" /tmp/aleph-motion-tui/frames.json
+```
+
+The browser probe records frame-by-frame offsets, text progress, composer position, and the reveal edge. The PTY runner saves rendered terminal screens and verifies the ordered markers, scrollback, and resize. To stop either fixture, create a `stop` file in its output directory. / 浏览器回放逐帧记录滚动偏移、出字进度、输入框位置和渐变。PTY 回放保存终端画面并检查行序、上翻与改宽。运行结束后在夹具输出目录创建 `stop` 文件，即可停止夹具。
+
+### Linux release replay / Linux 发行包回放
+
+Use the exact amd64 archive built in the pinned Ubuntu 24.04 image. On Debian 13 x86_64, prepare a mode `0700` evidence directory below the replay user's private home. Pass the archive checksum, its source `Cargo.lock`, and the `sqlite3` subdirectory of the matching `libsqlite3-sys` crate from the build cache. Install the GTK Local Chat dependencies above, plus `ibus`, `ibus-libpinyin`, `ibus-gtk4`, `fonts-noto-cjk`, `scrot`, `x11-utils`, `fuse3`, a C compiler, and the system Python `websockets` package. GTK animations are enabled in the private fixture settings. / 在 Debian 13 x86_64 上使用固定 Ubuntu 24.04 镜像构建的同一个 amd64 归档。证据目录须位于回放用户的私有主目录下，权限为 `0700`。传入归档校验文件、对应源码的 `Cargo.lock` 以及构建缓存中匹配的 `libsqlite3-sys` 的 `sqlite3` 子目录。除 GTK Local Chat 的依赖外，还需安装上述 IBus、截图、X11、FUSE、编译及 Python WebSocket 依赖。回放在私有 GTK 设置中启用动效。
+
+```sh
+bash qa/nsh_s3_chat/motion_native_linux.sh \
+  "$archive" "$archive_sha256" "$cargo_lock" "$sqlite_source" "$private_evidence_dir"
+```
+
+If the default Local port is occupied, enter a disposable network namespace, bring up loopback, and run the same command with `runuser` under the replay user's real UID. / 若默认 Local 端口已占用，进入一次性的网络命名空间，启用 loopback，再经 `runuser` 以回放用户的实际 UID 运行同一命令。
+
+```sh
+sudo -n unshare --net bash -ec 'ip link set lo up; exec runuser -u "$1" -- bash "${@:2}"' bash \
+  "$USER" "$PWD/qa/nsh_s3_chat/motion_native_linux.sh" \
+  "$archive" "$archive_sha256" "$cargo_lock" "$sqlite_source" "$private_evidence_dir"
+```
+
+The runner records native GTK and AT-SPI geometry, verifies IBus composition and the committed message in SQLite, then checks both complete replies over live RPC. It records separate listener and Core exit times. / 运行器记录原生 GTK 与 AT-SPI 位置，验证 IBus 组字并在 SQLite 中核对提交的消息，再通过实时 RPC 核对两次完整回复。监听关闭与 Core 进程退出分别计时。
+
+For 60 Hz X11 pixel samples, compile the probe and pass its absolute path in `ALEPH_QA_X11_TRACE` in the replay process. When using `unshare` and `runuser`, pass the value with `env` after `runuser ... --`. / 要以 60 Hz 获取 X11 像素样本，请编译探针，并在回放进程中将 `ALEPH_QA_X11_TRACE` 设为其绝对路径。经 `unshare` 和 `runuser` 启动时，在 `runuser ... --` 后用 `env` 传入该变量。
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O2 qa/nsh_s3_chat/x11-motion-probe.c \
+  -o "$private_evidence_dir/x11-motion-probe" -lX11
+```
+
 ## Evidence / 证据
 
 The selected output directory holds `report.json`, `web-report.json`, fixture-provider decisions and screenshots. See the [R6 continuity receipt](../../docs/superpowers/runs/2026-11-25-nsh-panel-r6-continuity-receipt.md) and the [rich transcript receipt](../../docs/superpowers/runs/2026-11-25-nsh-chat-transcript-receipt.md) for the evidence boundaries. / 输出目录保留报告和截图；验证范围见第六轮会话连续性和富转录收据。

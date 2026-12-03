@@ -6,6 +6,10 @@ provider** and drive it through a real surface. They are not part of
 are timing-shaped. Run them by hand when a round's claim is about *runtime*
 behaviour that a unit test can only assert about a pure function.
 
+### Cold Gateway restart and native session deletion / Gateway 冷启动后的原生会话删除
+
+Run the [native NSH regression](nsh_s2_shell/README.md#native-restart-regression) on a logged-in macOS desktop. It restarts real Gateways and drives two Desktop IPC windows. A rename must update the other window's open Sessions list or Subagents group in place. A deletion after a separate cold restart must clear the other window's open chat and show the deletion notice. All three scenarios run against the file and SQLite stores. / 文件和 SQLite 后端都通过两个原生 NSH 窗口验证会话列表改名、子智能体分组改名和重启后直接删除。
+
 ### Skills provider lifecycle and memory / 技能提供者生命周期与内存
 
 Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. Choose an output directory whose ancestors satisfy the companion installation trust checks, such as a private directory under the user's cache. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。输出目录及其祖先目录须通过伴随程序的安装信任校验，例如用户缓存下的私有目录。
@@ -301,11 +305,10 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
 ./qa/run_halt/run.sh crash    # a failed run's receipt: `failed`, and the work it did
 ./qa/run_halt/run.sh cap      # a capped run: the umbrella token AND the cap in `terminate_detail`
 ./qa/run_halt/run.sh receipt  # the same crash through real `aleph ask`, once per LC_ALL
-./qa/run_halt/run.sh panel    # boot + hold; the halt badge is a LIVE projection, so the
-                              # browser has to be attached BEFORE the run ends
-                              # ⚠️ `crash` reports 4 failures today — a real defect it
-                              # found (one terminal frame per retry attempt, last one
-                              # zeroed). See the header of its run.sh.
+./qa/run_halt/run.sh truncated # calls of a `max_tokens` response: none runs, each is answered
+./qa/run_halt/run.sh stop     # abort during call 1 of 3: calls 2-3 are answered, never requested
+./qa/run_halt/run.sh steer    # a message sent mid-call reaches the model in the same run
+./qa/run_halt/run.sh overlap  # two read-only calls in one turn run concurrently
 
 ./qa/resume_boundary/run.sh claims     # ONE reduction, three faces, and they must agree: the wire
                                        # (`chat.history` → `session.last_run`, the exact field the
@@ -1897,8 +1900,8 @@ widened a narrowly-scoped change into that question. Tracked in
   / Gateway QA checks actual provider tool results, not only RPC acknowledgements: atomic typed submission,
   cancellation without partial answers, and stale rejection. It also covers sequential webhook text and immediate
   refusal in unattended runs. It does not exercise a browser, TUI, or third-party channel adapter.
-- **TSX Panel `ask_user`** — `just panel-tsx-test` 覆盖预览独立于选择、原样自填、敏感答案遮蔽、请求推进、取消及重连。用 `just panel-tsx-bundle` 和 `just panel-tsx-web` 构建两端。Web 验收将 `panel_web_dir` 指向 `out-web/Aleph Panel`（含 `index.html`），用隔离 Gateway 的 HTTPS `/v1/panel/` 打开问卷，以 mock provider 实际收到的工具结果核对选项下标和字面文本；断连期间从另一个客户端结束问卷，恢复连接后检查旧卡是否清除。
-  / Run `just panel-tsx-test` for preview, exact custom text, secret review, cursor advancement, cancellation, and reconnect. Build both packages with `just panel-tsx-bundle` and `just panel-tsx-web`. Serve `out-web/Aleph Panel` (which contains `index.html`) through an isolated Gateway's HTTPS `/v1/panel/` and compare the selected indices and literal text in the mock provider's tool result. End a second questionnaire from another client while the browser is disconnected and confirm that reconnect clears the card.
+- **TSX Panel `ask_user`** — `just panel-tsx-test` 覆盖预览独立于选择、原样自填、敏感答案遮蔽、请求推进、取消及重连。读取失败后对账到空快照应清除错误卡。写入未确认、随后的读取失败再恢复时，应保留写入提示和复核草稿，且只发出原写入一次。用 `just panel-tsx-bundle` 和 `just panel-tsx-web` 构建两端。Web 验收将 `panel_web_dir` 指向 `interfaces/panel/out-web/Aleph Panel`（含 `index.html`），用隔离 Gateway 的 HTTPS `/v1/panel/` 打开问卷，以 mock provider 实际收到的工具结果核对选项下标和字面文本；断连期间从另一个客户端结束问卷，恢复连接后检查旧卡是否清除。
+  / Run `just panel-tsx-test` for preview, exact custom text, secret review, cursor advancement, cancellation, and reconnect. An empty snapshot after a failed read should clear the error card. Recovery after an unconfirmed write and a failed read should preserve the write feedback and review draft, with exactly one write sent. Build both packages with `just panel-tsx-bundle` and `just panel-tsx-web`. Serve `interfaces/panel/out-web/Aleph Panel` (which contains `index.html`) through an isolated Gateway's HTTPS `/v1/panel/` and compare the selected indices and literal text in the mock provider's tool result. End a second questionnaire from another client while the browser is disconnected and confirm that reconnect clears the card.
   **2026-11-27 验收 / Verification:** NSH 桌面 bundle 与 Web 包均构建成功。Chrome 经真实 HTTPS Gateway 验证了宽屏提交与 390 px 视口预览、取消。工具收到 `[1, 0]` 和独立的文本 `1`，断线后重连读到空待答列表，未重发提交。
   / Both packages built. Chrome exercised submission at desktop width and preview and cancellation at a 390 px viewport against an HTTPS Gateway. The tool received `[1, 0]` and literal `1`. After reconnect the pending list was empty, with one resolve call from the original tab.
 - **`browser_managed`** — 改 `src/browser/` 或 `src/builtin_tools/browser_tools/` 前跑。

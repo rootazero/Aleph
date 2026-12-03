@@ -143,20 +143,32 @@ impl DestinationEvidence {
             route.conversation.as_str(),
             route.reply_to.as_deref().unwrap_or(""),
         ]
-            .iter().any(|value| value.len() > 512)
+        .iter()
+        .any(|value| value.len() > 512)
         {
             return None;
         }
         let mut metadata = Vec::new();
         use crate::gateway::channel::MessageMeta;
-        if message.metadata.iter().any(|item| matches!(item, MessageMeta::AppMention)) {
+        if message
+            .metadata
+            .iter()
+            .any(|item| matches!(item, MessageMeta::AppMention))
+        {
             metadata.push(MessageMeta::AppMention);
         }
         // Feishu route selection only needs these optional routing selectors from raw data.
         let mut selectors = serde_json::Map::new();
         for key in ["guild_id", "team_id"] {
-            if let Some(value) = message.raw.as_ref().and_then(|raw| raw.get(key)).and_then(|value| value.as_str()) {
-                if value.len() > 512 { return None; }
+            if let Some(value) = message
+                .raw
+                .as_ref()
+                .and_then(|raw| raw.get(key))
+                .and_then(|value| value.as_str())
+            {
+                if value.len() > 512 {
+                    return None;
+                }
                 selectors.insert(key.into(), value.into());
             }
         }
@@ -248,7 +260,10 @@ impl IngressState {
     pub(super) fn destination_is_current(&self, id: &ChannelId, token: uuid::Uuid) -> bool {
         self.lineages.get(id).is_some_and(|lineage| {
             !lineage.cancellation.is_cancelled()
-                && lineage.destinations.iter().any(|evidence| evidence.token == token)
+                && lineage
+                    .destinations
+                    .iter()
+                    .any(|evidence| evidence.token == token)
         })
     }
 

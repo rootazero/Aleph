@@ -2,11 +2,13 @@
 """Exercise native GTK Chat against a real Gateway with a loopback provider."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import socket
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -89,10 +91,16 @@ def xdotool(*argv):
     subprocess.run(['xdotool', *argv], check=True, timeout=8)
 
 
-def read_run_observation(endpoint, session=None, cursor=None):
+@contextmanager
+def desktop_rpc(endpoint, *, expected_pid=None):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(8)
-        connection.connect(endpoint)
+        connection.connect(str(endpoint))
+        if expected_pid is not None:
+            layout = 'iII'
+            peer = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize(layout))
+            pid, uid, _ = struct.unpack(layout, peer)
+            s2.require(pid == expected_pid and uid == os.getuid(), f'unexpected Desktop IPC peer: PID {pid}, UID {uid}')
         with connection.makefile('rwb') as stream:
             def call(request_id, method, params):
                 payload = json.dumps({'jsonrpc': '2.0', 'id': request_id,
@@ -110,13 +118,18 @@ def read_run_observation(endpoint, session=None, cursor=None):
                                     'client': {'name': 'linux-qa', 'version': '1',
                                                'platform': 'linux', 'ui_runtime': 'test'},
                                     'features': []})
-            if session is None:
-                sessions = call(2, 'sessions.list', {})['sessions']
-                s2.require(len(sessions) == 1, 'expected exactly one Chat session')
-                session = sessions[0]['key']
-            history = call(3, 'chat.history', {'session_key': session,
-                                               'run_observation': {'cursor': cursor} if cursor else {}})
-            return session, history['run_observation']
+            yield call
+
+
+def read_run_observation(endpoint, session=None, cursor=None):
+    with desktop_rpc(endpoint) as call:
+        if session is None:
+            sessions = call(2, 'sessions.list', {})['sessions']
+            s2.require(len(sessions) == 1, 'expected exactly one Chat session')
+            session = sessions[0]['key']
+        history = call(3, 'chat.history', {'session_key': session,
+                                           'run_observation': {'cursor': cursor} if cursor else {}})
+        return session, history['run_observation']
 
 
 def exercise(pid, root, ready, release, observation_endpoint=None, attachment=None, ime=False):
