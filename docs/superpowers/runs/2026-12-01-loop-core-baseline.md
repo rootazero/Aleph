@@ -115,3 +115,25 @@ Behaviour change: a refused close-out now ends the turn with the storage error (
 Real machine (`qa/run_halt`, server built from `591431863`): truncated 8/8, stop 9/9, steer 7/7, crash 6/6, cap 5/5.
 
 Independent review (`afb96b6d1..75f40dce3`): ship, three minors. Fixed: the veto trace announced a continue before its write; the close-out tests did not check the returned state, the refused error or turn ids. Deferred, pre-existing for every error exit: the `SessionCompleted` trace of a failed run still carries the default terminate reason (`FlowOutcome` normalises it to `failed`). / 独立审阅：可合入，三条次要意见；两条已修，第三条（失败运行的终态 trace 仍带默认结束原因）是所有错误出口既有的行为，延后。
+
+## Stage 4 acceptance / 阶段 4 验收 (2026-12-03)
+
+`90d0e049b`, `5d066549a` and `9add35fbe` restore parallel groups for canonical handlers with a `Shared` claim. `1381f43ff` scopes the claim to the full call identity, keeps usage-tracking `skill_read` global and closes emitted but unstarted companion calls during finalization. / canonical handler 声明 `Shared` 后可进入并行组。后续修复将声明绑定至完整调用身份，保留 `skill_read` 的全局排队，并在 companion 收尾时结算已发出而未执行的调用。
+
+Eleven test groups matched the merged failure baseline. Clippy exited 0. Mac run-halt checks passed 42 assertions across `overlap`, `truncated`, `stop`, `steer`, `crash` and `cap`. The foreground supervisor probe timed out in about 3.06 s, observed one Core finalization and ran a second child on the same worker. The background fixture reached its pre-existing early-cancel path before the child model. / 十一组测试的失败与合并基线一致，Clippy 退出 0。Mac 的六个场景共通过 42 个断言。前台 supervisor 约 3.06 秒超时，观察到一次 Core 收尾，随后同一 worker 完成另一个子运行。后台夹具在模型调用前触发了既有的提前取消。
+
+The 12-file line budget reached 5085. The child-worker merge added three production files and the R10 file-count guard reports 15. / 原 12 个文件的行数上限收紧至 5085。子代理 worker 合并时加入三个生产文件，R10 文件守卫报告 15 个。
+
+## Stage 5 acceptance / 阶段 5 验收 (2026-12-03)
+
+The merged baseline is `914092f61`. Removing the dependency exceptions first failed with five Bash backend references. `f1539d5e5` moved classification and projection behind the tool-layer interface, and all 44 focused checks passed. The new explicit dispatch contract first failed to compile with `E0599` before `062996450` migrated the service, callers and fixtures. / 合并后的基线是 `914092f61`。先清空依赖例外，守卫报出五处 Bash 后端引用。`f1539d5e5` 将识别和投影迁至工具层接口，44 项定向检查通过。显式分派契约先观察到 `E0599`，随后在 `062996450` 迁移服务、调用者与夹具。
+
+Fifteen unit-test groups had 2,895 passes, 13 failures and 2 ignored tests. The failure set is the merged baseline minus the deliberate dependency-guard RED. The default-denial, trace/replay projection and spill tests also passed as individual invocations. / 15 组单测共通过 2895 项，失败 13 项，忽略 2 项。相对合并基线，只有故意打红的依赖守卫转绿。默认拒绝、trace/replay 投影以及溢出存储定向验证也分别通过。
+
+`cargo clippy --locked -p alephcore --all-targets` exited 0. Its diagnostics did not point to the Stage 5 source files. / Clippy 退出 0，诊断未指向阶段 5 改动的源码文件。
+
+The original 12 files measure 5083 lines and pass the line guard. The backend guard passes across all 15 production files. The file-count guard still reports `control.rs`, `phases.rs` and `remote.rs` as additions from the worker merge. / 原 12 文件实测 5083 行，行数守卫通过。全部 15 个生产文件通过后端依赖守卫。文件数守卫仍报告 worker 合并引入的 `control.rs`、`phases.rs`、`remote.rs`。
+
+Mac built the candidate server and providers with exit 0. The private trusted installation ran `qa/run_halt` with zero failures in six scenarios. Results were overlap 7/7, truncated 8/8, stop 9/9, steer 7/7, crash 6/6 and cap 5/5, totaling 42 assertions. / Mac 候选 server 与 provider 构建退出 0。在可信私有安装中复跑六个场景，共通过 42 个断言。各场景依次为 overlap 7/7、truncated 8/8、stop 9/9、steer 7/7、crash 6/6、cap 5/5。
+
+Debian x86_64 built `cargo test --locked -p alephcore --features test-helpers --test paired_shell_gateway --no-run`. The staged test ran with the trusted sandbox provider in a delegated user systemd unit. `paired_panel_queue_reaches_fixed_jq_after_once_approval` passed in 5.01 s, with launch, write, close and denial covered. The Rust changes in the verified source patch matched `062996450` against `914092f61`. The initial compilers received `SIGKILL` under memory pressure, and the candidate succeeded with one build job. / Debian x86_64 从已核对的候选源码构建测试，在委派的用户 systemd 单元中使用可信 sandbox provider。配对用例通过，耗时 5.01 秒，覆盖启动、写入、关闭和拒绝。首次构建遇到内存压力和 `SIGKILL`，候选以单 job 重试成功。
