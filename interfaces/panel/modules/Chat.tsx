@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, horizontalSizeClass, platform, signal, type Signal, Text, View } from "nsh";
+import { batch, cleanup, horizontalSizeClass, platform, signal, type Signal, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -52,6 +52,7 @@ export type ToolRow = {
   status: "pending" | "running" | "ok" | "error";
   duration_ms: number | null;
   has_diff: boolean;
+  groupable: boolean;
   presentation_omitted: boolean;
 };
 export type ChatRow = TextRow | ToolRow;
@@ -111,6 +112,7 @@ export function Chat(props: {
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
+  const groupRevision = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
@@ -168,8 +170,13 @@ export function Chat(props: {
 
   const upsert = (row: ChatRow) => {
     const current = rows.get(row.key);
-    if (current) current.set(row);
-    else rows.set(row.key, signal(row));
+    if (current) {
+      const previous = untracked(current);
+      current.set(row);
+      if ((previous.kind === "tool" && previous.groupable) !== (row.kind === "tool" && row.groupable)) {
+        groupRevision.update((revision) => revision + 1);
+      }
+    } else rows.set(row.key, signal(row));
   };
   const runState = (state: RunState) => {
     activeRun.set(state.activeRun);
@@ -719,7 +726,7 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
-          <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
+          <TranscriptList keys={keys} groupRevision={groupRevision} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
             onThoughts={(run) => {
               const session = sessionKey();

@@ -141,6 +141,7 @@ enum Row {
         status: &'static str,
         duration_ms: Option<u64>,
         has_diff: bool,
+        groupable: bool,
         presentation_omitted: bool,
     },
 }
@@ -1061,6 +1062,7 @@ impl LiveRun {
                     status,
                     duration_ms,
                     has_diff: matches!(row.body, RowBody::FileChanges(_)),
+                    groupable: row.is_read_only() && !self.omitted.contains(&tool_call_id),
                     presentation_omitted: self.omitted.contains(&tool_call_id),
                     tool_call_id,
                 })
