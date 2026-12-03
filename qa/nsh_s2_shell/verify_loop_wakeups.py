@@ -374,7 +374,45 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
                 await extended_scenario(rpc, model, root, session, team_id, recovered, receipt)
         if extended:
             receipt["interrupted_budget_wake"] = await interrupted_wake(server, root, env, port, model, session)
+            receipt["withdrawn_task_source"] = await withdrawn_task_source(
+                server, env, port, root, session, team_id, model,
+            )
     return receipt
+
+
+async def withdrawn_task_source(server, env, port, root, session, team_id, model):
+    diagnostic = "capability_projection_diagnostics"
+    diagnostic_env = dict(env, ALEPH_CAPABILITY_DIAGNOSTICS="1", ALEPH_GATEWAY_TOOLS_ALLOW=diagnostic)
+    prompt = "QA revoked task source must never wake"
+
+    async def read_row(rpc):
+        return (await rpc.result("loop.wakeup.manage", {"action": "status", "session": session}))["row"]
+
+    async with gateway(server, root, diagnostic_env, port, "gateway-revoke-task-source") as rpc:
+        await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
+        task = (await rpc.result("teams.create_task", {"team_id": team_id, "subject": "QA revocable subscription"}))["task"]
+        started = await rpc.result("loop.wakeup.manage", {
+            "action": "start", "session": session, "prompt": prompt,
+            "trigger": {"kind": "event", "source": "task_settlement", "id": task["id"]},
+        })
+        assert started["success"] and started["row"]["observed_status"] == "pending", started
+        revoked = await rpc.result("tools.invoke", {
+            "tool_name": diagnostic,
+            "arguments": {"operation": "revoke_tool", "tool_name": "session_wakeup_task_settlement"},
+        })
+        assert revoked["ok"], revoked
+        await rpc.result("teams.update_task", {"task_id": task["id"], "status": "completed", "result": "done"})
+        closed = await wait_until(lambda: read_row(rpc), lambda row: row["observed_status"] == "source_withdrawn",
+                                  "Revoked task subscription accepted a producer update")
+        assert closed["iterations_used"] == 0 and not closed["cleanup_pending"], closed
+
+    async with gateway(server, root, env, port, "gateway-recheck-withdrawn-task-source") as rpc:
+        await asyncio.sleep(2.5)
+        reloaded = await read_row(rpc)
+        assert reloaded["key"] == closed["key"] and reloaded["observed_status"] == "source_withdrawn", reloaded
+        assert reloaded["iterations_used"] == 0 and not reloaded["cleanup_pending"], reloaded
+        assert all(prompt not in json.dumps(messages) for messages in model.requests), reloaded
+        return reloaded["key"]
 
 
 async def interrupted_wake(server, root, env, port, model, session):

@@ -323,7 +323,7 @@ mod tests {
             ]
         );
 
-        assert!(registry.admit_wakeup(&wake.origin, 111, Some(0)).unwrap());
+        assert!(registry.admit_wakeup(&wake.origin, 111).unwrap());
         let duplicate = source.observe(&watch).await.unwrap().unwrap();
         registry.observe_task(&key, &watch, duplicate).unwrap();
         assert!(registry

@@ -716,6 +716,62 @@ impl CapabilityHandlerRegistry {
         })
     }
 
+    /// Accept a subscription notification only while its exact registration
+    /// and ownership binding remain current. The callback commits local
+    /// subscription state and must not re-enter Capability or invoke a handler.
+    pub(crate) fn with_subscription_binding<R>(
+        &self,
+        lease: &crate::capability::facade::BackendLease,
+        tree: &crate::capability::ownership::OwnershipTree,
+        commit: impl FnOnce() -> R,
+    ) -> Result<R, crate::capability::facade::ResolveError> {
+        use crate::capability::facade::{BackendSourceEvidence, ResolveError};
+        let BackendSourceEvidence::Special {
+            capture,
+            provider_generation,
+        } = &lease.source
+        else {
+            return Err(ResolveError::Unknown);
+        };
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = &state
+            .entries
+            .get(&lease.descriptor.id)
+            .ok_or(ResolveError::StaleProvider)?
+            .capture;
+        if current != capture
+            || !lease
+                .descriptor
+                .facets
+                .contains(crate::capability::descriptor::CapabilityFacet::Subscription)
+            || current.descriptor() != &lease.descriptor
+            || *provider_generation != current.provider_generation()
+            || !current.source_available()
+        {
+            return Err(ResolveError::StaleProvider);
+        }
+        tree.with_current_binding(
+            &lease.descriptor.id,
+            &lease.descriptor.visibility,
+            lease.owner_generation,
+            &lease.owner,
+            &lease.descriptor.lifetime,
+            || {
+                // Admission linearizes against provider lifecycle transitions.
+                // Keep the registration and owner fenced through the local commit.
+                current
+                    .provider
+                    .acquire_call(*provider_generation)
+                    .map_err(|_| ResolveError::StaleProvider)?;
+                Ok(commit())
+            },
+        )
+        .map_err(|_| ResolveError::StaleOwner)?
+    }
+
     /// Commit a physical source only while its immutable record and binding
     /// are current. Notifications remain deferred beyond the caller's locks.
     pub(crate) fn commit_source<R>(

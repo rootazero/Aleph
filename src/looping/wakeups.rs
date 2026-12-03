@@ -184,6 +184,36 @@ impl LoopRegistry {
         expected: &super::task_events::TaskWatch,
         observation: super::task_events::TaskWatchObservation,
     ) -> Result<()> {
+        self.update_task_watch(key, expected, |watch| {
+            watch.status = observation.status.as_str().into();
+            observation.outcome.map(|status| {
+                watch.settled = true;
+                WakeReason::TaskSettled {
+                    task_id: watch.task_id.clone(),
+                    status,
+                }
+            })
+        })
+    }
+
+    pub(super) fn withdraw_task_source(
+        &self,
+        key: &LoopKey,
+        expected: &super::task_events::TaskWatch,
+    ) -> Result<()> {
+        self.update_task_watch(key, expected, |watch| {
+            watch.settled = true;
+            watch.status = "source_withdrawn".into();
+            None
+        })
+    }
+
+    fn update_task_watch(
+        &self,
+        key: &LoopKey,
+        expected: &super::task_events::TaskWatch,
+        update: impl FnOnce(&mut super::task_events::TaskWatch) -> Option<WakeReason>,
+    ) -> Result<()> {
         self.store.change(&key.session_id, |row| {
             let Some(state) = row.as_mut().filter(|state| {
                 state.instance == key.instance_id
@@ -193,14 +223,8 @@ impl LoopRegistry {
             }) else {
                 return;
             };
-            let Some(watch) = &mut state.task_watch else {
-                return;
-            };
-            watch.status = observation.status.as_str().into();
-            if let Some(status) = observation.outcome {
-                watch.settled = true;
-                let task_id = watch.task_id.clone();
-                record(state, WakeReason::TaskSettled { task_id, status });
+            if let Some(reason) = state.task_watch.as_mut().and_then(update) {
+                record(state, reason);
             }
         })
     }
@@ -459,7 +483,8 @@ mod tests {
     fn interrupted_usage_stays_paused_and_is_counted_once_after_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("loops.db");
-        let registry = LoopRegistry::with_store(super::super::LoopStore::open(&database).unwrap());
+        let registry =
+            LoopRegistry::with_store(super::super::LoopStore::open(&database).unwrap()).unwrap();
         let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100)
             .with_token_budget(Some(500));
         state.creator_principal = Some("creator".into());
@@ -477,7 +502,8 @@ mod tests {
         assert!(registry.admit_wakeup(&wake.origin, 110).unwrap());
         drop(registry);
 
-        let registry = LoopRegistry::with_store(super::super::LoopStore::open(&database).unwrap());
+        let registry =
+            LoopRegistry::with_store(super::super::LoopStore::open(&database).unwrap()).unwrap();
         let usage = WakeUsage {
             measured_tokens: 20,
             complete: false,

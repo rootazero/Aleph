@@ -27,7 +27,9 @@ fn continuation_policy(
 use super::wakeups::{
     authority, LoopWakeOrigin, RunSettlement, WakeIntent, WakeUsage, WAKE_ORIGIN,
 };
-use super::{task_events::TaskEvents, LoopRegistry, LoopState, LoopStatus};
+use super::{
+    control::TaskSettlementLease, task_events::TaskEvents, LoopRegistry, LoopState, LoopStatus,
+};
 use crate::event::{AlephEvent, GlobalBus};
 use crate::gateway::agent_instance::AgentRegistry;
 use crate::gateway::event_bus::GatewayEventBus;
@@ -113,6 +115,7 @@ pub struct WakeupRuntime {
     journal: Arc<dyn SessionService>,
     bus: Arc<GatewayEventBus>,
     tasks: Option<TaskEvents>,
+    task_source_lease: Option<TaskSettlementLease>,
     subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
 }
 
@@ -128,6 +131,16 @@ impl WakeupRuntime {
         subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
     ) -> Self {
         registry.store.bind_change_events(&bus);
+        let task_source_lease = tasks.as_ref().and_then(|_| {
+            let host = crate::capability::projection_host::projection_host()?;
+            match TaskSettlementLease::resolve(host.facade()) {
+                Ok(lease) => Some(lease),
+                Err(error) => {
+                    tracing::warn!(?error, "Session wakeup task source could not bind");
+                    None
+                }
+            }
+        });
         Self {
             registry,
             agents,
@@ -136,6 +149,7 @@ impl WakeupRuntime {
             journal,
             bus,
             tasks,
+            task_source_lease,
             subagents,
         }
     }
@@ -266,9 +280,6 @@ impl WakeupRuntime {
     }
 
     async fn reconcile_tasks(&self, task_id: Option<&str>) {
-        let Some(tasks) = &self.tasks else {
-            return;
-        };
         let rows = match self.registry.list_rows() {
             Ok(rows) => rows,
             Err(error) => {
@@ -283,6 +294,19 @@ impl WakeupRuntime {
                 .as_ref()
                 .filter(|watch| !watch.settled && task_id.is_none_or(|id| watch.task_id == id))
             else {
+                continue;
+            };
+            let key = LoopKey {
+                session_id: state.session_id.clone(),
+                instance_id: state.instance,
+            };
+            let source = self.tasks.as_ref().zip(self.task_source_lease.as_ref());
+            let Some((tasks, source_lease)) =
+                source.filter(|(_, lease)| lease.accept(|| ()).is_ok())
+            else {
+                if let Err(error) = self.registry.withdraw_task_source(&key, watch) {
+                    tracing::warn!(%error, "Session wakeup task source withdrawal could not commit");
+                }
                 continue;
             };
             let Some(session) = SessionKey::from_key_string(&state.session_id) else {
@@ -309,11 +333,10 @@ impl WakeupRuntime {
                 .await
             {
                 Ok(Some(observation)) => {
-                    let key = LoopKey {
-                        session_id: state.session_id.clone(),
-                        instance_id: state.instance,
-                    };
-                    if let Err(error) = self.registry.observe_task(&key, watch, observation) {
+                    let result = source_lease
+                        .accept(|| self.registry.observe_task(&key, watch, observation))
+                        .unwrap_or_else(|_| self.registry.withdraw_task_source(&key, watch));
+                    if let Err(error) = result {
                         tracing::warn!(%error, "Session wakeup task observation could not commit");
                     }
                 }
