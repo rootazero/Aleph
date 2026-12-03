@@ -5,6 +5,7 @@ import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
+import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions } from "./Sessions";
@@ -115,6 +116,18 @@ export function Chat(props: {
   const historyFailed = signal(false);
   const recovering = signal(false);
   const activeRun = signal<string | null>(null);
+  const settling = signal<{ key: string; run: string } | null>(null);
+  const immediateRow = signal<string | null>(null);
+  const revealPhase = (key: string): RevealPhase => {
+    if (key !== keys().at(-1) || recovering() || clarification.pending() || immediateRow() === key) return "immediate";
+    if (settling()?.key === key) return "succeeded";
+    const row = rows.get(key)?.();
+    return activeRun() && row?.kind === "text" && row.streaming ? "live" : "immediate";
+  };
+  const flushReveal = () => {
+    settling.set(null);
+    immediateRow.set(keys().at(-1) ?? null);
+  };
   const missingPrefix = signal(false);
   const unconfirmed = signal(false);
   const droppedUnconfirmed = signal(false);
@@ -267,11 +280,13 @@ export function Chat(props: {
             row.role === "assistant" && row.context_window !== undefined && row.context_window > 0);
           if (measured) occupancy.set(model.contextOccupancy(measured, true) as Occupancy | null);
         }
+        const recovered = !historyReady() || recovering();
         historyReady.set(true);
         waitingForAdmission.set(false);
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
+        if (recovered) flushReveal();
       });
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
@@ -347,12 +362,13 @@ export function Chat(props: {
   const onStream = (event: PanelEvent) => {
     const data = event.data as { run_id?: string; summary?: object; event?: { kind?: string } } | undefined;
     const run = activeRun();
+    const terminal = event.topic === "stream.run_complete";
+    const halt = terminal && data?.summary ? model.haltLabel(data.summary) ?? null : null;
     if (run && data?.run_id === run) {
       ++liveRevision;
-      const terminal = event.topic === "stream.run_complete";
       if (terminal) {
         companionComplete.set(true);
-        haltLabel.set(data.summary ? model.haltLabel(data.summary) ?? null : null);
+        haltLabel.set(halt);
       }
       if (event.topic === "stream.agent_trace" && data.event?.kind === "provider_usage") {
         const percentage = model.cachePercentage(data.event);
@@ -364,12 +380,27 @@ export function Chat(props: {
         if (next) occupancy.set(next);
       }
     }
-    apply(model.accept({ ...event, nowMs: Date.now() }) as Patch);
+    const patch = model.accept({ ...event, nowMs: Date.now() }) as Patch;
+    batch(() => {
+      const failed = event.topic === "stream.run_error" || halt !== null;
+      if (failed && data?.run_id && data.run_id === settling()?.run) flushReveal();
+      if (run && patch.terminalRun === run) {
+        const key = keys().at(-1);
+        if (key && !failed && revealPhase(key) === "live") settling.set({ key, run });
+        else flushReveal();
+      }
+      apply(patch);
+    });
   };
   sdk.on("stream.", onStream);
+  sdk.on("approval.", ({ data }) => {
+    const session = (data as { session_key?: string } | null)?.session_key;
+    if (!session || session === sessionKey()) flushReveal();
+  });
   sdk.on("connection.", (event) => {
     if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
       recovering.set(true);
+      flushReveal();
       apply(model.interrupt() as Patch);
       void load();
     }
@@ -391,6 +422,8 @@ export function Chat(props: {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      settling.set(null);
+      immediateRow.set(null);
       occupancy.set(null);
       cachePercentage.set(null);
       haltLabel.set(null);
@@ -524,6 +557,7 @@ export function Chat(props: {
   const stop = async () => {
     const runId = activeRun();
     if (!runId) return;
+    flushReveal();
     try {
       await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() });
     } catch (failure) {
@@ -599,7 +633,7 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
-          <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey}
+          <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
             onThoughts={(run) => {
               const session = sessionKey();

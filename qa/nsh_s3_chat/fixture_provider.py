@@ -53,6 +53,13 @@ def verify_archived_attachment(aleph, source):
             'sha256': hashlib.sha256(content).hexdigest()}
 
 
+MOTION_PROMPT = 'Replay the chat motion fixture'
+MOTION_BURSTS = tuple(
+    '\n\n'.join(f'Motion row {row:02d} — 中文与 👩🏽‍💻' for row in range(first, first + 8))
+    for first in range(1, 49, 8)
+)
+
+
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
             settled_thoughts=False, cache_read_tokens=0):
     serial = itertools.count(1)
@@ -76,7 +83,7 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             fixture_turn = next((marker for message in reversed(messages)
                                  if message.get('role') == 'user'
                                  for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write',
-                                                'Read the fixture attachment', PROJECT_BOARD_PROMPT)
+                                                'Read the fixture attachment', PROJECT_BOARD_PROMPT, MOTION_PROMPT)
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
             step = None
             release = None
@@ -154,7 +161,14 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
                 event('content_block_stop', index=index)
                 index += 1
             event('content_block_start', index=index, content_block={'type': 'text', 'text': ''})
-            event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': text})
+            if fixture_turn == MOTION_PROMPT:
+                for burst in MOTION_BURSTS:
+                    time.sleep(0.2)
+                    event('content_block_delta', index=index, delta={
+                        'type': 'text_delta', 'text': ('\n\n' if burst != MOTION_BURSTS[0] else '') + burst,
+                    })
+            else:
+                event('content_block_delta', index=index, delta={'type': 'text_delta', 'text': text})
             event('content_block_stop', index=index)
             if step:
                 index += 1

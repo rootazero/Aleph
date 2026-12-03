@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use aleph_protocol::terminate::{self, UiLocale};
 use aleph_protocol::{peer_message_is_renderable, StreamEvent};
+use shared_ui_logic::transcript::{Change, TranscriptEntry};
 
 use super::{row_timestamp, Action, ActiveRunJoin, AppState};
 
@@ -328,8 +329,63 @@ impl AppState {
             ) {
                 self.transcript_generation = self.transcript_generation.wrapping_add(1);
             }
+            let reveal = &self.chat_line_cache.reveal;
+            let completing = match &event {
+                StreamEvent::RunComplete {
+                    run_id, summary, ..
+                } if self.current_run.as_deref() == Some(run_id.as_str())
+                    && self.stuck_to_bottom()
+                    && terminate::effective_token(
+                        summary.terminate_reason.as_deref(),
+                        summary.terminate_detail.as_deref(),
+                    )
+                    .is_none() =>
+                {
+                    let id = reveal.id();
+                    self.messages.iter().rev().find_map(|entry| match entry {
+                        TranscriptEntry::Step(step) if step.id == id && step.tools.is_empty() => {
+                            step.text.as_ref().map(|text| (id.to_owned(), text.clone()))
+                        }
+                        TranscriptEntry::AssistantText {
+                            id: key,
+                            markdown,
+                            streaming: true,
+                        } if key == id => Some((id.to_owned(), markdown.clone())),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            };
             let changes = self.messages.apply_live(&event, self.now_ms());
             self.observe_transcript_changes(&changes);
+            if matches!(
+                &event,
+                StreamEvent::RunComplete { .. }
+                    | StreamEvent::RunError { .. }
+                    | StreamEvent::RunAccepted { .. }
+            ) {
+                let continued = completing.and_then(|(live, prefix)| {
+                    self.messages.iter().rev().find_map(|entry| match entry {
+                        TranscriptEntry::AssistantText {
+                            id,
+                            markdown,
+                            streaming: false,
+                        } if markdown.starts_with(&prefix)
+                            && (id == &live || changes.contains(&Change::Inserted(id.clone()))) =>
+                        {
+                            Some((live.clone(), id.clone()))
+                        }
+                        _ => None,
+                    })
+                });
+                if let Some((live, answer)) = continued {
+                    self.chat_line_cache
+                        .reveal
+                        .succeed(&live, &answer, Instant::now());
+                } else {
+                    self.chat_line_cache.reveal.flush();
+                }
+            }
         }
         let ended_displayed = match (&event, self.displayed_interaction()) {
             (
@@ -347,6 +403,9 @@ impl AppState {
         };
         self.interaction.observe_event(&event);
         self.sync_modal_focus();
+        if self.displayed_interaction().is_some() {
+            self.chat_line_cache.reveal.flush();
+        }
         match event {
             StreamEvent::RunAccepted {
                 run_id,
