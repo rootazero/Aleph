@@ -62,7 +62,7 @@ class Model(Fixtures):
                             "usage": {"prompt_tokens": 1, "total_tokens": 1}}
                     self.respond(writer, json.dumps(body).encode(), "application/json")
                 elif path == "/v1/messages":
-                    self.respond(writer, self.sse(request, "[]"), "text/event-stream")
+                    await self.respond_model(writer, request, "[]")
                 else:
                     self.respond(writer, b"{}", "application/json", "404 Not Found")
                 await writer.drain()

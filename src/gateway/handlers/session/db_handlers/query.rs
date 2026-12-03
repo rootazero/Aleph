@@ -50,6 +50,20 @@ pub async fn handle_list_db(
         .and_then(|p| p.get("agent_id"))
         .and_then(|v| v.as_str());
 
+    let owned_only = request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("owned_only"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let owner = if owned_only {
+        let Some(owner) = crate::gateway::caller_identity::current_session_control_user() else {
+            return JsonRpcResponse::success(request.id, json!({ "sessions": [], "count": 0 }));
+        };
+        Some(owner)
+    } else {
+        None
+    };
     let filter = SessionFilter {
         agent_id: agent_id.map(|s| s.to_string()),
         owner_visible_to: visibility::visible_owner_filter(),
@@ -84,6 +98,11 @@ pub async fn handle_list_db(
         Ok(sessions) => {
             let infos: Vec<SessionListRow> = sessions
                 .into_iter()
+                .filter(|meta| {
+                    owner
+                        .as_ref()
+                        .is_none_or(|id| meta.owner_user_id.as_ref() == Some(id))
+                })
                 // Filter out internal sessions (heartbeat tasks, cron tasks, ephemeral)
                 // that should not appear in user-facing session lists
                 .filter(|m| m.session_type != "task" && m.session_type != "ephemeral")
@@ -659,6 +678,52 @@ mod tests {
                 .unwrap()
                 .len();
             assert_eq!(all, 4, "no CALLER_USER scope = every owner");
+        }
+
+        #[tokio::test]
+        async fn owned_only_session_choices_require_raw_ownership_and_a_verified_caller() {
+            use crate::gateway::caller_identity::{CALLER_ROLE, CALLER_VERIFIED_USER};
+
+            let temp = tempfile::tempdir().unwrap();
+            let store = store(&temp);
+            let (_, bob_key, _) = seed(&store).await;
+            let owned_request = || {
+                let mut request = list_request();
+                request.params = Some(json!({ "owned_only": true }));
+                request
+            };
+            let bob = CALLER_USER
+                .scope(
+                    Some("u-bob".into()),
+                    CALLER_VERIFIED_USER.scope(
+                        Some("u-bob".into()),
+                        CALLER_ROLE.scope(
+                            Some("member".into()),
+                            handle_list_db(owned_request(), store.clone()),
+                        ),
+                    ),
+                )
+                .await;
+            let sessions = bob.result.unwrap()["sessions"].as_array().unwrap().clone();
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0]["key"], bob_key.to_key_string());
+
+            let owner = crate::gateway::security::store::OWNER_USER_ID.to_string();
+            for verified in [Some(owner.clone()), None] {
+                let response = CALLER_USER
+                    .scope(
+                        Some(owner.clone()),
+                        CALLER_VERIFIED_USER.scope(
+                            verified,
+                            CALLER_ROLE.scope(
+                                Some("operator".into()),
+                                handle_list_db(owned_request(), store.clone()),
+                            ),
+                        ),
+                    )
+                    .await;
+                assert_eq!(response.result.unwrap()["sessions"], json!([]));
+            }
         }
 
         #[tokio::test]

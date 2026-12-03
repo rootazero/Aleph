@@ -44,8 +44,10 @@ use serde_json::json;
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::super::visibility;
 use crate::goal::{Goal, GoalStatus};
+#[cfg(test)]
 use crate::looping::LoopState;
 use crate::scope::ScopeId;
+use aleph_protocol::loop_wakeups::{LoopAction, LoopOperation, LoopOperationResult};
 
 /// Shared params shape for both `goal.list` and `loop.list` — an entirely
 /// optional filter, so a bare `{}` (or no `params` at all) means "no scope
@@ -156,6 +158,7 @@ pub async fn handle_list(request: JsonRpcRequest) -> JsonRpcResponse {
 /// snake_case string (`LoopStatus::as_str`) rather than the enum itself —
 /// unlike `GoalStatus`, `LoopStatus` does not derive `Serialize` (it is
 /// process-memory only, never persisted as JSON).
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize)]
 struct LoopSummary {
     session_id: String,
@@ -165,6 +168,7 @@ struct LoopSummary {
     created_at_ms: u64,
 }
 
+#[cfg(test)]
 impl From<&LoopState> for LoopSummary {
     fn from(l: &LoopState) -> Self {
         Self {
@@ -186,6 +190,64 @@ pub async fn handle_loop_list(request: JsonRpcRequest) -> JsonRpcResponse {
         Err(resp) => return resp,
     };
 
+    if crate::capability::projection_host::projection_host().is_none() {
+        #[cfg(test)]
+        return test_loop_list(request, scope_id);
+        #[cfg(not(test))]
+        return JsonRpcResponse::success(request.id, json!({"loops": [], "rows": []}));
+    }
+    let operation = LoopOperation {
+        trigger: None,
+        action: LoopAction::List,
+        interval: None,
+        prompt: None,
+        max_iterations: None,
+        timeout_minutes: None,
+        token_budget: None,
+        next_wake: None,
+        session: None,
+    };
+    let mut rows = match crate::looping::control::invoke_rpc(operation).await {
+        Ok(LoopOperationResult::Rows { rows, .. }) => rows,
+        Ok(_) => {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Invalid wakeup projection")
+        }
+        Err(error) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error),
+    };
+    if let Some(scope) = scope_id {
+        rows.retain(|row| row.scope_id.as_deref() == Some(scope.as_str()));
+    }
+    let loops: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            json!({
+                "session_id": row.key.session_id,
+                "prompt": row.prompt,
+                "status": row.status,
+                "scope_id": row.scope_id,
+                "created_at_ms": row.created_at_ms,
+            })
+        })
+        .collect();
+    JsonRpcResponse::success(request.id, json!({"loops": loops, "rows": rows}))
+}
+
+pub async fn handle_loop_wakeup_manage(request: JsonRpcRequest) -> JsonRpcResponse {
+    let operation =
+        match serde_json::from_value::<LoopOperation>(request.params.unwrap_or_default()) {
+            Ok(operation) => operation,
+            Err(error) => {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string())
+            }
+        };
+    match crate::looping::control::invoke_rpc(operation).await {
+        Ok(result) => JsonRpcResponse::success(request.id, json!(result)),
+        Err(error) => JsonRpcResponse::error(request.id, INVALID_PARAMS, error),
+    }
+}
+
+#[cfg(test)]
+fn test_loop_list(request: JsonRpcRequest, scope_id: Option<String>) -> JsonRpcResponse {
     let Some(registry) = crate::looping::global() else {
         return JsonRpcResponse::success(request.id, json!({ "loops": Vec::<LoopSummary>::new() }));
     };

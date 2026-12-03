@@ -339,7 +339,7 @@ pub struct ComponentContext {
     /// from any thread.
     surface: u64,
     ui: crate::window::UiThread,
-    // Keep the context Send while storing the opaque HWND.
+    // HWND is an opaque identifier. Keep the context Send for callbacks.
     initial_parent: isize,
 }
 
@@ -352,12 +352,12 @@ impl std::fmt::Debug for ComponentContext {
 }
 
 impl ComponentContext {
-    /// The parent HWND while the component is being created on the UI thread.
+    /// The parent HWND while the component is being made on the UI thread.
     pub fn initial_parent_window(&self) -> HWND {
         HWND(self.initial_parent as _)
     }
 
-    /// Queues an operation on the component's owning UI thread.
+    /// Queues a platform operation on the component's owning UI thread.
     pub fn dispatch_to_ui(&self, operation: impl FnOnce() + Send + 'static) {
         self.ui.invoke(operation);
     }
@@ -648,12 +648,13 @@ pub(crate) fn component(surface: &Rc<Surface>, view: &NshView, name: &Arc<str>) 
         _ => return,
     };
     // Made with no borrow held: the app's code may reach the surface.
+    let parent = crate::app_window::hwnd_showing(surface, view);
     let made = factory(ComponentContext {
         id: view.id(),
         control,
         surface: surface.key(),
         ui: surface.ui_thread(),
-        initial_parent: crate::app_window::hwnd_showing(surface, view).0 as isize,
+        initial_parent: parent.0 as isize,
     });
     if let Some(hwnd) = made.window() {
         // A child of the window its view shows in (it moves with the view

@@ -6,74 +6,19 @@
 //! continuation hook (see `gateway::execution_engine::execute`).
 
 use async_trait::async_trait;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::RwLock;
 use tracing::info;
 
 use crate::error::{AlephError, Result};
-use crate::looping::{Cadence, LoopRegistry, LoopState, LoopStatus};
+use crate::looping::{Cadence, LoopRegistry, LoopState, LoopStatus, StoredLoop, TransitionOutcome};
 use crate::providers::AiProvider;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
 use crate::utils::duration::parse_interval_ms;
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LoopAction {
-    /// Begin a timer loop in this session. Replaces any loop already here,
-    /// INCLUDING a paused one (whose tick count and caps are then lost) —
-    /// check `status` first if a held watch might exist.
-    Start,
-    /// Stop the session's loop (the only way it ends, absent a safety cap).
-    Stop,
-    /// Read the current loop: cadence, ticks used, caps, next wake.
-    Status,
-    /// Re-pace a model-paced loop (`next_wake`) or adjust caps.
-    Update,
-    /// List every timer loop across ALL sessions (not just this one), so the
-    /// model can answer "what loops are running?" from any channel — `status`
-    /// only sees the current session (R6 one-core-many-shells / R8).
-    List,
-    /// Suspend the loop without losing it: caps, tick count, prompt and cadence
-    /// all survive, and no tick fires until `resume`. Use when the user wants
-    /// the watch held rather than ended.
-    Pause,
-    /// Resume a paused loop in THIS session. The next tick is claimed when this
-    /// turn completes.
-    Resume,
-    /// Kill switch: stop EVERY timer loop in every session at once. For "stop
-    /// all the loops" / incident response. Operator only.
-    StopAll,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct LoopArgs {
-    pub action: LoopAction,
-    /// Fixed cadence, human form: "30s" / "5m" / "2h". Omit on `start` to use
-    /// model-paced cadence (you set the next wake each tick via `update`).
-    pub interval: Option<String>,
-    /// The prompt re-run each tick — required for `start`.
-    pub prompt: Option<String>,
-    /// Optional safety cap: stop after this many ticks.
-    pub max_iterations: Option<u32>,
-    /// Optional safety cap: wall-clock minutes from now.
-    pub timeout_minutes: Option<u32>,
-    /// Optional soft token budget.
-    pub token_budget: Option<u64>,
-    /// For `update` on a model-paced loop: when to wake next, human form
-    /// ("8m"). Stored as an absolute deadline (now + delta).
-    pub next_wake: Option<String>,
-    /// Target ANOTHER session's loop — the session key exactly as
-    /// `action='list'` prints it. Omit for this session (the normal case).
-    ///
-    /// Honored by the read verb (`status`) and the QUIETING verbs (`stop`,
-    /// `pause`) only. `start` / `resume` / `update` refuse it: arming a loop in
-    /// a session that is not currently running a turn would leave it `Active`
-    /// with nothing to claim its next tick — a dormant loop that `status`
-    /// misreports as running. Requires operator authorization.
-    pub session: Option<String>,
-}
+use aleph_protocol::loop_wakeups::LoopTrigger;
+pub use aleph_protocol::loop_wakeups::{LoopAction, LoopOperation as LoopArgs};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LoopOutput {
@@ -89,6 +34,71 @@ const MODEL_PACED_FALLBACK_MS: u64 = 600_000; // 10 min
 /// running forever on the 24/7 daemon. Generous (the model/user can raise it),
 /// but never truly unbounded by default.
 pub const DEFAULT_SOFT_MAX_ITERATIONS: u32 = 500;
+
+fn requested_cadence(
+    args: &LoopArgs,
+    now: u64,
+    binding: Option<&crate::looping::control::LoopBinding>,
+) -> std::result::Result<Option<Cadence>, String> {
+    let trigger = match &args.trigger {
+        Some(LoopTrigger::ClockAndTask { clock, .. }) => match clock.as_ref() {
+            clock @ (LoopTrigger::Fixed { .. }
+            | LoopTrigger::Calendar { .. }
+            | LoopTrigger::Adaptive) => Some(clock),
+            _ => return Err("The clock must be fixed, calendar or adaptive".into()),
+        },
+        trigger => trigger.as_ref(),
+    };
+    match (trigger, args.interval.as_deref()) {
+        (Some(_), Some(_)) => Err("Use trigger or interval for pacing".into()),
+        (None, Some(interval)) => Ok(Some(Cadence::Fixed {
+            interval_ms: parse_interval_ms(interval)?,
+        })),
+        (None, None) => Ok(None),
+        (Some(LoopTrigger::Fixed { interval_ms }), None) => {
+            let interval_ms = parse_interval_ms(&interval_ms.to_string())?;
+            if now.checked_add(interval_ms).is_none() {
+                return Err("Fixed interval is out of range".into());
+            }
+            Ok(Some(Cadence::Fixed { interval_ms }))
+        }
+        (Some(LoopTrigger::ClockAndTask { .. }), None) => {
+            Err("Nested clock and task trigger is invalid".into())
+        }
+        (Some(LoopTrigger::Adaptive), None) => Ok(Some(Cadence::ModelPaced {
+            fallback_ms: MODEL_PACED_FALLBACK_MS,
+        })),
+        (Some(LoopTrigger::Calendar { cron, tz }), None) => {
+            let next = crate::looping::schedule::calendar_next(cron, Some(tz), now)?;
+            if next.is_none() {
+                return Err("The calendar has no future occurrence".into());
+            }
+            Ok(Some(Cadence::Calendar {
+                expression: cron.clone(),
+                timezone: Some(tz.clone()),
+            }))
+        }
+        (Some(LoopTrigger::Event { id, .. }), None) if id.trim().is_empty() => {
+            Err("A task ID is required".into())
+        }
+        (Some(LoopTrigger::Event { source, id }), None) => Ok(Some(Cadence::Event {
+            source: *source,
+            id: id.clone(),
+        })),
+        (Some(LoopTrigger::Process { id, idle_ms }), None) => Ok(Some(Cadence::Process {
+            id: *id,
+            idle_ms: *idle_ms,
+        })),
+        (Some(LoopTrigger::Batch { .. }), None) => binding
+            .and_then(|binding| binding.batch_watch.as_ref())
+            .map(|watch| Some(watch.cadence()))
+            .ok_or_else(|| "Batch is not bound".into()),
+        (Some(LoopTrigger::Workflow { .. }), None) => binding
+            .and_then(|binding| binding.workflow_watch.as_ref())
+            .map(|watch| Some(watch.cadence()))
+            .ok_or_else(|| "Authorized workflow binding is required".to_owned()),
+    }
+}
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -191,6 +201,7 @@ impl LoopTool {
     /// across the trust boundary, so they carry their own operator gate here,
     /// exactly as `select_model` gates its own cross-cutting arm. Absent role =
     /// trusted local/internal run.
+    #[cfg(test)]
     fn caller_is_operator() -> bool {
         crate::tools::turn_context::current_turn_context()
             .is_none_or(|ctx| ctx.caller_is_operator())
@@ -200,6 +211,7 @@ impl LoopTool {
     /// → that session, once the operator gate passes and the key names a loop
     /// the registry actually knows (a typo must not silently act on nothing, or
     /// worse, read as "no loop is running").
+    #[cfg(test)]
     fn resolve_target(
         &self,
         session: &str,
@@ -234,6 +246,7 @@ impl LoopTool {
     /// that session's user happens to speak again, while `status` and `list`
     /// both report it as running. Refusing is the honest answer; the quieting
     /// verbs (`stop` / `pause`) need no scheduling and are allowed.
+    #[cfg(test)]
     fn reject_remote(
         session: &str,
         args: &LoopArgs,
@@ -254,6 +267,30 @@ impl LoopTool {
     /// Core dispatch — public so tests call it directly without the trait.
     pub async fn run(&self, args: LoopArgs) -> std::result::Result<LoopOutput, String> {
         let session = self.session().await;
+        if crate::capability::projection_host::projection_host().is_some() {
+            let objective =
+                (args.action == LoopAction::Start).then(|| args.prompt.clone().unwrap_or_default());
+            let result = crate::looping::control::invoke_tool(args).await?;
+            let (success, message) = result.outcome();
+            if success {
+                if let Some(objective) = objective {
+                    self.maybe_plan_strategy(&session, &objective).await;
+                }
+            }
+            return Ok(LoopOutput { success, message });
+        }
+        #[cfg(not(test))]
+        return Err("Session wakeup capability is unavailable".into());
+        #[cfg(test)]
+        self.run_without_host(&session, args).await
+    }
+
+    #[cfg(test)]
+    async fn run_without_host(
+        &self,
+        session: &str,
+        args: LoopArgs,
+    ) -> std::result::Result<LoopOutput, String> {
         info!(session = %session, action = ?args.action, "loop operation");
         match args.action {
             LoopAction::Start => {
@@ -261,7 +298,11 @@ impl LoopTool {
                 // Capture the watch prompt before `start` consumes `args` so the
                 // planner can plan over the loop's objective.
                 let objective = args.prompt.clone().unwrap_or_default();
-                let out = self.start(&session, args)?;
+                let previous = self
+                    .registry
+                    .read(session)
+                    .map_err(|error| error.to_string())?;
+                let out = self.start(session, args, previous, None)?;
                 if out.success {
                     self.maybe_plan_strategy(&session, &objective).await;
                 }
@@ -269,15 +310,15 @@ impl LoopTool {
             }
             LoopAction::Stop => {
                 let target = self.resolve_target(&session, args.session.as_deref(), "stop")?;
-                self.stop(&session, &target)
+                self.stop(&session, &target, None)
             }
             LoopAction::Pause => {
                 let target = self.resolve_target(&session, args.session.as_deref(), "pause")?;
-                self.pause(&session, &target)
+                self.pause(&session, &target, None)
             }
             LoopAction::Resume => {
                 Self::reject_remote(&session, &args, "resume")?;
-                self.resume(&session)
+                self.resume(&session, None)
             }
             LoopAction::StopAll => self.stop_all(),
             LoopAction::Status => {
@@ -286,13 +327,48 @@ impl LoopTool {
             }
             LoopAction::Update => {
                 Self::reject_remote(&session, &args, "update")?;
-                self.update(&session, args)
+                self.update(&session, args, None, None)
             }
             LoopAction::List => self.list(&session),
         }
     }
 
-    fn start(&self, session: &str, args: LoopArgs) -> std::result::Result<LoopOutput, String> {
+    pub(crate) fn apply_authorized(
+        &self,
+        session: &str,
+        target: &str,
+        args: LoopArgs,
+        previous: Option<StoredLoop>,
+        binding: crate::looping::control::LoopBinding,
+    ) -> std::result::Result<LoopOutput, String> {
+        let revision = previous.as_ref().map(|row| row.revision);
+        match args.action {
+            LoopAction::Start => self.start(target, args, previous, Some(binding)),
+            LoopAction::Stop => self.stop(session, target, revision),
+            LoopAction::Pause => self.pause(session, target, revision),
+            LoopAction::Resume => self.resume(target, revision),
+            LoopAction::Status => self.status(session, target),
+            LoopAction::Update => self.update(target, args, revision, Some(&binding)),
+            LoopAction::List | LoopAction::StopAll => Err("Expected a session operation".into()),
+        }
+    }
+
+    pub(crate) fn clear_stopped_strategy(session: &str) {
+        Self::clear_welded_strategy(session, "stop_all");
+    }
+
+    fn start(
+        &self,
+        session: &str,
+        args: LoopArgs,
+        previous: Option<StoredLoop>,
+        binding: Option<crate::looping::control::LoopBinding>,
+    ) -> std::result::Result<LoopOutput, String> {
+        let now = now_ms();
+        let cadence =
+            requested_cadence(&args, now, binding.as_ref())?.unwrap_or(Cadence::ModelPaced {
+                fallback_ms: MODEL_PACED_FALLBACK_MS,
+            });
         let prompt = args
             .prompt
             .filter(|p| !p.trim().is_empty())
@@ -301,15 +377,6 @@ impl LoopTool {
         reject_zero_cap(args.max_iterations, "max_iterations")?;
         reject_zero_cap(args.timeout_minutes, "timeout_minutes")?;
         reject_zero_budget(args.token_budget)?;
-        let cadence = match &args.interval {
-            Some(i) => Cadence::Fixed {
-                interval_ms: parse_interval_ms(i)?,
-            },
-            None => Cadence::ModelPaced {
-                fallback_ms: MODEL_PACED_FALLBACK_MS,
-            },
-        };
-        let now = now_ms();
         let deadline = args
             .timeout_minutes
             .map(|m| now.saturating_add(u64::from(m).saturating_mul(60_000)));
@@ -343,24 +410,61 @@ impl LoopTool {
                     .to_string());
             }
         }
-        // `start` claims a fresh plan slot: clear any leftover loop-keyed
-        // Strategy (e.g. from an overwritten still-active loop) so
-        // maybe_plan_strategy plans for THIS objective instead of silently
-        // welding the old one. Best-effort, same as the stop-side cleanup.
-        // "Still exists" is `status != Stopped`, the same predicate the
-        // collision count below uses — NOT `is_active()`. A Paused loop is
-        // exactly the state pause exists to preserve (tick count, caps, prompt,
-        // cadence), and `put` overwrites it unconditionally; reporting the
-        // neutral "Loop started in this session." there destroyed a held watch
-        // and said nothing.
-        let replaced = self
-            .registry
-            .get(session)
-            .map(|p| p.status)
-            .filter(|s| *s != LoopStatus::Stopped);
-        Self::clear_welded_strategy(session, "start fresh-plan claim");
+        let has_binding = binding.is_some();
+        if let Some(binding) = binding {
+            state.owner_user_id = binding.owner;
+            state.scope_id = binding.scope;
+            state.creator_principal = Some(binding.principal);
+            state.creator_role = binding.role;
+            state.channel_tool_permissions = binding.channel_tool_permissions;
+            state.project_root = binding.project_root;
+            state.bound_session_created_at = Some(binding.created_at);
+            state.bound_source_channel = binding.source_channel;
+            state.task_watch = binding.task_watch;
+            state.process_watch = binding.process_watch;
+            state.workflow_watch = binding.workflow_watch;
+            state.batch_watch = binding.batch_watch;
+        }
+        let replaced = previous
+            .as_ref()
+            .map(|row| row.state.status)
+            .filter(|status| *status != LoopStatus::Stopped);
         let cadence_desc = state.cadence.describe();
-        self.registry.put(state);
+        if previous
+            .as_ref()
+            .is_some_and(|row| row.state.token_budget_needs_confirmation)
+            && args.token_budget.is_none()
+        {
+            return Err(
+                "Confirm a token budget with token_budget before replacing this interrupted loop."
+                    .into(),
+            );
+        }
+        if let Some(row) = previous.as_ref().filter(|row| row.state.cleanup_pending()) {
+            if row.state.status != LoopStatus::Stopped {
+                self.transition(
+                    session,
+                    Some(row.revision),
+                    LoopStatus::Stopped,
+                    Some("Session wakeup is being replaced".into()),
+                )?;
+            }
+            return Ok(LoopOutput {
+                success: false,
+                message: "The previous loop is settling. Retry start after cleanup completes."
+                    .into(),
+            });
+        }
+        if has_binding && state.next_wake_ms.is_none() {
+            state.next_wake_ms = crate::looping::schedule::next_after(&state.cadence, now, now);
+        }
+        self.registry
+            .try_put(state, previous.map(|row| row.revision))
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                "The loop changed during start. Read its status and try again.".to_owned()
+            })?;
+        Self::clear_welded_strategy(session, "start fresh-plan claim");
         // Honest confirmation: say what was actually registered — the parsed
         // cadence, whether a previous loop was replaced, and the silently
         // applied default cap (which the model can raise or replace).
@@ -385,12 +489,15 @@ impl LoopTool {
         // loops polling the same target double the token burn and can act on
         // each other's half-finished work. State the count and stop there: what
         // to do about it is the model's call, not the registry's (R7).
-        let elsewhere = self
-            .registry
-            .list_all()
-            .iter()
-            .filter(|l| l.session_id != session && l.status != LoopStatus::Stopped)
-            .count();
+        let elsewhere = if has_binding {
+            0
+        } else {
+            self.registry
+                .list_all()
+                .iter()
+                .filter(|l| l.session_id != session && l.status != LoopStatus::Stopped)
+                .count()
+        };
         let collision_note = match elsewhere {
             0 => String::new(),
             n => format!(
@@ -444,13 +551,36 @@ impl LoopTool {
         }
     }
 
-    fn stop(&self, session: &str, target: &str) -> std::result::Result<LoopOutput, String> {
+    fn transition(
+        &self,
+        target: &str,
+        revision: Option<u64>,
+        status: LoopStatus,
+        reason: Option<String>,
+    ) -> std::result::Result<TransitionOutcome, String> {
+        match revision {
+            Some(revision) => self
+                .registry
+                .transition_at_revision(target, revision, status, reason)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "The loop changed. Read its status and try again.".into()),
+            None => Ok(self.registry.transition(target, status, reason)),
+        }
+    }
+
+    fn stop(
+        &self,
+        session: &str,
+        target: &str,
+        revision: Option<u64>,
+    ) -> std::result::Result<LoopOutput, String> {
         let scope = Self::scope_suffix(session, target);
-        match self.registry.transition(
+        match self.transition(
             target,
+            revision,
             LoopStatus::Stopped,
             Some(Self::quiet_note(session, target, "Stopped")),
-        ) {
+        )? {
             crate::looping::TransitionOutcome::Applied { .. } => {
                 // Clear the loop-welded Strategy in lockstep with the
                 // authoritative loop stop (spec §6 lifecycle). Best-effort; the
@@ -488,13 +618,19 @@ impl LoopTool {
     /// Suspend without losing the loop. The registry retires the in-flight tick
     /// as part of the transition, so `resume` takes effect at once instead of
     /// waiting out the wake the pause interrupted.
-    fn pause(&self, session: &str, target: &str) -> std::result::Result<LoopOutput, String> {
+    fn pause(
+        &self,
+        session: &str,
+        target: &str,
+        revision: Option<u64>,
+    ) -> std::result::Result<LoopOutput, String> {
         let scope = Self::scope_suffix(session, target);
-        match self.registry.transition(
+        match self.transition(
             target,
+            revision,
             LoopStatus::Paused,
             Some(Self::quiet_note(session, target, "Paused")),
-        ) {
+        )? {
             crate::looping::TransitionOutcome::Applied { .. } => Ok(LoopOutput {
                 success: true,
                 message: format!(
@@ -525,19 +661,41 @@ impl LoopTool {
     /// Put a paused loop back to work. Local-only by construction (see
     /// [`Self::reject_remote`]): the next tick is claimed by THIS turn's
     /// completion hook, which only runs for the session that is executing.
-    fn resume(&self, session: &str) -> std::result::Result<LoopOutput, String> {
-        // A wall-clock deadline keeps running while paused (the pause receipt
-        // says so). Resuming a loop whose bound already elapsed used to answer
-        // "the next tick is scheduled from now" and then, seconds later on the
-        // same channel, "⏹ Loop stopped: reached its time limit" — the very
-        // next post-run claim takes the Exhausted path. Refuse honestly up
-        // front, reusing the same two pure functions the claim uses so there
-        // is no second opinion about what "exhausted" means. Tokens are 0 here,
-        // matching `rearm_after_busy`'s claim-side-only budget convention.
+    fn resume(
+        &self,
+        session: &str,
+        revision: Option<u64>,
+    ) -> std::result::Result<LoopOutput, String> {
+        // A wall-clock deadline continues while paused. Check the same durable
+        // admission facts used by the wake store before claiming resume.
         if let Some(state) = self.registry.get(session).filter(LoopState::is_paused) {
+            if state.token_budget_needs_confirmation {
+                return Ok(LoopOutput {
+                    success: false,
+                    message: "Run usage is uncertain. Set token_budget explicitly before resuming."
+                        .into(),
+                });
+            }
             let now = now_ms();
-            if crate::looping::pursuit::exhausted(&state, 0, now) {
-                let reason = crate::looping::pursuit::stop_reason_note(&state, 0, now);
+            let exhaustion_reason = if state
+                .token_budget
+                .is_some_and(|budget| state.settled_tokens > budget)
+            {
+                state.token_budget.map(|budget| {
+                    format!("Loop stopped: reached its token budget ({budget} tokens).")
+                })
+            } else if state
+                .deadline_ms
+                .is_some_and(|deadline| now != 0 && now > deadline)
+            {
+                Some("Loop stopped: reached its time limit.".to_string())
+            } else {
+                state
+                    .max_iterations
+                    .filter(|max| state.iterations_used >= *max)
+                    .map(|max| format!("Loop stopped: reached the iteration cap ({max} ticks)."))
+            };
+            if let Some(reason) = exhaustion_reason {
                 return Ok(LoopOutput {
                     success: false,
                     message: format!(
@@ -549,7 +707,7 @@ impl LoopTool {
                 });
             }
         }
-        match self.registry.transition(session, LoopStatus::Active, None) {
+        match self.transition(session, revision, LoopStatus::Active, None)? {
             crate::looping::TransitionOutcome::Applied { .. } => Ok(LoopOutput {
                 success: true,
                 message: "Loop resumed; the next tick is scheduled from now.".to_string(),
@@ -580,6 +738,7 @@ impl LoopTool {
     /// Kill switch (operator only): quiet every loop everywhere in one call.
     /// The incident-response counterpart to `list` — before this, a loop was
     /// visible from any channel but stoppable only from its own session.
+    #[cfg(test)]
     fn stop_all(&self) -> std::result::Result<LoopOutput, String> {
         if !Self::caller_is_operator() {
             return Err(
@@ -634,6 +793,7 @@ impl LoopTool {
     /// answer "what timer loops are running?" from anywhere. Mirrors
     /// `GoalTool`'s `list`; process memory only, so the answer is exactly the
     /// loops alive now — no orphan rows to reconcile.
+    #[cfg(test)]
     fn list(&self, session: &str) -> std::result::Result<LoopOutput, String> {
         let mut loops = self.registry.list_all();
         // Scope, don't deny. Every OTHER cross-session verb here carries an
@@ -692,6 +852,7 @@ impl LoopTool {
     /// loop the caller then has no way to name is how "visible but unstoppable"
     /// happened in the first place. Omitted for the current session, which
     /// needs no key and where the `(this session)` flag already says so.
+    #[cfg(test)]
     fn render_list_line(state: &LoopState, current_session: &str, now_ms: u64) -> String {
         let here = if state.session_id == current_session {
             " (this session)".to_string()
@@ -732,7 +893,13 @@ impl LoopTool {
         s
     }
 
-    fn update(&self, session: &str, args: LoopArgs) -> std::result::Result<LoopOutput, String> {
+    fn update(
+        &self,
+        session: &str,
+        args: LoopArgs,
+        revision: Option<u64>,
+        binding: Option<&crate::looping::control::LoopBinding>,
+    ) -> std::result::Result<LoopOutput, String> {
         let Some(mut state) = self.registry.get(session) else {
             return Ok(LoopOutput {
                 success: false,
@@ -740,11 +907,9 @@ impl LoopTool {
             });
         };
         // A stopped loop cannot be re-paced in place — `update` is for live
-        // loops. Resurrecting it silently would lie ("Loop updated") while the
-        // continuation hook (which only fires for Active loops) never re-runs
-        // it. Tell the user to start a fresh loop instead. A PAUSED loop is
-        // updatable: adjusting caps or cadence while the watch is held is what
-        // pause is for, and `resume` picks the new values up.
+        // loops. Resurrecting it silently would lie while the loop remains
+        // terminal, so tell the user to start a fresh loop instead. A paused
+        // loop stays adjustable; `resume` picks up the updated values.
         if !state.is_adjustable() {
             return Ok(LoopOutput {
                 success: false,
@@ -766,16 +931,42 @@ impl LoopTool {
         reject_zero_budget(args.token_budget)?;
         // Re-pace a Fixed loop (or convert model-paced → fixed) without a
         // stop/start cycle. `with_cadence` clears any stale next_wake.
-        if let Some(i) = &args.interval {
-            state = state.with_cadence(Cadence::Fixed {
-                interval_ms: parse_interval_ms(i)?,
-            });
+        let cadence = requested_cadence(&args, now_ms(), binding)?;
+        if cadence.is_some()
+            && (state
+                .workflow_watch
+                .as_ref()
+                .is_some_and(|watch| watch.owned_pending())
+                || state
+                    .batch_watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.unfinished())
+                || state
+                    .process_watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.owned_pending()))
+        {
+            return Err(
+                "Stop the owned workflow and wait for cleanup before replacing its trigger".into(),
+            );
+        }
+        let cadence_changed = cadence.is_some();
+        if let Some(cadence) = cadence {
+            state = state.with_cadence(cadence);
+            if binding.is_some() {
+                let now = now_ms();
+                state.next_wake_ms =
+                    crate::looping::schedule::next_after(&state.cadence, state.created_at_ms, now);
+            }
+            state.task_watch = binding.and_then(|binding| binding.task_watch.clone());
+            state.process_watch = binding.and_then(|binding| binding.process_watch.clone());
+            state.workflow_watch = binding.and_then(|binding| binding.workflow_watch.clone());
+            state.batch_watch = binding.and_then(|binding| binding.batch_watch.clone());
         }
         if let Some(nw) = &args.next_wake {
-            // `next_wake` only paces a model-paced loop — `tick_delay_ms` ignores
-            // it for Fixed cadence. Storing it on a Fixed loop would silently do
-            // nothing while reporting "Loop updated" (the misleading no-op the
-            // 2026-06-17 honesty pass set out to kill). Reject and guide instead.
+            // `next_wake` only re-paces a model-paced loop. Fixed and calendar
+            // cadences derive their next wake from their schedule; reject this
+            // argument there rather than storing an ignored override.
             if !matches!(state.cadence, Cadence::ModelPaced { .. }) {
                 return Ok(LoopOutput {
                     success: false,
@@ -799,34 +990,34 @@ impl LoopTool {
         }
         if args.token_budget.is_some() {
             state = state.with_token_budget(args.token_budget);
+            state.token_budget_needs_confirmation = false;
         }
         // Re-target the watch prompt (ignore empty, which would blank the loop).
         if let Some(p) = args.prompt.as_deref().filter(|p| !p.trim().is_empty()) {
             state = state.with_prompt(p);
         }
-        // A pacing or target change supersedes the tick already in flight:
-        // its prompt and delay were captured at claim time, so without this
-        // the change would silently wait out the OLD wake (hours, for a slow
-        // loop) before taking effect. The in-flight tick's pending marker is
-        // cleared so its confirm_fire mismatches (it skips), and this very
-        // run's completion re-claims a fresh tick from the updated state.
-        // Cap-only updates keep the in-flight tick and its schedule — except
-        // `timeout_minutes`, which re-bases the watch WINDOW: the in-flight
-        // tick's wake was projected against the OLD deadline, and only a fresh
-        // claim re-runs `pursuit::fires_out_of_bounds` against the new one. So
-        // a shortened window would otherwise still let the already-claimed tick
-        // execute past it.
-        let reschedule = args.interval.is_some()
+        // Pacing or target changes invalidate unadmitted wake records. Already
+        // admitted wakeups retain their durable authority and accounting.
+        // Cap-only updates preserve the canonical next wake and all durable
+        // accounting; the store merge applies against the live CAS row.
+        let reschedule = cadence_changed
             || args.next_wake.is_some()
             || args.timeout_minutes.is_some()
             || args.prompt.as_deref().is_some_and(|p| !p.trim().is_empty());
-        // Commit atomically: `state` was built from a `get` snapshot taken
-        // above, but a concurrent tick fire/re-arm may have moved the LIVE
-        // pending marker since. `commit_field_update` re-reads it under the
-        // registry lock and preserves it (or clears it when `reschedule`),
-        // so a cap-only update never resurrects a stale pending and stalls
-        // the loop — the tick pipeline stays the sole owner of that field.
-        if !self.registry.commit_field_update(state, reschedule) {
+        // Commit atomically: the input is based on a read snapshot, so the
+        // registry merges live durable admission, token, wake and lifecycle
+        // fields before writing. Explicit token_budget input also clears the
+        // confirmation flag, including when the value is unchanged.
+        let updated = self
+            .registry
+            .commit_field_update_with_budget_confirmation(
+                state,
+                reschedule,
+                revision,
+                args.token_budget.is_some(),
+            )
+            .map_err(|error| error.to_string())?;
+        if !updated {
             // The loop was stopped between our read and this write (a
             // concurrent stop / cap-exhaustion won the race). Report honestly
             // rather than claiming an update that did not land.
@@ -884,35 +1075,21 @@ impl LoopTool {
 #[async_trait]
 impl AlephTool for LoopTool {
     const NAME: &'static str = "loop";
-    const DESCRIPTION: &'static str =
-        "Start a timer loop that re-runs a prompt on a schedule in THIS session. \
-         Unlike `goal` (which stops when a condition is met), a loop runs to a \
-         clock and never self-stops — end it with action='stop'. Use \
-         action='start' with `interval` (e.g. '5m') for a fixed cadence, or omit \
-         `interval` for model-paced (call action='update' with `next_wake` each \
-         tick to set the next delay). The FIRST tick fires one cadence AFTER the \
-         turn that starts the loop, never immediately — if the user wants a \
-         check right away, do it in this same turn. action='update' also re-paces a running \
-         loop in place — pass `interval` to change a fixed cadence, or \
-         `prompt`/`timeout_minutes`/`max_iterations` to re-target or re-bound it \
-         without stop/start. action='pause' holds the watch without losing it \
-         (tick count, caps and cadence survive; nothing fires until \
-         action='resume' in that session) — prefer it over stop when the user \
-         says 'hold off'/'pause', since stop is terminal. action='status' \
-         reports THIS session's loop; action='list' shows every timer loop \
-         across ALL sessions (use it to answer 'what loops are running?', since \
-         status only sees the current session). To act on a loop `list` shows in \
-         ANOTHER session, pass session='<key as list prints it>' — accepted by \
-         status/stop/pause only, and only for operators; start/resume/update \
-         must run in the loop's own session. action='stop_all' is the kill \
-         switch for 'stop every loop' (operator only). Optional safety caps: \
-         max_iterations, timeout_minutes. If a \
-         tick finds it is blocked on slow external work (a rate-limit cooldown, a \
-         long build), defer the next check instead of busy-ticking or stopping — \
-         on a fixed loop update to a longer `interval`, on a model-paced loop set \
-         a larger `next_wake` (or hand the wait to `goal`, which can park until an \
-         exact event). Use for watch/poll duties (e.g. 'every 5 minutes check the \
-         deploy and tell me if it changed').";
+    const DESCRIPTION: &'static str = "Configure a wakeup that continues an objective in the selected conversation. \
+         Call action='start' with the objective in `prompt` and a typed `trigger` \
+         for a fixed interval, calendar schedule, model-selected pace, task settlement, \
+         a combination of clock and task, a managed process, ordered workflow or \
+         independent subagent batch. `interval` (for example '5m') is shorthand for \
+         fixed cadence. With neither `trigger` nor `interval`, the model sets the pace \
+         and the default delay is 10 minutes. An adaptive wakeup turn may set its \
+         next delay with action='update' and `next_wake`, or stop when the objective \
+         is satisfied. The first clock wake waits until its scheduled time. \
+         Set `max_iterations`, `timeout_minutes` and `token_budget` to bound the work. \
+         Use action='pause' to hold future wakes, action='resume' to continue, \
+         and action='stop' to end the wakeup and cancel work it owns. Use action='status' \
+         to inspect this session, or action='list' to find wakeups visible to you. \
+         Pass the exact `session` key when targeting another owned conversation. \
+         Operators may stop wakeups within their scope, including with action='stop_all'.";
 
     type Args = LoopArgs;
     type Output = LoopOutput;
@@ -961,6 +1138,7 @@ mod tests {
         let tool = LoopTool::new(reg.clone()).with_session_for_test("sess-x");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Start,
                 interval: Some("5m".to_string()),
                 prompt: Some("check deploy".to_string()),
@@ -1000,6 +1178,7 @@ mod tests {
         let out = crate::scope::with_scope(
             Some(attr),
             tool.run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Start,
                 interval: Some("5m".to_string()),
                 prompt: Some("watch the deploy".to_string()),
@@ -1023,6 +1202,7 @@ mod tests {
 
     fn start_args(prompt: &str) -> LoopArgs {
         LoopArgs {
+            trigger: None,
             action: LoopAction::Start,
             interval: Some("5m".to_string()),
             prompt: Some(prompt.to_string()),
@@ -1100,6 +1280,7 @@ mod tests {
         let tool = LoopTool::new(reg.clone()).with_session_for_test("sess-personal");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Start,
                 interval: Some("5m".to_string()),
                 prompt: Some("watch the deploy".to_string()),
@@ -1123,6 +1304,7 @@ mod tests {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Start,
             interval: None,
             prompt: Some("watch CI".to_string()),
@@ -1147,6 +1329,7 @@ mod tests {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Start,
             interval: None,
             prompt: Some("watch CI".to_string()),
@@ -1171,6 +1354,7 @@ mod tests {
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         let res = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Start,
                 interval: Some("5m".to_string()),
                 prompt: Some("p".to_string()),
@@ -1190,6 +1374,7 @@ mod tests {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         let args = |prompt: &str| LoopArgs {
+            trigger: None,
             action: LoopAction::Start,
             interval: Some("5m".to_string()),
             prompt: Some(prompt.to_string()),
@@ -1225,6 +1410,7 @@ mod tests {
         ));
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Stop,
             interval: None,
             prompt: None,
@@ -1252,6 +1438,7 @@ mod tests {
         ));
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Update,
             interval: None,
             prompt: None,
@@ -1280,6 +1467,7 @@ mod tests {
         ));
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Update,
             interval: Some("10m".to_string()),
             prompt: None,
@@ -1300,7 +1488,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_pacing_supersedes_in_flight_tick_but_cap_update_keeps_it() {
+    async fn update_pacing_invalidates_unadmitted_wake_but_cap_update_keeps_schedule() {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         reg.put(
             crate::looping::LoopState::new(
@@ -1311,12 +1499,13 @@ mod tests {
                 },
                 0,
             )
-            .with_pending_tick(Some(99_999)),
+            .with_next_wake_ms(Some(99_999)),
         );
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
-        // Cap-only update: the scheduled tick keeps its slot.
+        // Cap-only update preserves the canonical scheduled wake.
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Update,
                 interval: None,
                 prompt: None,
@@ -1330,11 +1519,11 @@ mod tests {
             .unwrap();
         assert!(out.success);
         assert!(!out.message.contains("rescheduled"), "{}", out.message);
-        assert_eq!(reg.get("s").unwrap().pending_tick_wake_ms, Some(99_999));
-        // Re-pacing supersedes the in-flight tick (it would otherwise sleep
-        // out the old 1h wake before the new cadence applied).
+        assert_eq!(reg.get("s").unwrap().next_wake_ms, Some(99_999));
+        // Re-pacing clears the unadmitted wake so the new cadence is authoritative.
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Update,
                 interval: Some("2m".to_string()),
                 prompt: None,
@@ -1348,14 +1537,13 @@ mod tests {
             .unwrap();
         assert!(out.success);
         assert!(out.message.contains("rescheduled"), "{}", out.message);
-        assert!(reg.get("s").unwrap().pending_tick_wake_ms.is_none());
+        assert!(reg.get("s").unwrap().next_wake_ms.is_none());
     }
 
     #[tokio::test]
     async fn update_next_wake_on_fixed_loop_is_rejected_honestly() {
-        // Setting next_wake on a Fixed-cadence loop is a silent no-op
-        // (tick_delay_ms ignores it). The tool must refuse rather than claim
-        // success and store dead state.
+        // Setting next_wake on a Fixed-cadence loop is rejected because the
+        // schedule owns that wake time; the tool must not store an ignored value.
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         reg.put(crate::looping::LoopState::new(
             "s",
@@ -1368,6 +1556,7 @@ mod tests {
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Update,
                 interval: None,
                 prompt: None,
@@ -1392,6 +1581,7 @@ mod tests {
         for (max_it, timeout) in [(Some(0), None), (None, Some(0))] {
             let res = tool
                 .run(LoopArgs {
+                    trigger: None,
                     action: LoopAction::Start,
                     interval: Some("5m".to_string()),
                     prompt: Some("p".to_string()),
@@ -1419,6 +1609,7 @@ mod tests {
         ));
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Update,
             interval: None,
             prompt: Some("watch staging".to_string()),
@@ -1443,6 +1634,7 @@ mod tests {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Start,
             interval: Some("5m".to_string()),
             prompt: Some("p".to_string()),
@@ -1480,6 +1672,7 @@ mod tests {
         let tool = LoopTool::new(reg).with_session_for_test("s");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Status,
                 interval: None,
                 prompt: None,
@@ -1516,6 +1709,7 @@ mod tests {
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Update,
                 interval: Some("10m".to_string()),
                 prompt: Some("new prompt".to_string()),
@@ -1554,6 +1748,7 @@ mod tests {
         let tool = LoopTool::new(reg).with_session_for_test("s");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Stop,
                 interval: None,
                 prompt: None,
@@ -1574,6 +1769,7 @@ mod tests {
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let tool = LoopTool::new(reg.clone()).with_session_for_test("s");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Start,
             interval: Some("5m".to_string()),
             prompt: Some("p".to_string()),
@@ -1598,6 +1794,7 @@ mod tests {
             .with_planner_provider(Some(provider));
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Start,
                 interval: Some("5m".to_string()),
                 prompt: Some("watch".to_string()),
@@ -1615,7 +1812,7 @@ mod tests {
     /// Provider = None → loop `start` still succeeds and stores NO Strategy.
     #[tokio::test]
     async fn loop_start_with_no_provider_succeeds_without_strategy() {
-        use crate::strategy::{loop_key, StrategyStore};
+        use crate::strategy::{StrategyStore, loop_key};
         let sdir = tempfile::tempdir().unwrap();
         crate::strategy::set_global_for_test(crate::sync_primitives::Arc::new(
             StrategyStore::open(&sdir.path().join("s.db")).unwrap(),
@@ -1624,6 +1821,7 @@ mod tests {
         let tool = LoopTool::new(reg).with_session_for_test("sess-lp-noprov");
         let out = tool
             .run(LoopArgs {
+                trigger: None,
                 action: LoopAction::Start,
                 interval: Some("5m".to_string()),
                 prompt: Some("watch".to_string()),
@@ -1648,7 +1846,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_deletes_loop_keyed_strategy_but_not_goal_keyed() {
-        use crate::strategy::{goal_key, loop_key, Strategy, StrategyStore};
+        use crate::strategy::{Strategy, StrategyStore, goal_key, loop_key};
 
         let sdir = tempfile::tempdir().unwrap();
         crate::strategy::set_global_for_test(std::sync::Arc::new(
@@ -1679,6 +1877,7 @@ mod tests {
         ));
         let tool = LoopTool::new(reg.clone()).with_session_for_test("sess-loop-stop");
         tool.run(LoopArgs {
+            trigger: None,
             action: LoopAction::Stop,
             interval: None,
             prompt: None,
@@ -1705,7 +1904,7 @@ mod tests {
     #[tokio::test]
     async fn session_prefers_turn_context_over_shared_handle() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let handle = Arc::new(RwLock::new("concurrent-run-session".to_string()));
@@ -1733,6 +1932,7 @@ mod tests {
 
     fn list_args() -> LoopArgs {
         LoopArgs {
+            trigger: None,
             action: LoopAction::List,
             interval: None,
             prompt: None,
@@ -1805,6 +2005,7 @@ mod tests {
 
     fn mk(action: LoopAction) -> LoopArgs {
         LoopArgs {
+            trigger: None,
             action,
             interval: None,
             prompt: None,
@@ -1921,11 +2122,13 @@ mod tests {
         );
         let remote = reg.get("other-session").unwrap();
         assert!(!remote.is_active());
-        assert!(remote
-            .stop_reason
-            .as_deref()
-            .unwrap_or_default()
-            .contains("from another session"));
+        assert!(
+            remote
+                .stop_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("from another session")
+        );
     }
 
     #[tokio::test]
@@ -2026,7 +2229,7 @@ mod tests {
     #[tokio::test]
     async fn list_is_scoped_to_the_caller_session_below_operator() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let _elsewhere = started(&reg, "operator-session").await;
@@ -2067,7 +2270,7 @@ mod tests {
     #[tokio::test]
     async fn cross_session_control_requires_operator() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let _remote = started(&reg, "other-session").await;

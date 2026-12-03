@@ -312,8 +312,10 @@ pub fn side_key_for(main: &SessionKey) -> SessionKey {
 ///   stamp and `stamp_btw` resolves the input to `None`.
 /// * `execute.rs`'s `spawn_continuation_run` — `continuation_metadata` starts
 ///   from `carry_policy_metadata`, a four-key allowlist that does not include
-///   `BTW_METADATA_KEY`, and the prompt is a goal AUDIT contract or loop tick
-///   directive.
+///   `BTW_METADATA_KEY`. The prompt is a goal audit contract.
+/// * `looping/runtime.rs`'s `deliver` — it constructs a scheduled wakeup
+///   prompt around the saved objective and builds fresh continuation metadata.
+///   Even an objective starting with `/btw` stays inside the synthetic prompt.
 /// * `handlers::agent`'s `start_run` — reached only through the Simulated
 ///   fallback registration of `agent.run` / `chat.send`; the real-engine
 ///   registrations use a plain `GatewayEventEmitter` with no fan-out at all.

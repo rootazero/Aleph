@@ -373,6 +373,10 @@ pub enum GatewayEventFrame {
         job_id: String,
         change: ChangeKind,
     },
+    LoopWakeupChanged {
+        session_key: String,
+        revision: u64,
+    },
     /// Heartbeat-task analogue of `CronJobChanged`. Topic: `heartbeat.task.changed`.
     HeartbeatTaskChanged {
         task_id: String,
@@ -836,6 +840,7 @@ impl GatewayEventFrame {
             Self::TokenRotated => "gateway.token.rotated",
             Self::DeviceRevoked { .. } => "gateway.device.revoked",
             Self::CronJobChanged { .. } => "cron.job.changed",
+            Self::LoopWakeupChanged { .. } => "loop.wakeup.changed",
             Self::HeartbeatTaskChanged { .. } => "heartbeat.task.changed",
             Self::TeamChanged { .. } => "team.changed",
             Self::WorkspaceChanged { .. } => "workspace.changed",

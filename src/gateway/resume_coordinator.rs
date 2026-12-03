@@ -1803,6 +1803,29 @@ impl ResumeCoordinator {
             return;
         };
 
+        if let SessionEvent::RunStarted { run_id, .. } = &run_started.event {
+            let session_key = session_id.to_key_string();
+            let owned_by_wakeup = events
+                .events
+                .iter()
+                .take_while(|record| record.seq < run_started.seq)
+                .any(|record| {
+                    matches!(&record.event, SessionEvent::SeedProvenance {
+                    loop_wakeup: Some(origin), ..
+                } if origin.run_id == *run_id && origin.key.session_id == session_key)
+                });
+            if owned_by_wakeup {
+                match self.hand_back_to_scheduler(session_id).await {
+                    Ok(()) => report.delegated += 1,
+                    Err(error) => report.refused.push((
+                        session_id.clone(),
+                        ResumeRefusal::BoundaryRepairFailed(error.to_string()),
+                    )),
+                }
+                return;
+            }
+        }
+
         // A clock anomaly makes the age unknown, and BOTH remaining verdicts
         // are decisions taken on an age: resuming says "recent enough",
         // abandoning says "too old". Neither is derivable, so this candidate
@@ -2199,6 +2222,13 @@ impl ResumeCoordinator {
                 // The server-authored origin of THIS seed, bound by the
                 // message's exact `turn_id` (see `unanswered_seed_provenance`).
                 // No carrier / a carrier for another turn reads `Legacy`.
+                if matches!(crate::session::reduction::unanswered_seed_marker(&bearing, user_seq),
+                    Some(SessionEvent::SeedProvenance { loop_wakeup: Some(origin), .. })
+                        if origin.key.session_id == session_id.to_key_string())
+                {
+                    report.delegated += 1;
+                    return true;
+                }
                 let restore = unanswered_seed_provenance(&bearing, user_seq).restore();
                 // The message's own recording time dates it. A record this
                 // reducer named but the slice does not hold, or one recorded
@@ -3951,6 +3981,7 @@ mod tests {
         let carrier = |turn_id, m| SessionEvent::SeedProvenance {
             turn_id,
             source_run_id: None,
+            loop_wakeup: None,
             telecom_provenance: m,
             at: 1,
         };

@@ -2359,6 +2359,14 @@ impl ZahirFacade {
         })
     }
 
+    pub(crate) fn admit_subscription_notification(
+        &self,
+        lease: &BackendLease,
+    ) -> Result<(), ResolveError> {
+        self.specials
+            .admit_subscription_notification(lease, &self.tree)
+    }
+
     fn validate_special_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {
         let BackendSourceEvidence::Special {
             capture,

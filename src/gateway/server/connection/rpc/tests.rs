@@ -859,6 +859,23 @@ async fn chat_models_list_open_to_members_without_admin_exposure() {
 }
 
 #[tokio::test]
+async fn session_wakeup_panel_controls_pass_the_shared_v1_gate() {
+    let caller = peer("session-wakeup-panel").snapshot().await.unwrap();
+    assert!(super::super::v1_mounted("loop.list"));
+    let method = "loop.wakeup.manage";
+    let request = JsonRpcRequest::with_id(
+        method,
+        Some(
+            json!({"action": "pause", "session": "example", "idempotency_key": uuid::Uuid::new_v4()}),
+        ),
+        json!(1),
+    );
+    assert!(super::super::v1_request_mounted(&request));
+    assert_eq!(Lane::for_method(method), Lane::Mutate);
+    assert!(prepare(&request, &caller, true).is_ok());
+}
+
+#[tokio::test]
 async fn mounted_graph_reads_prepare_without_an_idempotency_key() {
     let peer = peer("graph-reader");
     let caller = peer.snapshot().await.unwrap();

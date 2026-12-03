@@ -36,6 +36,9 @@ pub struct ConfigChangedEvent {
 /// per runtime card.
 pub const RUNTIME_INSTALL_PROGRESS_TOPIC: &str = "runtimes.install.progress";
 
+/// Internal bus envelope field consumed by the connection admission gate.
+pub(crate) const DELETED_SESSION_OWNERSHIP: &str = "_deleted_session_ownership";
+
 /// Runtime install progress event.
 ///
 /// Published during `runtimes.install` (wrapped in a [`TopicEvent`] on
@@ -421,12 +424,37 @@ impl GatewayEventBus {
     ///   `{"topic": "<topic_name>", "data": <frame>}`.
     ///   The handler wraps this into `{"method": "event", "params": {...}}`.
     pub fn publish_frame(&self, frame: &GatewayEventFrame) -> Result<usize, serde_json::Error> {
+        self.publish_frame_inner(frame, None)
+    }
+
+    /// Carry the deleted row's attribution to the connection gate. It is
+    /// bus-only metadata, stripped before any client receives the frame.
+    pub(crate) fn publish_session_deleted(
+        &self,
+        session_key: &str,
+        ownership: crate::gateway::event_visibility::SessionOwnership,
+    ) -> Result<usize, serde_json::Error> {
+        self.publish_frame_inner(
+            &GatewayEventFrame::SessionUpdated {
+                session_key: session_key.to_owned(),
+                origin_channel: None,
+                origin_run_id: None,
+            },
+            Some(ownership),
+        )
+    }
+
+    fn publish_frame_inner(
+        &self,
+        frame: &GatewayEventFrame,
+        deleted_session: Option<crate::gateway::event_visibility::SessionOwnership>,
+    ) -> Result<usize, serde_json::Error> {
         // Truncate on a char boundary (frame Debug embeds user/model text which
         // is frequently multibyte UTF-8); byte-slicing would panic mid-char.
         let preview: String = format!("{frame:?}").chars().take(100).collect();
         debug!("Publishing typed event: {}", preview);
         let frame_value = serde_json::to_value(frame)?;
-        let wire_json = if let Some(method) = frame.stream_method() {
+        let mut wire_json = if let Some(method) = frame.stream_method() {
             // Streaming events → JSON-RPC notification format.
             //
             // Built by the shared constructor, not by hand. The hand-built
@@ -446,6 +474,9 @@ impl GatewayEventBus {
                 "data": frame_value,
             })
         };
+        if let Some(ownership) = deleted_session {
+            wire_json[DELETED_SESSION_OWNERSHIP] = serde_json::to_value(ownership)?;
+        }
         let json = serde_json::to_string(&wire_json)?;
         let typed_count = self.typed_sender.send(frame.clone()).unwrap_or_else(|e| {
             // A `SendError` here means there are zero subscribers OR every

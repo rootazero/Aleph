@@ -2053,6 +2053,7 @@ mod tests {
             SessionEvent::SeedProvenance {
                 turn_id,
                 source_run_id: source_run_id.map(String::from),
+                loop_wakeup: None,
                 telecom_provenance,
                 at: 0,
             }
@@ -2232,6 +2233,7 @@ mod tests {
         let marker = |turn_id| SessionEvent::SeedProvenance {
             turn_id,
             source_run_id: Some(receipt.into()),
+            loop_wakeup: None,
             telecom_provenance: PersistedTelecomMarker::Ordinary,
             at: 0,
         };

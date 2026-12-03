@@ -70,6 +70,8 @@ The orderly shutdown hook `shutdown_background_jobs` closes shell admission, req
 
 受控 JSONL 复用同一个会话作业和游标。Linux 驱动在自然退出、停止、超时和停机分支都要确认作业 cgroup 清空；回收的证据决定最终状态。首次显式关闭写端后，活作业或保留期内的终态条目可以向仍有授权的主体返回 `already_closed`。该回执不持有写端或输入记录。 / Controlled JSONL uses the same session-owned job and cursor. The Linux driver verifies that the job cgroup is empty on exit, stop, timeout and shutdown. Retained jobs with a witnessed explicit EOF can return `already_closed` after reauthorization. The receipt holds no writer or input record.
 
+会话唤醒可以订阅本会话已有的作业，也可以用 `bash.background` 与 `bash.monitor` 在启动前登记拥有关系。拥有作业的唤醒在停止时请求回收。无输出事件按单调时钟计算，同一次静默只发一次；再次输出会开启新的静默区间。 / A session wakeup can observe an existing job or own a new managed job configured through `bash` inputs `background` and `monitor`. Stopping an owning wakeup requests cleanup. Inactivity uses a monotonic clock and fires once per quiet period. New output resets that period. [Session wakeups / 会话唤醒](SESSION_WAKEUPS.md)
+
 See [Shell tool and continuation](TOOL_SYSTEM.md#code-execution) and [sandbox execution](SANDBOX.md#execution-pipeline--执行顺序).
 
 ## ACP harness 子进程 (ACP harness children)

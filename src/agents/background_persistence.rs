@@ -585,7 +585,7 @@ impl BackgroundRunStore {
         task: &str,
         agent: &str,
     ) {
-        self.record_intent(request_id, root_session, task, agent, None)
+        self.record_intent(request_id, root_session, task, agent, None, false)
             .unwrap();
     }
 
@@ -596,6 +596,7 @@ impl BackgroundRunStore {
         task: &str,
         agent: &str,
         generation: Option<aleph_protocol::subagents_provider::GenerationId>,
+        require_new: bool,
     ) -> std::io::Result<()> {
         let Some(dir) = self.store_dir() else {
             return match generation {
@@ -630,6 +631,17 @@ impl BackgroundRunStore {
             announced_boot: None,
         };
         let mut index = self.index_lock();
+        // A supervised dispatch ID is allocated by the caller before launch.
+        // An incumbent means this attempt cannot prove that no child ran.
+        if require_new
+            && (index.contains_key(request_id)
+                || dir.join(slug(request_id)).join(STATE_FILE).try_exists()?)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "subagent dispatch intent already exists",
+            ));
+        }
         write_state_checked(&dir, &record)?;
         index.insert(record.request_id.clone(), record);
         Ok(())
@@ -1075,13 +1087,13 @@ mod tests {
         };
         let root = "agent:a:peer:user";
         assert!(store
-            .record_intent("req", root, "work", "default", Some(generation))
+            .record_intent("req", root, "work", "default", Some(generation), false)
             .is_err());
 
         let dir = tempfile::tempdir().unwrap();
         store.enable_for_test(dir.path().to_path_buf());
         store
-            .record_intent("req", root, "work", "default", Some(generation))
+            .record_intent("req", root, "work", "default", Some(generation), false)
             .unwrap();
         let stale = GenerationId {
             sequence: 2,
@@ -1098,6 +1110,73 @@ mod tests {
         let row = restarted.lookup("req", Some(root)).unwrap();
         assert_eq!(settled_label(&row.record), "interrupted_by_restart");
         assert!(!row.partial_result.contains("stale"));
+    }
+
+    #[test]
+    fn supervised_dispatch_has_one_durable_identity_and_no_recovery_notice() {
+        use aleph_protocol::subagents_provider::GenerationId;
+
+        let store = BackgroundRunStore::default();
+        let dir = tempfile::tempdir().unwrap();
+        store.enable_for_test(dir.path().to_path_buf());
+        let generation = GenerationId {
+            core_instance: uuid::Uuid::new_v4(),
+            sequence: 1,
+        };
+        let root = "agent:a:peer:owner";
+        let other = "agent:a:peer:other";
+        let settled = uuid::Uuid::new_v4().to_string();
+        let interrupted = uuid::Uuid::new_v4().to_string();
+        for id in [&settled, &interrupted] {
+            store
+                .record_intent(id, root, "work", "default", Some(generation), true)
+                .unwrap();
+        }
+        let duplicate = store
+            .record_intent(
+                &settled,
+                other,
+                "other work",
+                "default",
+                Some(generation),
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(duplicate.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(store.lookup(&settled, Some(other)).is_none());
+        store
+            .record_terminal(
+                &settled,
+                Some(generation),
+                "completed",
+                "native result",
+                true,
+            )
+            .unwrap();
+
+        let restarted = BackgroundRunStore::default();
+        assert!(restarted
+            .reconcile_notices(dir.path().to_path_buf())
+            .is_empty());
+        let row = restarted.lookup(&settled, Some(root)).unwrap();
+        assert_eq!(row.record.request_id, settled);
+        assert_eq!(settled_label(&row.record), "completed");
+        assert!(row.partial_result.contains("native result"));
+        assert_eq!(
+            settled_label(&restarted.lookup(&interrupted, Some(root)).unwrap().record),
+            "interrupted_by_restart",
+        );
+        let repeated = restarted
+            .record_intent(
+                &interrupted,
+                root,
+                "work",
+                "default",
+                Some(generation),
+                true,
+            )
+            .unwrap_err();
+        assert_eq!(repeated.kind(), std::io::ErrorKind::AlreadyExists);
     }
 
     /// §5.1 — this file is a new egress for sub-agent output. Asserted on the

@@ -1,13 +1,21 @@
 //! CRUD methods for `SqliteCoordTaskStore` (create/get/update/list/delete).
 //! Free functions delegated to by the thin `impl CoordTaskStore` in `mod.rs`.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use super::helpers::{db_err, now_epoch};
 use super::row_decode::{load_task, read_task_row};
 use super::SqliteCoordTaskStore;
 use crate::agents::swarm::tasks::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, NewCoordTask,
+};
+use crate::error::{AlephError, Result};
+use crate::workflow::compile::{
+    WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
 };
 
 /// Maximum number of task rows a single `list_tasks` call may materialise.
@@ -66,7 +74,6 @@ pub(super) async fn create_task(
     let conn = store.conn.lock().await;
 
     let now = now_epoch();
-    let metadata_json = serde_json::to_string(&input.metadata).unwrap_or_else(|_| "{}".into());
 
     // Wrap task + dependency inserts in a transaction so partial
     // failure (e.g. FK violation on a dependency) doesn't leave an
@@ -86,33 +93,7 @@ pub(super) async fn create_task(
     {
         let tx = conn.unchecked_transaction().map_err(db_err)?;
 
-        // Always store as 'pending' — Blocked is derived
-        tx.execute(
-            r#"
-            INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at)
-            VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8)
-            "#,
-            params![
-                id,
-                input.team_id,
-                input.subject,
-                input.description,
-                input.owner,
-                input.priority.as_str(),
-                metadata_json,
-                now,
-            ],
-        )
-        .map_err(db_err)?;
-
-        // Insert dependency edges
-        for dep_id in &input.blocked_by {
-            tx.execute(
-                "INSERT INTO coord_task_dependencies (task_id, depends_on) VALUES (?1, ?2)",
-                params![id, dep_id],
-            )
-            .map_err(db_err)?;
-        }
+        insert_task(&tx, &id, &input, now)?;
         tx.commit().map_err(db_err)?;
     }
 
@@ -123,6 +104,193 @@ pub(super) async fn create_task(
     drop(conn); // release lock before emit so subscribers aren't blocked
     store.emit_task_topic(&task, None, "created").await;
     Ok(task)
+}
+
+pub(super) async fn create_workflow_tasks(
+    store: &SqliteCoordTaskStore,
+    run_id: &str,
+    mut inputs: Vec<NewCoordTask>,
+) -> Result<Vec<CoordTask>> {
+    let ids = workflow_task_ids(run_id, &inputs)?;
+    let digest = workflow_request_digest(&inputs);
+    for input in &mut inputs {
+        crate::agents::swarm::tasks::stamp_task_author(&mut input.metadata);
+    }
+
+    let (created, tasks) = {
+        let mut conn = store.conn.lock().await;
+        // Serialize the receipt check and inserts with other database writers,
+        // including another store connected to the same file.
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let existing: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT request_digest FROM coord_workflow_runs WHERE run_id = ?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        let created = match existing {
+            Some(existing) if existing.as_slice() == digest => false,
+            Some(_) => {
+                return Err(AlephError::invalid_input(format!(
+                    "ordered workflow run '{run_id}' already has a different launch request"
+                )));
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO coord_workflow_runs (run_id, request_digest) VALUES (?1, ?2)",
+                    params![run_id, digest.as_slice()],
+                )
+                .map_err(db_err)?;
+                let now = now_epoch();
+                for (index, (id, input)) in ids.iter().zip(&mut inputs).enumerate() {
+                    input.blocked_by = index
+                        .checked_sub(1)
+                        .map(|i| ids[i].clone())
+                        .into_iter()
+                        .collect();
+                    insert_task(&tx, id, input, now)?;
+                }
+                true
+            }
+        };
+        // Decode the task rows before commit: decoding failure also aborts
+        // creation, and replay reads one consistent canonical snapshot.
+        let mut tasks = Vec::with_capacity(ids.len());
+        for id in ids {
+            let task = load_task(&tx, &id).map_err(db_err)?.ok_or_else(|| {
+                db_err(format!(
+                    "ordered workflow run '{run_id}' is missing task '{id}'"
+                ))
+            })?;
+            tasks.push(task);
+        }
+        tx.commit().map_err(db_err)?;
+        (created, tasks)
+    };
+    if created {
+        for task in &tasks {
+            store.emit_task_topic(task, None, "created").await;
+        }
+    }
+    Ok(tasks)
+}
+
+fn workflow_task_ids(run_id: &str, inputs: &[NewCoordTask]) -> Result<Vec<String>> {
+    let nonempty = |value: &str| !value.trim().is_empty();
+    let first = inputs.first().filter(|_| nonempty(run_id)).ok_or_else(|| {
+        AlephError::invalid_input("ordered workflow requires a run ID and at least one step")
+    })?;
+    let team_id = first
+        .team_id
+        .as_deref()
+        .filter(|value| nonempty(value))
+        .ok_or_else(|| AlephError::invalid_input("ordered workflow requires a team ID"))?;
+    let revision = first.metadata[WORKFLOW_DEFINITION_REVISION_KEY]
+        .as_str()
+        .filter(|value| nonempty(value))
+        .ok_or_else(|| {
+            AlephError::invalid_input("ordered workflow requires a definition revision")
+        })?;
+    let mut ids = Vec::with_capacity(inputs.len());
+    let mut seen_steps = HashSet::with_capacity(inputs.len());
+    let mut predecessor = None;
+    for input in inputs {
+        let step = input.metadata[WORKFLOW_STEP_KEY]
+            .as_str()
+            .filter(|value| nonempty(value))
+            .ok_or_else(|| {
+                AlephError::invalid_input("ordered workflow requires a logical step ID")
+            })?;
+        if !seen_steps.insert(step) {
+            return Err(AlephError::invalid_input(format!(
+                "ordered workflow repeats logical step '{step}'"
+            )));
+        }
+        if input.team_id.as_deref() != Some(team_id)
+            || input.metadata[WORKFLOW_RUN_ID_KEY].as_str() != Some(run_id)
+            || input.metadata[WORKFLOW_DEFINITION_REVISION_KEY].as_str() != Some(revision)
+        {
+            return Err(AlephError::invalid_input(format!(
+                "ordered workflow step '{step}' has a mismatched team, run ID, or definition revision"
+            )));
+        }
+        if !input.blocked_by.iter().map(String::as_str).eq(predecessor)
+            || super::super::acceptance::tolerate_failed_deps(&input.metadata)
+        {
+            return Err(AlephError::invalid_input(format!(
+                "ordered workflow step '{step}' must require success of its preceding logical step (the first step has none)"
+            )));
+        }
+        let digest = Sha256::digest(json!(["aleph.workflow.task.v1", run_id, step]).to_string());
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        ids.push(
+            uuid::Builder::from_custom_bytes(bytes)
+                .into_uuid()
+                .to_string(),
+        );
+        predecessor = Some(step);
+    }
+    Ok(ids)
+}
+
+fn workflow_request_digest(inputs: &[NewCoordTask]) -> [u8; 32] {
+    let mut payload = serde_json::Value::Array(
+        inputs
+            .iter()
+            .map(|task| {
+                json!([
+                    task.team_id,
+                    task.subject,
+                    task.description,
+                    task.owner,
+                    task.priority.as_str(),
+                    task.blocked_by,
+                    task.metadata,
+                ])
+            })
+            .collect(),
+    );
+    // Canonicalize object keys recursively so metadata insertion order has
+    // no effect even when serde_json uses its preserve_order feature.
+    payload.sort_all_objects();
+    Sha256::digest(payload.to_string()).into()
+}
+
+fn insert_task(conn: &Connection, id: &str, input: &NewCoordTask, now: u64) -> Result<()> {
+    let metadata_json = serde_json::to_string(&input.metadata).unwrap_or_else(|_| "{}".into());
+    // Always store as 'pending' — Blocked is derived
+    conn.execute(
+        r#"
+        INSERT INTO coord_tasks (id, team_id, subject, description, status, owner, priority, metadata, created_at)
+        VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?7, ?8)
+        "#,
+        params![
+            id,
+            input.team_id,
+            input.subject,
+            input.description,
+            input.owner,
+            input.priority.as_str(),
+            metadata_json,
+            now,
+        ],
+    )
+    .map_err(db_err)?;
+
+    // Insert dependency edges
+    for dep_id in &input.blocked_by {
+        conn.execute(
+            "INSERT INTO coord_task_dependencies (task_id, depends_on) VALUES (?1, ?2)",
+            params![id, dep_id],
+        )
+        .map_err(db_err)?;
+    }
+    Ok(())
 }
 
 pub(super) async fn get_task(

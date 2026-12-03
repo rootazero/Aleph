@@ -109,8 +109,7 @@ pub struct Goal {
     pub baseline_captured: bool,
     /// Wall-clock (Unix epoch ms) at which the currently-claimed autonomous
     /// continuation is due to fire, or `None` when none is in flight. This is
-    /// the fan-out gate + accounting anchor of the pursuit pipeline, mirroring
-    /// `looping::LoopState::pending_tick_wake_ms`:
+    /// the fan-out gate and accounting anchor of the pursuit pipeline:
     /// [`crate::goal::GoalStore::try_claim_continuation`] refuses to claim a
     /// second continuation while one is pending, and
     /// [`crate::goal::GoalStore::rearm_after_busy`] re-stamps it (without

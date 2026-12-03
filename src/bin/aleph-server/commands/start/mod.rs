@@ -2407,6 +2407,15 @@ async fn start_server_body(
         offline_stt_installation,
     );
 
+    let wakeup_tasks = agent_result.coord_task_store.clone().map(|tasks| {
+        alephcore::looping::task_events::TaskEvents::new(tasks, agent_result.team_store.clone())
+            .with_dispatcher(agent_result.team_dispatcher.clone())
+    });
+    alephcore::looping::control::mount(
+        &projection_host,
+        session_store.clone(),
+        wakeup_tasks.clone(),
+    )?;
     register_session_handlers(
         &mut server,
         &session_store,
@@ -4105,6 +4114,24 @@ async fn start_server_body(
             full_config.gateway.channel_health.clone(),
         ),
     );
+
+    if let (Some(loops), Some(agents), Some(adapter), Some(journal)) = (
+        alephcore::looping::global(),
+        agent_result.agent_registry.clone(),
+        agent_result.execution_adapter.clone(),
+        alephcore::session::service::global_session_service(),
+    ) {
+        startup_resources.install_wakeup_runtime(alephcore::looping::runtime::WakeupRuntime::new(
+            loops,
+            agents,
+            adapter,
+            session_store.clone(),
+            journal,
+            event_bus.clone(),
+            wakeup_tasks,
+            subagents.clone(),
+        ));
+    }
 
     let inbound_worker = initialize_inbound_router(
         channel_registry.clone(),

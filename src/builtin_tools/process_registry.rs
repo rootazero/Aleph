@@ -248,6 +248,19 @@ impl ProcEntry {
     }
 }
 
+/// Authorized status of a background process for observation-only callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProcessObservation {
+    Running {
+        activity: u64,
+        last_output_or_start: Instant,
+    },
+    Succeeded,
+    Failed,
+    Cancelled,
+    Interrupted,
+}
+
 /// Outcome of a [`ProcessRegistry::poll`] call.
 pub enum PollOutcome {
     Running {
@@ -795,6 +808,44 @@ impl ProcessRegistry {
     /// the model has the result, so the proactive announcer must not spend a
     /// parent turn re-delivering it. `wait` returns through this same read, so
     /// both collecting faces stamp it.
+    /// Read an owned process without consuming or exposing its output.
+    pub(crate) fn observe_owned(&self, id: u64, session: &SessionId) -> Option<ProcessObservation> {
+        use super::process_journal::{self, settled_label};
+        use ProcessObservation::*;
+
+        let caller = encode_session_label(session);
+        if let Some(entry) = self.lock().get(&id) {
+            if !owns(entry, Some(&caller)) {
+                return None;
+            }
+            return Some(match &entry.state {
+                ProcState::Running => {
+                    let (activity, last_output) = entry
+                        .live
+                        .as_ref()
+                        .map(|live| live.activity())
+                        .unwrap_or_default();
+                    Running {
+                        activity,
+                        last_output_or_start: last_output.unwrap_or(entry.started),
+                    }
+                }
+                ProcState::Done(output) if output.success => Succeeded,
+                ProcState::Done(_) => Failed,
+                ProcState::Killed => Cancelled,
+            });
+        }
+        let recovered = process_journal::lookup(id, Some(&caller))?;
+        Some(
+            match (settled_label(&recovered.record), recovered.record.exit_code) {
+                ("completed", Some(0)) => Succeeded,
+                ("completed", Some(_)) => Failed,
+                ("killed", _) => Cancelled,
+                _ => Interrupted,
+            },
+        )
+    }
+
     pub fn poll(&self, id: u64, caller: Option<&str>) -> PollOutcome {
         let mut procs = self.lock();
         let Some(entry) = procs.get_mut(&id).filter(|e| owns(e, caller)) else {
