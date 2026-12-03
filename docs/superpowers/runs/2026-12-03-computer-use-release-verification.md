@@ -25,6 +25,7 @@
 | 原候选 / Pinned candidate | 22,391 | 50 | 28 | 229.85s | 101 |
 | 对照 / Control | 22,360 | 50 | 28 | 184.08s | 101 |
 | 更新测试守卫后 / Updated guard | 22,392 | 49 | 28 | 177.78s | 101 |
+| 修复截图 RPC 后 / Screenshot RPC fix | 22,392 | 49 | 28 | 186.91s | 101 |
 
 两次全量运行各自结束，失败名称集合完全一致。对这 50 个名称再逐个限时启动独立进程，两边逐项出口相同，42 项失败、8 项通过、零超时。较早回执的 17 项来自较窄的复跑。 / Both complete runs produced the same set of failed names. All 50 names were rerun in individually bounded processes. Each name had the same exit result on both revisions, with 42 failures, eight passes and no timeouts. The earlier set of 17 came from a narrower rerun.
 
@@ -62,19 +63,28 @@ python3 "$QA_HOME/core-exact-rerun.py" "$CORE_TEST_EXECUTABLE" \
 
 v1 由 LaunchServices 启动。真实 Gateway 返回冷态发现、未配对拒绝、已配对成员拒绝、管理员权限查询及 provider ready。辅助功能与屏幕录制均未获授权。通过原生菜单 **Quit Aleph and Stop Server** 退出，分别观察到宿主结束、监听释放和 Core 结束。初次启动出现 `could not signal companion process group`，第二次相同包启动完成。`mac-bundled-core-direct` 另保留了直接运行包内 Core 的对照。 / The native v1 launch and menu-owned shutdown completed, with both TCC permissions initially ungranted. The first launch left a companion-retirement residual. A later launch of the same archive completed. The direct bundled-Core run provides a separate diagnostic comparison.
 
-辅助功能授权后，v1 经配对 Gateway 发现独立 AppKit 窗口并读取真实输入框与 AX 引用。关闭宿主与 Core，在原路径换成 v2；未再次授权，v2 同样报告辅助功能已授权、读取新夹具窗口和 AX 引用。两次均经原生菜单退出。系统当时报告屏幕录制仍未授权，截屏延续等待实际授权。临时证书用于验证同一测试身份的 TCC 行为，Developer ID 分发与公证仍须单独验收。 / After granting Accessibility, v1 observed the independent AppKit window and returned a native text field and AX reference through the paired Gateway. Replacing it at the same path with v2 preserved the grant and the ability to read a new fixture. Both runs shut down through the native menu. Screen Recording remained ungranted, so screenshot continuity is pending system consent. Developer ID distribution and notarization remain separate release gates.
+辅助功能授权后，v1 经配对 Gateway 发现独立 AppKit 窗口并读取真实输入框和 AX 引用。用户随后授予屏幕录制。v1 和同路径替换后的 v2 均读取到 `accessibility=true`、`screen_recording=true`。两版均经配对管理员执行真实窗口截图，Core 返回 168 × 125 PNG 的尺寸及 14,544 字符的 Base64 占位文本。两版均通过原生菜单退出，宿主、监听与 Core 均结束。两版之间未再次申请授权。临时证书验证的是同一测试签名身份的 TCC 行为。Developer ID 分发与公证仍须单独验收。 / After the operator granted Screen Recording, both temporary-signed revisions reported Accessibility and Screen Recording granted. Each captured the owned AppKit window via the paired Gateway, with a 168 × 125 PNG and a placeholder reporting 14,544 Base64 characters. v2 kept both grants on replacement at the same path. Both shutdowns used the native menu and closed the host, listener and Core. Developer ID distribution and notarization remain separate release gates.
+
+既有包中的 `ScopedToolService` 把图片移入模型侧元数据，配对 `capabilities.desktop.screenshot` 只序列化结构化值。修复在桌面截图 RPC 响应中放回图片字节。Gateway 精确测试解码了显示器与窗口截图的 PNG 并检查尺寸。MCP 图片元数据回归通过，Core 全量复跑的 49 个失败名称与修复前完全一致。 / The signed archives used the legacy Core, which returned an image placeholder to the paired RPC. The screenshot RPC now returns the encoded bytes. The Gateway regression decoded both PNG variants, the MCP metadata regression passed, and the full Core run retained the same 49 failing names.
+
+另用源码重建的 Core、来自签名包的 provider 和独立监听端口，对实际 AppKit 窗口执行配对截图。客户端收到 168 × 109 PNG，解码后 SHA-256 为 `972839b8fd722de4097532c9efc186b8a5a2c7c05bff76f9856fb78932b6bd67`，Core 实际退出 0。本段验证了修复后的 RPC 字节交付。 / A separate source-built Core using the signed provider payload returned a decodable 168 × 109 PNG from an owned AppKit window. The paired client hashed the decoded bytes, and Core exited 0. The signed replacement test above provides the TCC evidence. See `mac-screen-rpc-validation.log`, `mac-screen-rpc-final/{gateway.json,server.exit}`, and `core-screen-rpc-final-comparison.json`.
 
 ```bash
 python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" baseline
 # Grant Accessibility to Aleph CU TCC QA in System Settings.
 python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" granted --expect-accessibility
 python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" replacement --expect-accessibility
-# After granting Screen Recording, reinstall v1 at the same test path and then replace it with v2.
-python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" restore --expect-tcc
-python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" replacement --expect-tcc
+# For the two existing signed archives, validate the legacy RPC response and both TCC grants.
+ALEPH_QA_EXPECT_LEGACY_IMAGE_MARKER=1 \
+  python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" restore --expect-tcc
+ALEPH_QA_EXPECT_LEGACY_IMAGE_MARKER=1 \
+  python3 "$QA_HOME/mac-package-run.py" "$QA_HOME/mac-signed-final" replacement --expect-tcc
+# Run the repaired source-built Gateway with the signed provider payload.
+python3 "$QA_HOME/mac-screen-fixed-core.py" "$NEW_RUN" "$BUILT_CORE"
+bash "$QA_HOME/core-screen-rpc-final.sh" "$CHECKOUT"
 ```
 
-见 / See `mac-sign-final.log`, `mac-signed-final/signatures.json`, `mac-tcc-baseline-retry.log.exit`, `mac-tcc-run/baseline-1796268212010925000/{gateway.json,run.json}`, `mac-tcc-run/granted-1796269148972200000/{gateway.json,run.json}`, `mac-tcc-run/replacement-1796269157100847000/{gateway.json,run.json}`. 最终复查仍读到 `accessibility=true`、`screen_recording=false`，宿主菜单退出 0，监听与 Core 均已结束。 / The final consent recheck again found Accessibility granted and Screen Recording ungranted. The stop menu exited 0, the listener closed and Core stopped. Evidence in `mac-tcc-run/granted-1796278671872966000/{gateway.log,run.json}`.
+见 / See `mac-sign-final.log`, `mac-signed-final/signatures.json`, `mac-tcc-run/baseline-1796268212010925000/{gateway.json,run.json}`, `mac-tcc-screen-continuity.log.exit`, `mac-tcc-run/{granted-1796280139212026000,replacement-1796280146802134000}/{gateway.json,run.json}`.
 
 两版临时签名包另用同一路径、独立资料目录完成 v1 → v2 → v1，随后以 v1 启动停机快照的副本。四次启动都由同一个已配对管理员通过 `users.me` 和 `chat.history` 读回同一条消息，四次菜单退出后都在 SQLite 中只读查到该消息一次，并通过 `PRAGMA integrity_check`。停机快照中的 `sessions.db` SHA-256 为 `da63a52bdf62b3fc863995d79f497584be3ba97c1de4c55d1d301afbafab6cfc`。脚本真实退出 0，见 `mac-sqlite-swap-r2.log.exit` 和 `mac-sqlite-swap-1431ceb8-46b8-4ad6-a620-b1a8f770f235/receipt.json`。 / The same two signed archives ran at one installed path in a separate profile. All four launches, including rollback and stopped-snapshot restore, reopened one SQLite-backed conversation with the same paired administrator and read the message exactly once. All four stopped databases passed integrity checks.
 
@@ -115,15 +125,18 @@ bash linux-package-run.sh prepare loss
 
 ### Windows 实机 / Windows runtime
 
-标准恢复构建越过原 `E0277` 并生成 Core 对象，归档 `libalephcore-24872b49c56b2e4b.rlib` 时遇 Windows `os error 112`（磁盘空间不足），实际退出 1。第二次使用同一源码、单构建作业，仅将 `alephcore` 的 release `opt-level` 降为 1。该构建生成了 16 个 Core 对象（554 MiB）及元数据（487 MiB），在归档 `libalephcore-ca6d417ecd93e2a0.rlib` 时再次遇 `os error 112`，实际退出 1。结束后 C: 仅余约 1.8 GiB，测试机唯一可写卷所在磁盘无未分配空间。Windows ZIP、Setup、整包 Gateway 和回退仍受这个构建阻断。 / Both recovery builds compiled past the original type error and generated Core objects. The stock recovery and the Core-only `opt-level=1` retry each exited 1 at library archiving with Windows disk error 112. There was no Windows archive on which to run the packaged Gateway, Setup or rollback checks.
+标准恢复构建越过原 `E0277` 并生成 Core 对象，归档 `libalephcore-24872b49c56b2e4b.rlib` 时遇 Windows `os error 112`（磁盘空间不足），实际退出 1。第二次使用同一源码、单构建作业，仅将 `alephcore` 的 release `opt-level` 降为 1。该构建生成了 16 个 Core 对象（554 MiB）及元数据（487 MiB），在归档 `libalephcore-ca6d417ecd93e2a0.rlib` 时再次遇 `os error 112`，实际退出 1。结束后 C: 仅余约 1.8 GiB，测试机唯一可写卷所在磁盘无未分配空间。这两轮均未产出 Windows ZIP 或 Setup。 / Both pre-cleanup recovery builds compiled past the original type error and generated Core objects. The stock recovery and the Core-only `opt-level=1` retry each exited 1 at library archiving with Windows disk error 112. Neither run produced a Windows ZIP or Setup.
 
 见 / See `windows-recovery-assets/build-evidence/{build,stock-recovery-build,constrained-build}.{log,exit}`.
+
+复测前清理了本次与前次 S6 的可再生成测试缓存。C: 可用量从 1,845 MiB 增至 59,579 MiB。保留安装、源码、工具与历史日志。之后在已登录 `zou` 的 `Interactive` / `Limited` 任务中，从空 Cargo 缓存重建 `6e2f78414` 的标准 x64 MSVC release，使用锁定依赖和正式打包脚本。 / The follow-up removed regenerated test caches for this run and S6, increasing free space on C: from 1,845 to 59,579 MiB. The installed app, sources, tools and historical logs were retained. The clean build uses stock x64 MSVC release settings and the stock package script under the logged-in `zou` account.
 
 恢复构建实际退出 0 后，可从本机核对 ZIP 和可用 Setup 的哈希，在 `zou` 的交互会话调度验收，再读取真实子进程结果。每次使用未用过的 `$RUN_ID`。 / Once a recovery build has exited 0, the asset launcher verifies both ends of the transfer and schedules QA in the logged-in `zou` session. Use a fresh `$RUN_ID` and collect the actual child results.
 
 ```bash
 python3 "$QA_HOME/windows-recovery-asset-and-qa.py" "$WINDOWS_KNOWN_HOSTS" "$RUN_ID"
 python3 "$QA_HOME/windows-collect-qa.py" "$WINDOWS_KNOWN_HOSTS" "$RUN_ID"
+python3 "$QA_HOME/windows-queue-zip-swap.py" "$WINDOWS_KNOWN_HOSTS" "$RUN_ID" "$ZIP_SWAP_RUN_ID"
 ```
 
 在整包启动前，`zou` 的非提权控制台通过了独立 WinForms 拼音预检。第一次中文布局仍处于英文输入模式；复跑在确认夹具仍独占焦点后切换输入模式，收到真实 `WM_IME_COMPOSITION` 的 `ni` 预编辑并由空格提交 `你`。真实退出码为 0，证据见 `windows-recovery-assets/pinyin-preflight-r2/`。 / The logged-in unelevated `zou` console passed the native Pinyin preflight in an independent WinForms fixture. After switching the input mode with verified fixture focus, it received the native `ni` composition and committed U+4F60 on space. The child exited 0. The packaged-application runtime is measured separately.
@@ -149,4 +162,4 @@ bash linux-chromium-tls.sh prepare
 
 ## 复跑脚本 / Reproduction scripts
 
-`$QA_HOME/computer-use-release-repro.tar.gz` 只包含脚本，SHA-256 为 `846136cd592d787bf6c06203a6646ec1697ec8cb0cfa5760e73e0fae249f26db`。源码对象包、Windows 恢复 bundle、签名资产和私有日志单独留存。可用 `ALEPH_QA_KNOWN_HOSTS_DIR` 指定上轮固定的公钥文件目录，设备凭证由每个私有 Gateway 运行目录现场生成。 / The script archive has the SHA-256 above. Source objects, the Windows recovery bundle, signed assets and private logs are stored separately. The SSH wrapper accepts the directory containing the established host keys, and the fixtures provision their own private device credentials.
+`$QA_HOME/computer-use-release-repro.tar.gz` 只包含脚本，SHA-256 为 `500bade8db92d2dfaee4e2ba557896deda14718bd042cc8494b7ae2445801236`。源码对象包、Windows 恢复 bundle、签名资产和私有日志单独留存。可用 `ALEPH_QA_KNOWN_HOSTS_DIR` 指定上轮固定的公钥文件目录，设备凭证由每个私有 Gateway 运行目录现场生成。 / The script archive has the SHA-256 above. Source objects, the Windows recovery bundle, signed assets and private logs are stored separately. The SSH wrapper accepts the directory containing the established host keys, and the fixtures provision their own private device credentials.
