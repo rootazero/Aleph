@@ -317,6 +317,14 @@ impl FileSessionStore {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(bus) = bus_opt {
+            let (meta, deleted_ownership) = if reason == "delete" {
+                (
+                    None,
+                    meta.map(crate::gateway::event_visibility::SessionOwnership::of),
+                )
+            } else {
+                (meta, None)
+            };
             let event = SessionChangedEvent {
                 session_key: key.to_string(),
                 reason: reason.to_string(),
@@ -337,6 +345,12 @@ impl FileSessionStore {
                 serde_json::to_value(&event).unwrap_or(serde_json::Value::Null),
             );
             let _ = bus.publish_json(&topic_event);
+            if reason == "delete" {
+                if let Some(ownership) = deleted_ownership {
+                    let _ = bus.publish_session_deleted(key, ownership);
+                }
+                return;
+            }
 
             // The frame the clients actually listen for.
             //
@@ -824,6 +838,9 @@ impl SessionStore for FileSessionStore {
         if !dir.exists() {
             return Ok(DeleteResult { deleted: false });
         }
+        // Read under the same lock as the archive move. Once the directory
+        // is moved, a cold visibility index cannot look up this attribution.
+        let metadata = self.read_metadata(&key_str).await.ok().flatten();
         let date = chrono::Utc::now().format("%Y-%m-%d").to_string();
         // The archive directory name must be spelled the SAME way the session
         // directory is (`sanitize_key_for_dir`), not with the raw key: a raw
@@ -900,7 +917,7 @@ impl SessionStore for FileSessionStore {
             }
         }
         drop(permit);
-        self.emit_session_changed(&key_str, "delete", None);
+        self.emit_session_changed(&key_str, "delete", metadata.as_ref());
         Ok(DeleteResult { deleted: true })
     }
 

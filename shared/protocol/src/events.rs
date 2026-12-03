@@ -235,6 +235,16 @@ pub enum StreamEvent {
         total_tokens: u64,
     },
 
+    /// A conversation was renamed, deleted, or completed a run. The optional
+    /// run id lets Panel listeners ignore run traffic when watching edits.
+    SessionUpdated {
+        session_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_channel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin_run_id: Option<String>,
+    },
+
     /// A human's message became a transcript row on `session_key`.
     ///
     /// Mirrors the gateway's `stream.session_user_message` frame. Field
@@ -250,8 +260,8 @@ pub enum StreamEvent {
     /// # Why a terminal client wants this
     ///
     /// It was exempted as Panel-only on the grounds that a client attached to
-    /// one conversation has nowhere to put a session-list frame. True of the
-    /// other two exemptions; false of this one. A TUI is attached to exactly
+    /// one conversation has nowhere to put a session-list frame. That
+    /// describes `running_set_changed`. A TUI is attached to exactly
     /// one session, and when that session is a shared room a peer's
     /// `RunAccepted` carries the SAME `session_key` — so the guard admits it
     /// and the answer streams in with no question above it. That is the
@@ -716,6 +726,7 @@ impl StreamEvent {
             // an empty run id is what every run-keyed consumer already treats
             // as "not mine".
             Self::ClarificationEnded { .. } => "",
+            Self::SessionUpdated { origin_run_id, .. } => origin_run_id.as_deref().unwrap_or(""),
             // Session-keyed for the same structural reason: the run that
             // produced this row belongs to somebody else, which is precisely
             // why the receiving client cannot already see the message. There
