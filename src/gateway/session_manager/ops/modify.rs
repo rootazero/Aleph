@@ -279,37 +279,46 @@ impl SessionManager {
     ) -> Result<(), SessionManagerError> {
         let key_str = key.to_key_string();
         let topic = topic.to_string();
+        let update_key = key_str.clone();
 
-        self.query_blocking(move |conn| {
-            // Get existing metadata
-            let existing_json: Option<String> = conn
-                .query_row(
-                    "SELECT metadata FROM sessions WHERE key = ?",
-                    params![&key_str],
-                    |row| row.get(0),
+        let updated = self
+            .query_blocking(move |conn| {
+                let key_str = update_key;
+                // Get existing metadata
+                let existing_json: Option<String> = conn
+                    .query_row(
+                        "SELECT metadata FROM sessions WHERE key = ?",
+                        params![&key_str],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
+                    .flatten();
+
+                let mut identity_meta =
+                    SessionIdentityMeta::from_json_str(existing_json.as_deref());
+                identity_meta
+                    .custom
+                    .insert("topic".to_string(), serde_json::json!(topic));
+
+                let meta_json = identity_meta
+                    .to_json_string()
+                    .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
+
+                conn.execute(
+                    "UPDATE sessions SET metadata = ? WHERE key = ?",
+                    params![&meta_json, &key_str],
                 )
-                .optional()
-                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
-                .flatten();
+                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))
+            })
+            .await?;
 
-            let mut identity_meta = SessionIdentityMeta::from_json_str(existing_json.as_deref());
-            identity_meta
-                .custom
-                .insert("topic".to_string(), serde_json::json!(topic));
-
-            let meta_json = identity_meta
-                .to_json_string()
-                .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
-
-            conn.execute(
-                "UPDATE sessions SET metadata = ? WHERE key = ?",
-                params![&meta_json, &key_str],
-            )
-            .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?;
-
-            Ok(())
-        })
-        .await
+        // The topic is the title every open surface shows; a second window
+        // only learns of a rename through this frame.
+        if updated > 0 {
+            self.emit_session_updated(&key_str);
+        }
+        Ok(())
     }
 
     /// Persist (or clear) the user-chosen project working directory for a

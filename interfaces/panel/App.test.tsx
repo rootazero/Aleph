@@ -523,6 +523,46 @@ test("Dashboard subagents name a conversation renamed in Sessions by its new tit
   expect(app.shows("Build notes")).toBe(false);
 });
 
+test("Dashboard subagents follow a rename made in another window while open", async () => {
+  const node = {
+    node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const sessions: { key: string; label: string; topic?: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+    { key: "s-2", label: "Build notes", message_count: 5 },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor("label:Show Build notes in Sessions");
+  const listReads = rpcCalls(app, "sessions.list");
+
+  // A turn finishing, or a change to a conversation not shown here, renames nothing.
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2", origin_channel: "gui:chat", origin_run_id: "r-1" } });
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  expect(rpcCalls(app, "sessions.list")).toBe(listReads);
+
+  // Another window renames the subagents' conversation; the Gateway announces it.
+  sessions[1].topic = "Ship notes";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitFor("label:Show Ship notes in Sessions");
+  expect(app.shows("Build notes")).toBe(false);
+
+  // Deleted there too: the group falls back to its key instead of a stale title.
+  sessions.splice(1, 1);
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-2" } });
+  await app.waitFor("label:Show s-2 in Sessions");
+  expect(app.shows("Ship notes")).toBe(false);
+});
+
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
