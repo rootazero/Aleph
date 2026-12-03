@@ -4524,16 +4524,13 @@ fn a_side_question_refusal_names_itself_not_the_plan_handoff() {
 
 /// A file that DEFINES `execute_with_cancel` or `execute_with_cancel_effective`
 /// forwards or implements it (the trait default, the scoped service, the
-/// allowlist / MCP-scope decorators); ORIGINATORS only call it. Today that set
-/// is the harness Act phase and the MCP server face. Act supplies an identity
-/// around both tracked and legacy dispatch. MCP uses the journal scope,
-/// which installs the server-generated call identity before polling the
-/// dispatch future. Both let `session::call_log::emit_for_ambient_call`
-/// treat a missing identity as a counted, logged anomaly (spec §6.2).
-///
-/// The harness Act phase and the MCP server face are both production
-/// originators; the latter creates a fresh request identity because the MCP
-/// face has no model-supplied tool-call id.
+/// allowlist / MCP-scope decorators); ORIGINATORS only call it. The harness
+/// Act phase scopes both tracked and legacy dispatch directly. The MCP server
+/// face scopes dispatch through its execution journal. Paired desktop RPCs
+/// scope observations directly and actions through the execution journal.
+/// Each scope installs a call identity before polling the dispatch future, so
+/// `session::call_log::emit_for_ambient_call` can count a missing identity as
+/// an anomaly (spec §6.2).
 ///
 /// What it does not see: a 2-arg `ToolService::execute(name, input)`
 /// originator — `.execute(` is too common a name to census textually (it is
@@ -4555,16 +4552,32 @@ fn every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity()
         let calls = code.matches(".execute_with_cancel(").count()
             + code.matches(".execute_with_cancel_effective(").count();
         if calls > 0 {
-            let wrapper = match rel.as_str() {
-                "src/gateway/mcp_face/mod.rs" => "ExecutionJournal::scope(",
-                _ => "with_call_identity(",
+            let direct_scopes = code.matches("with_call_identity(").count();
+            let journal_scopes = code.matches("ExecutionJournal::scope(").count();
+            let scoped = match rel.as_str() {
+                "src/gateway/desktop_capability/dispatch.rs" => {
+                    // Compare each call with the scope that owns its future.
+                    let compact: String = code.chars().filter(|ch| !ch.is_whitespace()).collect();
+                    compact
+                        .matches("with_call_identity(Some(identity),service.execute_with_cancel(")
+                        .count()
+                        + compact
+                            .matches("ExecutionJournal::scope(Some(journal.clone()),service.execute_with_cancel(")
+                            .count()
+                }
+                "src/gateway/mcp_face/mod.rs" => journal_scopes,
+                _ => direct_scopes,
             };
-            originators.insert(rel, (calls, code.matches(wrapper).count()));
+            originators.insert(rel, (calls, scoped));
         }
     }
     assert_eq!(
         originators.keys().collect::<Vec<_>>(),
-        vec!["src/gateway/mcp_face/mod.rs", "src/harness/agent/act.rs"],
+        vec![
+            "src/gateway/desktop_capability/dispatch.rs",
+            "src/gateway/mcp_face/mod.rs",
+            "src/harness/agent/act.rs",
+        ],
         "a new originator must scope a CallIdentity around its dispatch, or not reach the gate: {originators:?}"
     );
     let journal = std::fs::read_to_string(root.join("tools/execution_journal.rs")).unwrap();
