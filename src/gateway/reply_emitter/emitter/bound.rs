@@ -4,14 +4,14 @@ use tracing::warn;
 use super::super::sanitize::sanitize_llm_output;
 use super::ReplyEmitter;
 use crate::gateway::channel::{ChannelError, OutboundMessage};
-#[cfg(test)]
-use crate::gateway::channel_registry::QueueDisposition;
 use crate::gateway::channel_registry::binding::ingress::IngressReceipt;
 use crate::gateway::channel_registry::binding::reply_stream::{
     BoundReplyStream, StreamCleanupOutcome, StreamSettlement, StreamTextOutcome,
 };
 #[cfg(test)]
-use crate::gateway::channel_registry::binding::{BoundObservation, reply_stream::BoundReplyTarget};
+use crate::gateway::channel_registry::binding::{reply_stream::BoundReplyTarget, BoundObservation};
+#[cfg(test)]
+use crate::gateway::channel_registry::QueueDisposition;
 use crate::gateway::channel_registry::{BoundSendMode, SendReport};
 use crate::gateway::event_emitter::EventEmitError;
 use crate::sync_primitives::Ordering;

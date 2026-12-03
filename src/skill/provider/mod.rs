@@ -7,8 +7,8 @@ mod process;
 mod turn;
 
 pub(crate) use turn::{
-    SkillPregrant, SkillTurn, admitted_entry, current_turn, is_enabled, scope_explicit_invocation,
-    with_prepared_turn, with_turn,
+    admitted_entry, current_turn, is_enabled, scope_explicit_invocation, with_prepared_turn,
+    with_turn, SkillPregrant, SkillTurn,
 };
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use aleph_skills_provider_ipc::{
-    ObservationKey, PROVIDER_ID, ProviderReply, ProviderRequest, SkillDocument, WireError, WirePath,
+    ObservationKey, ProviderReply, ProviderRequest, SkillDocument, WireError, WirePath, PROVIDER_ID,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{timeout_at, Instant};
 
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityFacets, CapabilityKind, CapabilityRevision,
@@ -34,15 +34,15 @@ use crate::capability::provider::{
     ProviderCallError, ProviderHandle, ProviderId, ProviderLifecycle, ProviderLifecycleError,
     ProviderState, ProviderTransport,
 };
-use crate::capability::provider_registry::{SkillCatalogError, skill_source_id};
+use crate::capability::provider_registry::{skill_source_id, SkillCatalogError};
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::gateway::pty::provider_install::{
-    InstalledTerminalProvider, ProviderInstallError, resolve_skills_provider,
+    resolve_skills_provider, InstalledTerminalProvider, ProviderInstallError,
 };
 
 use catalog::CatalogCache;
 pub use catalog::{SkillCatalog, SkillCatalogChange, SkillContext, SkillEntry};
-use process::{OPERATION_TIMEOUT, Process, RESTART_BACKOFF};
+use process::{Process, OPERATION_TIMEOUT, RESTART_BACKOFF};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]

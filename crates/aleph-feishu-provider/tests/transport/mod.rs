@@ -2,34 +2,34 @@ mod cards;
 
 use super::*;
 use aleph_feishu_provider_ipc::{
-    Admission, CoreReply, FeishuSend, Health, ProviderRequest, Responder, StagedAttachment,
     config::{GroupPolicy, GroupSessionScope},
+    Admission, CoreReply, FeishuSend, Health, ProviderRequest, Responder, StagedAttachment,
 };
 use aleph_slot_api::channel::OutboundMessage;
 use axum::{
-    Json, Router,
     body::Bytes,
     extract::{
-        State,
         ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
     },
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{any, get, post},
+    Json, Router,
 };
 use futures_util::StreamExt;
 use prost::Message as _;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        Arc,
     },
 };
 use tokio::{
-    sync::{Mutex, Notify, mpsc},
+    sync::{mpsc, Mutex, Notify},
     task::JoinHandle,
 };
 
@@ -347,8 +347,8 @@ fn callback_request(
     payload: Value,
     valid_signature: bool,
 ) -> reqwest::RequestBuilder {
-    use base64::{Engine, prelude::BASE64_STANDARD};
-    use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+    use base64::{prelude::BASE64_STANDARD, Engine};
+    use cbc::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
     let key = Sha256::digest(b"fixture-key");
     let iv = [0x42; 16];
     let bytes = cbc::Encryptor::<aes_cbc::Aes256>::new(&key, &iv.into())

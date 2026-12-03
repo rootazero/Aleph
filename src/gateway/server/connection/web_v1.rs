@@ -304,10 +304,22 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/channels/", "/v1/panel/#/settings/channels"),
             ("/settings/policies", "/v1/panel/#/settings/policies"),
             ("/settings/policies/", "/v1/panel/#/settings/policies"),
-            ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
-            ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
-            ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
-            ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
+            (
+                "/settings/generation-providers",
+                "/v1/panel/#/settings/generation-providers",
+            ),
+            (
+                "/settings/generation-providers/",
+                "/v1/panel/#/settings/generation-providers",
+            ),
+            (
+                "/settings/reranking-providers",
+                "/v1/panel/#/settings/reranking-providers",
+            ),
+            (
+                "/settings/reranking-providers/",
+                "/v1/panel/#/settings/reranking-providers",
+            ),
             ("/settings/search", "/v1/panel/#/settings/search"),
             ("/settings/search/", "/v1/panel/#/settings/search"),
             ("/settings/appearance", "/v1/panel/#/settings/appearance"),
@@ -324,14 +336,19 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/plugins", "/v1/panel/#/settings/plugins"),
             ("/settings/plugins/", "/v1/panel/#/settings/plugins"),
         ] {
-            bookmarks =
-                bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
+            bookmarks = bookmarks.route(
+                path,
+                get(move |query| redirect_panel_entry(query, destination)),
+            );
         }
         router.merge(
             bookmarks
                 .route("/panel/{plugin}/{tab}", get(redirect_community_entry))
                 .route("/settings/channels/{platform}", get(redirect_channel_entry))
-                .route("/settings/channels/{platform}/", get(redirect_channel_entry))
+                .route(
+                    "/settings/channels/{platform}/",
+                    get(redirect_channel_entry),
+                )
                 .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
         )
     } else {
@@ -547,7 +564,10 @@ fn panel_content_security_policy() -> &'static HeaderValue {
 struct BundledWebPanel;
 
 #[cfg(feature = "bundled-web-panel")]
-const _: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/target/nsh-web-panel/index.html"));
+const _: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/target/nsh-web-panel/index.html"
+));
 
 pub(in crate::gateway::server) fn panel_assets_available(dir: Option<&Path>) -> bool {
     match dir {
@@ -585,29 +605,34 @@ fn panel_routes(dir: Option<&Path>) -> Router {
                 get(|| async { Redirect::temporary("/v1/panel/") }),
             )
             .route("/v1/panel/", get(|| bundled_panel_file("index.html")))
-            .route("/v1/panel/viewer.html", get(|| bundled_panel_file("index.html")))
+            .route(
+                "/v1/panel/viewer.html",
+                get(|| bundled_panel_file("index.html")),
+            )
             .route(
                 "/v1/panel/{*path}",
-                get(|axum::extract::Path(path): axum::extract::Path<String>| async move {
-                    bundled_panel_file(&path).await
-                }),
+                get(
+                    |axum::extract::Path(path): axum::extract::Path<String>| async move {
+                        bundled_panel_file(&path).await
+                    },
+                ),
             );
         router
     };
     router.layer(axum::middleware::map_response(
-            |mut response: Response| async move {
-                let headers = response.headers_mut();
-                headers.insert(
-                    header::CONTENT_SECURITY_POLICY,
-                    panel_content_security_policy().clone(),
-                );
-                headers.insert(
-                    header::X_CONTENT_TYPE_OPTIONS,
-                    HeaderValue::from_static("nosniff"),
-                );
-                response
-            },
-        ))
+        |mut response: Response| async move {
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                panel_content_security_policy().clone(),
+            );
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            response
+        },
+    ))
 }
 
 async fn viewer_panel_entry(
@@ -617,9 +642,13 @@ async fn viewer_panel_entry(
         return StatusCode::BAD_REQUEST.into_response();
     }
     (
-        [(header::REFERRER_POLICY, "no-referrer"), (header::CACHE_CONTROL, "no-store")],
+        [
+            (header::REFERRER_POLICY, "no-referrer"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
         Redirect::temporary("/v1/panel/viewer.html"),
-    ).into_response()
+    )
+        .into_response()
 }
 
 fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
@@ -720,8 +749,8 @@ async fn exchange(
         credentials,
         Credentials::LegacyDeviceToken(_) | Credentials::LegacyBootstrapTicket(_)
     ) && previous_session
-            .and_then(|handle| sessions.get(&handle))
-            .is_some_and(|binding| binding.origin == origin && binding.current_role().is_some())
+        .and_then(|handle| sessions.get(&handle))
+        .is_some_and(|binding| binding.origin == origin && binding.current_role().is_some())
     {
         return Err(StatusCode::CONFLICT);
     }

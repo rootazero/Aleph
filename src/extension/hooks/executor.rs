@@ -1,18 +1,18 @@
 //! `HookExecutor` implementation — action dispatch and execution logic
 
-use super::matcher::{CompiledMatcher, MatcherVerdict, compile_matcher, matcher_verdict};
+use super::matcher::{compile_matcher, matcher_verdict, CompiledMatcher, MatcherVerdict};
 use super::session_facts::SessionFacts;
 use super::{
-    ActionResult, DEFAULT_COMMAND_TIMEOUT_SECS, HookContext, MAX_HOOK_TIMEOUT_SECS,
-    PLUGIN_DATA_VARIABLES, PLUGIN_ROOT_VARIABLES, ShellHookConsent, plugin_shell_line,
-    substitute_variables,
+    plugin_shell_line, substitute_variables, ActionResult, HookContext, ShellHookConsent,
+    DEFAULT_COMMAND_TIMEOUT_SECS, MAX_HOOK_TIMEOUT_SECS, PLUGIN_DATA_VARIABLES,
+    PLUGIN_ROOT_VARIABLES,
 };
-use crate::extension::ExtensionError;
 use crate::extension::types::{HookAction, HookConfig, HookEvent, HookKind};
 use crate::extension::visibility::ScopeKey;
+use crate::extension::ExtensionError;
 use crate::session::{
     call_log::emit_for_ambient_call,
-    events::{SessionEvent, now_ms},
+    events::{now_ms, SessionEvent},
     service::SessionId,
 };
 use crate::sync_primitives::Arc;
@@ -294,7 +294,7 @@ fn build_event_payload_value(
     context: &HookContext,
     facts: &SessionFacts,
 ) -> serde_json::Value {
-    use serde_json::{Map, Value, json};
+    use serde_json::{json, Map, Value};
     let mut payload: Map<String, Value> = Map::new();
     payload.insert(
         "hook_event_name".into(),
@@ -1659,7 +1659,7 @@ impl HookExecutor {
 mod tests {
     use super::*;
     use crate::extension::types::HookEvent;
-    use crate::extension::visibility::{ScopeKey, VisibilityCtx, canonical_root};
+    use crate::extension::visibility::{canonical_root, ScopeKey, VisibilityCtx};
     use std::path::PathBuf;
 
     fn dummy_hook(plugin_name: &str) -> HookConfig {
@@ -1739,12 +1739,10 @@ mod tests {
         assert!(star.reachable && star.issue.is_none(), "{star:?}");
         let broken = entry(HookEvent::BeforeToolCall, "((");
         assert!(!broken.reachable, "{broken:?}");
-        assert!(
-            broken
-                .issue
-                .unwrap_or_default()
-                .contains("not a valid regex")
-        );
+        assert!(broken
+            .issue
+            .unwrap_or_default()
+            .contains("not a valid regex"));
 
         let ignored = entry(HookEvent::UserPromptSubmit, "anything");
         assert!(ignored.reachable, "{ignored:?}");
@@ -1761,13 +1759,11 @@ mod tests {
 
         let entry = &HookExecutor::new(vec![hook]).inventory()[0];
         assert!(!entry.reachable);
-        assert!(
-            entry
-                .issue
-                .as_deref()
-                .unwrap_or_default()
-                .contains("observers")
-        );
+        assert!(entry
+            .issue
+            .as_deref()
+            .unwrap_or_default()
+            .contains("observers"));
     }
 
     #[test]
@@ -1995,9 +1991,7 @@ mod tests {
         assert!(
             exec.project_scope_allows(&dummy_hook("user:global"), &VisibilityCtx::for_session())
         );
-        assert!(
-            exec.project_scope_allows(&dummy_hook("plugin:foo"), &VisibilityCtx::for_session())
-        );
+        assert!(exec.project_scope_allows(&dummy_hook("plugin:foo"), &VisibilityCtx::for_session()));
     }
 
     /// The gate no longer sniffs the `user:project` label: a plugin-shipped
@@ -2648,7 +2642,7 @@ mod tests {
 
     #[tokio::test]
     async fn post_tool_payload_carries_the_claude_code_envelope_keys() {
-        use crate::extension::hooks::{HookContext, with_transcript_source};
+        use crate::extension::hooks::{with_transcript_source, HookContext};
         let ctx = HookContext::new("agent:main:ws:1")
             .with_tool_name("file_read")
             .with_tool_input(r#"{"path":"/tmp/x"}"#)
@@ -2845,7 +2839,7 @@ mod tests {
     /// even though it names a file for another one.
     #[tokio::test]
     async fn a_source_without_this_sessions_file_leaves_the_key_out() {
-        use crate::extension::hooks::{HookContext, with_transcript_source};
+        use crate::extension::hooks::{with_transcript_source, HookContext};
         let ctx = HookContext::new("agent:main:other");
         let json: serde_json::Value = serde_json::from_str(
             &with_transcript_source(one_transcript("agent:main:ws:1", "/t.jsonl"), async {

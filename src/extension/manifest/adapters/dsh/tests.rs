@@ -105,11 +105,9 @@ fn dsh_keeps_literal_sibling_and_diagnoses_unmapped_node() {
     assert_eq!(output.capabilities.len(), 2);
     let imports = output.import_diagnostics();
     assert!(!imports.is_empty());
-    assert!(
-        imports
-            .iter()
-            .all(|item| item.path.as_deref() == Some("cordis.patch.yml"))
-    );
+    assert!(imports
+        .iter()
+        .all(|item| item.path.as_deref() == Some("cordis.patch.yml")));
     assert_eq!(output.diagnostics.len(), 5);
     for (index, token) in [
         "failOnStartupError",
@@ -140,13 +138,11 @@ fn dsh_bad_patch_escape_or_duplicate_identity_refuses_package() {
     }
     let dir = bundle(&LITERAL.repeat(2));
     std::fs::create_dir(dir.path().join("work")).unwrap();
-    assert!(
-        DshAdapter
-            .parse(dir.path())
-            .unwrap_err()
-            .to_string()
-            .contains("duplicate DSH serverName")
-    );
+    assert!(DshAdapter
+        .parse(dir.path())
+        .unwrap_err()
+        .to_string()
+        .contains("duplicate DSH serverName"));
     std::fs::write(
         dir.path().join("package.json"),
         r#"{"dsh":{"bundle":{"patch":"../other.yml"}}}"#,

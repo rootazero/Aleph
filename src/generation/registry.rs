@@ -502,8 +502,7 @@ impl GenerationProviderRegistry {
         gen_type: GenerationType,
     ) -> Option<(String, Arc<dyn GenerationProvider>)> {
         let name = self.defaults.get(&gen_type)?;
-        self.get(name)
-            .map(|provider| (name.clone(), provider))
+        self.get(name).map(|provider| (name.clone(), provider))
     }
 }
 

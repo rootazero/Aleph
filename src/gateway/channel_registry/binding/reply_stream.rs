@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use super::super::ChannelRegistration;
 use super::ingress::IngressReceipt;
 use super::{
-    ActiveWorkRelease, BoundObservation, ChannelBindingError, ChannelRegistry, lock_runtime,
+    lock_runtime, ActiveWorkRelease, BoundObservation, ChannelBindingError, ChannelRegistry,
 };
 use crate::gateway::channel::{ChannelError, ChannelId};
 use crate::sync_primitives::Arc;

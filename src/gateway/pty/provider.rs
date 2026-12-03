@@ -14,10 +14,10 @@ use aleph_protocol::terminal_provider::{
     Generation, HostFrame, ProviderEvent, ProviderFailure, ProviderFrame, ProviderOperation,
     ProviderReply, ProviderRequest, RequestId, TERMINAL_PROVIDER_PROTOCOL,
 };
-use aleph_terminal_provider_ipc::{MAX_IN_FLIGHT, read_frame, write_frame};
+use aleph_terminal_provider_ipc::{read_frame, write_frame, MAX_IN_FLIGHT};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::process::{Child, Command};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;

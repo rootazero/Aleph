@@ -9,12 +9,12 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use tokio::time::{Duration, Instant, timeout_at};
+use tokio::time::{timeout_at, Duration, Instant};
 
 use super::{BusyQueueConfig, TicketGuard};
-use crate::gateway::StreamEvent;
 use crate::gateway::event_emitter::EventEmitter;
 use crate::gateway::execution_engine::ExecutionError;
+use crate::gateway::StreamEvent;
 use crate::sync_primitives::Arc;
 
 /// The lane's "still waiting, at position N" reporter: emits

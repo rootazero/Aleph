@@ -236,7 +236,9 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     facade
         .bind_terminal_source(Arc::downgrade(&source))
         .expect("bind actual source");
-    source.boot_terminal(Arc::new(crate::gateway::event_bus::GatewayEventBus::new())).unwrap();
+    source
+        .boot_terminal(Arc::new(crate::gateway::event_bus::GatewayEventBus::new()))
+        .unwrap();
     source.bind_handler().expect("bind actual handler");
     super::tool_adapters::register_canonical_adapters_with_tools_and_source(
         &registry,

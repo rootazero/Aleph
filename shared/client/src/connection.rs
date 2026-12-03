@@ -7,20 +7,20 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aleph_protocol::{
-    JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent, jsonrpc::AUTH_REQUIRED,
+    jsonrpc::AUTH_REQUIRED, JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent,
 };
 use futures_util::{SinkExt, StreamExt};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_tls_with_config, tungstenite::Message,
+    connect_async_tls_with_config, tungstenite::Message, MaybeTlsStream, WebSocketStream,
 };
 use tracing::{debug, error, info, warn};
 
 use crate::config::CliConfig;
-use crate::credential::{DeviceCredential, VerifiedIdentity, ensure_credential_transport};
+use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedIdentity};
 use crate::error::{CliError, CliResult};
 use crate::tls;
 
@@ -359,12 +359,9 @@ fn classify_value(value: Value) -> Inbound {
                 id: id.clone(),
             };
         }
-        // These exact Panel notifications are exempt from StreamEvent in the
-        // gateway frame census. They are not lost transcript events.
-        if matches!(
-            method,
-            "stream.session_updated" | "stream.running_set_changed"
-        ) {
+        // Running-set invalidation has no typed consumer here. Session updates
+        // continue to the typed decoder for Sessions, Subagents and Chat.
+        if method == "stream.running_set_changed" {
             return Inbound::Unrecognized;
         }
         let Some(params) = value.get("params") else {
@@ -1442,12 +1439,10 @@ mod tests {
         shared.close().await.unwrap();
         let shared_request = server.await.unwrap();
         assert_eq!(shared_request["params"]["token"], "shared-gateway-token");
-        assert!(
-            !shared_request["params"]
-                .as_object()
-                .unwrap()
-                .contains_key("device_id")
-        );
+        assert!(!shared_request["params"]
+            .as_object()
+            .unwrap()
+            .contains_key("device_id"));
 
         let (url, server) = reply_server(true).await;
         let (device, _events) =
@@ -1463,12 +1458,10 @@ mod tests {
         device.close().await.unwrap();
         let device_request = server.await.unwrap();
         assert_eq!(device_request["params"]["device_token"], "aleph-dt-direct");
-        assert!(
-            !device_request["params"]
-                .as_object()
-                .unwrap()
-                .contains_key("device_id")
-        );
+        assert!(!device_request["params"]
+            .as_object()
+            .unwrap()
+            .contains_key("device_id"));
     }
 
     /// The gateway rejects and *closes* any connection whose first frame is
@@ -2078,12 +2071,12 @@ mod tests {
 /// precisely the shape the real one did not.
 #[cfg(test)]
 mod wire_contract {
-    use super::{Inbound, classify_frame};
+    use super::{classify_frame, Inbound};
 
     #[cfg(any(unix, windows))]
     #[test]
     fn voice_turn_desktop_large_reply_requires_exact_wire_id() {
-        use super::{RequestState, classify_value, local_ipc, parse_desktop_reply};
+        use super::{classify_value, local_ipc, parse_desktop_reply, RequestState};
         use aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD;
         use std::sync::Arc;
 
@@ -2227,26 +2220,27 @@ mod wire_contract {
         }
     }
 
-    /// Panel invalidation notifications do not contain transcript events.
+    /// Session edits are live Panel events, not transcript frames or noise.
     #[test]
-    fn panel_notifications_do_not_request_stream_recovery() {
-        for (method, params) in [
-            (
-                "stream.session_updated",
-                json!({"type": "session_updated", "session_key": "s"}),
-            ),
-            (
-                "stream.session_updated",
-                json!({"session_key": "s", "topic": "title"}),
-            ),
-            (
-                "stream.running_set_changed",
-                json!({"type": "running_set_changed", "sessions": []}),
-            ),
-        ] {
-            let text = json!({"method": method, "params": params}).to_string();
-            assert!(matches!(classify_frame(&text), Inbound::Unrecognized));
+    fn panel_session_updates_decode_without_requesting_stream_recovery() {
+        let text = json!({
+            "method": "stream.session_updated",
+            "params": {"type": "session_updated", "session_key": "s"},
+        })
+        .to_string();
+        match classify_frame(&text) {
+            Inbound::Event(event) => assert!(matches!(
+                *event,
+                StreamEvent::SessionUpdated { ref session_key, .. } if session_key == "s"
+            )),
+            other => panic!("expected a live session update: {other:?}"),
         }
+        let running = json!({
+            "method": "stream.running_set_changed",
+            "params": {"type": "running_set_changed", "sessions": []},
+        })
+        .to_string();
+        assert!(matches!(classify_frame(&running), Inbound::Unrecognized));
         let malformed = json!({"method": "stream.run_complete", "params": {}}).to_string();
         assert!(matches!(
             classify_frame(&malformed),

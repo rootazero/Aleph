@@ -38,7 +38,10 @@ pub fn parse_since(spec: &str) -> Result<i64, String> {
         Some('s') => (spec.get(..spec.len().saturating_sub(1)).unwrap_or(""), 1),
         Some('m') => (spec.get(..spec.len().saturating_sub(1)).unwrap_or(""), 60),
         Some('h') => (spec.get(..spec.len().saturating_sub(1)).unwrap_or(""), 3600),
-        Some('d') => (spec.get(..spec.len().saturating_sub(1)).unwrap_or(""), 86_400),
+        Some('d') => (
+            spec.get(..spec.len().saturating_sub(1)).unwrap_or(""),
+            86_400,
+        ),
         Some(c) if c.is_ascii_digit() => (spec, 1),
         _ => {
             return Err(format!(

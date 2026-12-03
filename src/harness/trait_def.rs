@@ -41,6 +41,9 @@ pub struct TurnStep {
     pub vetoed: bool,
     /// A forked child session id when the turn split into a sub-session.
     pub split_child: Option<SessionId>,
+    /// `true` when the response did not finish, so its tool calls were closed
+    /// without running.
+    pub truncated: bool,
 }
 
 impl TurnStep {
@@ -51,6 +54,7 @@ impl TurnStep {
             executed: 0,
             vetoed: false,
             split_child: None,
+            truncated: false,
         }
     }
 
@@ -61,6 +65,7 @@ impl TurnStep {
             executed,
             vetoed: false,
             split_child: None,
+            truncated: false,
         }
     }
 }

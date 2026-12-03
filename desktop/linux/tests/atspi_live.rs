@@ -14,12 +14,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use aleph_desktop::DesktopError;
 use aleph_desktop::traits::AccessibilityCapability;
+use aleph_desktop::DesktopError;
 use aleph_desktop_linux::LinuxAccessibility;
 use aleph_protocol::desktop_bridge::methods::ax::{
     AxElement, AxMutation, AxReferenceAction, AxReferenceError, AxReferenceSnapshot,
-    AxSnapshotRequest, DEFAULT_MAX_NODES, QueryFocusedParams, QueryResult, QueryTreeParams,
+    AxSnapshotRequest, QueryFocusedParams, QueryResult, QueryTreeParams, DEFAULT_MAX_NODES,
 };
 
 fn flatten(node: &AxElement, out: &mut Vec<AxElement>) {
@@ -462,12 +462,10 @@ async fn atspi_ref_rejects_provider_restart_and_recycled_path() {
         .snapshot_references(scope.clone())
         .await
         .expect("independent readback");
-    assert!(
-        observed
-            .elements
-            .iter()
-            .any(|row| row.element.value.as_deref() == Some(written))
-    );
+    assert!(observed
+        .elements
+        .iter()
+        .any(|row| row.element.value.as_deref() == Some(written)));
 
     let target = duplicate_button_action(&observed);
     fixture.state.buttons.lock().unwrap().reverse = true;
@@ -596,64 +594,52 @@ impl ReferenceFixture {
             (FIXTURE_FIRST, atspi::Role::Button, Some(FIXTURE_WINDOW)),
             (FIXTURE_SECOND, atspi::Role::Button, Some(FIXTURE_WINDOW)),
         ] {
-            assert!(
-                server
-                    .at(
+            assert!(server
+                .at(
+                    path,
+                    FixtureAccessible {
                         path,
-                        FixtureAccessible {
-                            path,
-                            role,
-                            parent,
-                            owner: owner.clone().into(),
-                            state: state.clone(),
-                        }
-                    )
-                    .await
-                    .unwrap()
-            );
+                        role,
+                        parent,
+                        owner: owner.clone().into(),
+                        state: state.clone(),
+                    }
+                )
+                .await
+                .unwrap());
         }
-        assert!(
-            server
-                .at(FIXTURE_ROOT, FixtureApplication(0))
-                .await
-                .unwrap()
-        );
-        assert!(
-            server
-                .at(FIXTURE_ENTRY, FixtureEditableText(state.clone()))
-                .await
-                .unwrap()
-        );
-        assert!(
-            server
-                .at(FIXTURE_ENTRY, FixtureText(state.clone()))
-                .await
-                .unwrap()
-        );
-        assert!(
-            server
-                .at(
-                    FIXTURE_FIRST,
-                    FixtureAction {
-                        index: 0,
-                        state: state.clone()
-                    }
-                )
-                .await
-                .unwrap()
-        );
-        assert!(
-            server
-                .at(
-                    FIXTURE_SECOND,
-                    FixtureAction {
-                        index: 1,
-                        state: state.clone()
-                    }
-                )
-                .await
-                .unwrap()
-        );
+        assert!(server
+            .at(FIXTURE_ROOT, FixtureApplication(0))
+            .await
+            .unwrap());
+        assert!(server
+            .at(FIXTURE_ENTRY, FixtureEditableText(state.clone()))
+            .await
+            .unwrap());
+        assert!(server
+            .at(FIXTURE_ENTRY, FixtureText(state.clone()))
+            .await
+            .unwrap());
+        assert!(server
+            .at(
+                FIXTURE_FIRST,
+                FixtureAction {
+                    index: 0,
+                    state: state.clone()
+                }
+            )
+            .await
+            .unwrap());
+        assert!(server
+            .at(
+                FIXTURE_SECOND,
+                FixtureAction {
+                    index: 1,
+                    state: state.clone()
+                }
+            )
+            .await
+            .unwrap());
         let registry = atspi::proxy::socket::SocketProxy::new(&connection)
             .await
             .expect("AT-SPI registry");

@@ -28,10 +28,9 @@ use crate::gateway::source_census::production_prefix;
 
 /// `stream.*` methods with no `StreamEvent` twin, on purpose.
 ///
-/// Both carry session-LIST state that only the Panel has a surface for —
-/// sidebar rows (`session_updated`) and the running-run dot
-/// (`running_set_changed`). A terminal client is attached to one conversation
-/// and holds no list for either to update.
+/// `running_set_changed` carries the Panel's running-session dot state and
+/// has no typed consumer. Session edits have a typed twin because the NSH
+/// Panel receives them through the same Desktop IPC client as the transcript.
 ///
 /// `session_user_message` sat here under that same sentence and it did not
 /// hold. That frame is about ONE session, and a terminal attached to that
@@ -46,7 +45,7 @@ use crate::gateway::source_census::production_prefix;
 /// names exactly the un-twinned methods, so an entry that acquires a twin goes
 /// red as stale, and a NEW un-twinned frame cannot join it silently — someone
 /// has to type the name here and say why.
-const PANEL_ONLY_STREAM_METHODS: &[&str] = &["running_set_changed", "session_updated"];
+const PANEL_ONLY_STREAM_METHODS: &[&str] = &["running_set_changed"];
 
 /// `(variant, method suffix)` for every `Some("stream.…")` arm of
 /// `GatewayEventFrame::stream_method`.

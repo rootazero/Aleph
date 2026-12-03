@@ -10,7 +10,7 @@ description = "NSH UI set of the shared TSX Panel shell: a thin binding over the
 # desktop host `aleph-nsh-shell` links the same crate for the embedded surface.
 
 [dependencies]
-nsh-core = "=0.7.2"
+nsh-core = "=0.8.0"
 aleph-protocol = { path = "../../shared/protocol" }
 base64 = { workspace = true }
 sha2 = { workspace = true }

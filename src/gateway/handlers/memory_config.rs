@@ -19,11 +19,11 @@ use tokio::sync::RwLock;
 use crate::config::Config;
 use crate::error::AlephError;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
-use crate::memory::EmbeddingProvider;
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::memory::note_retrieval::NoteFactRetrieval;
 use crate::memory::notes::indexer::NoteIndexer;
 use crate::memory::store::MemoryBackend;
+use crate::memory::EmbeddingProvider;
 use crate::routing::DEFAULT_AGENT_ID;
 
 /// Handle `memory_config.get` request

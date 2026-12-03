@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use tokio::sync::broadcast;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
-use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord};
+use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::tool_execution::ToolExecutionCommit;
 
 pub type SessionId = crate::routing::session_key::SessionKey;
@@ -116,6 +116,24 @@ pub trait SessionService: Send + Sync + 'static {
     ) -> Result<ToolExecutionCommit, SessionError> {
         Err(SessionError::Other(
             "this SessionService cannot commit tool execution conditionally".into(),
+        ))
+    }
+
+    /// Answer the named calls of one turn that were requested and never got a
+    /// result, each with what the log can prove about it. Returns how many
+    /// answers landed.
+    ///
+    /// For a run that aborts while this process keeps going. Boot recovery
+    /// never sees those calls until the next restart, and the prompt builder
+    /// drops a `tool_use` without a result.
+    async fn repair_tool_calls(
+        &self,
+        _id: &SessionId,
+        _turn_id: TurnId,
+        _call_ids: &[String],
+    ) -> Result<usize, SessionError> {
+        Err(SessionError::Other(
+            "this SessionService cannot repair tool calls".into(),
         ))
     }
 

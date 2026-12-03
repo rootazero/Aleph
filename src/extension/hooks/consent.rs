@@ -111,7 +111,7 @@
 //! commands with no entry until then: each one comes back `pending` once and
 //! runs from its approval on.
 
-use crate::extension::visibility::{ScopeKey, canonical_root};
+use crate::extension::visibility::{canonical_root, ScopeKey};
 use crate::sync_primitives::{Arc, RwLock};
 use std::collections::BTreeMap;
 use std::fs;
@@ -2305,12 +2305,10 @@ mod tests {
     #[test]
     fn approve_unknown_prefix_returns_none() {
         let (_d, consent) = tmp_consent();
-        assert!(
-            consent
-                .approve("ffffffff", None)
-                .expect("approve")
-                .is_none()
-        );
+        assert!(consent
+            .approve("ffffffff", None)
+            .expect("approve")
+            .is_none());
     }
 
     #[test]

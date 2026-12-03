@@ -1,7 +1,11 @@
+// Subagent trees (`subagent.tree`), one group per root session, named as the
+// Sessions list names it. A group's session opens in Sessions with that
+// conversation selected.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { type SessionRow, title } from "./Sessions";
 
 type Node = {
   node_id: string;
@@ -54,6 +58,15 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   });
   const error = signal<string | null>(null);
   const loading = signal(false);
+  const sessionsHidden = signal(false);
+  // Session key → its name in `sessions.list`. A session missing there (or a
+  // list that could not be read) keeps its key as the group's name. Read on
+  // every mount: the shell mounts one tab at a time, so returning here after a
+  // rename in Sessions or Chat reads the new title. Keep it per mount. A
+  // rename or delete made elsewhere while this is open arrives as
+  // `stream.session_updated` (see `stopRenames`).
+  const sessionNames = signal(new Map<string, string>());
+  const sessionName = (key: string) => sessionNames().get(key) ?? key;
   let disposed = false;
   let pending = false;
 
@@ -65,10 +78,14 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
     }
     loading.set(true);
     try {
-      const result = await sdk.invoke("subagent.tree") as { nodes: unknown[] };
+      const [result, listed] = await Promise.all([
+        sdk.invoke("subagent.tree") as Promise<{ nodes: unknown[] }>,
+        (sdk.invoke("sessions.list") as Promise<{ sessions?: SessionRow[] } | null>).catch(() => null),
+      ]);
       if (disposed || !sdk.active()) return;
       if (!Array.isArray(result.nodes)) throw new Error("Invalid subagent snapshot");
       nodes.set(result.nodes);
+      if (listed?.sessions) sessionNames.set(new Map(listed.sessions.map((row) => [row.key, title(row)])));
       error.set(null);
     } catch (failure) {
       if (disposed || !sdk.active()) return;
@@ -91,10 +108,20 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   const stopGaps = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
+  // The Gateway announces a rename or delete with `stream.session_updated`
+  // and no `origin_run_id`; a frame that names a run is a turn finishing,
+  // which changes no title. Only a conversation shown here is worth a refetch.
+  const stopRenames = sdk.on("stream.session_updated", ({ data }) => {
+    const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
+    if (typeof update?.session_key !== "string" || update.origin_run_id) return;
+    const key = update.session_key;
+    if (snapshot()?.some((tree) => tree.session === key)) void refresh();
+  });
   cleanup(() => {
     disposed = true;
     stopTree();
     stopGaps();
+    stopRenames();
   });
   void refresh();
 
@@ -121,6 +148,9 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
       <If when={error() ?? (nodes() !== null && snapshot() === null ? "Subagents could not be loaded." : null)}>
         {(message) => <Text class="text-destructive">{message()}</Text>}
       </If>
+      <If when={sessionsHidden()}>
+        <Text class="text-destructive">Sessions is hidden. Show it in Settings to open this conversation.</Text>
+      </If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-3">
           <If when={snapshot()?.length === 0}><Text class="text-muted-foreground">
@@ -128,7 +158,11 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
           </Text></If>
           <Each of={snapshot() ?? []} key={(tree) => tree.session}>
             {(tree) => <View class="gap-2">
-              <Text class="font-semibold text-foreground">{tree().session}</Text>
+              <Button class="justify-start rounded p-1 active:bg-muted"
+                accessibilityLabel={`Show ${sessionName(tree().session)} in Sessions`}
+                onPress={() => sessionsHidden.set(!sdk.navigate("aleph:sessions", { session_key: tree().session }))}>
+                <Text class="font-semibold text-foreground">{sessionName(tree().session)}</Text>
+              </Button>
               <Each of={tree().roots} key={(root) => root.node.node_id}>
                 {(root) => <SubagentBranch branch={root} />}
               </Each>

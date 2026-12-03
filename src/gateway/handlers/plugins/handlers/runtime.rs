@@ -6,7 +6,7 @@ use super::manage::plugin_target_error_response;
 use crate::extension::plugin_target::PluginTarget;
 use crate::gateway::handlers::parse_params;
 use crate::gateway::handlers::plugins::handlers::get_extension_manager;
-use crate::gateway::protocol::{INTERNAL_ERROR, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR};
 
 /// Call a tool on a loaded runtime plugin
 ///

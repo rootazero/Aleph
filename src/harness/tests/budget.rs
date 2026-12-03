@@ -795,7 +795,32 @@ const BUDGETED: [&str; 12] = [
 /// 2026-11-30 — Durable tool delivery moves receipt and orphan-name projection
 /// into `session::projection`. The branch baseline measured 5610 at a ceiling
 /// of 5535. The final surface measures 5501 across the same 12 files.
-const CEILING: usize = 5501;
+/// 2026-12-02 — Loop core stage 1. The branch baseline measured 5517 at a
+/// ceiling of 5501. One terminate reason replaces the `hit_limit` flag and the
+/// repeated forced endings, and `act::dispatch_batch` takes the partition,
+/// cancel and steer decisions once. The surface measures 5423 across the same
+/// 12 files. Ratchet down to the measured value.
+/// 2026-12-02 — Loop core stage 2. Serial and parallel Act share one per-call
+/// flow (`admit_call`, `execute_call`, `commit_call`), replacing the two
+/// copies of request, guardrail, dedup, execution and commit. The surface
+/// measures 5367 across the same 12 files. Ratchet down to the measured value.
+/// 2026-12-02 — Loop core stage 3. The model-call step becomes
+/// `AgentHarness::call_model` (re-issues share `call_with_rescue`), the end
+/// branches return one value, and a halt or veto close-out is one batch. The
+/// surface measures 5359 across the same 12 files. Ratchet down to the
+/// measured value.
+/// 2026-12-03 — Loop core stage 4 and the merge of origin/main 9f6495199.
+/// The stall-watchdog feed becomes `AgentHarness::record_activity`, and
+/// upstream moved the run loop into `crates/aleph-harness-runtime`, driven
+/// through `agent/control.rs`. That file, `agent/phases.rs` and
+/// `agent/remote.rs` sit outside the 12 budgeted files (627 lines); the
+/// 12-file guard reports them. The 12 files measure 5086. Ratchet down to the
+/// measured value.
+/// 2026-12-03 — Stage 4 cancellation follow-up reuses the unexecuted turn
+/// metrics and shares the two Act cancellation messages. The same 12 files
+/// now measure 5085 lines.
+/// Stage 5 removes concrete backend references from protected input handling.
+const CEILING: usize = 5083;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -891,5 +916,54 @@ fn the_harness_line_budget_does_not_grow() {
          reason. Moving inline tests to src/harness/tests/ does NOT help: they were \
          never counted.)\n\n\
          per file: {per_file:#?}"
+    );
+}
+
+/// Count path mentions of a concrete backend module in a file's production lines.
+fn backend_mentions(body: &str) -> usize {
+    const BACKENDS: [&str; 4] = [
+        "crate::builtin_tools",
+        "crate::capability",
+        "crate::gateway",
+        "crate::extension",
+    ];
+    body.lines()
+        .take(budgeted_lines(body))
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| {
+            BACKENDS
+                .iter()
+                .flat_map(|backend| {
+                    line.match_indices(backend)
+                        .map(|(at, _)| &line[at + backend.len()..])
+                })
+                // `crate::extension_points` is a different module.
+                .filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .count()
+        })
+        .sum()
+}
+
+/// The loop core must stay independent of concrete backends, so a capability can
+/// be replaced or withdrawn without editing the loop.
+///
+/// Scope: this reads path text. It does not see a backend reached through a
+/// re-export, nor one inside a braced `use crate::{..}` import.
+#[test]
+fn the_harness_names_no_concrete_backend() {
+    let root = repo_root();
+    let found: Vec<_> = harness_sources()
+        .into_iter()
+        .filter_map(|rel| {
+            let body = std::fs::read_to_string(root.join(&rel))
+                .unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
+            let mentions = backend_mentions(&body);
+            (mentions > 0).then_some((rel, mentions))
+        })
+        .collect();
+
+    assert!(
+        found.is_empty(),
+        "src/harness/ names concrete backends: {found:?}"
     );
 }

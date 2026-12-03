@@ -274,7 +274,9 @@ pub(super) async fn init_tool_catalog(
         };
         let group_tool = facade.map(|facade| {
             alephcore::gateway::handlers::tools_invoke::group_tool_ingress(
-                canonical_tools, facade, capability_policy.clone(),
+                canonical_tools,
+                facade,
+                capability_policy.clone(),
             )
         });
         server.handlers_mut().register("tools.invoke", move |req| {
@@ -284,11 +286,7 @@ pub(super) async fn init_tool_catalog(
             let group_tool = group_tool.clone();
             async move {
                 alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group(
-                    req,
-                    registry,
-                    agents,
-                    policy,
-                    group_tool,
+                    req, registry, agents, policy, group_tool,
                 )
                 .await
             }

@@ -528,9 +528,12 @@ impl ViewerGrantStore {
         control: Arc<TargetControl>,
         lease: ViewerLease,
     ) -> bool {
-        self.publish_remote(grant_id, Box::new(move || {
-            let _ = control.revoke(&lease, InterventionEnd::Revoked);
-        }))
+        self.publish_remote(
+            grant_id,
+            Box::new(move || {
+                let _ = control.revoke(&lease, InterventionEnd::Revoked);
+            }),
+        )
     }
 
     pub(crate) fn publish_remote(&self, grant_id: &str, close: LiveViewer) -> bool {

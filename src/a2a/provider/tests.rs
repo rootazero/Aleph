@@ -4,10 +4,10 @@ use std::path::PathBuf;
 
 use aleph_a2a_wire::{A2ATask, TaskState};
 use aleph_protocol::a2a_provider::{
-    A2A_PROVIDER_PROTOCOL, EndpointProfile, ProviderProtocol, TransportContext, TransportPolicy,
+    EndpointProfile, ProviderProtocol, TransportContext, TransportPolicy, A2A_PROVIDER_PROTOCOL,
 };
-use axum::{Json, Router, routing::post};
-use serde_json::{Value, json};
+use axum::{routing::post, Json, Router};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::unbounded_channel;

@@ -387,14 +387,20 @@ pub async fn handle_update(
         let previous = cfg.general.browser.clone();
         cfg.general.browser = browser.clone();
 
-        let desired = provider.as_ref().map(|runtime| {
-            let mut desired = crate::gateway::browser_provider::BrowserProviderDesired::from_config(&cfg);
-            desired.settings = browser.clone();
-            runtime.preflight(&desired).map(|()| desired)
-        }).transpose();
+        let desired = provider
+            .as_ref()
+            .map(|runtime| {
+                let mut desired =
+                    crate::gateway::browser_provider::BrowserProviderDesired::from_config(&cfg);
+                desired.settings = browser.clone();
+                runtime.preflight(&desired).map(|()| desired)
+            })
+            .transpose();
         let desired = match desired {
             Ok(desired) => desired,
-            Err(error) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string()),
+            Err(error) => {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string())
+            }
         };
 
         // Save to disk — use precise path to avoid overwriting other general settings
@@ -407,7 +413,10 @@ pub async fn handle_update(
             );
         }
 
-        let apply = provider.as_ref().zip(desired).map(|(runtime, desired)| runtime.submit_reconcile(desired));
+        let apply = provider
+            .as_ref()
+            .zip(desired)
+            .map(|(runtime, desired)| runtime.submit_reconcile(desired));
         (snapshot(&cfg.general.browser), apply)
     };
     let receipt = match apply {
@@ -415,7 +424,11 @@ pub async fn handle_update(
         None => None,
     };
     let applied = receipt.as_ref().is_some_and(|receipt| receipt.applied);
-    let impact = if applied { ReloadImpact::Live } else { ReloadImpact::Restart };
+    let impact = if applied {
+        ReloadImpact::Live
+    } else {
+        ReloadImpact::Restart
+    };
 
     // Broadcast change event — carrying what landed, not what was asked for.
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {

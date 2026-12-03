@@ -3,9 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aleph_browser_provider_ipc::{
-    BULK_FRAME_LIMIT, BulkHello, BulkMessage, CONTROL_FRAME_LIMIT, ControlMessage, FailureKind,
-    Hello, MAX_IN_FLIGHT, PROTOCOL_VERSION, Ready, Reply, ReplyEnvelope, Request, RequestEnvelope,
-    read_frame, write_frame,
+    read_frame, write_frame, BulkHello, BulkMessage, ControlMessage, FailureKind, Hello, Ready,
+    Reply, ReplyEnvelope, Request, RequestEnvelope, BULK_FRAME_LIMIT, CONTROL_FRAME_LIMIT,
+    MAX_IN_FLIGHT, PROTOCOL_VERSION,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -296,7 +296,7 @@ mod tests {
 
     use aleph_browser_provider_ipc::config::BrowserSystemConfig;
     use aleph_browser_provider_ipc::{
-        BulkEndpoint, MAX_TRANSFER_BYTES, ProfileScope, TransferChunk, TransferId, TransferManifest,
+        BulkEndpoint, ProfileScope, TransferChunk, TransferId, TransferManifest, MAX_TRANSFER_BYTES,
     };
     use sha2::{Digest, Sha256};
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
@@ -357,8 +357,18 @@ mod tests {
             let initial = tokio::time::timeout(
                 Duration::from_secs(2),
                 read_frame::<ControlMessage>(&mut output, CONTROL_FRAME_LIMIT),
-            ).await.unwrap().unwrap().unwrap();
-            assert!(matches!(initial, ControlMessage::Demand { generation: 1, active: false }));
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert!(matches!(
+                initial,
+                ControlMessage::Demand {
+                    generation: 1,
+                    active: false
+                }
+            ));
             Self {
                 input,
                 output,

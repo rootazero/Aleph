@@ -9,11 +9,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use aleph_slot_api::browser::routes::{NewRouteRule, RouteKind, RouteRuleInfo, RouteScope};
 use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
+use aleph_slot_api::browser::routes::{NewRouteRule, RouteKind, RouteRuleInfo, RouteScope};
 
 /// spec §4's mock-body ceiling: 256 KiB, refused at registration so an
 /// oversized body never enters the interception loop.
@@ -303,7 +303,11 @@ impl AlephTool for BrowserNetworkTool {
             match super::make_backend_and_tab_guarded(&self.manager, &args.profile).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    return Ok(BrowserNetworkOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
+                    return Ok(BrowserNetworkOutput::failed(super::operation_error_text(
+                        &self.manager,
+                        Self::NAME,
+                        &e,
+                    )?));
                 }
             };
         match request {

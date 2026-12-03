@@ -66,7 +66,8 @@ impl BoundDeliveryAccount {
             "lark" => "https://open.larksuite.com",
             base_url => base_url,
         };
-        self.region = aleph_feishu_provider_ipc::config::FeishuConfigShape::canonical_endpoint(input)?;
+        self.region =
+            aleph_feishu_provider_ipc::config::FeishuConfigShape::canonical_endpoint(input)?;
         Some(())
     }
 }

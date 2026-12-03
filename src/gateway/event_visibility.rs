@@ -847,21 +847,21 @@ struct RunIndex {
 /// commits — a promise the cache's own doc keeps, not a fact the row makes
 /// on its own. The ROSTER the pair is evaluated against is not cached here
 /// and is re-read on every frame.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct SessionOwnership {
-    owner_user_id: Option<String>,
-    scope_id: Option<String>,
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SessionOwnership {
+    pub(crate) owner_user_id: Option<String>,
+    pub(crate) scope_id: Option<String>,
 }
 
 impl SessionOwnership {
-    fn of(meta: &SessionMetadata) -> Self {
+    pub(crate) fn of(meta: &SessionMetadata) -> Self {
         Self {
             owner_user_id: meta.owner_user_id.clone(),
             scope_id: meta.scope_id.clone(),
         }
     }
 
-    fn visible_to(&self, caller: &str) -> bool {
+    pub(crate) fn visible_to(&self, caller: &str) -> bool {
         owner_and_scope_visible_to(
             self.owner_user_id.as_deref(),
             self.scope_id.as_deref(),

@@ -1434,9 +1434,9 @@ async fn max_output_tokens_recovery_exhausted_sets_dedicated_terminate_reason() 
     );
 }
 
-/// Exhausts the MaxTokens recovery on the FIRST turn but keeps a tool call in
-/// the truncated response (so the loop continues), then answers cleanly on the
-/// next turn. Drives the exit-point reason-fidelity regression below.
+/// Truncates the first turn while keeping a tool call in the response (so the
+/// loop continues), then answers cleanly on the next turn. Drives the
+/// exit-point reason-fidelity regression below.
 struct MaxTokensToolCallThenTextProvider {
     calls: AtomicUsize,
     max_tokens_calls: usize,
@@ -1462,8 +1462,7 @@ impl AiProvider for MaxTokensToolCallThenTextProvider {
         Box::pin(async move {
             let n = self.calls.fetch_add(1, Ordering::SeqCst);
             if n < self.max_tokens_calls {
-                // Truncated mid-stream, but a complete tool call survived —
-                // the loop must keep running it, not stop.
+                // Truncated mid-stream, but a complete tool call survived.
                 Ok(ProviderResponse {
                     tool_calls: vec![NativeToolCall {
                         thought_signature: None,
@@ -1489,19 +1488,18 @@ impl AiProvider for MaxTokensToolCallThenTextProvider {
     }
 }
 
-/// Exit-point reason fidelity: a mid-run turn that exhausts the MaxTokens
-/// recovery but still carries tool calls keeps the loop alive; when a later
-/// turn completes cleanly the run must report `Completed`, not the stale
-/// `MaxOutputTokensExhausted` from the truncated intermediate turn.
+/// Exit-point reason fidelity: a truncated turn that carries tool calls is
+/// closed and keeps the loop alive; when a later turn completes cleanly the run
+/// must report `Completed`, not `MaxOutputTokensExhausted`.
 #[tokio::test]
 async fn max_output_tokens_mid_run_does_not_stain_terminate_reason() {
     let session = MockSession::new(vec![
         turn_started_event(),
         user_message_event("research then answer"),
     ]);
-    // 4 MaxTokens+tool-call responses exhaust RECOVERY_LIMIT=3 on turn 1;
-    // call 5 (turn 2) returns clean text.
-    let provider = MaxTokensToolCallThenTextProvider::new(4);
+    // A truncated tool response is not resumed, so turn 1 costs one call;
+    // call 2 (turn 2) returns clean text.
+    let provider = MaxTokensToolCallThenTextProvider::new(1);
     let deps = HarnessDeps {
         tool_descriptor_lookup: None,
         session: session.clone(),
@@ -1531,8 +1529,8 @@ async fn max_output_tokens_mid_run_does_not_stain_terminate_reason() {
     };
     let harness = AgentHarness::new(deps);
 
-    // Turn 1: recovery exhausts, but the surviving tool call keeps the loop
-    // alive — no terminate reason may be recorded yet.
+    // Turn 1: the closed tool call keeps the loop alive — no terminate reason
+    // may be recorded yet.
     let state = harness
         .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
         .await
@@ -1544,8 +1542,8 @@ async fn max_output_tokens_mid_run_does_not_stain_terminate_reason() {
     );
     assert_eq!(
         provider.call_count(),
-        4,
-        "turn 1 = 1 initial + RECOVERY_LIMIT(=3) retries",
+        1,
+        "a truncated tool response is not resumed",
     );
 
     // Turn 2: clean text ends the run.

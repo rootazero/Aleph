@@ -480,8 +480,8 @@ async fn bound_reply_settlement_only_retries_definitely_unsent_text() {
 
 #[tokio::test]
 async fn bound_receipt_withdrawal_fences_ordinary_and_stream_effect_admissions() {
-    use super::super::BOUND_ROUTE_ADMISSION_BARRIER;
     use super::super::ingress::IngressAdmission;
+    use super::super::BOUND_ROUTE_ADMISSION_BARRIER;
     use crate::gateway::channel::{InboundMessage, UserId};
     use crate::gateway::channel_registry::BoundSendMode;
     use crate::gateway::inbound_router::{ChannelConfig, DmPolicy, InboundMessageRouter};
@@ -578,12 +578,10 @@ async fn bound_receipt_withdrawal_fences_ordinary_and_stream_effect_admissions()
         old.settle("after withdrawal".into()).await.text,
         StreamTextOutcome::Stale
     );
-    assert!(
-        registry
-            .open_receipt_reply_stream(first.clone())
-            .await
-            .is_err()
-    );
+    assert!(registry
+        .open_receipt_reply_stream(first.clone())
+        .await
+        .is_err());
     assert_eq!(transport.effects.lock().unwrap().len(), healthy_effects);
 
     approve().await;

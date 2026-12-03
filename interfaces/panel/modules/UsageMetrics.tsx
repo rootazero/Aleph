@@ -49,6 +49,7 @@ export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
   const selected = signal<string | null>(null);
   const usage = signal<TeamUsage | null>(null);
   const teamError = signal<string | null>(null);
+  const sessionsHidden = signal(false);
   let selectionRevision = 0;
   let disposed = false;
   const current = () => !disposed && sdk.active();
@@ -152,8 +153,15 @@ export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
             <If when={metrics().busy_queue}>{(queue) => <View class="gap-1">
               <Text class="font-semibold text-foreground">Queued messages · {queue().total_waiting}</Text>
               <Each of={queue().per_session} key={(session) => session.session_key}>
-                {(session) => <Text class="text-foreground">{session().session_key} · {session().depth} waiting</Text>}
+                {(session) => <Button class="justify-start rounded p-1 active:bg-muted"
+                  accessibilityLabel={`Show ${session().session_key} in Sessions`}
+                  onPress={() => sessionsHidden.set(!sdk.navigate("aleph:sessions", { session_key: session().session_key }))}>
+                  <Text class="text-foreground">{session().session_key} · {session().depth} waiting</Text>
+                </Button>}
               </Each>
+              <If when={sessionsHidden()}>
+                <Text class="text-destructive">Sessions is hidden. Show it in Settings to open this conversation.</Text>
+              </If>
             </View>}</If>
           </View>}</If>
           <Text class="font-semibold text-foreground">Team token usage</Text>

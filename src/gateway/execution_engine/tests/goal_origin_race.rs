@@ -667,10 +667,8 @@ async fn wake_through_the_token_gate_keeps_each_origin_kind_unchanged() {
 #[test]
 fn no_production_code_outside_the_store_calls_the_originless_goal_writer() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let readers = crate::utils::source_scan::files_whose_production_code_reads(
-        &root,
-        "put_without_origin",
-    );
+    let readers =
+        crate::utils::source_scan::files_whose_production_code_reads(&root, "put_without_origin");
     let outside: Vec<&String> = readers
         .iter()
         .filter(|f| !f.ends_with("goal/store.rs"))
@@ -690,8 +688,7 @@ fn no_production_code_outside_the_store_calls_the_originless_goal_writer() {
 #[test]
 fn no_production_code_outside_the_store_reads_the_origin_outside_a_claim() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let readers =
-        crate::utils::source_scan::files_whose_production_code_reads(&root, "origin_for");
+    let readers = crate::utils::source_scan::files_whose_production_code_reads(&root, "origin_for");
     let outside: Vec<&String> = readers
         .iter()
         .filter(|f| !f.ends_with("goal/store.rs"))
