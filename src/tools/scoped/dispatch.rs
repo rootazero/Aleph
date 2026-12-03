@@ -2746,7 +2746,7 @@ impl ScopedToolService {
         }
 
         let effective_input = hook_result.updated_input.unwrap_or_else(|| input.clone());
-        if crate::builtin_tools::bash_jsonl::is_private(name, &effective_input) {
+        if crate::tools::protected_input::is_protected(name, &effective_input) {
             return Err(ToolError::Refused {
                 name: name.to_string(),
                 by: RefusedBy::Hook,

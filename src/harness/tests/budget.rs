@@ -918,18 +918,6 @@ fn the_harness_line_budget_does_not_grow() {
     );
 }
 
-/// Production mentions of a concrete backend that exist today, per file. All of
-/// them are `crate::builtin_tools::bash_jsonl`; the loop should reach tools only
-/// through `ToolService`.
-///
-/// The comparison is equality, so removing a mention also has to remove it here.
-const BACKEND_EXCEPTIONS: [(&str, usize); 4] = [
-    ("src/harness/agent.rs", 1),
-    ("src/harness/agent/act.rs", 1),
-    ("src/harness/agent/guardrails.rs", 1),
-    ("src/harness/agent/think.rs", 2),
-];
-
 /// Count path mentions of a concrete backend module in a file's production lines.
 fn backend_mentions(body: &str) -> usize {
     const BACKENDS: [&str; 4] = [
@@ -963,21 +951,18 @@ fn backend_mentions(body: &str) -> usize {
 #[test]
 fn the_harness_names_no_concrete_backend() {
     let root = repo_root();
-    let found: Vec<(&str, usize)> = BUDGETED
+    let found: Vec<_> = harness_sources()
         .into_iter()
         .filter_map(|rel| {
-            let body = std::fs::read_to_string(root.join(rel))
+            let body = std::fs::read_to_string(root.join(&rel))
                 .unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
             let mentions = backend_mentions(&body);
             (mentions > 0).then_some((rel, mentions))
         })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
         .collect();
 
-    assert_eq!(
-        found,
-        BACKEND_EXCEPTIONS.to_vec(),
-        "src/harness/ names a concrete backend. Shrink BACKEND_EXCEPTIONS, never grow it."
+    assert!(
+        found.is_empty(),
+        "src/harness/ names concrete backends: {found:?}"
     );
 }

@@ -489,7 +489,7 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
-        if crate::builtin_tools::bash_jsonl::is_private(name, &input) {
+        if crate::tools::protected_input::is_protected(name, &input) {
             return (self.execute_shell_jsonl(name, input, cancel).await, None);
         }
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
