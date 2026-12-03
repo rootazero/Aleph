@@ -96,6 +96,38 @@ NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
 
 运行器用独立 HOME、D-Bus 会话及临时证书，通过非 loopback LAN 地址按原 Tauri TokenWall 验证 ticket 交换、共享 token、NSH Storage 自动复连、流式会话、托盘切换和按保存目标重启；不使用 GNOME Keyring。另一个空存储客户端通过 `127.0.0.1` 验证免 token 连接。最后核对 Core `security.db` 中只有一个 64 位哈希设备 token。 / The runner uses a private home, D-Bus session and temporary certificate to verify the original Tauri TokenWall over a non-loopback LAN address, automatic reconnect from NSH Storage, streaming Chat, tray switching and saved-target relaunch without GNOME Keyring. A separate empty-storage client verifies credential-free loopback. It also checks that Core SQLite holds exactly one 64-character hexadecimal device-token hash.
 
+## Streaming motion / 流式出字与跟随
+
+Build the Web Panel with `just panel-tsx-web`. The isolated fixture serves the same six bursts and 48 numbered rows to the Panel and TUI. Start a separate fixture for each surface when comparing traces. / 使用 `just panel-tsx-web` 构建 Web Panel。隔离夹具给 Panel 和 TUI 发送相同的六批、共 48 个编号段落。对比回放时，每端启动独立夹具。
+
+```sh
+python3 qa/nsh_s3_chat/motion_gateway.py target/debug/aleph-server \
+  'interfaces/panel/out-web/Aleph Panel' /tmp/aleph-motion-web --tls
+```
+
+In another terminal, install `playwright-core` in a disposable prefix and set `ALEPH_BROWSER_LIVE_CHROME_PATH` to the installed Chrome executable. / 在另一终端把 `playwright-core` 安装到临时目录，并把 `ALEPH_BROWSER_LIVE_CHROME_PATH` 设为本机 Chrome 可执行文件。
+
+```sh
+npm install --prefix /tmp/aleph-motion-deps --no-audit --no-fund playwright-core@1.58.2
+export NODE_PATH=/tmp/aleph-motion-deps/node_modules
+export ALEPH_CHAT_MOTION_CERT=/tmp/aleph-motion-web/certificate
+node qa/nsh_s3_chat/panel-motion.cjs \
+  "https://127.0.0.1:$(< /tmp/aleph-motion-web/port)/v1/panel/" \
+  /tmp/aleph-motion-web/ticket /tmp/aleph-motion-web/capture
+```
+
+For Windows Local, start the loopback fixture with `--port 18790` in a fresh directory. Launch the debug shell with scratch `ALEPH_HOME`, `APPDATA`, `LOCALAPPDATA`, and `WEBVIEW2_USER_DATA_FOLDER` paths. Set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to `--remote-debugging-address=127.0.0.1 --remote-debugging-port=18265`. Run the same capture against `http://127.0.0.1:18790/`, pass `-` for the ticket, and append `http://127.0.0.1:18265` for CDP. / Windows Local 使用全新的夹具目录，启动时传 `--port 18790`。用临时 Aleph 与 WebView2 配置和上述回环调试参数启动调试壳。回放使用 `http://127.0.0.1:18790/`，票据参数传 `-`，最后传入 CDP 地址。
+
+For the TUI, start a fresh loopback fixture without `--tls`. Install `node-pty@1.1.0` and `@xterm/headless@5.5.0` in the disposable prefix. Pass the fixture port and profile to the PTY runner. / TUI 使用不带 `--tls` 的新回环夹具。在同一临时依赖目录安装这两个 PTY 包，再向回放脚本传入夹具的端口和配置目录。
+
+```sh
+node qa/browser_live/tui-chat-motion.cjs target/debug/aleph-tui \
+  "ws://127.0.0.1:$(< /tmp/aleph-motion-tui/port)/ws" \
+  "$(< /tmp/aleph-motion-tui/profile)" /tmp/aleph-motion-tui/frames.json
+```
+
+The browser probe records frame-by-frame offsets, text progress, composer position, and the reveal edge. The PTY runner saves rendered terminal screens and verifies the ordered markers, scrollback, and resize. To stop either fixture, create a `stop` file in its output directory. / 浏览器回放逐帧记录滚动偏移、出字进度、输入框位置和渐变。PTY 回放保存终端画面并检查行序、上翻与改宽。运行结束后在夹具输出目录创建 `stop` 文件，即可停止夹具。
+
 ## Evidence / 证据
 
 The selected output directory holds `report.json`, `web-report.json`, fixture-provider decisions and screenshots. See the [R6 continuity receipt](../../docs/superpowers/runs/2026-11-25-nsh-panel-r6-continuity-receipt.md) and the [rich transcript receipt](../../docs/superpowers/runs/2026-11-25-nsh-chat-transcript-receipt.md) for the evidence boundaries. / 输出目录保留报告和截图；验证范围见第六轮会话连续性和富转录收据。
