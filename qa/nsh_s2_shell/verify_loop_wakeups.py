@@ -60,7 +60,7 @@ class WakeupModel(Model):
                 block.get("type") == "tool_result" for block in message["content"]
             ) for message in messages[user_index + 1:])
             if not has_result:
-                command, idle_ms = ("printf 'started\\n'; sleep 6", 1000) if "quiet" in prompt else ("exit 7", None)
+                command, idle_ms = ("sleep 6", 1000) if "quiet" in prompt else ("exit 7", None)
                 arguments = {"cmd": command, "background": True,
                              "monitor": {"prompt": f"{prompt} wake", "idle_ms": idle_ms}}
                 self.requests.append(messages)

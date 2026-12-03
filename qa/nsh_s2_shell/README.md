@@ -45,13 +45,15 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 `verify_loop_wakeups.py --extended` 使用隔离模型和真实 Gateway，验证原会话唤醒、权限、独立 Cron 派发、重启与中断结算、类型化任务事件、工作流、进程监视、原生批次以及 Panel 的 Desktop IPC 路由。单独运行 Web 夹具可通过真实配对验证创建、暂停、恢复、停止，并检查 V1 的权限与提交通知。
 
+Use a trusted installation, such as an unpacked Aleph Desktop release, with the Sandbox and Subagents companions selected under its `aleph-providers` directory. For a development build, stage and select both companion manifests beside the Gateway using the same installer routines as the package. / 使用可信安装目录，例如解包后的 Aleph Desktop 发行包，并确认 `aleph-providers` 目录中的 Sandbox 和 Subagents 已选定版本。开发构建可沿用打包脚本的安装逻辑，在 Gateway 旁安装并选择两个 Provider 的 manifest。
+
 ```bash
-cargo build -p alephcore --bin aleph-server --features test-helpers
+server=/path/to/trusted/aleph-server
 uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
-  --server target/debug/aleph-server --out /tmp/session-wakeup-qa --extended
+  --server "$server" --out /tmp/session-wakeup-qa --extended
 just panel-tsx-web
 uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
-  --server target/debug/aleph-server --out /tmp/session-wakeup-qa \
+  --server "$server" --out /tmp/session-wakeup-qa \
   --panel-dir "interfaces/panel/out-web/Aleph Panel" --node-modules ./node_modules
 ```
 
