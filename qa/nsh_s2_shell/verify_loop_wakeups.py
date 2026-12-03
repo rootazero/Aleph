@@ -375,12 +375,12 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
         if extended:
             receipt["interrupted_budget_wake"] = await interrupted_wake(server, root, env, port, model, session)
             receipt["withdrawn_task_source"] = await withdrawn_task_source(
-                server, env, port, root, session, team_id, model,
+                server, env, port, root, team_id, model,
             )
     return receipt
 
 
-async def withdrawn_task_source(server, env, port, root, session, team_id, model):
+async def withdrawn_task_source(server, env, port, root, team_id, model):
     diagnostic = "capability_projection_diagnostics"
     diagnostic_env = dict(env, ALEPH_CAPABILITY_DIAGNOSTICS="1", ALEPH_GATEWAY_TOOLS_ALLOW=diagnostic)
     prompt = "QA revoked task source must never wake"
@@ -389,7 +389,13 @@ async def withdrawn_task_source(server, env, port, root, session, team_id, model
         return (await rpc.result("loop.wakeup.manage", {"action": "status", "session": session}))["row"]
 
     async with gateway(server, root, diagnostic_env, port, "gateway-revoke-task-source") as rpc:
-        await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
+        seed = await rpc.result("chat.send", {
+            "message": "QA revocable subscription session", "channel": "gui:loop-source-withdrawal",
+        })
+        session = seed["session_key"]
+        await wait_until(read_model(model), lambda requests: any(
+            "QA revocable subscription session" in json.dumps(messages) for messages in requests
+        ), "Task-source fixture session did not reach the model")
         task = (await rpc.result("teams.create_task", {"team_id": team_id, "subject": "QA revocable subscription"}))["task"]
         started = await rpc.result("loop.wakeup.manage", {
             "action": "start", "session": session, "prompt": prompt,
