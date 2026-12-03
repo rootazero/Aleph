@@ -414,8 +414,8 @@ async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
         assert result["success"], result
         return result["row"]
 
-    await manage("stop")
-    await wait_until(row, lambda current: not current["cleanup_pending"], "Batch cleanup remained pending")
+    await wait_until(row, lambda current: current["status"] == "stopped"
+                     and not current["cleanup_pending"], "Batch did not stop after its one wake")
     task = (await rpc.result("teams.create_task", {"team_id": team_id, "subject": "QA retained settlement"}))["task"]
     watched = await manage("start", prompt="QA reopened task wake", max_iterations=1,
                            trigger={"kind": "event", "source": "task_settlement", "id": task["id"]})
