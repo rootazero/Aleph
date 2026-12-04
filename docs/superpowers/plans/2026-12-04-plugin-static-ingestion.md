@@ -39,7 +39,7 @@
 
 ---
 
-### A1 · Restore the baseline and capture comparable inputs / 恢复基线并固定输入
+### Task 1: A1 · Restore the baseline and capture comparable inputs / 恢复基线并固定输入
 
 **Files / 文件:** `src/browser/error.rs:266`, `crates/aleph-slot-api/src/browser/error.rs:226`, `qa/plugins/bench_ingestion.py`, previous [receipt and methodology](../runs/2026-11-28-plugin-capability-composition-receipt.md).
 
@@ -51,7 +51,7 @@
 - [ ] Assemble fixed manifests in single-package and mixed-package cases, including the prior six layouts and additional Pi and DSH packages. Record counts and fixture hashes. Warm runs reuse the same process; cold runs start a new process. Record separate adapter and `aleph-server plugins list` timings, reload after mutation, staged install, and a QA call. Collect at least nine serial samples per case with no overlapping compile. / 固定单包与混合夹具，在无并行编译时采样至少九次，区分适配器与实际入口。
 - [ ] Collect attributable read/metadata counters at existing `inputs` wrappers with identical instrumentation in both builds. Keep raw logs under `target` and commit only reproducible measurement code and summarized evidence. Verify the runner rejects mismatched fixture digests and nonzero exits. / 使用同一插桩统计文件操作，验证测量器拒绝不匹配输入及失败进程。
 
-### A2 · Share the validated install transaction / 共享已校验安装事务
+### Task 2: A2 · Share the validated install transaction / 共享已校验安装事务
 
 **Files / 文件:** `src/extension/marketplace/{installer,mod}.rs`, `src/extension/validation.rs:63`, `src/extension/mod.rs`, `src/gateway/handlers/plugins/handlers/install.rs`, `src/bin/aleph-server/commands/plugins.rs:75`, `qa/plugins/{run.sh,drive_install.py}`.
 
@@ -63,7 +63,7 @@
 - [ ] Replace offline clone-to-final and success-on-malformed behavior with the disk-only function. Keep nonblocking Gateway staging and authorization root recheck immediately before final publication. Add update test asserting `ok` + `runtimeError` after post-commit reload failure, and validate before commit failure preserves old bytes. / 离线复用事务，网关提交前重查目录，并测试更新的两种失败时点。
 - [ ] Run installer tests and `qa/plugins/run.sh install`, `marketplaces`, `scope`. Commit `fix(plugin): validate all install candidates before publication`. / 测试通过后提交。
 
-### A3 · Propagate install scope through the CLI / 连通安装作用域
+### Task 3: A3 · Propagate install scope through the CLI / 连通安装作用域
 
 **Files / 文件:** `interfaces/cli/src/lib.rs:759`, `interfaces/cli/src/commands/plugins_cmd.rs`, `src/bin/aleph-server/commands/plugins.rs:353`, `src/gateway/handlers/plugins/handlers/install.rs:21`, `qa/plugins/drive_install.py`.
 
@@ -74,7 +74,7 @@
 - [ ] Route local ZIP and GitHub release through the same typed ZIP body with scope. Reject unsupported project/local offline direct sources after `parse_scope` and before opening the filesystem transaction. Keep supported marketplace behavior. / 统一 ZIP 载荷并在离线不支持时提前返回。
 - [ ] Run CLI tests, `qa/plugins/run.sh install`, `qa/plugins/run.sh visibility`; require exact expected project paths and zero unintended user-root writes. Commit `fix(cli): preserve plugin install scope across source routes`. / 确认安装范围后提交。
 
-### A4 · Consolidate format selection and cache paths / 统一格式识别和缓存
+### Task 4: A4 · Consolidate format selection and cache paths / 统一格式识别和缓存
 
 **Files / 文件:** `src/extension/manifest/{adapter,inputs,manifest_cache,mod}.rs`, `src/extension/manifest/adapters/{pi,dsh}.rs`, `src/discovery/scanner.rs:725`, `src/builtin_tools/plugin_manage.rs:329`, `src/bin/aleph-server/commands/start/builder/agent_init/{mod.rs,tool_catalog_init.rs}`.
 
@@ -86,7 +86,7 @@
 - [ ] Compare hot allocations and warm/cold timings first. Where clones are material, share immutable cached output internally while preserving public owned projections; keep LRU bounded and validate positive/negative observations outside the cache lock. Repeat with same-size replacement, marker addition/deletion, and concurrent lookup. / 用测量决定是否共享缓存对象，并保留有界与一致性语义。
 - [ ] Run both Rust filters, rerun `qa/plugins/run.sh manifest` and `composition`, and compare A1 harness output for affected package layouts. Commit `refactor(plugin): unify format selection and source-aware caching`. / 验证并提交。
 
-### A5 · Verify and repair the upstream static resource mappings / 校验并修复静态兼容
+### Task 5: A5 · Verify and repair the upstream static resource mappings / 校验并修复静态兼容
 
 **Files / 文件:** `src/extension/manifest/adapters/{mod.rs,auto_discover.rs,pi.rs,dsh.rs,foreign.rs}`, `src/extension/manifest/{cc_plugin_json.rs,cc_plugin_toml.rs}`, `qa/plugins/{plant_plugins.py,plant_dsh.py,drive_composition.py,run.sh}`.
 
@@ -97,7 +97,7 @@
 - [ ] Normalize verified mismatches with existing component-source and contained-path helpers, preserve manifest precedence and recognition scope, and add deterministic diagnostics for unsupported contributions. Verify declarations project once, including same-name resources by scope. / 修复已证实的映射差异，复用现有贡献注册。
 - [ ] Run `qa/plugins/run.sh composition`, `command`, `dsh`, `trust`, and `subagent`. Require actual Skill/Prompt/Agent/Hook/MCP operations where supported, document denied and unsupported cases. Commit `fix(plugin): align static resources with upstream package contracts`. / 通过实际调用后提交。
 
-### A6 · Release static evidence and reference updates / 发布静态实测与参考文档
+### Task 6: A6 · Release static evidence and reference updates / 发布静态实测与参考文档
 
 **Files / 文件:** `docs/reference/{FEATURE_LOCATOR,PLUGIN_SYSTEM,SUBSYSTEM_ROUTING}.md`, `docs/superpowers/runs/2026-12-04-plugin-static-ingestion-receipt.md`.
 
