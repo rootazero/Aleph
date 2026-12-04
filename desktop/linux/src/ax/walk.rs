@@ -171,6 +171,51 @@ impl<'a> Walk<'a> {
         self.element(proxy, depth).await
     }
 
+    /// Search the same bounded tree as `tree`, but materialize only role matches.
+    pub async fn by_role(
+        &mut self,
+        root: &AccessibleProxy<'static>,
+        depth: u32,
+        role: &str,
+    ) -> Vec<AxElement> {
+        if let Some(skeleton) = self.select_cached(root, depth) {
+            use futures::StreamExt as _;
+            let pending: Vec<_> = role_nodes(&skeleton, role)
+                .map(|node| enrich(self.bus, root, node, self.pid, self.budget, false))
+                .collect();
+            return futures::stream::iter(pending)
+                .buffered(ENRICH_CONCURRENCY)
+                .collect()
+                .await;
+        }
+
+        let mut stack: Vec<_> = self.element(root, depth).await.into_iter().collect();
+        let mut matches = Vec::new();
+        while let Some(mut node) = stack.pop() {
+            stack.extend(std::mem::take(&mut node.children).into_iter().rev());
+            if node.role == role {
+                matches.push(node);
+            }
+        }
+        matches
+    }
+
+    fn select_cached(
+        &mut self,
+        root: &AccessibleProxy<'static>,
+        depth: u32,
+    ) -> Option<Vec<SkeletonNode>> {
+        let selection = self.skeleton(root.inner().path().as_str(), depth)?;
+        // Charge all selected non-wrapper nodes, including those filtered out
+        // by a role query. The wrapper ceiling is also a truncation boundary.
+        self.remaining = if selection.overflowed {
+            0
+        } else {
+            self.max_nodes.saturating_sub(selection.charged)
+        };
+        Some(selection.nodes)
+    }
+
     /// Build the tree from the cache, enriching every node concurrently.
     ///
     /// # Why this is a separate pass rather than the recursive walk
@@ -191,26 +236,7 @@ impl<'a> Walk<'a> {
         root: &AccessibleProxy<'static>,
         depth: u32,
     ) -> Option<AxElement> {
-        let root_path = root.inner().path().as_str().to_owned();
-        let selection = self.skeleton(&root_path, depth)?;
-        let skeleton = selection.nodes;
-
-        // Charge the budget for what the skeleton selected — *non-wrapper*
-        // nodes only (see `skeleton`).
-        //
-        // This pass picks its nodes from the cache in one go instead of walking
-        // down one `remaining -= 1` at a time like [`Self::element`], so without
-        // this line the counter never moves on the cached path — which is the
-        // *default* path. `node_count` came back 0 for every successful query,
-        // and `exhausted()` said `false` even when `skeleton` had just cut the
-        // tree at the budget: a silent truncation, the one failure the flag
-        // exists to prevent. The hard-cap overflow is a budget cut too, so it
-        // reports as exhausted.
-        self.remaining = if selection.overflowed {
-            0
-        } else {
-            self.max_nodes.saturating_sub(selection.charged)
-        };
+        let skeleton = self.select_cached(root, depth)?;
 
         // Bounded so a large application cannot open thousands of concurrent
         // D-Bus calls at once: past a point that queues inside the target's
@@ -694,6 +720,20 @@ impl SkeletonNode {
     }
 }
 
+/// Selection is breadth-first for budget fairness. Results follow document order.
+fn role_nodes<'a>(
+    nodes: &'a [SkeletonNode],
+    role: &'a str,
+) -> impl Iterator<Item = &'a SkeletonNode> {
+    let mut stack = vec![0];
+    std::iter::from_fn(move || {
+        let node = &nodes[stack.pop()?];
+        stack.extend(node.children.iter().rev().copied());
+        Some(node)
+    })
+    .filter(move |node| atspi_role_to_ax_role(node.role) == role)
+}
+
 /// Read the attributes the cache does not carry, for one node.
 ///
 /// Geometry, textual and numeric values, action names and the credential-label
@@ -1083,6 +1123,25 @@ mod tests {
         // Multi-byte characters must not be split.
         assert_eq!(truncate_chars("日本語テキスト", 3), "日本語");
         assert_eq!(truncate_chars("", 5), "");
+    }
+
+    #[test]
+    fn role_nodes_follow_document_order_across_depths() {
+        let mut root = skeleton_node(Role::Application, None, InterfaceSet::empty());
+        root.children = vec![1, 2];
+        let mut group = skeleton_node(Role::Panel, None, InterfaceSet::empty());
+        group.children = vec![3];
+        let nodes = [
+            root,
+            group,
+            skeleton_node(Role::Button, Some("later sibling"), InterfaceSet::empty()),
+            skeleton_node(Role::Button, Some("nested first"), InterfaceSet::empty()),
+        ];
+        let titles: Vec<_> = role_nodes(&nodes, "AXButton")
+            .map(|node| node.title.as_deref().unwrap())
+            .collect();
+        assert_eq!(titles, ["nested first", "later sibling"]);
+        assert_eq!(role_nodes(&nodes, "AXTextField").count(), 0);
     }
 
     #[test]
