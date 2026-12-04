@@ -9,6 +9,7 @@ use anyhow::{anyhow, Result};
 
 use crate::extension::capability::{CapabilityDeclaration, CapabilitySource};
 use crate::extension::manifest::{PluginManifest, PluginPermission};
+use crate::extension::native::NativeDeclaration;
 
 /// A package declaration that cannot be imported by this host.
 #[derive(Debug, Clone)]
@@ -36,6 +37,8 @@ pub struct AdapterOutput {
     pub permissions: Vec<PluginPermission>,
     /// Runtime metadata derived from the same package inputs, when applicable.
     pub runtime_manifest: Option<PluginManifest>,
+    /// Optional native entry. Static mounting never interprets it as a capability.
+    pub native: Option<NativeDeclaration>,
     /// Declarations that the selected adapter cannot import.
     pub diagnostics: Vec<ImportDiagnostic>,
 }
@@ -423,6 +426,7 @@ mod tests {
                 },
                 permissions: vec![],
                 runtime_manifest: None,
+                native: None,
                 diagnostics: Vec::new(),
             })
         }

@@ -21,8 +21,38 @@ pub async fn handle_list(request: JsonRpcRequest) -> JsonRpcResponse {
         tracing::warn!("Failed to discover extensions: {}", e);
     }
 
+    let access = current_plugin_access();
+    let preview = if let Some(selector) = request
+        .params
+        .as_ref()
+        .and_then(|value| value.get("nativePreview"))
+    {
+        if !can_approve_native() {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Native preview requires an authenticated operator",
+            );
+        }
+        let Some(selector) = selector.as_str() else {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "nativePreview must be an exact plugin selector",
+            );
+        };
+        match manager
+            .native_preview(&PluginTarget::Exact(selector.into()), &access)
+            .await
+        {
+            Ok(preview) => Some(preview),
+            Err(error) => return plugin_target_error_response(request.id, error),
+        }
+    } else {
+        None
+    };
     let mut plugins: Vec<PluginRow> = manager
-        .plugin_info_visible_to(&current_plugin_access())
+        .plugin_info_visible_to(&access)
         .await
         .into_iter()
         .map(plugin_row)
@@ -56,10 +86,12 @@ pub async fn handle_list(request: JsonRpcRequest) -> JsonRpcResponse {
     // Built from the shared contract type, not a `json!` literal: the envelope
     // key is the last part of a wire shape that stays hand-copied, and two
     // functions in the CLI once disagreed about whether it existed at all.
-    JsonRpcResponse::success(
-        request.id,
-        serde_json::to_value(PluginListResult { plugins }).unwrap_or_else(|_| json!({})),
-    )
+    let mut result =
+        serde_json::to_value(PluginListResult { plugins }).unwrap_or_else(|_| json!({}));
+    if let Some(preview) = preview {
+        result["nativePreview"] = preview;
+    }
+    JsonRpcResponse::success(request.id, result)
 }
 
 /// Uninstall a plugin
@@ -135,15 +167,33 @@ async fn handle_toggle(request: JsonRpcRequest, enabled: bool) -> JsonRpcRespons
         Ok(m) => m,
         Err(e) => return e.with_id(request.id),
     };
-    let target = PluginTarget::from_fields(params.name, params.selector);
-    set_enabled_via_registry(
-        manager,
-        request.id,
-        &target,
-        &current_plugin_access(),
-        enabled,
-    )
-    .await
+    let target = PluginTarget::from_fields(params.target.name, params.target.selector);
+    let access = current_plugin_access();
+    let Some(digest) = params.native_digest.as_deref() else {
+        return set_enabled_via_registry(manager, request.id, &target, &access, enabled).await;
+    };
+    if !can_approve_native() || !matches!(target, PluginTarget::Exact(_)) {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Native approval requires an authenticated operator and an exact plugin selector",
+        );
+    }
+    if let Err(error) = manager.ensure_discovered().await {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string());
+    }
+    match manager
+        .set_plugin_target_enabled_with_native(&target, &access, enabled, true, Some(digest))
+        .await
+    {
+        Ok(result) => plugin_control_response(request.id, result),
+        Err(error) => plugin_target_error_response(request.id, error),
+    }
+}
+
+fn can_approve_native() -> bool {
+    use crate::gateway::caller_identity::{current_caller_role, current_session_control_user};
+    current_caller_role().as_deref() == Some("operator") && current_session_control_user().is_some()
 }
 
 pub(crate) async fn set_enabled_via_registry(

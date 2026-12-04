@@ -213,7 +213,7 @@ pub fn update_plugin_from_cache(
     update_checked(source_path, install_dir, plugin_name, |_| Ok(())).map(|(path, ())| path)
 }
 
-pub(super) fn update_checked<T>(
+pub(in crate::extension) fn update_checked<T>(
     source_path: &Path,
     install_dir: &Path,
     plugin_name: &str,

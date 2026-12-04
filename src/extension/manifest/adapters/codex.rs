@@ -152,6 +152,7 @@ impl ManifestAdapter for CodexAdapter {
             },
             permissions: vec![],
             runtime_manifest,
+            native: None,
             diagnostics: Vec::new(),
         })
     }

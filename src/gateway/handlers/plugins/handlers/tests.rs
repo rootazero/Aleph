@@ -18,7 +18,8 @@ fn test_install_params() {
 fn test_toggle_params() {
     let json = json!({"name": "my-plugin"});
     let params: ToggleParams = serde_json::from_value(json).unwrap();
-    assert_eq!(params.name, "my-plugin");
+    assert_eq!(params.target.name, "my-plugin");
+    assert_eq!(params.native_digest, None);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use crate::output;
 use aleph_client::{AlephClient, CliConfig, CliError, CliResult};
 use aleph_protocol::plugins::{
     InstallFromZipParams, PluginCallToolParams, PluginListResult, PluginNameParams,
-    PluginReloadParams, PluginRuntimeStatus,
+    PluginReloadParams, PluginRuntimeStatus, PluginToggleParams,
 };
 
 /// Render an empty string as a dash.
@@ -238,12 +238,22 @@ pub async fn uninstall(
 }
 
 /// Enable a disabled plugin
-pub async fn enable(server_url: &str, config: &CliConfig, name: &str, json: bool) -> CliResult<()> {
+pub async fn enable(
+    server_url: &str,
+    config: &CliConfig,
+    name: &str,
+    native_digest: Option<String>,
+    json: bool,
+) -> CliResult<()> {
     let (client, _events) = AlephClient::connect(server_url, config).await?;
 
-    let params = PluginNameParams {
+    let target = PluginNameParams {
         name: name.to_string(),
-        selector: None,
+        selector: native_digest.as_ref().map(|_| name.to_owned()),
+    };
+    let params = PluginToggleParams {
+        target,
+        native_digest,
     };
     let result: Value = client.call("plugins.enable", Some(params)).await?;
 
@@ -262,13 +272,14 @@ pub async fn disable(
     server_url: &str,
     config: &CliConfig,
     name: &str,
+    selector: bool,
     json: bool,
 ) -> CliResult<()> {
     let (client, _events) = AlephClient::connect(server_url, config).await?;
 
     let params = PluginNameParams {
         name: name.to_string(),
-        selector: None,
+        selector: selector.then(|| name.to_owned()),
     };
     let result: Value = client.call("plugins.disable", Some(params)).await?;
 
@@ -369,9 +380,29 @@ pub async fn reload(server_url: &str, config: &CliConfig, name: &str, json: bool
 }
 
 /// Show detailed info about a specific plugin
-pub async fn info(server_url: &str, config: &CliConfig, name: &str, json: bool) -> CliResult<()> {
+pub async fn info(
+    server_url: &str,
+    config: &CliConfig,
+    name: &str,
+    native: bool,
+    json: bool,
+) -> CliResult<()> {
     let (client, _events) = AlephClient::connect(server_url, config).await?;
 
+    if native {
+        let result: Value = client
+            .call(
+                "plugins.list",
+                Some(serde_json::json!({"nativePreview": name})),
+            )
+            .await?;
+        let preview = result
+            .get("nativePreview")
+            .ok_or_else(|| CliError::Other("Gateway did not return native approval data".into()))?;
+        output::print_json(preview);
+        client.close().await?;
+        return Ok(());
+    }
     let result: Value = client.call("plugins.list", None::<()>).await?;
 
     // This used to call `result.as_array()` on a response the server has
