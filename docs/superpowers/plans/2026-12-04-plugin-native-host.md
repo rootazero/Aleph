@@ -39,7 +39,7 @@
 
 ---
 
-### B1 · Normalize and approve prepared native packages / 规范化并批准预备包
+### Task 1: B1 · Normalize and approve prepared native packages / 规范化并批准预备包
 
 **Files / 文件:** `src/extension/native.rs`, `src/extension/mod.rs`, `src/extension/manifest/{adapter.rs,adapters/{pi,dsh}.rs}`, `src/extension/plugin_trust.rs`, `src/gateway/handlers/plugins/{types.rs,handlers/manage.rs}`, `src/extension/marketplace/mod.rs`.
 
@@ -51,7 +51,7 @@
 - [ ] Reuse `plugin.enable` for explicit native authorization and `plugin.disable`/trust revocation for withdrawal. Expose status through current plugin view, and check B1 content equality inside the scope update lock before replacing an enabled native package. / 在现有入口接通批准、状态、撤回及更新检查。
 - [ ] Run `cargo test --locked -p alephcore --lib extension::` with B1 targeted results, then `qa/plugins/run.sh trust`, `scope`, and `marketplaces`. Commit `feat(plugin): bind native approval to a prepared package`. / 验证后提交。
 
-### B2 · Attach a managed provider to the plugin lifecycle / 连接受监管的插件 Provider
+### Task 2: B2 · Attach a managed provider to the plugin lifecycle / 连接受监管的插件 Provider
 
 **Files / 文件:** `src/extension/{lifecycle,plugin_ops}.rs`, `src/gateway/native_plugin/mod.rs`, `src/gateway/mod.rs`, `src/gateway/provider_process/mod.rs`, `src/capability/provider.rs`.
 
@@ -63,7 +63,7 @@
 - [ ] Wire Core unload/disable/revoke and shutdown through closed admission, cancellation, retire/completion check, bounded process stop, and state removal. Check native update content guard after any concurrent lifecycle change. / 连通完整撤回顺序和并发更新检查。
 - [ ] Run `cargo test --locked -p alephcore --lib capability::provider`, `gateway::provider_process`, and `gateway::native_plugin` with separate filters. Commit `feat(plugin): manage native host lifecycle through provider leases`. / 通过三个筛选器后提交。
 
-### B3 · Invoke a real Pi command / 调用真实 Pi 原生命令
+### Task 3: B3 · Invoke a real Pi command / 调用真实 Pi 原生命令
 
 **Files / 文件:** `src/gateway/native_plugin/pi.rs`, `src/gateway/native_plugin/mod.rs`, existing scoped tool/capability registration, `qa/plugins/{run.sh,drive_native.py,fixtures/native/pi/}`.
 
@@ -75,7 +75,7 @@
 - [ ] Register through existing scoped Capability tool callable and complete with the B2 lease. Test from the project's agent/router with a real extension callback emitting its marker and a failing variant. Exercise admitted discovery, scope refusal, disable with one call in flight, and process/state cleanup. / 使用真实 Agent/工具入口验证执行和撤回。
 - [ ] Run the Pi Rust tests plus `qa/plugins/run.sh native-pi` and `visibility`. Commit `feat(plugin): invoke approved Pi commands through scoped capabilities`. / 通过实机与回归后提交。
 
-### B4 · Run and observe a real DSH Cordis tool / 运行并观测真实 DSH Cordis 工具
+### Task 4: B4 · Run and observe a real DSH Cordis tool / 运行并观测真实 DSH Cordis 工具
 
 **Files / 文件:** `src/gateway/native_plugin/{dsh.rs,dsh_profile/}`, `src/acp/{capability,incoming,session}.rs`, `qa/plugins/{run.sh,drive_native.py,fixtures/native/dsh/}`.
 
@@ -87,7 +87,7 @@
 - [ ] Run the ACP transport on the existing managed child's stdio. Mount a scoped Agent descriptor. Keep native permissions deny-by-default for unbound requests and allow only operations already covered by the admitted scope/generation and profile allowlist. Forward structured tool terminal outcomes on authorized Agent calls and reject stale results. / 复用 ACP 协议和 Agent，确保生产调用可见工具终态。
 - [ ] Verify `qa/plugins/run.sh native-dsh` drives real `dsh acp`, receives correlated `tool_call`/`tool_call_update` evidence, checks denial, then proves process exits and state is removed. Run `cargo test --locked -p alephcore --lib acp::`, `qa/plugins/run.sh dsh`, and `subagent`. Commit `feat(plugin): expose approved Cordis tools through a scoped ACP agent`. / 实机验证并保留既有 ACP/MCP 行为后提交。
 
-### B5 · Close the production verification and docs / 完成生产验证与文档
+### Task 5: B5 · Close the production verification and docs / 完成生产验证与文档
 
 **Files / 文件:** `qa/plugins/{run.sh,drive_native.py}`, `docs/reference/{FEATURE_LOCATOR,PLUGIN_SYSTEM,SUBSYSTEM_ROUTING}.md`, `docs/superpowers/runs/2026-12-04-plugin-native-host-receipt.md`.
 
