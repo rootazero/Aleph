@@ -48,7 +48,7 @@ use super::backend::BrowserBackend;
 use super::engine::process::LaunchRequest;
 use super::engine::registry::EngineRegistry;
 use super::engine::{
-    capabilities, supported_by, Cap, Engine, EngineCapabilities, EngineHandle, EngineLaunch,
+    Cap, Engine, EngineCapabilities, EngineHandle, EngineLaunch, capabilities, supported_by,
 };
 use super::error::BrowserError;
 use super::network_policy::BrowserSsrfGuard;
@@ -461,35 +461,18 @@ pub(crate) fn map_cdp_err(engine: Engine, method: &str, err: CdpError) -> Browse
             code,
             message,
         },
-        CdpError::Disconnected(reason) => BrowserError::EngineFailure {
+        CdpError::Disconnected(reason) => BrowserError::CdpOutcomeUnknown {
             engine,
+            method: method.to_owned(),
             reason: format!(
-                // `migrate: false` is not decoration on this arm. The handle
-                // is still parked, so `switch_engine` runs — and its first act
-                // is `Network.getAllCookies` on the connection that just
-                // reported `Disconnected`, which returns the same error and
-                // lands the reader back here. Naming the argument is what makes
-                // the named door actually open (判据 §14).
-                "the {} process stopped answering ({reason:?}); reopen it with \
-                 `browser_open`, or move to the other engine with \
-                 `browser_session{{action:\"switch_engine\", migrate:false}}` — the \
-                 state cannot be carried off a connection that is already gone",
-                engine.as_str()
+                "the connection closed ({reason:?}). Reopen it with `browser_open`, or move to \
+                 the other engine with `browser_session{{action:\"switch_engine\", migrate:false}}`"
             ),
         },
-        CdpError::Transport(detail) => BrowserError::EngineFailure {
+        CdpError::Transport(_) | CdpError::Decode(_) => BrowserError::CdpOutcomeUnknown {
             engine,
-            reason: format!(
-                "CDP transport failure talking to {}: {detail}; reopen it with \
-                 `browser_open`",
-                engine.as_str()
-            ),
-        },
-        CdpError::Decode(detail) => BrowserError::Cdp {
-            engine,
-            method: method.to_string(),
-            code: 0,
-            message: format!("could not decode the engine's answer: {detail}"),
+            method: method.to_owned(),
+            reason: err.to_string(),
         },
     }
 }
@@ -1460,14 +1443,16 @@ mod tests {
             CdpError::Disconnected(CloseReason::PeerClosed),
         );
         match gone {
-            BrowserError::EngineFailure { engine, ref reason } => {
+            BrowserError::CdpOutcomeUnknown {
+                engine, ref reason, ..
+            } => {
                 assert_eq!(engine, Engine::Obscura);
                 assert!(
                     reason.contains("browser_open"),
                     "a fail-closed answer must name the door that reopens it: {reason}"
                 );
             }
-            other => panic!("expected EngineFailure, got {other:?}"),
+            other => panic!("expected CdpOutcomeUnknown, got {other:?}"),
         }
     }
 
@@ -1510,8 +1495,8 @@ mod tests {
     // that the allowance is exactly that wide and that a refusal happens
     // before the refused future is polled.
 
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use aleph_cdp::{CdpConnection, ConnectOptions, SessionId};
     use aleph_protocol::browser_live::{
@@ -1519,7 +1504,7 @@ mod tests {
         ViewerBinding, ViewerPermission, ViewportCssPx,
     };
 
-    use super::{CdpBackend, MutationScope, MUTATION_SCOPE};
+    use super::{CdpBackend, MUTATION_SCOPE, MutationScope};
     use crate::browser::engine::{EngineHandle, TabEntry};
     use crate::browser::live::control::TargetControl;
 
