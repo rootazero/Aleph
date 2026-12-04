@@ -91,3 +91,24 @@ Each stage used a fresh Gateway home, the real Gateway and CLI, a mock model pro
 | `replay-denied` | 0 | 0 | Repair / 修复 | 25 |
 | `replay-withheld` | 0 | 0 | Repair / 修复 | 26 |
 | `replay-identity` | 0 | 0 | Repair / 修复 | 26 |
+
+## End-to-end Gateway A/B / Gateway 端到端对照
+
+The baseline production source was `39e863d5e9b93aa3d844f7329fbc28a6a4183851`. The candidate production source was `da4f986e56556711f4db5f4f137d3a92d4cd6d85`. Both ran the fixture and comparison driver from `084ed1c88` on the same host. The dev pair used Rust 1.99.1. The frozen baseline Gateway was linked against its original dev Core, and the candidate was built with `test-helpers` and 128 Core codegen units for the crash scenarios. The timing fixtures enabled no replay barriers. These dev timings include the build-configuration difference.
+
+基线生产源码为 `39e863d5e9b93aa3d844f7329fbc28a6a4183851`，候选生产源码为 `da4f986e56556711f4db5f4f137d3a92d4cd6d85`。两版在同一主机使用 `084ed1c88` 的场景与测量驱动。dev 对照使用 Rust 1.99.1。冻结基线 Gateway 链接原始 dev Core，候选版沿用崩溃验收所用的 `test-helpers` 和 128 个 Core 代码生成单元。计时场景未开启重放暂停点。此组 dev 耗时包含构建配置差异。
+
+Each fixture ran one warm-up pair and five measured pairs with alternating A/B order. Each sample used a fresh Gateway home. An independent read-only SQLite connection polled every 5 ms for committed answers after the recorded session boundary. The monotonic action clock starts at the explicit resume command for `denied` and `parked`, or the final boot for `attribute`. The boot clock starts just before Gateway exec. The long fixture inserts 100,000 valid synthetic `HookMemo` events while the Gateway is down. [Measurement driver](../../../qa/resume_boundary/measure_recovery.py)
+
+每组先预热一对，再交替运行五对计时样本。每轮使用独立 Gateway home。只读 SQLite 连接每 5 毫秒检查一次记录边界之后已提交的响应。`denied` 与 `parked` 的操作时钟从显式 resume 命令起算，`attribute` 从最后一次启动起算。启动时钟从 Gateway exec 前起算。长会话在 Gateway 停机时插入 100,000 条有效的合成 `HookMemo` 事件。 [测量驱动](../../../qa/resume_boundary/measure_recovery.py)
+
+| Dev fixture / 场景 | Action → last answer A / 基线 ms | Action → last answer B / 候选 ms | Boot → last answer A / 基线 ms | Boot → last answer B / 候选 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `denied` | 60.900 [58.684, 68.247] | 58.595 [57.207, 113.372] | 1,392.556 [1,365.598, 1,468.991] | 1,488.506 [1,405.540, 2,173.355] |
+| `parked` | 111.667 [99.496, 133.155] | 85.637 [58.967, 111.139] | 2,144.452 [1,687.360, 2,214.329] | 1,921.861 [1,345.265, 2,045.207] |
+| `attribute` (two calls / 两条调用) | 719.223 [662.130, 747.066] | 745.418 [632.814, 912.512] | 719.223 [662.130, 747.066] | 745.418 [632.814, 912.512] |
+| `parked` + 100,000 historical events / 历史事件 | 8,106.490 [7,862.662, 9,972.916] | 8,055.712 [7,811.616, 8,126.108] | 11,203.198 [10,977.560, 14,032.890] | 11,044.747 [10,892.669, 11,169.206] |
+
+Values are median [min, max] for five samples per build. All 48 fixture runs, including warm-up, passed with equal stored error contents, withholding flags and model request counts. The three explicit-resume fixtures each persisted one withheld error and had one resumed model turn, zero replays, and zero receipt errors. `attribute` persisted two withheld errors and resumed once on boot. The query benchmark and process benchmark have different denominators. The three one-call fixtures and the two-call fixture time common repair outcomes. Active replay competition is verified in the crash stages above and cross-turn ID reuse in the Rust and query tests.
+
+数据为每版五次采样的中位数 [最小值, 最大值]。计入预热的 48 次验收全部通过，持久错误内容、withheld 标记和模型请求次数一致。三组显式续跑场景每次持久化一个 withheld 错误，模型续跑一次，重放次数和回执错误数均为零。`attribute` 落盘两个 withheld 错误，启动时续跑一次。单条查询和完整进程恢复采用不同测量范围。三个单调用场景和一个双调用场景统一比较两版修复结果。活跃重放竞争由上述崩溃场景验证，跨轮次 ID 复用由 Rust 与查询测试验证。
