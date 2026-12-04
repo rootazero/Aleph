@@ -4,7 +4,7 @@
 // owns validation, authorization and every derived value, so the Panel never
 // decides whether a trigger is legal. A refused request is reported as such
 // instead of being retried with a different guess.
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button, Input, Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
@@ -19,6 +19,7 @@ import {
   triggerLabel,
   type TriggerKind,
   type WakeupRow,
+  wakeupSessionLabels,
   type WakeupSession,
   type WakeupTrigger,
 } from "./sessionWakeupFields";
@@ -151,7 +152,8 @@ export function SessionWakeupEditor(props: {
     }
   }
 
-  const sessionLabel = (entry: WakeupSession) => entry.label || entry.topic || entry.key;
+  const sessionLabels = computed(() => wakeupSessionLabels(props.sessions));
+  const sessionLabel = (entry: WakeupSession) => sessionLabels().get(entry.key) ?? entry.key;
 
   return <View class="flex-1 gap-3 p-4">
     <Text class="font-semibold text-foreground">{existing ? "Edit session wakeup" : "New session wakeup"}</Text>

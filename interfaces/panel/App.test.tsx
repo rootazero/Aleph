@@ -426,10 +426,11 @@ test("session wakeups create edit pause resume stop and open", async () => {
   const requests: Record<string, unknown>[] = [];
   const rows: Record<string, unknown>[] = [];
   const sessionQueries: unknown[] = [];
+  const sessions = [{ key: "s-2", label: "Release notes", message_count: 3 }];
   const app = await openPanel({ host: { handlers: gateway({
     "sessions.list": (params) => {
       if ((params as { owned_only?: boolean } | null)?.owned_only) sessionQueries.push(params);
-      return { sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 };
+      return { sessions: [...sessions], count: sessions.length };
     },
     "loop.list": () => ({ loops: [], rows: rows.map((row) => ({ ...row })) }),
     "loop.wakeup.manage": (params) => {
@@ -461,20 +462,23 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.press("Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("No session wakeups.");
+  await app.waitUntil(() => sessionQueries.length === 1);
+  sessions.push({ key: "s-1", label: "Release notes", message_count: 3 });
   await app.press("New session wakeup");
-  await app.press("label:Wakeup session Release notes");
-  expect(sessionQueries).toContainEqual({ owned_only: true });
+  await app.waitFor("Release notes · s-2");
+  await app.press("label:Wakeup session Release notes · s-1");
+  expect(sessionQueries).toEqual([{ owned_only: true }, { owned_only: true }]);
   await app.type("label:Session wakeup prompt", "Check the release");
   await app.press("Create session wakeup");
   await app.waitFor("Session wakeup created.");
-  await app.waitFor("Release notes · active");
+  await app.waitFor("Release notes · s-1 · active");
   const withoutKey = () => requests.map(({ idempotency_key, ...fields }) => {
     expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
     return fields;
   });
   expect(withoutKey()).toContainEqual({ action: "start", session: "s-1", prompt: "Check the release",
     trigger: { kind: "fixed", interval_ms: 300000 } });
-  await app.press("label:Open session wakeup Release notes");
+  await app.press("label:Open session wakeup Release notes · s-1");
   await app.waitFor("Status · active");
   await app.waitFor("Trigger · Fixed · every 5m");
   await app.waitFor("Target session · s-1");
@@ -492,7 +496,7 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.waitFor("Session wakeup updated.");
   expect(withoutKey()).toContainEqual({ action: "update", session: "s-1", prompt: "Check the release again",
     trigger: { kind: "fixed", interval_ms: 300000 }, max_iterations: 10, token_budget: 1000 });
-  await app.press("label:Open session wakeup Release notes");
+  await app.press("label:Open session wakeup Release notes · s-1");
   await app.waitFor("Status · active");
   await app.press("Stop session wakeup");
   await app.waitFor("Session wakeup stopped.");

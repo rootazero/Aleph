@@ -347,10 +347,9 @@ impl Shared {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
         if let Target::Remote(gateway) = &self.target {
-            let token_authorization = !remote::is_loopback(gateway);
             state["endpoint"] = json!(gateway);
-            state["pairing"] = json!(token_authorization && link.state == "disconnected");
-            state["token_authorization"] = json!(token_authorization);
+            state["pairing"] = json!(link.state == "disconnected");
+            state["token_authorization"] = json!(true);
         }
         if let Some(binding) = link.voice_binding {
             state["voice_binding"] = json!(binding);
