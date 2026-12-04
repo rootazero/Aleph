@@ -626,6 +626,28 @@ impl ExtensionManager {
             .collect()
     }
 
+    pub(crate) async fn capability_setting_plugins(
+        &self,
+        access: &PluginAccess,
+    ) -> Vec<(PluginInfo, bool)> {
+        let _guard = self.load_guard.lock().await;
+        let config = self.plugins_config.read().await;
+        self.plugin_registry
+            .read()
+            .await
+            .list_plugins()
+            .into_iter()
+            .filter(|record| access.allows(&record.scope_key))
+            .map(|record| {
+                (
+                    PluginInfo::from(record),
+                    config.activation_for(&record.instance_key(), record.origin)
+                        == super::plugin_state::Activation::Enabled,
+                )
+            })
+            .collect()
+    }
+
     /// Get a specific plugin record by name.
     pub async fn get_plugin_record(&self, name: &str) -> Option<PluginRecord> {
         self.plugin_registry.read().await.get_plugin(name).cloned()
@@ -1076,8 +1098,32 @@ impl ExtensionManager {
         enabled: bool,
         allow_claude_cache: bool,
     ) -> Result<Result<PluginControlOutcome, PluginControlError>, PluginTargetError> {
+        self.set_plugin_target_enabled_guarded(target, access, enabled, allow_claude_cache, None)
+            .await
+    }
+
+    pub(crate) async fn set_plugin_target_enabled_guarded(
+        &self,
+        target: &PluginTarget,
+        access: &PluginAccess,
+        enabled: bool,
+        allow_claude_cache: bool,
+        current: Option<&(dyn Fn(&PluginInfo, bool) -> bool + Sync)>,
+    ) -> Result<Result<PluginControlOutcome, PluginControlError>, PluginTargetError> {
         let guard = self.load_guard.lock().await;
         let instance = self.resolve_plugin_target(target, access).await?;
+        if let Some(check) = current {
+            let config = self.plugins_config.read().await;
+            let registry = self.plugin_registry.read().await;
+            let record = registry
+                .get_plugin_instance(&instance)
+                .ok_or(PluginTargetError::NotFound)?;
+            let enabled = config.activation_for(&instance, record.origin)
+                == super::plugin_state::Activation::Enabled;
+            if !check(&PluginInfo::from(record), enabled) {
+                return Err(PluginTargetError::ActivationConflict);
+            }
+        }
         if enabled && !allow_claude_cache {
             let registry = self.plugin_registry.read().await;
             let record = registry

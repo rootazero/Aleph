@@ -3,6 +3,7 @@
 //! Interactive terminal interface for Aleph Gateway.
 //! Can be used as a library (from CLI's `chat` command) or standalone binary.
 
+pub mod capability_settings;
 pub mod tui;
 pub mod viewer_launcher;
 

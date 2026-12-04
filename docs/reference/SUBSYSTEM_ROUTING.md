@@ -26,6 +26,7 @@
 | `src/mcp/` · `src/hub/` | FL §5.20 §5.24 · [ALEPH_HUB.md](ALEPH_HUB.md) FL §5.21 | E.9 | `qa/plugins/run.sh` |
 | `src/loop_graph/` `src/workflow/` · `src/identity/` | [GRAPH_LAYER.md](GRAPH_LAYER.md) FL §4.12 · [AGENT_IDENTITY.md](AGENT_IDENTITY.md) FL §5.17 | E.3 E.0 | — |
 | `src/config/` `src/diagnostics/` | FL §5.8 §5.9 §5.10 §5.24 | E.8 E.3 | — |
+| `src/capability/settings.rs` · `capabilities.settings.*` · CLI / NSH | [Capability activation settings / 能力启停设置](CAPABILITY_SETTINGS.md) | E.4 E.7 E.8 | `cargo test -p alephcore --lib capability_settings` · `cargo test -p aleph-cli capability_settings` · `just panel-tsx-test` |
 | `src/sandbox/` `crates/aleph-sandbox-provider/` `crates/aleph-sandbox-provider-ipc/` | [SANDBOX.md](SANDBOX.md) · FL §3.7 §3.8 §3.15 · [RELEASE.md](RELEASE.md) | E.7 E.13 E.14 E.15 | [Installed lifecycle](../../qa/sandbox/release_lifecycle.py) · [Gateway cold start and live config](../../qa/sandbox/gateway_startup.py) · [Managed browser](../../qa/browser_managed/run.sh) |
 | `src/orchestrator/` | [AGENT_SYSTEM.md](AGENT_SYSTEM.md) · FL §3.16 · run 的 flow 通道契约（`FlowRequest.event_tx` · `flow_event_channel` · `FlowStreamEvent::Trace`）→ FL §6.13 | E.0 E.4 | — |
 | `src/a2a/` | [A2A.md](A2A.md) · FL §4.15 | E.0 · E.4 · E.9 | `qa/a2a/run.sh gateway <sdk-version>` |

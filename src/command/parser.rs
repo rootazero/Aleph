@@ -54,12 +54,16 @@ pub struct ParsedCommand {
 /// actual source.
 #[derive(Debug, Clone)]
 pub enum CommandContext {
+    /// A recognized slash command whose administrative activation is off.
+    Disabled,
     /// Builtin / native / plugin command — direct-tool fast path.
     Builtin {
         /// Direct-tool dispatch target. See the variant doc for what each
         /// producer writes here.
         tool_name: String,
     },
+    /// List tools currently visible for one MCP server.
+    McpServer { server_name: String },
     /// MCP tool context
     Mcp {
         /// Server name
@@ -130,7 +134,11 @@ pub struct CommandParser {
 pub(crate) async fn provider_skill_is_invocable(
     entry: &crate::skill::provider::SkillEntry,
 ) -> bool {
-    let metadata = &entry.summary.metadata;
+    skill_has_slash_alias(&entry.summary.metadata)
+        && crate::skill::provider::is_enabled(&entry.summary.metadata).await
+}
+
+fn skill_has_slash_alias(metadata: &crate::domain::skill::SkillMetadata) -> bool {
     metadata.is_user_invocable()
         && !metadata.id.as_str().is_empty()
         && metadata
@@ -138,7 +146,6 @@ pub(crate) async fn provider_skill_is_invocable(
             .as_str()
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-        && crate::skill::provider::is_enabled(metadata).await
 }
 
 impl CommandParser {
@@ -176,6 +183,33 @@ impl CommandParser {
         let visible = crate::extension::visibility::manager_backed_owner_visible();
         let command = input.strip_prefix('/')?;
         let first = command.split_whitespace().next()?;
+        if let Some(id) = first.strip_prefix("mcp:").filter(|id| !id.is_empty()) {
+            if !id.contains(':') {
+                let access =
+                    crate::extension::plugin_target::PluginAccess::Scoped(visibility.clone());
+                if self
+                    .tool_registry
+                    .command_mcp()
+                    .is_some_and(|manager| manager.server_in_scope(id, &access))
+                {
+                    let context = if self.tool_registry.mcp_command_enabled(id).await {
+                        CommandContext::McpServer {
+                            server_name: id.to_owned(),
+                        }
+                    } else {
+                        CommandContext::Disabled
+                    };
+                    return Some(ParsedCommand {
+                        source_type: ToolSourceType::Mcp,
+                        command_name: first.to_owned(),
+                        tool_id: first.to_owned(),
+                        arguments: None,
+                        context,
+                        owning_plugin: None,
+                    });
+                }
+            }
+        }
         if let Some((root, (plugin_id, name))) =
             visibility.project_root.as_ref().zip(first.split_once(':'))
         {
@@ -229,10 +263,11 @@ impl CommandParser {
             .entries
             .iter()
             .find(|entry| entry.summary.metadata.id.as_str() == id)?;
-        if !provider_skill_is_invocable(entry).await {
+        let metadata = &entry.summary.metadata;
+        if !skill_has_slash_alias(metadata) {
             return None;
         }
-        let metadata = &entry.summary.metadata;
+        let enabled = crate::skill::provider::is_enabled(metadata).await;
         let ticket = &entry.summary.ticket;
         let arguments = command[first.len()..].trim();
         Some(ParsedCommand {
@@ -244,12 +279,16 @@ impl CommandParser {
             ),
             arguments: (!arguments.is_empty()).then(|| arguments.to_owned()),
             owning_plugin: None,
-            context: CommandContext::ProviderSkill {
-                skill_id: id.to_owned(),
-                display_name: metadata.name.clone(),
-                root_id: ticket.root_id.clone(),
-                digest: hex::encode(ticket.digest),
-                generation: entry.provider_generation(),
+            context: if enabled {
+                CommandContext::ProviderSkill {
+                    skill_id: id.to_owned(),
+                    display_name: metadata.name.clone(),
+                    root_id: ticket.root_id.clone(),
+                    digest: hex::encode(ticket.digest),
+                    generation: entry.provider_generation(),
+                }
+            } else {
+                CommandContext::Disabled
             },
         })
     }
@@ -267,7 +306,15 @@ impl CommandParser {
             crate::extension::visibility::catalog_owner(&resolved.tool).map(str::to_owned);
         let command_name = resolved.tool.name.clone();
         let tool_id = resolved.tool.id.clone();
-        let context = tool_to_command_context(resolved.tool)?;
+        let enabled = match &resolved.tool.source {
+            ToolSource::Mcp { server } => self.tool_registry.mcp_command_enabled(server).await,
+            _ => self.tool_registry.command_is_enabled(&tool_id).await,
+        };
+        let context = if enabled {
+            tool_to_command_context(resolved.tool)?
+        } else {
+            CommandContext::Disabled
+        };
 
         Some(ParsedCommand {
             source_type,
@@ -374,6 +421,38 @@ mod tests {
 
     fn create_test_registry() -> Arc<ToolCatalog> {
         Arc::new(ToolCatalog::new())
+    }
+
+    #[tokio::test]
+    async fn disabled_builtin_remains_recognized_by_canonical_name_and_alias() {
+        let catalog = create_test_registry();
+        catalog.register_builtin_tools().await;
+        let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+        catalog.bind_command_config(&config);
+        let parser = CommandParser::new(catalog.clone());
+        assert!(parser.parse_async("/cron").await.is_some());
+        config
+            .write()
+            .await
+            .commands
+            .builtin_enabled
+            .insert("builtin:cron_manage".into(), false);
+
+        for input in ["/cron status", "/cron_manage status"] {
+            let parsed = parser.parse_async(input).await.unwrap();
+            assert!(matches!(parsed.context, CommandContext::Disabled));
+            assert_eq!(parsed.tool_id, "builtin:cron_manage");
+        }
+        assert!(!catalog
+            .list_root_commands()
+            .await
+            .iter()
+            .any(|entry| entry.id == "builtin:cron_manage"));
+        assert!(!catalog
+            .suggest_commands("cron", 10)
+            .await
+            .iter()
+            .any(|name| name.contains("cron")));
     }
 
     #[tokio::test]

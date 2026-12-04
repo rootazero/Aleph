@@ -89,6 +89,7 @@ impl Attempt {
 pub(super) struct Definitions {
     servers: HashMap<String, Definition>,
     next_generation: u64,
+    server_enabled: std::collections::BTreeMap<String, bool>,
 }
 
 impl Definitions {
@@ -98,6 +99,21 @@ impl Definitions {
 
     pub(super) fn iter(&self) -> impl Iterator<Item = &Definition> {
         self.servers.values()
+    }
+
+    pub(super) fn apply_server_activation(
+        &mut self,
+        enabled: &std::collections::BTreeMap<String, bool>,
+    ) {
+        if &self.server_enabled == enabled {
+            return;
+        }
+        self.server_enabled = enabled.clone();
+        for (id, row) in &self.servers {
+            if self.server_enabled.get(id) == Some(&false) {
+                Self::cancel(row.attempt.as_ref());
+            }
+        }
     }
 
     /// A persisted edit may replace a persisted row. Replacing a plugin's row
@@ -145,6 +161,9 @@ impl Definitions {
         access: &PluginAccess,
         explicit: bool,
     ) -> Option<(Arc<Attempt>, bool)> {
+        if self.server_enabled.get(id) == Some(&false) {
+            return None;
+        }
         let row = self.servers.get_mut(id)?;
         if !access.allows(row.owner.scope())
             || (!explicit && (row.stopped || !row.config.auto_start))
@@ -273,6 +292,28 @@ mod tests {
         definitions.forget("fixture", &first);
         let (second, _) = definitions.begin("fixture", &access, true).unwrap();
         assert_ne!(first.key(1, "fixture"), second.key(1, "fixture"));
+    }
+
+    #[test]
+    fn mcp_server_admission_distinguishes_durable_disable_from_auto_start() {
+        let mut definitions = Definitions::default();
+        definitions
+            .insert(server(false), DefinitionOwner::Persisted)
+            .unwrap();
+        let access = PluginAccess::global();
+        assert!(definitions.begin("fixture", &access, false).is_none());
+        let (active, _) = definitions.begin("fixture", &access, true).unwrap();
+
+        definitions.apply_server_activation(&[("fixture".into(), false)].into());
+        assert!(active.cancelled.is_cancelled());
+        assert!(!definitions.matches("fixture", &active));
+        assert!(definitions.begin("fixture", &access, true).is_none());
+        definitions.forget("fixture", &active);
+
+        definitions.apply_server_activation(&Default::default());
+        assert!(definitions.begin("fixture", &access, false).is_none());
+        let (reopened, _) = definitions.begin("fixture", &access, true).unwrap();
+        assert_ne!(active.key(1, "fixture"), reopened.key(1, "fixture"));
     }
 
     #[test]

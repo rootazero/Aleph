@@ -2,6 +2,7 @@ import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
+import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
 
 type Plugin = {
   name: string;
@@ -24,7 +25,7 @@ type Offer = {
 type Browse = { plugins: Offer[]; problems: { marketplace: string; reason: string }[] };
 type Update = { ok: boolean; updated?: boolean; to?: string; runtimeError?: string | null };
 
-export function GatewayPlugins({ sdk }: { sdk: PanelSdk }) {
+export function GatewayPlugins({ sdk, capabilitySettings }: { sdk: PanelSdk; capabilitySettings?: CapabilitySettingsModel | null }) {
   const market = signal<Marketplace[]>([]);
   const plugins = signal<Plugin[]>([]);
   const browse = signal<Browse | null>(null);
@@ -120,10 +121,15 @@ export function GatewayPlugins({ sdk }: { sdk: PanelSdk }) {
             <View class="gap-1 rounded-(--radius) border border-border p-2">
               <Text class="text-foreground">{plugin().name} {plugin().version}</Text>
               <Text class="text-muted-foreground">{plugin().status_detail ?? plugin().status}</Text>
+              <If when={capabilitySettings && plugin().selector}>
+                {() => capabilitySettings && <CapabilityActivation model={capabilitySettings} kinds={["plugin"]} filter={(item) => item.id === `plugin:${plugin().selector}`} />}
+              </If>
               <If when={plugin().selector && plugin().origin !== "claude_cache"}>
                 <View class="flex-row flex-wrap gap-2">
                   <Button disabled={blocked()} accessibilityLabel={`Update plugin ${plugin().name}`} onPress={() => confirm("plugin.update", target(), `Update ${plugin().name}?`, "Plugin updated.")}><Text>Update</Text></Button>
-                  <Button disabled={blocked()} onPress={() => write(plugin().enabled ? "plugins.disable" : "plugins.enable", target(), "Plugin state saved.")}><Text>{plugin().enabled ? "Disable" : "Enable"}</Text></Button>
+                  <If when={!capabilitySettings || capabilitySettings.unsupported()}>
+                    <Button disabled={blocked()} onPress={() => write(plugin().enabled ? "plugins.disable" : "plugins.enable", target(), "Plugin state saved.")}><Text>{plugin().enabled ? "Disable" : "Enable"}</Text></Button>
+                  </If>
                   <Button disabled={blocked()} onPress={() => confirm("plugins.uninstall", target(), `Remove ${plugin().name}?`, "Plugin removed.")}><Text>Remove</Text></Button>
                 </View>
               </If>

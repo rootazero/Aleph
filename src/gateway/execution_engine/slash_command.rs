@@ -245,6 +245,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         .map_err(ExecutionError::Failed)?;
 
         let mode_type = mode["type"].as_str().unwrap_or("");
+        if mode_type == "disabled" {
+            let name = mode["command_name"].as_str().unwrap_or("command");
+            return Err(ExecutionError::Failed(format!("/{name} is disabled")));
+        }
+        if let Some(id) = mode["catalog_command_id"].as_str() {
+            let parser =
+                self.command_parser.read().await.clone().ok_or_else(|| {
+                    ExecutionError::Failed("Command catalogue is unavailable".into())
+                })?;
+            if !parser.tool_registry().command_is_enabled(id).await {
+                return Err(ExecutionError::Failed(format!("Command {id} is disabled")));
+            }
+        }
 
         info!(
             run_id = %run_id,
@@ -292,9 +305,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 if let (Some(id), Some(mgr)) =
                     (legacy_id, crate::extension::try_extension_manager())
                 {
-                    mgr.skill_system()
-                        .record_use(&crate::domain::skill::SkillId::from(id))
-                        .await;
+                    let id = crate::domain::skill::SkillId::from(id);
+                    let skills = mgr.skill_system();
+                    if let Some(manifest) = skills.get_skill(&id).await {
+                        if !crate::skill::provider::is_enabled(manifest.metadata()).await {
+                            return Err(ExecutionError::Failed(format!("Skill {id} is disabled")));
+                        }
+                        skills.record_use(&id).await;
+                    }
                 }
                 // Fall through to the full agent loop: there is no
                 // deterministic "run the skill" step to take here. A SKILL's
@@ -316,6 +334,62 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 })
             }
 
+            "mcp_server" => {
+                let server = mode["server_name"]
+                    .as_str()
+                    .ok_or_else(|| ExecutionError::Failed("Missing MCP server".into()))?;
+                let parser = self.command_parser.read().await.clone().ok_or_else(|| {
+                    ExecutionError::Failed("Command catalogue is unavailable".into())
+                })?;
+                let catalog = parser.tool_registry();
+                let visible = super::tool_service_builder::visible_mcp_servers(
+                    visibility.clone(),
+                    crate::extension::try_extension_manager().cloned(),
+                );
+                let access = crate::extension::plugin_target::PluginAccess::Scoped(visibility);
+                if !visible(server)
+                    || !catalog
+                        .command_mcp()
+                        .is_some_and(|manager| manager.server_in_scope(server, &access))
+                    || !catalog.mcp_command_enabled(server).await
+                {
+                    return Err(ExecutionError::Failed(format!(
+                        "MCP server {server} is unavailable"
+                    )));
+                }
+                let permissions = self.resolve_turn_permissions(request, &agent).await;
+                let registry =
+                    super::tool_service_builder::mcp_tool_registry().ok_or_else(|| {
+                        ExecutionError::Failed("MCP tool catalogue is unavailable".into())
+                    })?;
+                let entries = registry.entries_snapshot();
+                let mut names: Vec<&str> = entries
+                    .iter()
+                    .filter(|(name, entry)| {
+                        matches!(&entry.descriptor.source,
+                            crate::tools::service::ToolSource::Mcp { server_id } if server_id == server)
+                            && agent.is_tool_allowed(name)
+                            && crate::gateway::mcp_face::discovery_allowed(
+                                name,
+                                Some(&entry.descriptor),
+                                permissions.tier,
+                                permissions.explicit.as_ref().map(|explicit| &explicit.policy),
+                            )
+                    })
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                if names.is_empty() {
+                    return Ok(format!(
+                        "MCP server {server} has no tools available in this session."
+                    ));
+                }
+                names.sort_unstable();
+                Ok(format!(
+                    "Tools available from {server}\n{}",
+                    names.join("\n")
+                ))
+            }
+
             "mcp" => {
                 // MCP tools cannot run on the L0 fast path: it dispatches
                 // through `BuiltinToolRegistry`, which only knows builtin +
@@ -332,6 +406,20 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // every MCP slash command hard-failed with "Unknown tool" and
                 // never reached the loop that could serve it.)
                 let server = mode["server_name"].as_str().unwrap_or("mcp");
+                let parser = self.command_parser.read().await.clone().ok_or_else(|| {
+                    ExecutionError::Failed("Command catalogue is unavailable".into())
+                })?;
+                let catalog = parser.tool_registry();
+                let access = crate::extension::plugin_target::PluginAccess::Scoped(visibility);
+                if !catalog.mcp_command_enabled(server).await
+                    || !catalog
+                        .command_mcp()
+                        .is_some_and(|manager| manager.server_in_scope(server, &access))
+                {
+                    return Err(ExecutionError::Failed(format!(
+                        "MCP server {server} is unavailable"
+                    )));
+                }
                 Err(ExecutionError::Fallthrough {
                     reason: format!("mcp command '{server}'"),
                 })

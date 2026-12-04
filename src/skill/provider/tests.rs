@@ -172,6 +172,23 @@ async fn cold_probes_remain_dormant() {
 }
 
 #[tokio::test]
+async fn activation_settings_recover_a_cold_or_invalidated_skill_catalog() {
+    let fixture = Fixture::new();
+    fixture.install("healthy");
+    let skills = fixture.boot("healthy").await;
+    let management = crate::skill::management::Management::scoped(&skills, context());
+    assert_eq!(skills.status().state, ProviderState::Cold);
+    assert!(management.activation_entries().await.unwrap().is_empty());
+    assert_eq!(fixture.catalog_count("healthy"), 1);
+
+    skills.invalidate(SkillCatalogChange::All);
+    assert!(management.activation_entries().await.unwrap().is_empty());
+    assert_eq!(fixture.catalog_count("healthy"), 2);
+    assert_eq!(fixture.launches("healthy").len(), 1);
+    skills.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn replacing_plugin_roots_rejects_an_existing_turn_context() {
     let fixture = Fixture::new();
     fixture.install("healthy");

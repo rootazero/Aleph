@@ -191,7 +191,9 @@ impl TeamDispatcher {
             // Before the reset, not after: once the row is `Pending` the
             // dispatcher may claim it on the same tick, and a repair racing a
             // live run would append a `RunFinished` into the middle of it.
-            self.repair_and_stamp_orphan(&task).await;
+            if !self.repair_and_stamp_orphan(&task).await {
+                continue;
+            }
 
             // A pause that landed while this step was in flight recorded its
             // intent and nothing else (the run could not be stopped). Honour
@@ -236,12 +238,12 @@ impl TeamDispatcher {
     /// wired, an attempt that left nothing behind — are silent, so a
     /// deployment without an event store reclaims quietly (and is listed as
     /// such in `session::store::SESSION_EVENT_STORE_READERS`).
-    async fn repair_and_stamp_orphan(self: &Arc<Self>, task: &CoordTask) {
+    async fn repair_and_stamp_orphan(self: &Arc<Self>, task: &CoordTask) -> bool {
         let Some(owner) = task.owner.as_deref() else {
-            return; // no owner ⇒ no member session key ⇒ nothing was dispatched
+            return true;
         };
         let Some(store) = crate::session::store::global_session_event_store() else {
-            return; // persistence not wired (embeddings, most unit tests)
+            return true;
         };
         let session = crate::routing::session_key::SessionKey::task(
             owner,
@@ -250,11 +252,12 @@ impl TeamDispatcher {
         );
         let summary = match repair_crashed_attempt(store.as_ref(), &session).await {
             Ok(Some(summary)) => summary,
-            Ok(None) => return, // the attempt left nothing behind to report
+            Ok(None) => return true,
+            Err(SessionError::ReplayInProgress) => return false,
             Err(e) => {
                 tracing::warn!(task_id = %task.id, error = %e,
                     "dispatcher: crash-boundary repair of the member session failed");
-                return;
+                return true;
             }
         };
         if let Err(e) = self
@@ -265,6 +268,7 @@ impl TeamDispatcher {
             tracing::warn!(task_id = %task.id, error = %e,
                 "dispatcher: stamping the crashed attempt's partial output failed");
         }
+        true
     }
 
     /// Surface tasks silently stalled in `WaitingReview` past the TTL.
@@ -645,6 +649,9 @@ pub(super) async fn repair_crashed_attempt(
     session: &SessionId,
 ) -> Result<Option<String>, SessionError> {
     let report = repair_and_close_abandoned(store, session).await?;
+    if report.deferred > 0 {
+        return Err(SessionError::ReplayInProgress);
+    }
     let progress = &report.progress;
     if progress.tool_calls_dispatched == 0
         && progress.assistant_messages == 0

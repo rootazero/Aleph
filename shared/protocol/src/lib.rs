@@ -23,6 +23,7 @@ pub mod browser_workspace;
 pub mod btw;
 pub mod canvas;
 pub mod capability;
+pub mod capability_settings;
 pub mod channel_pairing;
 pub mod channels;
 pub mod chat_transcript;

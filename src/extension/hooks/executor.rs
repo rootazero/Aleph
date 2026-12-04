@@ -621,6 +621,18 @@ impl HookExecutor {
         self.hooks.iter().any(|h| h.event == event)
     }
 
+    /// Tool recovery cannot reproduce extension-controlled dispatch or delivery.
+    pub(crate) fn governs_tool_execution(&self) -> bool {
+        [
+            HookEvent::BeforeToolCall,
+            HookEvent::AfterToolCall,
+            HookEvent::AfterToolCallFailure,
+            HookEvent::ToolResultPersist,
+        ]
+        .into_iter()
+        .any(|event| self.has_hooks_for(event))
+    }
+
     /// The registered hooks, for tests outside this module that assert on a
     /// field `inventory()` deliberately does not show (`declared_event`).
     #[cfg(test)]

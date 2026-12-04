@@ -16,6 +16,7 @@ pub(crate) fn is_management_method(method: &str) -> bool {
     method.starts_with("plugin.")
         || method.starts_with("plugins.")
         || method.starts_with("extensions.")
+        || method.starts_with("capabilities.settings.")
 }
 
 pub(crate) fn current_plugin_access() -> PluginAccess {

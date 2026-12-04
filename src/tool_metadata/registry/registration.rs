@@ -156,6 +156,7 @@ impl ToolRegistrar {
             "/cron manage list | /cron manage run <job_id> | \
              /cron manage create --name <name> --prompt <instruction> --schedule '<JSON>'",
         )
+        .with_aliases(["cron"])
         .with_sort_order(83);
 
         conflict_resolver

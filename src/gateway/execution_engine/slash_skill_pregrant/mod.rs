@@ -305,6 +305,9 @@ async fn registered_skill(mode: &Value, skills: &SkillSystem) -> Option<String> 
     let skill_id = mode.get("skill_id")?.as_str()?;
     let owner = mode.get("owning_plugin").and_then(Value::as_str);
     let manifest = skills.get_skill(&SkillId::from(skill_id)).await?;
+    if !crate::skill::provider::is_enabled(manifest.metadata()).await {
+        return None;
+    }
     let same_owner = match manifest.source() {
         SkillSource::Plugin(plugin) => owner == Some(plugin.as_str()),
         SkillSource::Bundled

@@ -101,6 +101,11 @@ impl McpManagerHandle {
         Ok((Self { provider }, worker))
     }
 
+    /// Apply committed per-server admission before admitting new work.
+    pub fn apply_server_activation(&self, enabled: &std::collections::BTreeMap<String, bool>) {
+        self.provider.definitions().apply_server_activation(enabled);
+    }
+
     pub fn install_secret_resolver(&self, resolver: Arc<dyn AsyncSecretResolver>) {
         *self
             .provider
@@ -305,6 +310,10 @@ impl McpManagerHandle {
     /// Returns a lightweight summary of each server.
     pub async fn list_servers(&self) -> Result<Vec<McpServerInfo>> {
         Ok(self.provider.list_servers())
+    }
+
+    pub(crate) fn settings_servers(&self, access: &PluginAccess) -> Vec<(McpServerInfo, ScopeKey)> {
+        self.provider.settings_servers(Some(access))
     }
 
     /// List all persisted server configurations (full config).

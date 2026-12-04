@@ -10,8 +10,8 @@ use crate::capability::descriptor::CapabilityId;
 use crate::executor::ToolRegistry;
 use crate::session::events::{now_ms, SessionEvent, Timestamp};
 use crate::session::tool_execution::{
-    ToolExecutionAttempt, ToolExecutionCommit, ToolExecutionInputEvidence, ToolExecutionKey,
-    ToolExecutionSettlement,
+    ReplayAttestation, ToolExecutionAttempt, ToolExecutionCommit, ToolExecutionInputEvidence,
+    ToolExecutionKey, ToolExecutionSettlement,
 };
 use crate::session::{SessionError, SessionId, SessionService};
 use crate::tools::service::ToolError;
@@ -22,6 +22,7 @@ pub(crate) struct ExecutionJournal {
     session: SessionId,
     key: ToolExecutionKey,
     fault: Arc<Mutex<Option<SessionError>>>,
+    replay: Option<ReplayAttestation>,
     entry_authorization: Option<Arc<dyn Fn() -> Result<(), ToolError> + Send + Sync>>,
 }
 
@@ -41,8 +42,14 @@ impl ExecutionJournal {
             session,
             key,
             fault: Arc::default(),
+            replay: None,
             entry_authorization: None,
         }
+    }
+
+    pub(crate) fn with_replay_attestation(mut self, replay: ReplayAttestation) -> Self {
+        self.replay = Some(replay);
+        self
     }
 
     pub(crate) fn with_entry_authorization(
@@ -310,7 +317,7 @@ impl ExecutionJournal {
         storage_failure: impl Fn(ToolError) -> E,
         classify: impl FnOnce(&Result<T, E>) -> ToolExecutionSettlement,
     ) -> Result<T, E> {
-        let Some(journal) = journal else {
+        let Some(mut journal) = journal else {
             validate()?;
             return handler.await;
         };
@@ -320,6 +327,12 @@ impl ExecutionJournal {
         } else {
             input
         };
+        let replay = journal
+            .replay
+            .take()
+            .filter(|_| matches!(&input, ToolExecutionInputEvidence::PublicJson(_)));
+        #[cfg(feature = "test-helpers")]
+        let replay_pilot = replay.is_some();
         let admission = SessionEvent::ToolExecutionAdmitted {
             key: journal.key.clone(),
             attempt: ToolExecutionAttempt {
@@ -327,6 +340,7 @@ impl ExecutionJournal {
                 target: target.clone(),
                 input,
                 owner_generation,
+                replay,
             },
             at: now_ms(),
         };
@@ -342,6 +356,10 @@ impl ExecutionJournal {
                     &target.name,
                 )));
             }
+        }
+        #[cfg(feature = "test-helpers")]
+        if replay_pilot {
+            crate::session::replay_qa::observe("original-admission").await;
         }
         let (result, settlement) = match validate().and_then(|()| {
             journal

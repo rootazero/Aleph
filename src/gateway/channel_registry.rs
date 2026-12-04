@@ -381,6 +381,7 @@ pub struct ChannelRegistry {
     /// lifecycle methods on this type, read by the health monitor.
     desired_state: RwLock<HashMap<ChannelId, DesiredChannelState>>,
     feishu_reconcile: tokio::sync::Mutex<()>,
+    webhook_activation_sync: AsyncMutex<()>,
     // Preflight is outside the registration. Keep exit evidence even if its caller is dropped.
     feishu_unpublished: std::sync::Mutex<HashMap<ChannelId, Arc<std::sync::atomic::AtomicBool>>>,
     feishu_failed_candidates: std::sync::Mutex<HashMap<ChannelId, Arc<FeishuActivationFailure>>>,
@@ -434,6 +435,7 @@ impl ChannelRegistry {
             desired_state: RwLock::new(HashMap::new()),
             feishu_source: None,
             feishu_reconcile: tokio::sync::Mutex::new(()),
+            webhook_activation_sync: AsyncMutex::new(()),
             feishu_unpublished: std::sync::Mutex::new(HashMap::new()),
             feishu_failed_candidates: std::sync::Mutex::new(HashMap::new()),
         }
@@ -1898,6 +1900,75 @@ impl ChannelRegistry {
         ))
     }
 
+    /// Reconcile an activation change through the existing bound lifecycle.
+    pub(crate) async fn reconcile_webhook_activation(
+        self: &Arc<Self>,
+        id: &ChannelId,
+    ) -> ChannelResult<()> {
+        let registry = self.clone();
+        let id = id.clone();
+        tokio::spawn(async move { registry.apply_webhook_activation(&id).await })
+            .await
+            .map_err(|error| ChannelError::Internal(error.to_string()))?
+    }
+
+    async fn apply_webhook_activation(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<()> {
+        let Some((app_config, vault, policy)) = &self.feishu_source else {
+            return Err(ChannelError::Internal(
+                "Channel configuration source unavailable".into(),
+            ));
+        };
+        let _activation = self.webhook_activation_sync.lock().await;
+        let declaration = {
+            let config = app_config.read().await;
+            config
+                .channels
+                .get(id.as_str())
+                .filter(|declaration| {
+                    crate::ChannelInstanceConfig::declared_type(id.as_str(), declaration)
+                        == Some("webhook")
+                        && config.channel_is_enabled(id.as_str())
+                })
+                .cloned()
+        };
+        if let Some(declared) = declaration {
+            let mut runtime = declared.clone();
+            super::handlers::channel::inject_channel_secrets(id.as_str(), &mut runtime, vault);
+            let (config, pair_loop) = super::channel_policy::parse_channel_activation_policy(
+                "webhook", &runtime, &declared,
+            )
+            .map_err(|error| ChannelError::ConfigError(error.to_string()))?;
+            let activation_id = id.clone();
+            let policy = Arc::clone(policy);
+            return self
+                .apply_webhook_config(id, runtime, move || {
+                    policy.set_activation(activation_id.as_str(), config, pair_loop);
+                })
+                .await;
+        }
+        let entry = self.channels.read().await.get(id).cloned();
+        if let Some(entry) = entry {
+            let is_webhook = entry.channel.read().await.channel_type() == "webhook";
+            if is_webhook {
+                self.stop_channel(id).await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn reconcile_webhook_activation_changes(
+        self: &Arc<Self>,
+        channels: Vec<String>,
+    ) -> Vec<(ChannelId, String)> {
+        let mut failures = Vec::new();
+        for id in channels.into_iter().map(ChannelId::new) {
+            if let Err(error) = self.reconcile_webhook_activation(&id).await {
+                failures.push((id, error.to_string()));
+            }
+        }
+        failures
+    }
+
     /// Start from the current authorized config, retiring a previous instance first.
     pub(crate) async fn start_configured_webhook(
         self: &Arc<Self>,
@@ -2348,7 +2419,25 @@ impl ChannelRegistry {
     }
 
     /// Start a channel
+    async fn channel_is_enabled(&self, channel_id: &ChannelId) -> bool {
+        match &self.feishu_source {
+            Some((config, _, _)) => config.read().await.channel_is_enabled(channel_id.as_str()),
+            None => true,
+        }
+    }
+
+    async fn require_channel_enabled(&self, channel_id: &ChannelId) -> ChannelResult<()> {
+        if self.channel_is_enabled(channel_id).await {
+            Ok(())
+        } else {
+            Err(ChannelError::ConfigError(format!(
+                "Channel {channel_id} is disabled"
+            )))
+        }
+    }
+
     pub async fn start_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
+        self.require_channel_enabled(channel_id).await?;
         if self
             .channels
             .read()
@@ -2385,6 +2474,7 @@ impl ChannelRegistry {
         let channel_arc = channel_arc.channel.clone();
 
         let mut channel = channel_arc.write().await;
+        self.require_channel_enabled(channel_id).await?;
         channel.start().await?;
 
         // A webhook channel only materialises its handler in `start()`, so this
@@ -2435,6 +2525,46 @@ impl ChannelRegistry {
 
         info!("Started channel: {}", channel_id);
         Ok(())
+    }
+
+    pub(crate) async fn stop_disabled_legacy_channels(
+        self: &Arc<Self>,
+    ) -> Vec<(ChannelId, String)> {
+        let Some((config, _, _)) = &self.feishu_source else {
+            return Vec::new();
+        };
+        let running: Vec<_> = self
+            .desired_state
+            .read()
+            .await
+            .iter()
+            .filter(|(_, state)| **state == DesiredChannelState::Running)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut disabled = {
+            let config = config.read().await;
+            running
+                .into_iter()
+                .filter(|id| !config.channel_is_enabled(id.as_str()))
+                .collect::<Vec<_>>()
+        };
+        {
+            let entries = self.channels.read().await;
+            disabled.retain(|id| {
+                entries.get(id).is_some_and(|row| {
+                    matches!(row.registration, ChannelRegistration::Legacy { .. })
+                })
+            });
+        }
+        let mut failures = Vec::new();
+        for id in disabled {
+            if !self.channel_is_enabled(&id).await {
+                if let Err(error) = self.stop_channel(&id).await {
+                    failures.push((id, error.to_string()));
+                }
+            }
+        }
+        failures
     }
 
     /// Stop a channel
@@ -3232,6 +3362,16 @@ impl ChannelRegistry {
         let mut retries_left = self.send_retry.max_rate_limit_retries;
         let mut is_retry = false;
         loop {
+            if !self.channel_is_enabled(channel_id).await {
+                return Attempt {
+                    result: Err(ChannelError::ConfigError(format!(
+                        "Channel {channel_id} is disabled"
+                    ))),
+                    policy: None,
+                    replay_refused: true,
+                    unproved_destination: false,
+                };
+            }
             // Revalidate on every acquisition: `get` exposes this Arc and a
             // writer can replace its Box during an observer or retry wait.
             // Prepare the operation, policy, and any replay stamp under this
@@ -3680,6 +3820,7 @@ impl ChannelRegistry {
     ///
     /// Bound restart drains the current generation before starting another.
     pub async fn restart_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
+        self.require_channel_enabled(channel_id).await?;
         if self
             .channels
             .read()
@@ -3705,6 +3846,7 @@ impl ChannelRegistry {
         let channel_arc = entry.channel.clone();
 
         let mut channel = channel_arc.write().await;
+        self.require_channel_enabled(channel_id).await?;
         channel.stop().await?;
         if let Err(error) = channel.start().await {
             drop(channel);
@@ -5613,6 +5755,48 @@ mod tests {
             ChannelStatus::Connected
         );
         registry.stop_channel(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn webhook_activation_reconciles_the_dotted_config_id_and_mount() {
+        let id = ChannelId::new("settings.webhook");
+        let mut config = crate::Config::default();
+        let declaration = serde_json::json!({
+            "type": "webhook",
+            "enabled": false,
+            "secret": "local-fixture",
+            "callback_url": "http://127.0.0.1:9",
+            "path": "/webhook/activation-fixture",
+        });
+        config
+            .channels
+            .insert(id.as_str().into(), declaration.clone());
+        let config = Arc::new(tokio::sync::RwLock::new(config));
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(crate::gateway::security::SharedTokenManager::new(
+            Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap()),
+            tmp.path().join("test.vault"),
+        ));
+        let registry = Arc::new(
+            ChannelRegistry::new()
+                .with_webhook_ownership(Arc::new(OwnershipTree::new()))
+                .with_feishu_source(config.clone(), vault, Default::default()),
+        );
+        registry
+            .register_webhook(&id, declaration, false)
+            .await
+            .unwrap();
+        assert!(registry.start_channel(&id).await.is_err());
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
+
+        config.write().await.channels.get_mut(id.as_str()).unwrap()["enabled"] = true.into();
+        registry.reconcile_webhook_activation(&id).await.unwrap();
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
+
+        config.write().await.channels.get_mut(id.as_str()).unwrap()["enabled"] = false.into();
+        registry.reconcile_webhook_activation(&id).await.unwrap();
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
+        assert!(registry.start_channel(&id).await.is_err());
     }
 
     #[tokio::test]
