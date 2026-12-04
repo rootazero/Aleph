@@ -532,10 +532,8 @@ fn literal_loopback_origin(
     Some(origin)
 }
 
-const NSH_IMPORT_MAP_NONCE: &str = "__ALEPH_NSH_IMPORT_MAP_NONCE__";
-
 /// NSH's browser WebView inherits this policy into its opaque srcdoc.
-/// Allow the checked-in bridge script by hash and its verified Blob import.
+/// Allow the checked-in bridge script by hash and the generated import map by nonce.
 fn panel_content_security_policy(nonce: Option<&str>) -> HeaderValue {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use sha2::{Digest, Sha256};
@@ -555,9 +553,9 @@ fn panel_content_security_policy(nonce: Option<&str>) -> HeaderValue {
             .replace("\r\n", "\n");
         STANDARD.encode(Sha256::digest(script.as_bytes()))
     });
-    let nonce_source = nonce.map_or_else(String::new, |nonce| format!(" 'nonce-{nonce}'"));
+    let nonce = nonce.map_or_else(String::new, |value| format!(" 'nonce-{value}'"));
     HeaderValue::from_str(&format!(
-        "script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}'{nonce_source} blob:; img-src 'self' blob: data:; connect-src 'self'"
+        "script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}' blob:{nonce}; img-src 'self' blob: data:; connect-src 'self'"
     ))
     .expect("Panel content policy is an ASCII HTTP header")
 }
@@ -589,6 +587,53 @@ async fn bundled_panel_file(path: &str) -> Response {
     ([(header::CONTENT_TYPE, content_type.as_ref())], asset.data).into_response()
 }
 
+const NSH_BOOT_TAG: &str = "<script type=\"module\" data-aleph-nsh-boot src=\"nsh-start.";
+
+fn panel_index_response(mut html: String) -> Response {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let nonce = (html.matches(NSH_BOOT_TAG).count() == 1)
+        .then(|| STANDARD.encode(rand::random::<[u8; 24]>()));
+    if let Some(nonce) = &nonce {
+        let tag = format!(
+            "<script type=\"module\" nonce=\"{nonce}\" data-aleph-nsh-boot src=\"nsh-start."
+        );
+        html = html.replacen(NSH_BOOT_TAG, &tag, 1);
+    }
+    (
+        [
+            (
+                header::CONTENT_SECURITY_POLICY,
+                panel_content_security_policy(nonce.as_deref()),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        Html(html),
+    )
+        .into_response()
+}
+
+async fn panel_index(dir: Option<std::path::PathBuf>) -> Response {
+    let html = match dir {
+        Some(dir) => tokio::fs::read_to_string(dir.join("index.html")).await.ok(),
+        None => {
+            #[cfg(feature = "bundled-web-panel")]
+            {
+                BundledWebPanel::get("index.html")
+                    .and_then(|asset| String::from_utf8(asset.data.into_owned()).ok())
+            }
+            #[cfg(not(feature = "bundled-web-panel"))]
+            {
+                None
+            }
+        }
+    };
+    html.map_or_else(
+        || StatusCode::NOT_FOUND.into_response(),
+        panel_index_response,
+    )
+}
+
 /// Static TSX Panel package at the same HTTPS origin as Web v1.
 fn panel_routes(dir: Option<&Path>) -> Router {
     let router = Router::new()
@@ -608,11 +653,9 @@ fn panel_routes(dir: Option<&Path>) -> Router {
                 "/v1/panel",
                 get(|| async { Redirect::temporary("/v1/panel/") }),
             )
-            .route("/v1/panel/", get(|| bundled_panel_file("index.html")))
-            .route(
-                "/v1/panel/viewer.html",
-                get(|| bundled_panel_file("index.html")),
-            )
+            .route("/v1/panel/", get(|| panel_index(None)))
+            .route("/v1/panel/index.html", get(|| panel_index(None)))
+            .route("/v1/panel/viewer.html", get(|| panel_index(None)))
             .route(
                 "/v1/panel/{*path}",
                 get(
@@ -623,60 +666,41 @@ fn panel_routes(dir: Option<&Path>) -> Router {
             );
         router
     };
-    router.layer(middleware::from_fn(secure_panel_response))
-}
-
-async fn secure_panel_response(request: Request, next: Next) -> Response {
-    let is_entry = matches!(
-        request.uri().path(),
-        "/v1/panel/" | "/v1/panel/index.html" | "/v1/panel/viewer.html"
-    );
-    let mut request = request;
-    if is_entry {
-        // A cached or partial document cannot be used with a fresh nonce.
-        for name in [
-            header::RANGE,
-            header::IF_NONE_MATCH,
-            header::IF_MODIFIED_SINCE,
-        ] {
-            request.headers_mut().remove(name);
-        }
-    }
-    let response = next.run(request).await;
-    let (mut parts, mut body) = response.into_parts();
-    let mut nonce = None;
-    if is_entry && parts.status == StatusCode::OK {
-        let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        let Ok(document) = std::str::from_utf8(&bytes) else {
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        };
-        body = if document.contains(NSH_IMPORT_MAP_NONCE) {
-            let value = Uuid::new_v4().simple().to_string();
-            let document = document.replace(NSH_IMPORT_MAP_NONCE, &value);
-            nonce = Some(value);
-            parts.headers.remove(header::CONTENT_LENGTH);
-            document.into()
-        } else {
-            bytes.into()
-        };
-        parts
-            .headers
-            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        for name in [header::ACCEPT_RANGES, header::ETAG, header::LAST_MODIFIED] {
-            parts.headers.remove(name);
-        }
-    }
-    parts.headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        panel_content_security_policy(nonce.as_deref()),
-    );
-    parts.headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    Response::from_parts(parts, body)
+    let directory = dir.map(Path::to_path_buf);
+    let router = router.layer(middleware::from_fn(
+        move |OriginalUri(uri): OriginalUri, request: Request, next: Next| {
+            // Serve mutable nonce-bearing documents without static file validators.
+            let index = directory
+                .as_ref()
+                .filter(|_| {
+                    request.method() == axum::http::Method::GET
+                        && matches!(
+                            uri.path(),
+                            "/v1/panel/" | "/v1/panel/index.html" | "/v1/panel/viewer.html"
+                        )
+                })
+                .cloned();
+            async move {
+                if index.is_some() {
+                    return panel_index(index).await;
+                }
+                next.run(request).await
+            }
+        },
+    ));
+    router.layer(axum::middleware::map_response(
+        |mut response: Response| async move {
+            let headers = response.headers_mut();
+            headers
+                .entry(header::CONTENT_SECURITY_POLICY)
+                .or_insert_with(|| panel_content_security_policy(None));
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            response
+        },
+    ))
 }
 
 async fn viewer_panel_entry(

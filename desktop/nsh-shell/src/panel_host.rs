@@ -351,10 +351,9 @@ impl Shared {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
         if let Target::Remote(gateway) = &self.target {
-            let token_authorization = !remote::is_loopback(gateway);
             state["endpoint"] = json!(gateway);
-            state["pairing"] = json!(token_authorization && link.state == "disconnected");
-            state["token_authorization"] = json!(token_authorization);
+            state["pairing"] = json!(link.state == "disconnected");
+            state["token_authorization"] = json!(true);
             if let Ok(mut url) = url::Url::parse(gateway) {
                 let scheme = match url.scheme() {
                     "ws" => Some("http"),
@@ -366,7 +365,7 @@ impl Shared {
                 }
             }
         }
-        #[cfg(feature = "embedded-core")]
+        #[cfg(all(any(unix, windows), feature = "embedded-core"))]
         if matches!(self.target, Target::Bundled) {
             let browser = aleph_client::ConnectionTarget::Local.panel_url();
             state["browser_origin"] = json!(browser.trim_end_matches('/'));

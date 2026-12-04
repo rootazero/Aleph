@@ -296,7 +296,7 @@ mod tests {
         );
         let registry = LoopRegistry::with_store(LoopStore::open(&loop_path).unwrap()).unwrap();
         let watch = registry.get(&key.session_id).unwrap().task_watch.unwrap();
-        let clock = registry
+        let (_, clock) = registry
             .clock_due(&key.session_id, key.instance_id, 110)
             .unwrap()
             .unwrap();

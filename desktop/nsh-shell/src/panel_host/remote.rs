@@ -93,45 +93,27 @@ fn map_error(error: CliError) -> ConnectError {
     }
 }
 
-pub(super) fn is_loopback(gateway: &str) -> bool {
-    url::Url::parse(gateway)
-        .ok()
-        .is_some_and(|url| match url.host() {
-            Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        })
-}
-
 pub(super) async fn connect(
     gateway: &str,
     pairing: Option<Credential>,
 ) -> Result<Connection, ConnectError> {
-    let credential = match pairing {
-        Some(credential) => Some(credential),
-        None if is_loopback(gateway) => None,
-        None => {
-            return Err(ConnectError {
-                code: super::PANEL_HOST_UNAVAILABLE,
-                message: "Enter a Gateway token to connect",
-            });
-        }
-    };
+    let credential = pairing.ok_or(ConnectError {
+        code: super::PANEL_HOST_UNAVAILABLE,
+        message: "Enter a Gateway token to connect",
+    })?;
     let config = CliConfig {
         device_name: "Aleph Desktop".into(),
         ..CliConfig::default()
     };
     let attempt = async {
         match credential {
-            None => AlephClient::connect(gateway, &config).await,
-            Some(Credential::Device(credential)) => {
+            Credential::Device(credential) => {
                 AlephClient::connect_with_credential(gateway, &config, credential).await
             }
-            Some(Credential::OriginalDeviceToken(token)) => {
+            Credential::OriginalDeviceToken(token) => {
                 AlephClient::connect_with_device_token(gateway, &config, token).await
             }
-            Some(Credential::SharedToken(token)) => {
+            Credential::SharedToken(token) => {
                 AlephClient::connect_with_shared_token(gateway, &config, token).await
             }
         }
@@ -175,21 +157,13 @@ pub(super) async fn connect(
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_literal_loopback_targets_skip_the_token_wall() {
-        for gateway in [
-            "ws://127.0.0.1:18790/ws",
-            "wss://[::1]:18790/ws",
-            "ws://localhost:18790/ws",
-        ] {
-            assert!(is_loopback(gateway), "{gateway}");
-        }
-        for gateway in [
-            "wss://aleph.example.com/ws",
-            "ws://127.0.0.1.evil.example:18790/ws",
-            "not a URL",
-        ] {
-            assert!(!is_loopback(gateway), "{gateway}");
+    #[tokio::test]
+    async fn remote_requires_a_token_even_on_loopback() {
+        for gateway in ["ws://127.0.0.1:18790/ws", "wss://aleph.example.com/ws"] {
+            let Err(error) = connect(gateway, None).await else {
+                panic!("Remote accepted {gateway} without a credential");
+            };
+            assert_eq!(error.message, "Enter a Gateway token to connect");
         }
     }
 

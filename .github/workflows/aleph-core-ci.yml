@@ -49,6 +49,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  NSH_VERSION: v0.8.0
 
 jobs:
   test:
@@ -529,6 +530,34 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
         timeout-minutes: 30
+
+  panel-tsx:
+    name: TSX Panel
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install pinned NSH
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" \
+            -o "$RUNNER_TEMP/install-nsh.sh"
+          bash "$RUNNER_TEMP/install-nsh.sh"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          read -r _ nsh_version _ <<< "$("$HOME/.nsh/bin/nsh" --version)"
+          test "$nsh_version" = "${NSH_VERSION#v}"
+
+      # Keep these commands aligned with `just panel-tsx-test`.
+      - name: Test the shared Panel
+        run: |
+          export PATH="$HOME/.nsh/bin:$PATH"
+          nsh test interfaces/panel --junit "$RUNNER_TEMP/panel-junit.xml"
+          nsh check interfaces/panel
+          node --test interfaces/panel/web/host.test.mjs
 
   desktop-shell:
     name: Desktop Shell Check (${{ matrix.os }})
