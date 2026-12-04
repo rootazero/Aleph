@@ -167,7 +167,8 @@ export function Projects(props: { sdk: PanelSdk }) {
     error.set("This project is unavailable.");
   }
 
-  void show(null);
+  const requestedProject = sdk.intent()?.project_id;
+  void show(typeof requestedProject === "string" && requestedProject ? requestedProject : null);
 
   return (
     <View class="flex-1 gap-3 p-4">

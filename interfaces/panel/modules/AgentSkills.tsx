@@ -1,8 +1,16 @@
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { newIdempotencyKey } from "./chatIdempotency";
 
 type Skill = { id: string; name: string; description: string };
+type Catalogue = { skills: Skill[]; catalog?: "ready" | "dormant" | "disabled" | "unavailable" };
+
+const catalogueStatus = {
+  dormant: "The Skills provider is dormant. Refresh to start it.",
+  disabled: "The Skills provider is disabled.",
+  unavailable: "The Skills provider is unavailable.",
+};
 
 export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
   const { sdk, agentId } = props;
@@ -32,18 +40,21 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
       : fallback);
   }
 
-  async function load() {
+  async function load(refresh = false) {
     const current = ++operation;
     skills.set(null);
     busy.set(true);
     error.set(null);
     saved.set(false);
     try {
-      const [catalog, blacklist] = await Promise.all([
-        sdk.invoke("skills.status") as Promise<{ skills: Skill[] }>,
-        readBlacklist(),
-      ]);
+      const query = refresh ? sdk.invoke("skills.refresh", { idempotency_key: newIdempotencyKey() }) : sdk.invoke("skills.status");
+      const [catalog, blacklist] = await Promise.all([query as Promise<Catalogue>, readBlacklist()]);
       if (current !== operation || !sdk.active()) return;
+      if (catalog.catalog && catalog.catalog !== "ready") {
+        error.set(catalogueStatus[catalog.catalog]);
+        return;
+      }
+      if (!Array.isArray(catalog.skills)) throw new Error("Invalid skills catalogue");
       baseline.set(blacklist);
       disabled.set(blacklist);
       skills.set(catalog.skills);
@@ -97,7 +108,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
   return <View class="flex-1 gap-2">
     <If when={error()}><Text class="text-destructive">{error()}</Text></If>
     <If when={skills() !== null} else={<If when={busy()} else={
-      <Button onPress={() => void load()}><Text>Retry</Text></Button>
+      <Button onPress={() => void load(true)}><Text>Refresh skills</Text></Button>
     }><Text class="text-muted-foreground">Loading Agent skills…</Text></If>}>
       <Input value={filter()} onChange={({ value }) => filter.set(value)} placeholder="Find skills" accessibilityLabel="Find Agent skills" />
       <List each={visibleSkills()} class="flex-1" keyExtractor={(skill) => skill.id}

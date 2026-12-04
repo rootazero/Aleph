@@ -33,7 +33,7 @@ async function main() {
   const button = name => page.getByRole('button', { name, exact: true });
   const search = page.getByRole('textbox', { name: 'Search conversations', exact: true });
   const composer = page.getByRole('textbox', { name: 'Message team', exact: true });
-  const message = 'A durable NSH team message';
+  const message = '@main A durable NSH team message';
   const cobalt = 'team.nsh.cobalt';
   const juniper = 'team.nsh.juniper';
   const conversations = `${origin}/v1/panel/#/${width === 390 ? 'chat/history' : 'chat'}`;
@@ -65,11 +65,16 @@ async function main() {
     await button('Cobalt team fixture').click();
     if (width === 390) await expect(page).toHaveURL(`${origin}/v1/panel/#/chat`);
     await expect(page.getByText('No team messages yet', { exact: true })).toBeVisible();
+    await composer.fill('@m');
+    await button('@main').click();
+    await expect(composer).toHaveValue('@main ');
+    assert.equal(calls.filter(call => call.method === 'teams.chat.send').length, 0);
     await composer.fill(message);
     await button('Send to team').click();
     await expect(page.getByText(message, { exact: true })).toBeVisible();
     const send = calls.find(call => call.method === 'teams.chat.send');
     assert.equal(send.params.team_id, cobalt);
+    assert.equal(send.params.message, message);
     assert.ok(send.reply?.result?.message_id);
     await expect.poll(() => events.some(event => event.topic === `team.${cobalt}.message`)).toBe(true);
     await button('Back to conversation').click();
@@ -84,7 +89,7 @@ async function main() {
     assert(resources.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
     assert(!resources.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
     console.log(JSON.stringify({ sent: true, liveEvent: true, separateHistory: true, durableReload: true,
-      foreignAbsent: true, paired: Boolean(ticket), width }));
+      selectedMention: true, foreignAbsent: true, paired: Boolean(ticket), width }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1800));
     console.error('Team replies:', calls.filter(call => call.method?.startsWith('teams.')).map(call => [call.method, call.reply?.error]));

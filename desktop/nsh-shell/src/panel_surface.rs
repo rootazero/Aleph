@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use nsh_base::theme;
+use nsh_core::color::rgb;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::prelude::{
@@ -114,6 +115,14 @@ pub(crate) fn uses_bundled_gateway() -> bool {
 pub(crate) struct WindowTop {
     sidebar_width: f32,
     dark: bool,
+    colors: Option<WindowTopColors>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+struct WindowTopColors {
+    background: u32,
+    sidebar: u32,
+    divider: u32,
 }
 
 pub(crate) fn title_bar() -> TitleBarOptions {
@@ -124,21 +133,24 @@ pub(crate) fn title_bar() -> TitleBarOptions {
 }
 
 pub(crate) fn window_top(window: WindowRef, top: Signal<Option<WindowTop>>) -> AnyElement {
-    let color = move |color: AdaptiveColor| match top.get() {
-        Some(top) if top.dark => color.dark.into(),
-        Some(_) => color.light.into(),
-        None => color,
+    let color = move |fallback: AdaptiveColor, custom: fn(WindowTopColors) -> u32| match top.get() {
+        Some(top) if top.dark => fallback.dark.into(),
+        Some(top) => top.colors.map_or_else(
+            || fallback.light.into(),
+            |colors| rgb(custom(colors)).into(),
+        ),
+        None => fallback,
     };
     view()
         .h(move || px(window.title_bar().top.0))
         .flex_shrink_0()
         .window_drag(true)
-        .bg(move || color(theme().background))
+        .bg(move || color(theme().background, |colors| colors.background))
         .child(
             view()
                 .w(move || px(top.get().map_or(0.0, |top| top.sidebar_width)))
                 .h_full()
-                .bg(move || color(theme().sidebar))
+                .bg(move || color(theme().sidebar, |colors| colors.sidebar))
                 .border_r(move || {
                     px(if top.get().is_some_and(|top| top.sidebar_width > 0.0) {
                         1.0
@@ -146,7 +158,7 @@ pub(crate) fn window_top(window: WindowRef, top: Signal<Option<WindowTop>>) -> A
                         0.0
                     })
                 })
-                .border_r_color(move || color(theme().sidebar_border)),
+                .border_r_color(move || color(theme().sidebar_border, |colors| colors.divider)),
         )
         .into_element()
 }
@@ -158,6 +170,13 @@ fn bind_window_top(channel: &HostChannel, emit: impl Fn(Value) + Send + Sync + '
         };
         if !top.sidebar_width.is_finite() || top.sidebar_width < 0.0 {
             return call.reject("Invalid Panel sidebar width");
+        }
+        if top.colors.is_some_and(|colors| {
+            [colors.background, colors.sidebar, colors.divider]
+                .into_iter()
+                .any(|color| color > 0xffffff)
+        }) {
+            return call.reject("Invalid Panel window colors");
         }
         emit(call.data().clone());
         call.resolve(Value::Null);

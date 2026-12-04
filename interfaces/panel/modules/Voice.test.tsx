@@ -80,7 +80,14 @@ function fixture({ declared = true, available = true, deferSynthesis = false } =
         : { error: { code: -32601, message: "Fixture method unavailable" } };
     },
   };
-  const openPanel = () => open("../App.tsx", { platform: "macos", width: 1024, height: 768, host: { handlers } });
+  const openPanel = () => open("../App.tsx", {
+    platform: "macos", width: 1024, height: 768, host: { handlers },
+    storage: {
+      [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
+        version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" },
+      }),
+    },
+  });
   return {
     openPanel, captured, transcribed, sent, activeRuns, synthesized, played, aborted,
     setServiceEnabled(enabled: boolean) { serviceEnabled = enabled; },
