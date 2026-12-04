@@ -4,11 +4,11 @@ use aleph_protocol::{
     canvas::{CanvasApplyParams, CanvasEnvelope, CanvasOp, CanvasUpdated, FracIndex},
     jsonrpc::REVISION_CONFLICT,
 };
-use nsh_core::{JsonValue, prelude::*};
+use nsh_core::{prelude::*, JsonValue};
 use serde_json::json;
 use shared_ui_logic::{
-    canvas_ops::{SendQueue, UndoStack, apply_local, invert},
-    canvas_reconcile::{Reconcile, reconcile},
+    canvas_ops::{apply_local, invert, SendQueue, UndoStack},
+    canvas_reconcile::{reconcile, Reconcile},
 };
 
 #[class]
@@ -125,18 +125,28 @@ impl CanvasModel {
         let Some(canvas) = self.envelope.as_ref().map(|envelope| &envelope.canvas) else {
             return JsonValue::Null;
         };
-        let Some(image @ Shape::Image { .. }) = canvas.shapes.iter().find(|shape| shape.id() == image_id) else {
+        let Some(image @ Shape::Image { .. }) =
+            canvas.shapes.iter().find(|shape| shape.id() == image_id)
+        else {
             return JsonValue::Null;
         };
         let bounds @ [_, _, w, h] = shape_bounds(image);
         if !(w > 0.0 && h > 0.0) {
             return JsonValue::Null;
         }
-        let mut marks: Vec<_> = canvas.shapes.iter().filter(|shape| {
-            !matches!(shape, Shape::Image { .. } | Shape::Html { .. }) && overlaps(bounds, shape_bounds(shape))
-        }).collect();
+        let mut marks: Vec<_> = canvas
+            .shapes
+            .iter()
+            .filter(|shape| {
+                !matches!(shape, Shape::Image { .. } | Shape::Html { .. })
+                    && overlaps(bounds, shape_bounds(shape))
+            })
+            .collect();
         marks.sort_by(|left, right| {
-            left.common().z.cmp(&right.common().z).then_with(|| left.id().cmp(right.id()))
+            left.common()
+                .z
+                .cmp(&right.common().z)
+                .then_with(|| left.id().cmp(right.id()))
         });
         json!({"image": image, "marks": marks, "bounds": bounds, "size": raster_dimensions(w, h)})
     }
@@ -176,7 +186,9 @@ impl CanvasModel {
         if encoded.len() > limit.div_ceil(3) * 4 {
             return None;
         }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
         if bytes.len() > limit {
             return None;
         }

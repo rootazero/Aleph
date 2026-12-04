@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use appearance::{Accent, Appearance, Density, FontScale, Roundness, ThemeMode};
 
+use crate::transcript::DiffViewMode;
+
 /// Storage key for [`PanelPrefs`] JSON.
 pub const PREFS_STORAGE_KEY: &str = "aleph.panel.prefs.v1";
 
@@ -39,6 +41,18 @@ pub struct PanelPrefs {
     pub version: u32,
     pub appearance: Appearance,
     pub keybindings: BTreeMap<String, Binding>,
+    #[serde(rename = "diffViewMode", deserialize_with = "restore_diff_mode")]
+    pub diff_view_mode: DiffViewMode,
+}
+
+fn restore_diff_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<DiffViewMode, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(DiffViewMode::parse)
+        .unwrap_or_default())
 }
 
 impl Default for PanelPrefs {
@@ -47,6 +61,7 @@ impl Default for PanelPrefs {
             version: PREFS_VERSION,
             appearance: Appearance::default(),
             keybindings: BTreeMap::new(),
+            diff_view_mode: DiffViewMode::default(),
         }
     }
 }
@@ -125,8 +140,9 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
         "fontScale" => parse::<FontScale>(value).map(|v| appearance.font_scale = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),
         "density" => parse::<Density>(value).map(|v| appearance.density = v),
-        "pixelCompanion" => parse::<appearance::PixelCompanion>(value)
-            .map(|v| appearance.pixel_companion = v),
+        "pixelCompanion" => {
+            parse::<appearance::PixelCompanion>(value).map(|v| appearance.pixel_companion = v)
+        }
         _ => None,
     };
     applied.is_some()
@@ -147,6 +163,27 @@ pub fn set_binding(prefs: &mut PanelPrefs, command: &str, binding: Option<Bindin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_mode_restore_preserves_existing_preferences() {
+        for (field, expected) in [
+            ("", "auto"),
+            (r#", "diffViewMode":"split""#, "split"),
+            (r#", "diffViewMode":"future""#, "auto"),
+            (r#", "diffViewMode":false"#, "auto"),
+        ] {
+            let stored = format!(
+                r#"{{"version":1,"appearance":{{"mode":"dark"}},"keybindings":{{"chat.new":"cleared"}}{field}}}"#
+            );
+            let restored = restore(Some(&stored));
+            assert_eq!(restored.repair, None);
+            let encoded: serde_json::Value =
+                serde_json::from_str(&restored.prefs.to_json()).unwrap();
+            assert_eq!(encoded["appearance"]["mode"], "dark");
+            assert_eq!(encoded["keybindings"]["chat.new"], "cleared");
+            assert_eq!(encoded["diffViewMode"], expected);
+        }
+    }
 
     #[test]
     fn restore_none_is_default_without_repair() {
