@@ -118,6 +118,14 @@ async def preconditions(conn):
             json.dumps(latest)[:600])
     selector = latest.get("project", {}).get("selector")
     L.check("project instance supplies an exact selector", bool(selector and selector.startswith("p:")))
+    # Exercise the lazy Skills provider independently of the model visibility probes.
+    for _ in range(20):
+        reply = await conn.call("tools.invoke", {"tool_name": "skill_list", "arguments": {}})
+        skills_ready = "qa-vis-global-skill" in json.dumps(reply.get("result", {}))
+        if skills_ready:
+            break
+        await asyncio.sleep(0.25)
+    L.check("Skills provider lists the installed global skill", skills_ready)
     return selector
 
 
