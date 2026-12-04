@@ -3,6 +3,8 @@
 #
 #   ./qa/plugins/run.sh manifest   # component-field union, marketplace source
 #                                  # union, plugin-root expansion, durable config
+#   ./qa/plugins/run.sh install    # Git install validates before publishing
+#                                  # through both the offline CLI and Gateway
 #   ./qa/plugins/run.sh scaffold   # `aleph plugin init` output really installs
 #   ./qa/plugins/run.sh browse     # marketplace contents are listable, and a
 #                                  # name found that way actually installs
@@ -122,6 +124,22 @@ cleanup() {
 }
 trap cleanup EXIT
 
+PROVIDERS=()
+PROVIDER_FLAGS=()
+case "$SCENARIO" in
+  scope|visibility|dsh|composition|cc-cache)
+    PROVIDERS+=(mcp)
+    PROVIDER_FLAGS+=(--enable-mcp-provider)
+    ;;
+esac
+case "$SCENARIO" in
+  composition)
+    PROVIDERS+=(skills subagents)
+    PROVIDER_FLAGS+=(--enable-skills-provider)
+    ;;
+  subagent) PROVIDERS+=(subagents) ;;
+esac
+
 say "build"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   # Two packages, so two invocations: `-p` is positional-ish here -- a single
@@ -133,10 +151,10 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   if ! qa_build -p aleph-cli --bin aleph; then
     echo "cli build failed" >&2; exit 1
   fi
-  if [[ "$SCENARIO" == scope || "$SCENARIO" == visibility ]]; then
-    qa_build -p aleph-mcp-provider --bin aleph-mcp-provider || exit 1
-    (cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh debug mcp) || exit 1
-  fi
+  for provider in "${PROVIDERS[@]}"; do
+    qa_build -p "aleph-$provider-provider" --bin "aleph-$provider-provider" || exit 1
+    (cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh debug "$provider") || exit 1
+  done
 fi
 # Ask cargo where its target dir really is: `.cargo/config.toml` pins a shared
 # absolute one, so a hardcoded `$REPO/target` is wrong from any git worktree.
@@ -162,7 +180,7 @@ kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
 
 say "patch config"
 python3 "$BUSY/patch_config.py" "$CONFIG" \
-  --gateway-port "$GATEWAY_PORT" --mock-port "$MOCK_PORT" || exit 1
+  --gateway-port "$GATEWAY_PORT" --mock-port "$MOCK_PORT" "${PROVIDER_FLAGS[@]}" || exit 1
 
 start_server() {
   # stdout is not a TTY here, so tracing goes to $ALEPH_HOME/logs/ -- the
@@ -211,6 +229,14 @@ assert_real_mode() {
 RC=0
 
 case "$SCENARIO" in
+install)
+  say "start server"
+  start_server || exit 1
+  say "drive direct installs"
+  python3 "$HERE/drive_install.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" \
+    "$QA_ROOT" "$BIN" "$INSTALLED" || RC=$?
+  ;;
+
 manifest)
   say "plant plugin trees"
   python3 "$HERE/plant_plugins.py" "$INSTALLED" "$MARKETPLACES" || exit 1
@@ -844,7 +870,7 @@ PY
   fi
   ;;
 *)
-  echo "unknown scenario '$SCENARIO' (manifest | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
+  echo "unknown scenario '$SCENARIO' (manifest | install | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
 esac
 
 say "server warnings about plugins"
