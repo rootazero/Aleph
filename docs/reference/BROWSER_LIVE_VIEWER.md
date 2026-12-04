@@ -3,6 +3,8 @@
 浏览器执行迁移后的现行生产接线见 [Browser Provider](BROWSER_PROVIDER.md)。本页的验收快照记录了 Provider 拆分前的实现。 / See [Browser Provider](BROWSER_PROVIDER.md) for current production wiring. The verification snapshots below describe the implementation before the process split.
 > **状态：历史文档（point-in-time）** — 本文记录的是 2026-10 验收实证，不代表当前架构。当前状态以代码为准。
 
+本文记录 Agent 页面实时查看及 viewer grant。原生桌面 Chat → Browser 的操作员标签页、引擎绑定和回退契约见 Browser Provider 参考。 / This document records Agent page viewing and viewer grants. The Browser Provider reference covers the operator’s native Chat → Browser tabs, engine bindings, and recovery. [Native workspace](BROWSER_PROVIDER.md#桌面浏览工作区--desktop-browser-workspace)
+
 > **Final off-loop hardening (2026-10-13; targeted):** the final safe run passed 20/20 with 0 warnings, including the rescan generation-fence regression test and the existing off-loop/handler tests. A late older skill rescan can no longer replace a newer published registry, and cancelled shared initialization does not latch `INIT_CELL` as successful. This remains targeted evidence; D1 is still partial because residual synchronous extension/mount work remains and no real cold `extensions.catalog` timing was run.
 >
 > **最终 off-loop 加固（2026-10-13；定向范围）：** 最终安全运行 20/20 通过、0 warnings，包含 rescan generation fence 回归测试及既有 off-loop/handler 测试。迟到的旧 skill rescan 不再覆盖更新的 registry；取消的 shared init 不再把 `INIT_CELL` 错误标记为成功。仍是定向证据；D1 仍为 PARTIAL，因为扩展/mount 仍有残余同步步骤，且未运行真实 cold `extensions.catalog` timing。

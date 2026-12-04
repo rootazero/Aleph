@@ -533,7 +533,11 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   env.location.hash = "";
   const ordinary = await createHost(player, env);
   assert.equal(await ordinary.call("aleph.initialRoute", null), null);
-  for (const hash of ["#/unknown", "#/settings/unknown", "#/settings/appearance/", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
+  env.location.hash = "#/canvas/cv-0123456789abcdef";
+  listeners.get("popstate")();
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { canvas: "cv-0123456789abcdef" } });
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { canvas: "cv-0123456789abcdef" });
+  for (const hash of ["#/unknown", "#/canvas/../chat", "#/canvas/cv-id%2fchat", "#/settings/unknown", "#/settings/appearance/", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
     env.location.hash = hash;
     const other = await createHost(player, env);
     assert.deepEqual(await other.call("aleph.initialRoute", null), { section: "overview" }, hash);

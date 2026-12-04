@@ -20,6 +20,8 @@ pub mod observer;
 pub mod projection;
 pub mod reduction;
 pub mod replay;
+#[cfg(feature = "test-helpers")]
+pub(crate) mod replay_qa;
 pub mod service;
 pub mod steer_signal;
 pub mod store;

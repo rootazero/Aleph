@@ -83,15 +83,15 @@ bash scripts/install-desktop-deps.sh --check
 bash scripts/install-desktop-deps.sh --install
 ```
 
-`--check`（默认）通过系统链接器缓存检查当前架构的 GTK4 / WebKitGTK 6 运行库，不需要开发包。`--install` 需要交互终端，使用发行版包管理器（普通用户需要 `sudo`），保留包管理器的确认并在安装后重新检查。/ `--check` (the default) checks for native-architecture GTK4 and WebKitGTK 6 in the system linker cache, without development headers. `--install` needs an interactive terminal; it runs the distro package manager (via `sudo` if not root), leaves its confirmation in place, and rechecks after installation.
+`--check`（默认）通过系统链接器缓存检查当前架构的 GTK4 运行库。`--install` 需要交互终端，使用发行版包管理器（普通用户需要 `sudo`），并在安装后重新检查。 / `--check` (the default) checks the system linker cache for the native-architecture GTK4 runtime. `--install` runs the distro package manager in an interactive terminal and checks again after installation.
 
-| 发行版 / Distribution | 运行时软件包 / Runtime packages |
+| 发行版 / Distribution | 运行时软件包 / Runtime package |
 |---|---|
-| Arch Linux | `gtk4`, `webkitgtk-6.0` |
-| Debian / Ubuntu | `libgtk-4-1`, `libwebkitgtk-6.0-4` |
-| Fedora | `gtk4`, `webkitgtk6.0` |
+| Arch Linux | `gtk4` |
+| Debian / Ubuntu | `libgtk-4-1` |
+| Fedora | `gtk4` |
 
-仅支持 `x86_64` / `aarch64` 的 glibc 链接器缓存。发行版版本若未提供这些包，或镜像、权限、安装后复检失败，脚本会返回非零；请使用本发行版的官方源解决，不要以 WebKitGTK 4.1 替代。脚本不会自行刷新索引、增加软件源或改变签名信任。/ The check supports the glibc linker cache on `x86_64` and `aarch64`. Old releases without the listed packages, mirror or permission failures, and failed rechecks produce a nonzero exit status. Use your distro's official repositories; WebKitGTK 4.1 is not a substitute. The script does not refresh package indexes, add repositories, or change signature trust.
+检查支持 `x86_64` 和 `aarch64` 上的 glibc 链接器缓存。请使用发行版官方源安装所需的软件包。 / The check supports the glibc linker cache on `x86_64` and `aarch64`. Use your distribution’s official repositories for the runtime package.
 
 ### 桌面应用凭证存储 / Desktop credential storage
 

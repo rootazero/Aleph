@@ -27,7 +27,7 @@
 //     `denied` stage needs, and `allow` is what the burst stage needs (it
 //     wants many fast events, and a command that fails fast is still an
 //     event pair).
-//  4. **Memory / cron / heartbeat / mcp / acp / evolution / skills off.** None
+//  4. **Memory / cron / heartbeat / mcp / acp / Skills provider off.** None
 //     of them is under test, and each is a timer that can rewrite the log this
 //     fixture reads.
 //  5. **`embed-stall` (6th argument) turns memory back ON with the mock as the
@@ -62,17 +62,17 @@
 //     pre-flight (`drive bg`: a job that settles within 2 s is exit 78,
 //     never green). The sandbox itself stays `enabled = true`.
 //
-// usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> <resume:true|false> [bash-policy] [embed-stall]
+// usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> <resume:true|false> [bash-policy] [embed-stall|replay-allow|replay-denied]
 import fs from "node:fs";
 
 const [path, gatewayPort, mockPort, resumeEnabled = "true", bashPolicy = "allow", mode = ""] =
   process.argv.slice(2);
 if (!path || !gatewayPort || !mockPort) {
-  console.error("usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> [resume] [bash-policy] [embed-stall]");
+  console.error("usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> [resume] [bash-policy] [embed-stall|replay-allow|replay-denied]");
   process.exit(2);
 }
-if (mode !== "" && mode !== "embed-stall") {
-  console.error(`patch_r2: unknown 6th argument ${JSON.stringify(mode)} (only "embed-stall" is known)`);
+if (!["", "embed-stall", "replay-allow", "replay-denied"].includes(mode)) {
+  console.error(`patch_r2: unknown 6th argument ${JSON.stringify(mode)}`);
   process.exit(2);
 }
 const embedStall = mode === "embed-stall";
@@ -157,8 +157,7 @@ for (const [section, key, value] of [
   ["heartbeat", "enabled", "false"],
   ["mcp", "enabled", "false"],
   ["acp", "enabled", "false"],
-  ["evolution", "enabled", "false"],
-  ["skills", "enabled", "false"],
+  ["skills.provider", "enabled", "false"],
   ["memory", "enabled", "false"],
   ["memory.dreaming", "enabled", "false"],
 ]) {
@@ -219,7 +218,7 @@ system_prompt = "QA fixture."
 
 [policies.tool_permissions.overrides]
 bash = "${bashPolicy}"
-`;
+${mode === "replay-denied" ? 'memory_runtime_status = "deny"\n' : mode === "replay-allow" ? 'memory_runtime_status = "allow"\n' : ''}`;
 
 fs.writeFileSync(path, src, "utf8");
 

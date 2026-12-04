@@ -440,16 +440,6 @@ async fn find_focused(
     }
 }
 
-/// Flatten an element tree in document order.
-fn flatten(node: &AxElement, out: &mut Vec<AxElement>) {
-    let mut copy = node.clone();
-    copy.children = Vec::new();
-    out.push(copy);
-    for child in &node.children {
-        flatten(child, out);
-    }
-}
-
 // ── Capability ───────────────────────────────────────────────────────────────
 
 #[async_trait]
@@ -508,17 +498,9 @@ impl AccessibilityCapability for LinuxAccessibility {
         let mut walk = Walk::new(&bus, pid, budget, nodes)
             .prefetch(&app.root)
             .await;
-        let Some(tree) = walk.tree(&app.root, SCAN_DEPTH).await else {
-            return Ok(QueryListResult {
-                elements: Vec::new(),
-                node_count: walk.spent(),
-                truncated: walk.exhausted(),
-            });
-        };
-        let mut all = Vec::new();
-        flatten(&tree, &mut all);
+        let elements = walk.by_role(&app.root, SCAN_DEPTH, &params.role).await;
         Ok(QueryListResult {
-            elements: all.into_iter().filter(|e| e.role == params.role).collect(),
+            elements,
             node_count: walk.spent(),
             truncated: walk.exhausted(),
         })
@@ -1277,37 +1259,6 @@ mod tests {
     }
 
     #[test]
-    fn flatten_visits_every_node_in_document_order_without_duplicating_children() {
-        let leaf = |role: &str| AxElement {
-            role: role.into(),
-            ..Default::default()
-        };
-        let tree = AxElement {
-            role: "AXWindow".into(),
-            children: vec![
-                AxElement {
-                    role: "AXGroup".into(),
-                    children: vec![leaf("AXButton")],
-                    ..Default::default()
-                },
-                leaf("AXTextField"),
-            ],
-            ..Default::default()
-        };
-
-        let mut out = Vec::new();
-        flatten(&tree, &mut out);
-        let roles: Vec<&str> = out.iter().map(|e| e.role.as_str()).collect();
-        assert_eq!(
-            roles,
-            vec!["AXWindow", "AXGroup", "AXButton", "AXTextField"]
-        );
-        // Flattened nodes must not carry their children too, or a caller
-        // filtering by role gets the same element several times over.
-        assert!(out.iter().all(|e| e.children.is_empty()));
-    }
-
-    #[test]
     fn probe_matches_the_reachability_answer() {
         assert_eq!(LinuxAccessibility::probe().is_some(), bus_looks_reachable());
     }
@@ -1342,9 +1293,9 @@ mod tests {
             return;
         };
 
-        let mut all = Vec::new();
-        flatten(&tree, &mut all);
-        for element in &all {
+        let mut stack = vec![&tree];
+        while let Some(element) = stack.pop() {
+            stack.extend(&element.children);
             assert!(
                 element.role.starts_with("AX"),
                 "role {:?} is not in the AX vocabulary every consumer filters on",

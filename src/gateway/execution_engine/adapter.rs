@@ -32,6 +32,40 @@ where
         Self::execute(self, request, agent, wrapper).await
     }
 
+    async fn allows_recovery_tool(
+        &self,
+        request: &RunRequest,
+        agent: &AgentInstance,
+        name: &str,
+    ) -> bool {
+        if let Ok(manager) = crate::gateway::handlers::plugins::get_extension_manager() {
+            if manager.ensure_loaded().await.is_err()
+                || manager
+                    .hook_executor_snapshot()
+                    .await
+                    .governs_tool_execution()
+            {
+                return false;
+            }
+        }
+        let turn = self.resolve_turn_permissions(request, agent).await;
+        turn.builtin_permission(name) == crate::extension::PermissionAction::Allow
+            && super::slash_skill_scope::admits(
+                super::slash_skill_scope::from_metadata(&request.metadata).as_ref(),
+                name,
+            )
+            && (!crate::gateway::method_authz::tool_requires_operator(name)
+                || crate::tools::turn_context::role_is_operator(
+                    request.metadata.get("caller_role").map(String::as_str),
+                ))
+            && self.capability_policy.as_ref().is_none_or(|policy| {
+                !policy.is_configured(&crate::capability::descriptor::CapabilityId {
+                    namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                    name: name.into(),
+                })
+            })
+    }
+
     async fn launch_loop_batch_item(
         &self,
         request: RunRequest,

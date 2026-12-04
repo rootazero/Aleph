@@ -824,8 +824,18 @@ impl LiveProfileOwner {
         target_id: &str,
         event: HumanInputEvent,
     ) -> Result<(), BrowserError> {
+        self.dispatch_workspace_input(target_id, self.document_epoch(target_id), event)
+            .await
+    }
+
+    pub(crate) async fn dispatch_workspace_input(
+        &self,
+        target_id: &str,
+        document_epoch: u64,
+        event: HumanInputEvent,
+    ) -> Result<(), BrowserError> {
         match self
-            .dispatch_human_input_with_route(target_id, event, None)
+            .dispatch_human_input_with_route(target_id, document_epoch, event, None)
             .await?
         {
             Ok(()) => Ok(()),
@@ -848,8 +858,9 @@ impl LiveProfileOwner {
         }
         self.dispatch_human_input_with_route(
             &route.binding().target_id,
+            document_epoch,
             admission.event().clone(),
-            Some((route, document_epoch, admission)),
+            Some((route, admission)),
         )
         .await
     }
@@ -857,12 +868,9 @@ impl LiveProfileOwner {
     async fn dispatch_human_input_with_route(
         &self,
         target_id: &str,
+        document_epoch: u64,
         event: HumanInputEvent,
-        route: Option<(
-            &owner_registry::OwnerRouteLease,
-            u64,
-            control::InputAdmission,
-        )>,
+        route: Option<(&owner_registry::OwnerRouteLease, control::InputAdmission)>,
     ) -> Result<Result<(), aleph_protocol::browser_live::InputRejectReason>, BrowserError> {
         use aleph_cdp::methods::input::{
             self, KeyEvent, KeyType, MouseButton, MouseEvent, MouseType,
@@ -1007,12 +1015,12 @@ impl LiveProfileOwner {
             }
         };
         let mut boundary = None;
-        let enqueue = |epoch: Option<u64>| {
+        let enqueue = || {
             let mut state = self.state();
             if state.ended || state.destroyed.contains(target_id) {
                 return Err(BrowserError::TabNotFound(target_id.to_owned()));
             }
-            if epoch.is_some_and(|expected| state.gate_for(target_id).current() != expected) {
+            if state.gate_for(target_id).current() != document_epoch {
                 return Err(BrowserError::ActionFailed(
                     "viewer document epoch changed".into(),
                 ));
@@ -1031,11 +1039,11 @@ impl LiveProfileOwner {
                 .map_err(|error| map_cdp_err(self.engine, "viewer input", error))
         };
         let reply = match route {
-            Some((route, epoch, admission)) => admission.submit(|| {
+            Some((route, admission)) => admission.submit(|| {
                 route.validate()?;
-                enqueue(Some(epoch))
+                enqueue()
             }),
-            None => enqueue(None).map(Ok),
+            None => enqueue().map(Ok),
         };
         if let Some(boundary) = boundary {
             self.emit_boundary(&boundary);

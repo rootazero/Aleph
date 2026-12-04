@@ -1751,6 +1751,7 @@ async fn start_server_body(
             )
             .await;
     }
+    server.install_browser_workspace(browser_provider.clone());
     let agent_result = register_agent_handlers(
         &mut server,
         session_store.clone(),
@@ -3371,6 +3372,7 @@ async fn start_server_body(
             // (§Phase 2B S4). Cloned before the spawn: the adapter needs its
             // own retained `Arc`, and this closure moves every capture.
             let tool_registry_for_replay = tool_registry_phase2.clone();
+            let facade_for_replay = projection_host.facade();
             tokio::spawn(async move {
                 let rr = reconciler.reconcile_candidates().await;
                 tracing::info!(
@@ -3405,6 +3407,7 @@ async fn start_server_body(
                     .with_replay_preparer(std::sync::Arc::new(
                         alephcore::orchestrator::harness_bridge::replay_adapter::ReplayAdapter::new(
                             tool_registry_for_replay,
+                            facade_for_replay,
                         ),
                     ));
                     let coordinator = std::sync::Arc::new(match state_db_for_resume {
@@ -4219,7 +4222,12 @@ async fn start_server_body(
         instance_id: server.instance_id.clone(),
         path: dir.path().join("gw.sock"),
     });
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let private_ipc = args.desktop_ipc_auto.then(|| DesktopIpcEndpoint {
+        instance_id: server.instance_id.clone(),
+        path: PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())),
+    });
+    #[cfg(not(any(unix, windows)))]
     let private_ipc: Option<DesktopIpcEndpoint> = None;
     let desktop_ipc = args
         .desktop_ipc

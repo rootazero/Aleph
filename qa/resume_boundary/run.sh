@@ -16,6 +16,10 @@
 #   ./qa/resume_boundary/run.sh tombstone    # a background job outlives two boots: still-running, then exited
 #   ./qa/resume_boundary/run.sh durable-receipt # a committed receipt with delivery interrupted
 #   KEEP=1 SKIP_BUILD=1 ./qa/resume_boundary/run.sh <stage>
+#   SKIP_BUILD=1 ALEPH_QA_SERVER_BIN=/path/to/aleph-server ./qa/resume_boundary/run.sh <stage>
+#   ./qa/resume_boundary/run.sh replay-original # attested admission, before original handler
+#   ./qa/resume_boundary/run.sh replay-claim    # after durable claim, before replay handler
+#   ./qa/resume_boundary/run.sh replay-entry    # after replay handler, before durable outcome
 #
 # Why a real machine. `resume_coordinator.rs`'s unit tests and
 # `tests/resume_coordinator_integration.rs` both assert on the bytes
@@ -60,8 +64,8 @@ GATEWAY_PORT="${GATEWAY_PORT:-18831}"
 MOCK_PORT="${MOCK_PORT:-18832}"
 
 case "$STAGE" in
-  claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt) ;;
-  *) echo "unknown stage: $STAGE (claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt)" >&2; exit 64 ;;
+  claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt|replay-original|replay-claim|replay-entry|replay-denied|replay-withheld|replay-identity) ;;
+  *) echo "unknown resume stage: $STAGE" >&2; exit 64 ;;
 esac
 
 # Build BEFORE HOME is redirected: cargo's registry/git-cache/toolchain all
@@ -86,10 +90,11 @@ SERVER_PID=""
 say() { printf '\n=== %s ===\n' "$*"; }
 
 start_server() {
-  "$BIN" start >>"$QA_ROOT/server.log" 2>&1 &
+  local replay_pause="${1:-}"
+  ALEPH_QA_REPLAY_PAUSE="$replay_pause" "$BIN" start >>"$QA_ROOT/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
-    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && return 0
+    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/ready" 2>/dev/null && return 0
     kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died on boot" >&2; tail -40 "$QA_ROOT/server.log" >&2; return 1; }
     sleep 0.5
   done
@@ -163,7 +168,9 @@ trap cleanup EXIT
 
 say "build"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  qa_build -p alephcore --bin aleph-server || { echo "build failed" >&2; exit 1; }
+  build_flags=()
+  case "$STAGE" in replay-*) build_flags+=(--features test-helpers) ;; esac
+  qa_build -p alephcore --bin aleph-server "${build_flags[@]}" || { echo "build failed" >&2; exit 1; }
 fi
 # `.cargo/config.toml` pins a shared absolute target dir, so `$REPO/target` is
 # wrong from any git worktree — ask cargo, and parse the answer with node.
@@ -183,9 +190,13 @@ if [ -n "${CARGO_TARGET_DIR:-}" ]; then
 else
   TARGET_DIR="$(printf '%s' "$META" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s).target_directory))')"
 fi
-BIN="$TARGET_DIR/debug/aleph-server"
-[ -x "$BIN" ] || BIN="$BIN.exe"
-[ -x "$BIN" ] || { echo "no binary at $TARGET_DIR/debug/aleph-server" >&2; exit 1; }
+if [ -n "${ALEPH_QA_SERVER_BIN:-}" ]; then
+  BIN="$ALEPH_QA_SERVER_BIN"
+else
+  BIN="$TARGET_DIR/debug/aleph-server"
+  [ -x "$BIN" ] || BIN="$BIN.exe"
+fi
+[ -x "$BIN" ] || { echo "no executable server at $BIN" >&2; exit 1; }
 # `cargo clippy --all-targets` replaces every linked binary in this directory
 # with an EMPTY file (clippy-driver never links, but still writes the artifact).
 # The file is still executable, so `-x` above is satisfied and the run limps on
@@ -206,9 +217,19 @@ say "generate a baseline config"
 # owns makes the generation boot as isolated as the real one.
 timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
 GEN_PID=$!
-for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
+# Wait for the bootstrap server to finish initializing its databases before
+# stopping it. The config file is written before the security migration runs.
+gen_ready=0
+for _ in $(seq 1 50); do
+  if [ -f "$CONFIG" ] && curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/ready" 2>/dev/null; then
+    gen_ready=1
+    break
+  fi
+  kill -0 "$GEN_PID" 2>/dev/null || break
+  sleep 0.5
+done
 kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
-[ -f "$CONFIG" ] || { echo "no config generated at $CONFIG" >&2; tail -20 "$QA_ROOT/gen.log" >&2; exit 1; }
+[ "$gen_ready" = 1 ] || { echo "config generation did not become ready at $CONFIG" >&2; tail -20 "$QA_ROOT/gen.log" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Every stage is Node (the `node` guard sits above the first use, next to the
@@ -291,9 +312,49 @@ case "$STAGE" in
   undecodable) FLOOR=30 ;;  # measured 2026-09-18 (3 assert-dangling, 2 forge, 13 refused, 2 mark-ignorable, 10 skipped)
   attribute)   FLOOR=29 ;;  # two killed attempts with admissions, plus model recovery
   tombstone)   FLOOR=32 ;;  # measured 2026-09-18 fix round 1 (7 bg, 1 bg-alive, 8 tomb still, 5 kill-tomb, 1 kill-sleep, 10 tomb exited)
+  replay-original|replay-denied) FLOOR=25 ;;
+  replay-withheld|replay-identity) FLOOR=26 ;;
+  replay-claim|replay-entry) FLOOR=34 ;;
   *)      FLOOR=0 ;;
 esac
 case "$STAGE" in
+  replay-*)
+    export ALEPH_QA_REPLAY_DIR="$QA_ROOT/replay-barriers"
+    mkdir -p "$ALEPH_QA_REPLAY_DIR"
+    # Recovery rechecks the current Ask-tier policy. Grant the one audited tool
+    # explicitly so the denial scenario can revoke that same grant after death.
+    node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false "$BASH_POLICY" replay-allow || exit 1
+    start_server original-admission || exit 1
+    drive replay send || exit 1
+    hard_kill_server
+    case "$STAGE" in
+      replay-denied)
+        node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false "$BASH_POLICY" replay-denied || exit 1
+        ;;
+      replay-withheld|replay-identity)
+        drive replay change-admission "${STAGE#replay-}" || exit 1
+        ;;
+      replay-claim|replay-entry)
+        start_server "$STAGE" || exit 1
+        "$BIN" resume --json "$(tr -d '\r' < "$SESSION_FILE")" >"$RECEIPT" 2>"$QA_ROOT/resume-held.err" &
+        replay_client=$!
+        drive replay "$STAGE" || exit 1
+        timeout 15 "$BIN" resume --json "$(tr -d '\r' < "$SESSION_FILE")" >"$QA_ROOT/competing-receipt.json" 2>"$QA_ROOT/competing-resume.err"
+        drive replay competing "$QA_ROOT/competing-receipt.json" || exit 1
+        hard_kill_server
+        wait "$replay_client" || true
+        drive replay expire || exit 1
+        ;;
+    esac
+    expected="${STAGE#replay-}"
+    case "$STAGE" in replay-claim|replay-entry) expected="$STAGE" ;; esac
+    for restart in 1 2; do
+      start_server || exit 1
+      "$BIN" resume --json "$(tr -d '\r' < "$SESSION_FILE")" >"$RECEIPT" 2>"$QA_ROOT/resume-$restart.err"
+      drive replay final "$expected" || RC=1
+      hard_kill_server
+    done
+    ;;
   claims)
     # Boot with resume OFF so the receipt below is the ONLY pass over this
     # log: a boot scan that already repaired it would make every counter on

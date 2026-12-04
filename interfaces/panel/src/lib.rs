@@ -316,9 +316,8 @@ struct ShellModule {
     order: i32,
 }
 
-/// Tabs this renderer implements in TSX (`interfaces/panel/modules/`). Every
-/// other tab in a snapshot targets the DOM module ABI of the Leptos Panel and
-/// is shown as unavailable here.
+/// Tabs implemented by the TSX shell. Community tabs come from validated
+/// capability declarations and render in the browser Panel.
 const SHELL_MODULES: [ShellModule; 4] = [
     ShellModule {
         tab_id: "overview",

@@ -301,6 +301,10 @@ impl CdpBackend {
     }
 
     /// `open_tab` that also returns the receipt of the tab it created.
+    pub(crate) async fn create_workspace_tab(&self) -> Result<TabId, BrowserError> {
+        self.mutate(None, true, tabs::create_tab(self)).await
+    }
+
     pub(crate) async fn open_tab_with_record(
         &self,
         url: &str,
@@ -461,35 +465,18 @@ pub(crate) fn map_cdp_err(engine: Engine, method: &str, err: CdpError) -> Browse
             code,
             message,
         },
-        CdpError::Disconnected(reason) => BrowserError::EngineFailure {
+        CdpError::Disconnected(reason) => BrowserError::CdpOutcomeUnknown {
             engine,
+            method: method.to_owned(),
             reason: format!(
-                // `migrate: false` is not decoration on this arm. The handle
-                // is still parked, so `switch_engine` runs — and its first act
-                // is `Network.getAllCookies` on the connection that just
-                // reported `Disconnected`, which returns the same error and
-                // lands the reader back here. Naming the argument is what makes
-                // the named door actually open (判据 §14).
-                "the {} process stopped answering ({reason:?}); reopen it with \
-                 `browser_open`, or move to the other engine with \
-                 `browser_session{{action:\"switch_engine\", migrate:false}}` — the \
-                 state cannot be carried off a connection that is already gone",
-                engine.as_str()
+                "the connection closed ({reason:?}). Reopen it with `browser_open`, or move to \
+                 the other engine with `browser_session{{action:\"switch_engine\", migrate:false}}`"
             ),
         },
-        CdpError::Transport(detail) => BrowserError::EngineFailure {
+        CdpError::Transport(_) | CdpError::Decode(_) => BrowserError::CdpOutcomeUnknown {
             engine,
-            reason: format!(
-                "CDP transport failure talking to {}: {detail}; reopen it with \
-                 `browser_open`",
-                engine.as_str()
-            ),
-        },
-        CdpError::Decode(detail) => BrowserError::Cdp {
-            engine,
-            method: method.to_string(),
-            code: 0,
-            message: format!("could not decode the engine's answer: {detail}"),
+            method: method.to_owned(),
+            reason: err.to_string(),
         },
     }
 }
@@ -1460,14 +1447,16 @@ mod tests {
             CdpError::Disconnected(CloseReason::PeerClosed),
         );
         match gone {
-            BrowserError::EngineFailure { engine, ref reason } => {
+            BrowserError::CdpOutcomeUnknown {
+                engine, ref reason, ..
+            } => {
                 assert_eq!(engine, Engine::Obscura);
                 assert!(
                     reason.contains("browser_open"),
                     "a fail-closed answer must name the door that reopens it: {reason}"
                 );
             }
-            other => panic!("expected EngineFailure, got {other:?}"),
+            other => panic!("expected CdpOutcomeUnknown, got {other:?}"),
         }
     }
 

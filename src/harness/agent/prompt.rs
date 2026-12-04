@@ -919,6 +919,7 @@ mod tests {
                     },
                     input: ToolExecutionInputEvidence::Withheld,
                     owner_generation: None,
+                    replay: None,
                 },
                 at: now_ms(),
             }),
