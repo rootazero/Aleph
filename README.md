@@ -34,7 +34,7 @@ Download → double-click → done. The installer bundles the `aleph-server` dae
 
 ### 💬 A real conversation surface
 
-A polished chat panel (Leptos + WASM) with streaming responses, code blocks, file drops, image previews, voice input, inline tool calls, and approval prompts. It's the experience you'd expect from a Claude/ChatGPT desktop app — but talking to *your* assistant, with *your* memory and *your* tools.
+A polished chat panel (NSH) with streaming responses, code blocks, file drops, image previews, voice input, inline tool calls, and approval prompts. It's the experience you'd expect from a Claude/ChatGPT desktop app — but talking to *your* assistant, with *your* memory and *your* tools.
 
 ### ⚙️ Visual setup, no config files
 
@@ -97,8 +97,8 @@ Every tool runs inside an OS-native sandbox (Seatbelt / Landlock / AppContainer)
 
 ```
                 ┌─────────────────────────────────────────┐
-                │      🖥  Desktop host (WebView shell)    │
-                │   NSH WebView host                     │
+                │      🖥  Native desktop host            │
+                │   NSH AppView host                     │
                 │   chat panel · tray · hotkey · notify    │
                 └──────────────────┬──────────────────────┘
                                    │  JSON-RPC (local)
@@ -126,7 +126,7 @@ Every tool runs inside an OS-native sandbox (Seatbelt / Landlock / AppContainer)
 
 Full design: [docs/reference/ARCHITECTURE.md](docs/reference/ARCHITECTURE.md) · [HARNESS_PHILOSOPHY.md](docs/reference/HARNESS_PHILOSOPHY.md)
 
-> The NSH desktop host (`desktop/nsh-shell`) opens the same Leptos/WASM Panel that `aleph-server` serves to browsers. [Desktop shell](docs/reference/DESKTOP_SHELL.md)
+> The NSH desktop host (`desktop/nsh-shell`) renders the shared NSH TSX Panel with native controls. `aleph-server` serves the browser build of the Panel. [Desktop shell](docs/reference/DESKTOP_SHELL.md)
 
 ---
 
@@ -242,7 +242,7 @@ Aleph/
 │   ├── windows/         # Windows native (Win32)
 │   └── linux/           # Linux native (Wayland/X11)
 ├── interfaces/
-│   ├── webchat/         # Leptos + WASM Panel UI (used by desktop + browser)
+│   ├── panel/           # Shared NSH TSX Panel (desktop and browser)
 │   ├── cli/             # CLI client
 │   └── tui/             # TUI client
 ├── plugins/             # Built-in plugin crates

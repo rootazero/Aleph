@@ -1,5 +1,5 @@
-// Web exchanges a credential for a same-origin session. Desktop Remote mirrors
-// the original Tauri TokenWall and persists validated tokens in NSH Storage.
+// Web exchanges a credential for a same-origin session. Desktop Remote
+// persists validated tokens in NSH Storage.
 import { host, Overlay, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import {

@@ -273,7 +273,7 @@ dissolution 过程中识别并删除了 **~5,200 行无消费者的死代码**�
 | 4 | 验证循环 | 计算式 + LLM 当裁判，但**裁判逻辑写在 prompt** | `src/verification/` + R10 |
 | 5 | 权限与安全 | 分层（security/sandbox/approval/pii），按部署调档 | R3 + R9 |
 | 6 | 工具范围 | 暴露当前步骤所需最小工具集 | R8（避免污染推理） |
-| 7 | **Harness 厚度** | **极薄** — 12 文件 / 5043 行（`budget.rs` 棘轮实测；旧"5077 / 超 177"是手算口径事故的残值，已作废，见 §4.1） | **本文档的核心** |
+| 7 | **Harness 厚度** | 生产模块清单与行数棘轮由 [预算测试](../../src/harness/tests/budget.rs) 定义 / The [budget tests](../../src/harness/tests/budget.rs) define the production modules and line ratchet. | R10 |
 
 ---
 

@@ -18,7 +18,7 @@ type Approval = {
   allowed_decisions?: string[];
 };
 
-export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string) {
+export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string | null) {
   const entries = signal<Approval[]>([]);
   const loaded = signal(false);
   const failed = signal(false);
@@ -26,12 +26,14 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
   const confirming = signal<string | null>(null);
   const denial = signal<{ id: string; reason: string } | null>(null);
   let request = 0;
+  let generation = 0;
   let disposed = false;
 
-  const current = (session: string | undefined) => !disposed && sdk.active() && sessionKey?.() === session;
+  const current = (session: string | null | undefined) => !disposed && sdk.active() && sessionKey?.() === session;
   async function refresh() {
     const session = sessionKey?.();
     const ticket = ++request;
+    if (session === null) return;
     try {
       const result = await sdk.invoke("exec.approvals.pending") as { pending?: { record: Approval }[] } | null;
       if (!current(session) || ticket !== request) return;
@@ -55,7 +57,9 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
 
   async function resolve(approval: Approval, decision: Decision, reason?: string) {
     const session = sessionKey?.();
-    if (writing() || !current(session) || !entries().includes(approval) || !options(approval).includes(decision)) return;
+    const selection = generation;
+    const stillSelected = () => selection === generation && current(session);
+    if (session === null || writing() || !stillSelected() || !entries().includes(approval) || !options(approval).includes(decision)) return;
     writing.set(approval.id);
     confirming.set(null);
     denial.set(null);
@@ -63,23 +67,24 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
       const result = await sdk.invoke("exec.approval.resolve", {
         id: approval.id, decision, ...(reason?.trim() ? { reason: reason.trim() } : {}),
       }) as { ok?: boolean } | null;
-      if (!current(session)) return;
+      if (!stillSelected()) return;
       if (result?.ok !== true) throw new Error("Resolution rejected");
       entries.set(entries().filter(({ id }) => id !== approval.id));
       await refresh();
     } catch {
-      if (current(session)) {
+      if (stillSelected()) {
         await refresh();
-        if (current(session)) failed.set(true);
+        if (stillSelected()) failed.set(true);
       }
     } finally {
-      if (current(session)) writing.set(null);
+      if (stillSelected()) writing.set(null);
     }
   }
 
   effect(() => {
     sessionKey?.();
     untracked(() => {
+      ++generation;
       entries.set([]);
       loaded.set(false);
       failed.set(false);
@@ -98,10 +103,6 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
   });
   cleanup(() => { disposed = true; stopApprovals(); stopConnection(); });
   return { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty: !sessionKey };
-}
-
-export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string }) {
-  return <ExecutionApprovalList state={createExecutionApprovals(props.sdk, () => props.sessionKey)} />;
 }
 
 export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals> }) {

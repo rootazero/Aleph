@@ -1,6 +1,7 @@
 import { Canvas, cleanup, host, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { CanvasModel } from "aleph/panel";
+import { BrowserPanelButton } from "../../shell/BrowserPanelButton";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
@@ -25,17 +26,7 @@ type AnnotationTarget = { image: Shape; marks: Shape[]; bounds: [number, number,
 
 type Drag = { shape: Shape; x: number; y: number };
 
-function sandboxedFrame(html: string) {
-  const restrictions = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
-  const content = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${restrictions}">${html}`
-    .replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
-  return `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${restrictions}; frame-src about:"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;overflow:hidden}</style><iframe title="Canvas HTML content" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${content}"></iframe>`;
-}
-
 function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps["style"]> }) {
-  if (platform.os !== "web") {
-    return <WebView html={sandboxedFrame(props.html)} incognito accessibilityLabel="Canvas HTML frame" style={props.style} />;
-  }
   const origin = signal<string | null>(null);
   let mounted = true;
   let view: WebViewRef | undefined;
@@ -143,7 +134,7 @@ export function CanvasEditor(props: {
   const wantedAssets = () => {
     const wanted = new Map<string, CanvasAsset>();
     for (const shape of document()?.canvas.shapes ?? []) {
-      if ((shape.type === "image" || shape.type === "html") && shape.asset_id) {
+      if ((shape.type === "image" || (platform.os === "web" && shape.type === "html")) && shape.asset_id) {
         wanted.set(`${shape.type}:${shape.asset_id}`, { kind: shape.type, id: shape.asset_id });
       }
     }
@@ -543,6 +534,9 @@ export function CanvasEditor(props: {
         <Button disabled={!ready() || selected()?.text === undefined} onPress={() => editingText.set(selected()?.text ?? null)}><Text>Edit shape text</Text></Button>
       </View>
       <If when={notice()}><Text>{notice()}</Text></If>
+      <If when={platform.os !== "web" && ordered().some((shape) => shape.type === "html" && shape.asset_id)}>
+        <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label="Open Canvas HTML in browser" />
+      </If>
       <If when={selected()?.type === "image" && selected()?.asset_id}>
         <Button disabled={generating()} onPress={() => {
           const asset = selected()?.asset_id;
@@ -610,7 +604,7 @@ export function CanvasEditor(props: {
           }
         }}
       />
-      <Each of={ordered().filter((shape) => shape.type === "html" && shape.asset_id)}
+      <Each of={platform.os === "web" ? ordered().filter((shape) => shape.type === "html" && shape.asset_id) : []}
         key={(shape) => `${shape.id}:${shape.asset_id}`}>
         {(shape) => {
           const key = () => `html:${shape().asset_id}`;

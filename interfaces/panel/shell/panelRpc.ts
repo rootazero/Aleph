@@ -17,9 +17,11 @@ export function readConnection(value: unknown): ConnectionState | null {
   const raw = value as (Omit<ConnectionState, "voice_binding"> & { voice_binding?: unknown }) | null;
   if (!raw || (raw.state !== "connected" && raw.state !== "connecting" && raw.state !== "disconnected" && raw.state !== "unavailable") ||
       typeof raw.endpoint !== "string" || (raw.subject !== null && typeof raw.subject !== "string") || typeof raw.pairing !== "boolean") return null;
-  const { state, endpoint, subject, pairing, voice_binding, token_authorization } = raw;
+  const { state, endpoint, subject, pairing, voice_binding, token_authorization, browser_origin } = raw;
   const connection: ConnectionState = { state, endpoint, subject, pairing };
   if (token_authorization === true) connection.token_authorization = true;
+  if (raw.native_browser_workspace === true) connection.native_browser_workspace = true;
+  if (typeof browser_origin === "string" && browser_origin) connection.browser_origin = browser_origin;
   return state === "connected" && typeof voice_binding === "string" && voice_binding.trim()
     ? { ...connection, voice_binding }
     : connection;
@@ -27,5 +29,6 @@ export function readConnection(value: unknown): ConnectionState | null {
 
 export function connectionChanged(previous: ConnectionState, next: ConnectionState): boolean {
   return next.state !== previous.state || next.endpoint !== previous.endpoint ||
-    next.subject !== previous.subject || next.voice_binding !== previous.voice_binding;
+    next.subject !== previous.subject || next.voice_binding !== previous.voice_binding ||
+    next.native_browser_workspace !== previous.native_browser_workspace;
 }

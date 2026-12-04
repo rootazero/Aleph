@@ -1165,6 +1165,9 @@ async fn voice_snapshot_ipc_requires_negotiated_live_events() {
     let (_root, endpoint) = fixture();
     let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
     gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
+    gateway.handlers_mut().install_voice_provider(Arc::new(
+        crate::gateway::voice::provider::VoiceProviderSupervisor::new(true),
+    ));
     // Only substitute the extension registry's snapshot. Dispatch, negotiation,
     // and its voice projection must still run through the actual connection.
     gateway

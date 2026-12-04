@@ -151,22 +151,27 @@ class StandaloneStaging(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("cargo") and shutil.which("node"),
                      "requires Bash, Cargo metadata and Node")
-class SandboxStaging(unittest.TestCase):
+class ProviderStaging(unittest.TestCase):
     def test_local_stage_selects_the_digest_and_preserves_the_previous_revision(self):
-        with tempfile.TemporaryDirectory(prefix="aleph-sandbox-stage-") as work:
+        for kind, staging_script in (("sandbox", "stage_dev_provider.sh"),
+                                     ("subagents", "stage_development_provider.sh")):
+            with self.subTest(kind=kind):
+                self.check_development_staging(kind, staging_script)
+
+    def check_development_staging(self, kind, staging_script):
+        with tempfile.TemporaryDirectory(prefix=f"aleph-{kind}-stage-") as work:
             target = Path(work)
             profile = target / "debug"
             profile.mkdir()
             suffix = ".exe" if sys.platform == "win32" else ""
-            executable = profile / f"aleph-sandbox-provider{suffix}"
-            install = profile / "aleph-providers" / "sandbox"
-            for payload in (b"first sandbox artifact", b"second sandbox artifact"):
+            executable = profile / f"aleph-{kind}-provider{suffix}"
+            install = profile / "aleph-providers" / kind
+            for payload in (b"first provider artifact", b"second provider artifact"):
                 executable.write_bytes(payload)
                 digest = hashlib.sha256(payload).hexdigest()
                 revision = f"dev-{digest}"
                 result = subprocess.run(
-                    ["bash", (ROOT / "scripts" / "stage_dev_provider.sh").as_posix(),
-                     "debug", "sandbox"],
+                    ["bash", (ROOT / "scripts" / staging_script).as_posix(), "debug", kind],
                     cwd=ROOT, env={**os.environ, "CARGO_TARGET_DIR": target.as_posix()},
                     capture_output=True, text=True, check=False,
                 )

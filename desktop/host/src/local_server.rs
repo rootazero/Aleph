@@ -53,7 +53,7 @@ pub async fn ensure_compatible_ready(
 
 /// Resolve the same live instance admitted on the desktop's loopback port.
 /// The bundled status command checks the discovery record's process identity.
-#[cfg(all(unix, feature = "gateway-admission"))]
+#[cfg(all(any(unix, windows), feature = "gateway-admission"))]
 pub async fn bundled_desktop_endpoint() -> Result<PathBuf, String> {
     use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
 
@@ -76,7 +76,7 @@ pub async fn bundled_desktop_endpoint() -> Result<PathBuf, String> {
     let status: Status = serde_json::from_slice(&output.stdout)
         .map_err(|_| "bundled Aleph status returned invalid JSON")?;
     let endpoint = status.desktop_ipc.ok_or(
-        "the local Gateway has no managed Desktop IPC endpoint; stop it and retry, or select an explicit socket",
+        "the local Gateway has no managed Desktop IPC endpoint; stop it and retry, or select an explicit endpoint",
     )?;
     if endpoint.instance_id != admission::current_instance().await? {
         return Err("local Gateway and Desktop IPC instance do not match".into());

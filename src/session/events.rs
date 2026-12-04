@@ -718,6 +718,8 @@ pub enum SessionEvent {
     },
 
     SubagentSpawned {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attribution: Option<crate::scope::ScopeAttribution>,
         turn_id: TurnId,
         child_id: crate::routing::session_key::SessionKey,
         flow: String,
@@ -1193,6 +1195,7 @@ pub(crate) mod fixtures {
             (
                 "SubagentSpawned",
                 SessionEvent::SubagentSpawned {
+                    attribution: None,
                     turn_id: t,
                     child_id: crate::routing::session_key::SessionKey::parse("agent:main:peer:x")
                         .expect("fixture key parses"),

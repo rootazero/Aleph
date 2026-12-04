@@ -25,6 +25,7 @@ pub(crate) struct Dispatch {
     pub manager: ProfileManager,
     pub artifacts: Arc<Artifacts>,
     pub viewers: Arc<Viewers>,
+    pub(crate) workspace: crate::workspace::Workspace,
     legacy_guards: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     recordings: Mutex<HashMap<String, StagedRecording>>,
 }
@@ -80,8 +81,12 @@ impl From<BrowserError> for DispatchError {
                 stage: "provider-containment",
                 ..
             } => (NotDispatched, FailureKind::Browser),
-            BrowserError::Timeout(_) => (OutcomeUnknown, FailureKind::Timeout),
-            BrowserError::ChromeMcpTransport(_) => (OutcomeUnknown, FailureKind::Transport),
+            BrowserError::Timeout(_) | BrowserError::EngineBusy { .. } => {
+                (OutcomeUnknown, FailureKind::Timeout)
+            }
+            BrowserError::ChromeMcpTransport(_) | BrowserError::CdpOutcomeUnknown { .. } => {
+                (OutcomeUnknown, FailureKind::Transport)
+            }
             _ => (Completed, FailureKind::Browser),
         };
         Self {
@@ -89,6 +94,63 @@ impl From<BrowserError> for DispatchError {
             error: Failure::from_browser(kind, &error),
             native: Some(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::cdp_backend::map_cdp_err;
+    use aleph_cdp::{CdpError, CloseReason};
+    use aleph_slot_api::browser::Engine;
+    use std::time::Duration;
+
+    #[test]
+    fn dispatch_distinguishes_cdp_lost_replies_from_protocol_refusal() {
+        let method = "Input.dispatchMouseEvent";
+        let cases = [
+            (
+                CdpError::Timeout {
+                    method: method.into(),
+                    waited: Duration::from_secs(3),
+                },
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Timeout,
+            ),
+            (
+                CdpError::Disconnected(CloseReason::PeerClosed),
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Transport,
+            ),
+            (
+                CdpError::Transport("socket write failed".into()),
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Transport,
+            ),
+            (
+                CdpError::Decode("invalid reply".into()),
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Transport,
+            ),
+            (
+                CdpError::Protocol {
+                    method: method.into(),
+                    code: -32601,
+                    message: "unsupported".into(),
+                    data: None,
+                },
+                DispatchDisposition::Completed,
+                FailureKind::Browser,
+            ),
+        ];
+        for (source, disposition, kind) in cases {
+            let failure = DispatchError::from(map_cdp_err(Engine::Obscura, method, source.clone()));
+            assert_eq!(failure.disposition, disposition, "{source}");
+            assert_eq!(failure.error.kind, kind, "{source}");
+        }
+        let missing = DispatchError::from(BrowserError::PlaywrightCliNotInstalled);
+        assert_eq!(missing.disposition, DispatchDisposition::NotDispatched);
+        assert_eq!(missing.error.kind, FailureKind::PlaywrightCliMissing);
     }
 }
 
@@ -161,6 +223,7 @@ impl Dispatch {
             settings: RwLock::new((revision, settings)),
             artifacts,
             viewers,
+            workspace: Default::default(),
             legacy_guards: Mutex::new(HashMap::new()),
             recordings: Mutex::new(HashMap::new()),
         }
@@ -219,6 +282,15 @@ impl Dispatch {
 
     pub async fn request(&self, request: Request) -> Result<Reply> {
         match request {
+            Request::Workspace {
+                principal,
+                operation,
+            } => self
+                .workspace
+                .execute(&self.manager, &principal, operation)
+                .await
+                .map(|result| Reply::Workspace { result })
+                .map_err(Into::into),
             Request::Execute { profile, operation } => {
                 let key = self.profile_key(&profile).await?;
                 let backend = self.manager.get_backend(&key)?;
