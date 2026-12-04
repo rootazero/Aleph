@@ -11,6 +11,19 @@ use crate::sync_primitives::Mutex;
 
 use super::LoopState;
 
+const ALL_ROWS: &str = "SELECT session_id, revision, state_json FROM session_loops";
+
+// Only omit stopped rows without work that the runtime may still need to settle.
+// Keep malformed JSON visible to the existing decoder and conservatively retain
+// any row with a watch, including completed watches and data from older versions.
+const RUNTIME_ROW: &str = "CASE WHEN json_valid(state_json) THEN (
+    json_extract(state_json, '$.status') IS NOT 'stopped'
+    OR json_extract(state_json, '$.wakeup') IS NOT NULL
+    OR json_extract(state_json, '$.workflow_watch') IS NOT NULL
+    OR json_extract(state_json, '$.process_watch') IS NOT NULL
+    OR json_extract(state_json, '$.batch_watch') IS NOT NULL
+) ELSE 1 END";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredLoop {
     pub state: LoopState,
@@ -36,7 +49,7 @@ impl LoopStore {
 
     fn initialize(connection: Connection) -> Result<Self> {
         connection
-            .execute_batch(
+            .execute_batch(&format!(
                 "BEGIN IMMEDIATE;
                  CREATE TABLE IF NOT EXISTS session_loops (
                      session_id TEXT PRIMARY KEY,
@@ -48,8 +61,10 @@ impl LoopStore {
                      last_instance INTEGER NOT NULL CHECK (last_instance >= 0)
                  );
                  INSERT OR IGNORE INTO loop_identity VALUES (1, 0);
+                 CREATE INDEX IF NOT EXISTS session_loops_runtime
+                     ON session_loops (({RUNTIME_ROW})) WHERE ({RUNTIME_ROW}) = 1;
                  COMMIT;",
-            )
+            ))
             .map_err(database_error)?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -70,7 +85,15 @@ impl LoopStore {
 
     pub(super) fn list(&self) -> Result<Vec<StoredLoop>> {
         let connection = self.connection.lock().map_err(database_error)?;
-        read_rows(&connection)
+        read_rows(&connection, ALL_ROWS)
+    }
+
+    pub(super) fn list_runtime(&self) -> Result<Vec<StoredLoop>> {
+        let connection = self.connection.lock().map_err(database_error)?;
+        read_rows(
+            &connection,
+            &format!("{ALL_ROWS} WHERE ({RUNTIME_ROW}) = 1 ORDER BY rowid"),
+        )
     }
 
     /// Compare with the revision read for authorization. `None` means the
@@ -159,7 +182,7 @@ impl LoopStore {
         transition: impl FnOnce(&mut [LoopState]) -> T,
     ) -> Result<T> {
         self.transaction(|connection, changes| {
-            let previous = read_rows(connection)?;
+            let previous = read_rows(connection, ALL_ROWS)?;
             let mut states: Vec<_> = previous.iter().map(|row| row.state.clone()).collect();
             let result = transition(&mut states);
             for (state, previous) in states.iter().zip(previous) {
@@ -207,10 +230,8 @@ fn read_row(connection: &Connection, session_id: &str) -> Result<Option<StoredLo
         .map_err(database_error)
 }
 
-fn read_rows(connection: &Connection) -> Result<Vec<StoredLoop>> {
-    let mut query = connection
-        .prepare("SELECT session_id, revision, state_json FROM session_loops")
-        .map_err(database_error)?;
+fn read_rows(connection: &Connection, sql: &str) -> Result<Vec<StoredLoop>> {
+    let mut query = connection.prepare_cached(sql).map_err(database_error)?;
     let rows = query.query_map([], decode_row).map_err(database_error)?;
     rows.collect::<rusqlite::Result<_>>()
         .map_err(database_error)
@@ -245,4 +266,66 @@ fn save(connection: &Connection, state: &LoopState) -> Result<u64> {
 
 fn database_error(error: impl std::fmt::Display) -> AlephError {
     AlephError::other(format!("loop store: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::looping::{Cadence, LoopRegistry, LoopStatus};
+
+    #[test]
+    fn runtime_rows_keep_admitted_work_and_update_after_migration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("loops.db");
+        let registry = LoopRegistry::with_store(LoopStore::open(&path).unwrap()).unwrap();
+        for (session, status) in [
+            ("z-active", LoopStatus::Active),
+            ("archived", LoopStatus::Stopped),
+            ("pending", LoopStatus::Active),
+            ("a-paused", LoopStatus::Paused),
+        ] {
+            let mut state =
+                LoopState::new(session, "check", Cadence::Fixed { interval_ms: 10 }, 100);
+            state.status = status;
+            state.creator_principal = Some("creator".into());
+            state.next_wake_ms = Some(110);
+            registry.try_put(state, None).unwrap().unwrap();
+        }
+        let pending = registry.get("pending").unwrap();
+        let wake = registry
+            .clock_due("pending", pending.instance, 110)
+            .unwrap()
+            .unwrap();
+        assert!(registry.admit_wakeup(&wake.origin, 110).unwrap());
+        registry.transition_for("pending", pending.instance, LoopStatus::Stopped, None);
+        drop(registry);
+
+        let old_database = Connection::open(&path).unwrap();
+        old_database
+            .execute_batch("DROP INDEX session_loops_runtime")
+            .unwrap();
+        drop(old_database);
+        let store = LoopStore::open(&path).unwrap();
+        let runtime_ids = || {
+            store
+                .list_runtime()
+                .unwrap()
+                .into_iter()
+                .map(|row| row.state.session_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(runtime_ids(), ["z-active", "pending", "a-paused"]);
+        assert_eq!(store.list().unwrap().len(), 4);
+        store
+            .change("z-active", |row| {
+                row.as_mut().unwrap().status = LoopStatus::Stopped
+            })
+            .unwrap();
+        store
+            .change("archived", |row| {
+                row.as_mut().unwrap().status = LoopStatus::Active
+            })
+            .unwrap();
+        assert_eq!(runtime_ids(), ["archived", "pending", "a-paused"]);
+    }
 }

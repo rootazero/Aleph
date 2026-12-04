@@ -280,7 +280,7 @@ impl WakeupRuntime {
     }
 
     async fn reconcile_tasks(&self, task_id: Option<&str>) {
-        let rows = match self.registry.list_rows() {
+        let rows = match self.registry.list_runtime_rows() {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::warn!(%error, "Session wakeup event reconciliation could not read state");
@@ -595,7 +595,7 @@ impl WakeupRuntime {
     ) -> crate::error::Result<()> {
         self.cancel_withdrawn_wakes(in_flight).await?;
         let now = now_ms() as u64;
-        for row in self.registry.list_rows()? {
+        for row in self.registry.list_runtime_rows()? {
             let state = row.state;
             if state.creator_principal.is_none() {
                 continue;
