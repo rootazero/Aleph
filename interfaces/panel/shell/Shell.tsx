@@ -543,6 +543,13 @@ export function Shell() {
 
   // Nothing until preferences are read, so the first frame has the user's
   // colours and density.
+  const sidebarWidth = signal(0);
+  if (platform.os !== "web" && host.available()) {
+    effect(() => {
+      const width = prefs() && !readerMode() ? sidebarWidth() : 0;
+      void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark" }).catch(() => {});
+    });
+  }
   return (
     <If when={prefs()} else={<View class="flex-1 bg-background" />}>
       {(current) => (
@@ -564,6 +571,7 @@ export function Shell() {
               onSettings={toggleSettings}
               onMore={() => showPhoneOverlay("more")}
               pendingApprovals={phoneApprovalCount}
+              onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
           <View class="flex-1">

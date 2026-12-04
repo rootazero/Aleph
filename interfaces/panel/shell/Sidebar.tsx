@@ -52,6 +52,7 @@ export function Sidebar(props: {
   onSettings: () => void;
   onMore: () => void;
   pendingApprovals: () => number;
+  onWidth?: (width: number) => void;
 }) {
   const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
     ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
@@ -72,6 +73,7 @@ export function Sidebar(props: {
   return (
     <View
       class={`${props.compact() ? "w-14" : "w-52"} border-r border-sidebar-border bg-sidebar p-2 ${DENSITY_CLASSES[props.density()].gap}`}
+      onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       {/* Only the menu scrolls; the connection state and Settings stay put. */}
       <Scroll class="flex-1">
