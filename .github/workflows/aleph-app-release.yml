@@ -109,7 +109,7 @@ jobs:
             libx11-dev libxrandr-dev libxi-dev libxtst-dev libxdo-dev \
             libssl-dev libwayland-dev libpipewire-0.3-dev libdbus-1-dev \
             libdrm-dev libgbm-dev libegl-dev clang libclang-dev \
-            libgtk-4-dev libwebkitgtk-6.0-dev
+            libgtk-4-dev
 
       - name: Install NSH (macOS and Linux)
         if: runner.os != 'Windows'

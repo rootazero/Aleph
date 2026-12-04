@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, horizontalSizeClass, platform, signal, type Signal, Text, untracked, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, platform, signal, type InputRef, type Signal, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -9,15 +9,16 @@ import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
-import { Sessions } from "./Sessions";
+import { Sessions, title, type SessionRow } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
+import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
-import { ExecutionApprovals } from "./chat/ExecutionApprovals";
+import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { createDraftAttachments } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
@@ -85,6 +86,7 @@ type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 export function Chat(props: {
   sdk: PanelSdk;
   setReaderMode: (active: boolean) => void;
+  canvasRoute?: () => string | null;
   showPixelCompanion: () => boolean;
 }) {
   const { sdk } = props;
@@ -95,8 +97,16 @@ export function Chat(props: {
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const showFiles = signal(false);
-  const showCanvas = signal(false);
-  const canvasOpen = () => horizontalSizeClass() !== "compact" && showCanvas();
+  const routedCanvas = signal(props.canvasRoute?.() ?? null);
+  const showCanvas = signal(routedCanvas() !== null);
+  const canvasOpen = () => showCanvas() && (routedCanvas() !== null || horizontalSizeClass() !== "compact");
+  effect(() => {
+    const canvas = props.canvasRoute?.() ?? null;
+    batch(() => {
+      routedCanvas.set(canvas);
+      if (canvas) showCanvas.set(true);
+    });
+  });
   const setFullscreen = (key: string | null) => {
     if (key) showContext.set(false);
     fullscreen.set(key);
@@ -108,6 +118,12 @@ export function Chat(props: {
   const team = signal<TeamConversation | null>(typeof intent?.team_id === "string" && typeof intent.team_name === "string"
     ? { id: intent.team_id, name: intent.team_name } : null);
   const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
+  const sessionTitle = signal<string | null>(typeof intent?.session_title === "string" ? intent.session_title : null);
+  let titleRequest = 0;
+  let composer: InputRef | undefined;
+  const focusComposer = () => requestAnimationFrame(() => {
+    if (sdk.active() && !team() && !thoughtTarget() && !canvasOpen()) composer?.focus();
+  });
   const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
@@ -119,6 +135,7 @@ export function Chat(props: {
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
   const waitingForAdmission = signal(sessionKey() !== null);
+  const approvals = createExecutionApprovals(sdk, () => historyReady() && !waitingForAdmission() ? sessionKey() : null);
   const companionComplete = signal(false);
   const historyFailed = signal(false);
   const recovering = signal(false);
@@ -483,6 +500,7 @@ export function Chat(props: {
       childRequest = null;
       ++childNavigation;
       recovering.set(true);
+      void refreshTitle();
       flushReveal();
       apply(model.interrupt() as Patch);
       void load();
@@ -491,7 +509,9 @@ export function Chat(props: {
   void load();
 
   const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
-  const switchConversation = (key: string | null, force = false, preparedHistory?: History) => {
+  const switchConversation = (key: string | null, force = false,
+    { name = null, preparedHistory }: { name?: string | null; preparedHistory?: History } = {},
+  ) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
     ++childNavigation;
@@ -501,6 +521,7 @@ export function Chat(props: {
     showFiles.set(false);
     showCanvas.set(false);
     ++historyRequest;
+    ++titleRequest;
     hasSessionRecord = false;
     model.reset(key ?? "");
     batch(() => {
@@ -508,6 +529,7 @@ export function Chat(props: {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      sessionTitle.set(name);
       settling.set(null);
       immediateRow.set(null);
       occupancy.set(null);
@@ -531,9 +553,31 @@ export function Chat(props: {
       thoughtTarget.set(null);
       setFullscreen(null);
     });
-    if (key !== null) void load(undefined, preparedHistory);
+    if (key !== null) {
+      void load(undefined, preparedHistory);
+      if (name === null) void refreshTitle();
+    }
+    focusComposer();
     return true;
   };
+
+  async function refreshTitle(checkDeletion = false) {
+    const key = sessionKey();
+    if (!key) return;
+    const epoch = conversationEpoch;
+    const request = ++titleRequest;
+    try {
+      const result = await sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
+      if (!sdk.active() || epoch !== conversationEpoch || key !== sessionKey() ||
+          request !== titleRequest || !Array.isArray(result?.sessions)) return;
+      if (result.sessions.some((row) => typeof row?.key !== "string" || row.key.length === 0)) return;
+      const row = result.sessions.find((session) => session.key === key);
+      if (row) sessionTitle.set(title(row));
+      else if (checkDeletion && switchConversation(null, true)) notice.set("This conversation was deleted in another window.");
+    } catch {
+      // A failed read cannot confirm a rename or deletion.
+    }
+  }
 
   const openChild = async (key: string) => {
     const root = sessionKey();
@@ -545,7 +589,7 @@ export function Chat(props: {
       parentDraft === draft() && parentFiles === attachments.files();
     try {
       const history = await readLatestHistory(key, null, null);
-      if (current()) switchConversation(key, false, history);
+      if (current()) switchConversation(key, false, { preparedHistory: history });
     } catch {
       if (current()) notice.set("Subagent history is unavailable.");
     }
@@ -555,23 +599,10 @@ export function Chat(props: {
   // conversation missing from a fresh, valid list proves that it was deleted.
   const stopSessionUpdates = sdk.on("stream.session_updated", ({ data }) => {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
-    const key = sessionKey();
-    if (!key || update?.session_key !== key || update.origin_run_id) return;
-    const epoch = conversationEpoch;
-    void (async () => {
-      try {
-        const result = await sdk.invoke("sessions.list") as { sessions?: Array<{ key?: unknown } | null> } | null;
-        if (!sdk.active() || epoch !== conversationEpoch || !Array.isArray(result?.sessions)) return;
-        // A malformed row makes the reply unusable as evidence of deletion.
-        if (result.sessions.some((row) => typeof row?.key !== "string" || row.key.length === 0)) return;
-        if (result.sessions.some((row) => row?.key === key)) return;
-        if (switchConversation(null, true)) notice.set("This conversation was deleted in another window.");
-      } catch {
-        // A failed existence check is not evidence that the conversation was deleted.
-      }
-    })();
+    if (sessionKey() && update?.session_key === sessionKey() && !update.origin_run_id) void refreshTitle(true);
   });
   cleanup(stopSessionUpdates);
+  if (sessionTitle() === null) void refreshTitle();
 
   const selectReasoning = async (level: string | null) => {
     if (sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering()) return false;
@@ -627,6 +658,7 @@ export function Chat(props: {
     if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
     ++childNavigation;
     sending.set(true);
+    haltLabel.set(null);
     notice.set(null);
     if (canvasAttachments) {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
@@ -654,6 +686,10 @@ export function Chat(props: {
       ++historyRequest;
       if (result.session_key !== sessionKey()) ++conversationEpoch;
       sessionKey.set(result.session_key);
+      if (key !== result.session_key) {
+        sessionTitle.set(null);
+        void refreshTitle();
+      }
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
       followRequest.update((revision) => revision + 1);
@@ -700,67 +736,105 @@ export function Chat(props: {
   };
   sdk.commands.register({ id: "stop", label: "Stop reply", keywords: ["abort", "cancel"], run: () => void stop() });
 
+  const showBrowser = signal(false);
+  const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
+  const contextFill = () => {
+    const measure = occupancy();
+    if (measure?.used === undefined || measure.window <= 0) return 0;
+    return Math.max(0, Math.min(16, 16 * measure.used / measure.window));
+  };
+
   return (
-    <View class="flex-1 flex-row">
+    <>
+      <If when={showBrowser() && sdk.connection().native_browser_workspace}>
+        <BrowserWorkspace sdk={sdk} close={() => showBrowser.set(false)} />
+      </If>
+    <View class={showBrowser() && sdk.connection().native_browser_workspace ? "hidden" : "flex-1 flex-row"}>
       <If when={horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <View class="w-60 border-r border-border">
           <Sessions sdk={sdk} workspace={{
             selected: sessionKey,
             disabled: () => !canChangeConversation(),
-            select: switchConversation,
+            select: (key, name) => switchConversation(key, false, { name }),
+            deleted: () => { if (switchConversation(null, true)) notice.set("Conversation deleted."); },
             openTeam: (selected) => { showCanvas.set(false); thoughtTarget.set(null); team.set(selected); },
           }} />
         </View>
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
       <If when={canvasOpen() && !team()}>
-        <CanvasLibrary sdk={sdk} canSend={canSend} send={sendMessage} close={() => showCanvas.set(false)} />
+        <Each of={[routedCanvas()]}>{(canvas) => <CanvasLibrary sdk={sdk} initialCanvas={canvas()}
+          canSend={canSend} send={sendMessage} close={() => {
+            showCanvas.set(false);
+            routedCanvas.set(null);
+          }} />}</Each>
       </If>
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} close={() => thoughtTarget.set(null)} />}
       </If>
       <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
-          <View class="gap-1">
-            <View class="flex-row flex-wrap items-center gap-2">
-              <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
-              <If when={horizontalSizeClass() !== "compact"}>
-                <Button onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
+          <View class="gap-1 border-b border-border pb-2">
+            <View class="flex-row items-center gap-2">
+              <If when={horizontalSizeClass() === "compact"}>
+                <Button accessibilityLabel="Back to sessions" disabled={!canChangeConversation()}
+                  onPress={() => sdk.navigate("aleph:sessions", sessionKey() ? { session_key: sessionKey() } : undefined)}><Text>Sessions</Text></Button>
               </If>
+              <View role="header" accessible accessibilityLevel={1} accessibilityLabel={conversationName()}
+                testID="chat-conversation-title" tooltip={conversationName()} class="flex-1 min-w-0">
+                <Text accessibilityElementsHidden class="font-semibold text-foreground" style={{ numberOfLines: 2 }}>
+                  {conversationName()}
+                </Text>
+              </View>
             </View>
-            <If when={sessionKey()}>
-              <View class="flex-row gap-2">
+            <View class="flex-row flex-wrap items-center gap-2">
+              <If when={recovering() && !historyFailed()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
+              <If when={approvals.entries().length > 0}>
+                <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">Waiting for approval</Text>
+              </If>
+              <If when={!recovering() && approvals.entries().length === 0 && ((activeRun() && !canResume()) || sending())}>
+                <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
+              </If>
+              <If when={sessionKey()}>
                 <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={() => switchConversation(null)}
-                  class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                  <Text>New conversation</Text>
-                </Button>
-                <If when={historyReady() && !waitingForAdmission() && !showContext() && !showFiles()}>
-                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Context"
-                    onPress={() => showContext.set(true)}>
+                  class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"><Text>New conversation</Text></Button>
+                <If when={historyReady() && !waitingForAdmission() && !showFiles()}>
+                  <Button class="shrink-0 flex-row items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted"
+                    accessibilityLabel="Context" onPress={() => showContext.set(!showContext())}>
+                    <View class="h-5 w-3 justify-end rounded border border-primary/60 p-px" accessibilityElementsHidden>
+                      <View class="rounded-sm bg-primary/60" style={{ height: contextFill() }} />
+                    </View>
                     <Text>Context</Text>
-                    <If when={cachePercentage() !== null}>
-                      <Text class="text-muted-foreground">{() => "Cache " + cachePercentage() + "%"}</Text>
-                    </If>
-                    <If when={occupancy()}>{(measure) => <Text class="text-muted-foreground">
-                      {() => {
-                        const { used, window } = measure();
-                        return used === undefined ?
-                          `${window.toLocaleString()} token window` :
-                          `${used.toLocaleString()} / ${window.toLocaleString()} tokens`;
-                      }}
-                    </Text>}</If>
                   </Button>
                   <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
-                    accessibilityLabel="Open conversation files">
-                    <Text>Files</Text>
-                  </Button>
+                    accessibilityLabel="Open conversation files"><Text>Files</Text></Button>
                 </If>
-              </View>
-            </If>
+              </If>
+              <If when={sdk.connection().native_browser_workspace}>
+                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showBrowser.set(true)}><Text>Browser</Text></Button>
+              </If>
+              <If when={horizontalSizeClass() !== "compact"}>
+                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
+              </If>
+            </View>
           </View>
         </If>
-        <If when={showContext() && sessionKey()}>
-          <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
+        <If when={showContext() && sessionKey() && !showFiles()}>
+          <View class="gap-1">
+            <View class="flex-row flex-wrap gap-2">
+              <If when={occupancy()}>{(measure) => <Text class="text-muted-foreground">
+                {() => {
+                  const { used, window } = measure();
+                  return used === undefined ? `${window.toLocaleString()} token window` :
+                    `${used.toLocaleString()} / ${window.toLocaleString()} tokens`;
+                }}
+              </Text>}</If>
+              <If when={cachePercentage() !== null}>
+                <Text class="text-muted-foreground">{() => "Cache " + cachePercentage() + "%"}</Text>
+              </If>
+            </View>
+            <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
+          </View>
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
         <If when={showFiles() ? sessionKey() : null}>
@@ -782,7 +856,9 @@ export function Chat(props: {
             diff={(key, expanded) => model.diffView(key, expanded) as Change[]} />
         </If>
         <If when={!fullscreen() && activeRun()}>
-          <Text class="text-muted-foreground">{canResume() ? "Aleph reports no active run; the previous outcome is unknown." : "Aleph · replying"}</Text>
+          <If when={canResume()}>
+            <Text class="text-muted-foreground">Aleph reports no active run; the previous outcome is unknown.</Text>
+          </If>
           <If when={canResume()} else={
             <If when={missingPrefix()}>
               <Button onPress={() => void load()} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
@@ -807,7 +883,6 @@ export function Chat(props: {
         </If>
         <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
         <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
-        <If when={recovering() && !historyFailed()}><Text class="text-muted-foreground">Resyncing conversation…</Text></If>
         <If when={haltLabel()}>
           <Text class="text-muted-foreground" accessibilityLiveRegion="polite">{() => "Run ended: " + haltLabel()}</Text>
         </If>
@@ -828,7 +903,7 @@ export function Chat(props: {
         <If when={!fullscreen() && !showFiles()}>
           <Questionnaire state={clarification} />
           <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
-            <ExecutionApprovals sdk={sdk} sessionKey={sessionKey()!} />
+            <ExecutionApprovalList state={approvals} />
           </If>
           <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
             disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
@@ -866,6 +941,7 @@ export function Chat(props: {
             <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
           </If>
           <Input
+            ref={(node) => { composer = node; }}
             value={draft()}
             onChange={({ value }) => draft.set(value)}
             onCompositionChange={({ composing: active }) => { composing = active; }}
@@ -895,5 +971,6 @@ export function Chat(props: {
         </View>
       </View>
     </View>
+    </>
   );
 }

@@ -40,7 +40,7 @@ async fn probe(client: &Client, port: u16) -> Admission {
 
 const INCOMPATIBLE: &str = "cannot establish compatible local Gateway readiness";
 const UNSUPPORTED_PANEL: &str = "The local Gateway does not advertise an NSH-compatible Panel. \
-If you are replacing Tauri, choose ‘Quit & Stop Aleph’ in the old app, \
+If an older Aleph app is running this Gateway, choose ‘Quit & Stop Aleph’ there, \
 then retry here. Your existing Aleph data directory is reused.";
 
 pub(super) async fn ensure(
@@ -88,7 +88,7 @@ async fn read_admission(client: &Client, port: u16) -> Option<Admission> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) async fn current_instance() -> Result<String, String> {
     let client = loopback_client().map_err(|_| "could not initialize local Gateway probe")?;
     read_health(&client, super::DAEMON_PORT)

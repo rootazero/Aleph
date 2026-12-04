@@ -564,9 +564,10 @@ pub fn scope_for_method(method: &str) -> RateLimitScope {
         // belongs here rather than in the generous default window.
         "agent.run" | "chat.send" | "session.export_html" => RateLimitScope::RpcHeavy,
 
-        // Realtime audio frames (one ~200 ms PCM chunk per call while a
-        // streaming-STT mic is live)
-        "voice.stream.audio" => RateLimitScope::RpcRealtime,
+        // Realtime audio and native desktop browser frames are regularly polled or streamed.
+        "voice.stream.audio" | aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD => {
+            RateLimitScope::RpcRealtime
+        }
 
         // Everything else
         _ => RateLimitScope::RpcDefault,
@@ -764,12 +765,13 @@ mod tests {
             );
         }
 
-        // Realtime audio frames get their own high-rate bucket — RpcDefault
-        // would starve a live mic (5 frames/s) within seconds.
-        assert_eq!(
-            scope_for_method("voice.stream.audio"),
-            RateLimitScope::RpcRealtime
-        );
+        // Realtime audio and browser frames share the high-rate bucket.
+        for method in [
+            "voice.stream.audio",
+            aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD,
+        ] {
+            assert_eq!(scope_for_method(method), RateLimitScope::RpcRealtime);
+        }
 
         // Token-bearing handshake gets the strict auth window.
         assert_eq!(scope_for_method("connect"), RateLimitScope::Auth);

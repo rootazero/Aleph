@@ -88,8 +88,8 @@ fn main() {
     // ad-hoc/linker-signed under a per-build-random id that never appears in
     // System Settings → Privacy & Security → Local Network, so its requests to
     // LAN hosts (self-hosted SearXNG / Firecrawl, …) are silently blocked.
-    // Embedded at link time so the codesign step (Tauri/packaging) covers — and
-    // adopts the identifier from — this section. See src/bin/aleph-server/Info.plist.
+    // Embedding this section at link time lets package signing cover it and
+    // adopt its identifier. See src/bin/aleph-server/Info.plist.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let manifest_dir =
             std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by cargo");

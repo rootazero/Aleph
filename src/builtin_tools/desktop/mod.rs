@@ -247,136 +247,107 @@ impl DesktopTool {
     }
 
     /// Execute a batch of desktop actions sequentially.
-    async fn execute_batch(&self, args: &DesktopArgs) -> Result<DesktopOutput> {
+    async fn execute_batch(&self, args: &DesktopArgs) -> DesktopOutput {
+        use aleph_protocol::desktop_bridge::methods::ax::AxReferenceError;
+
         if args.actions.is_empty() {
-            return Ok(DesktopOutput::failed(
-                "batch requires non-empty 'actions' array",
-            ));
+            return DesktopOutput::failed("batch requires non-empty 'actions' array");
         }
 
-        let mut results = Vec::new();
-        for (i, batch_action) in args.actions.iter().enumerate() {
-            // Check escape between actions
-            if let Err(out) = self.check_escape().await {
+        let mut results = Vec::with_capacity(args.actions.len());
+        let mut stopped = false;
+        let mut delivered = 0;
+        let mut all_confirmed = true;
+        let mut uncertain_code = None;
+        for (index, batch_action) in args.actions.iter().enumerate() {
+            if stopped {
+                results.push(serde_json::json!({"index": index, "status": "not_started"}));
+                continue;
+            }
+            if let Err(output) = self.check_escape().await {
                 results.push(serde_json::json!({
-                    "index": i,
+                    "index": index,
+                    "status": "aborted",
                     "aborted": true,
-                    "message": out.message,
+                    "message": output.message,
                 }));
-                break;
+                stopped = true;
+                continue;
             }
 
             let mut sub_args: DesktopArgs = batch_action.into();
+            // Apply defaults per step, then let the normal call path resolve
+            // coordinates and authorize that step against the current target.
+            sub_args.coord_space = sub_args.coord_space.or_else(|| args.coord_space.clone());
+            sub_args.coord_factors = sub_args.coord_factors.or(args.coord_factors);
+            sub_args.observe = sub_args.observe.or_else(|| args.observe.clone());
+            sub_args.app = sub_args.app.or_else(|| args.app.clone());
+            sub_args.pid = sub_args.pid.or(args.pid);
+            sub_args.window_id = sub_args.window_id.or(args.window_id);
 
-            // Inherit batch-level coord_space when the sub-action does not
-            // override. This makes `{action:"batch", coord_space:"normalized",
-            // actions:[{action:"click",x:500,y:500}]}` work as the obvious
-            // reader would expect.
-            if sub_args.coord_space.is_none() {
-                sub_args.coord_space = args.coord_space.clone();
-            }
-            if sub_args.coord_factors.is_none() {
-                sub_args.coord_factors = args.coord_factors;
-            }
-            if sub_args.observe.is_none() {
-                sub_args.observe = args.observe.clone();
-            }
-
-            // Same for the target process: a batch names the app it is driving
-            // once, at the top. Without this, every sub-action of
-            // `{action:"batch", app:"Notes", actions:[…]}` would look untargeted
-            // and be refused by the pointer policy — the batch would be the one
-            // shape of call that could not use the background rail.
-            if sub_args.app.is_none() {
-                sub_args.app = args.app.clone();
-            }
-            if sub_args.pid.is_none() {
-                sub_args.pid = args.pid;
-            }
-            if sub_args.window_id.is_none() {
-                sub_args.window_id = args.window_id;
-            }
-
-            // Prevent nested batch. The type system already prevents an
-            // inner DesktopBatchAction from carrying its own actions list,
-            // but we still reject `action == "batch"` here to surface a
-            // clearer error than the empty-actions message that would
-            // otherwise come back from a recursive call.
-            if sub_args.action == "batch" {
-                results.push(serde_json::json!({
-                    "index": i,
-                    "success": false,
-                    "message": "Nested batch not allowed",
-                }));
-                break;
-            }
-
-            let output = AlephTool::call(self, sub_args).await?;
-            let success = output.success;
+            let output = if sub_args.action == "batch" {
+                DesktopOutput::failed("Nested batch not allowed")
+            } else {
+                match AlephTool::call(self, sub_args).await {
+                    Ok(output) => output,
+                    Err(error) => DesktopOutput::failed(error.to_string()),
+                }
+            };
+            let status = if output.success {
+                // The leaf owns mutation grading. Observations and loop
+                // control have no grade and never count toward delivery.
+                if let Some(effect) = output
+                    .data
+                    .as_ref()
+                    .and_then(|data| data["effect"].as_str())
+                {
+                    delivered += 1;
+                    all_confirmed &= effect == ActionEffect::Confirmed.as_str();
+                }
+                "completed"
+            } else {
+                stopped = true;
+                let code = output.data.as_ref().and_then(|data| data["code"].as_str());
+                uncertain_code = [
+                    AxReferenceError::ActionOutcomeUnknown.code(),
+                    AxReferenceError::NativeActionUnsettled.code(),
+                ]
+                .into_iter()
+                .find(|candidate| Some(*candidate) == code);
+                if uncertain_code.is_some() {
+                    "delivery_unknown"
+                } else {
+                    "failed"
+                }
+            };
             results.push(serde_json::json!({
-                "index": i,
-                "success": success,
+                "index": index,
+                "status": status,
+                "success": output.success,
                 "data": output.data,
                 "message": output.message,
             }));
-
-            if !success {
-                break;
-            }
         }
 
-        let overall_success = results
-            .last()
-            .and_then(|r| r["success"].as_bool())
-            .unwrap_or(false);
-
-        // Batch-level effect grade, folded from the per-sub-action grades the
-        // recursive calls stamped (each entry's `data.effect`):
-        // - fully delivered → Confirmed iff every sub-action graded Confirmed
-        //   (the chain is only as proven as its weakest link), else
-        //   Unverifiable;
-        // - stopped early after delivering ≥1 sub-action → Partial, with
-        //   `delivered_count` (a partial grade must name how much was
-        //   delivered);
-        // - failed on the first sub-action → no grade: nothing was delivered,
-        //   which is the fact `success:false` already states.
-        let mut data = serde_json::json!({"results": results});
-        let delivered = data["results"]
-            .as_array()
-            .map(|rs| {
-                rs.iter()
-                    .filter(|r| r["success"].as_bool() == Some(true))
-                    .count()
-            })
-            .unwrap_or(0);
-        let grade = if overall_success {
-            let all_confirmed = data["results"].as_array().is_some_and(|rs| {
-                rs.iter().all(|r| {
-                    r["data"]["effect"].as_str() == Some(types::ActionEffect::Confirmed.as_str())
-                })
-            });
-            Some(if all_confirmed {
-                types::ActionEffect::Confirmed
+        let mut data = serde_json::json!({"results": results, "delivered_count": delivered});
+        if let Some(code) = uncertain_code {
+            data["code"] = code.into();
+        }
+        if delivered > 0 {
+            let effect = if stopped {
+                ActionEffect::Partial
+            } else if all_confirmed {
+                ActionEffect::Confirmed
             } else {
-                types::ActionEffect::Unverifiable
-            })
-        } else if delivered > 0 {
-            Some(types::ActionEffect::Partial)
-        } else {
-            None
-        };
-        if let (Some(grade), Some(obj)) = (grade, data.as_object_mut()) {
-            obj.insert("effect".into(), grade.as_str().into());
-            if grade == types::ActionEffect::Partial {
-                obj.insert("delivered_count".into(), delivered.into());
-            }
+                ActionEffect::Unverifiable
+            };
+            data["effect"] = effect.as_str().into();
         }
-
-        Ok(DesktopOutput {
-            success: overall_success,
+        DesktopOutput {
+            success: !stopped,
             data: Some(data),
             message: None,
-        })
+        }
     }
 
     /// Check the approval policy for a sensitive action.
@@ -706,7 +677,7 @@ Actions:
 - clipboard_write: Write text to clipboard.
 - screen_record: Record screen as MP4. Optional duration/fps/with_audio and region {x,y,width,height} (defaults to the full primary display). region honors coord_space:"normalized" like screenshot.
 - display_list: List all connected displays with resolution and scale info.
-- batch: Execute multiple actions sequentially. Requires actions array. Sub-actions inherit the batch-level `app` / `pid` / `window_id` (name the app you are driving once, at the top) and `coord_space` / `coord_factors` / `observe`, unless they set their own.
+- batch: Run `actions` in order. Steps inherit `app`, `pid`, `window_id`, `coord_space`, `coord_factors`, and `observe` unless set on the step. `data.results` has one row per input: `completed`, `failed`, `delivery_unknown`, `aborted`, or `not_started`. A failure, uncertain delivery, or Escape stops the batch. `delivered_count` counts acknowledged mutations, including those without proof of a UI change.
 - paste: Paste text via clipboard (Cmd+V). Better for multiline text than type_text. It goes through the user's clipboard: plain text is put back afterwards, but an image or file on the clipboard cannot be (the result says so) — use type_text when the clipboard must be preserved.
 - wait_visual: Wait until the screen settles. Polls screenshots and returns when two consecutive captures match, or after `timeout_ms` (default 5000, max 60000). Use after navigation or clicks that trigger animation. Returns `{stable: bool, polls, elapsed_ms}` — `stable=false` means timeout, not failure.
 - verify_state: Confirm a postcondition over the target app's accessibility tree, instead of eyeballing a screenshot. Pass `expect`: a list of 1–8 predicates that are ANDed and polled until they hold stably or `timeout_ms` (default 5000, max 10000; 0 = sample once) elapses. Each predicate is `{assert, role?, title?, title_contains?, value?}` where `assert` is one of `exists` (an element matching the selector is present), `focused` (the app's focused element matches), `value_equals` / `value_contains` (a single matched element's value). `stable_samples` (default 2, max 5) is how many consecutive satisfied samples count as stable. Scope with app/pid/window_id. Returns `{status: "satisfied"|"unsatisfied"|"unknown", stable, elapsed_ms, samples, predicates[]}`. `unknown` means the observation could NOT prove either answer (element not found within the node budget — absence is never provable — an ambiguous match, or a secure value) and is NEVER a pass. There is deliberately no "absent"/"not focused" assertion for the same reason.
@@ -925,7 +896,7 @@ Pythonic action script — UI-TARS-finetuned models can emit `script` containing
 
         // 6. Handle batch at this level (needs recursive self.call())
         if args.action == "batch" {
-            return self.execute_batch(&args).await;
+            return Ok(self.execute_batch(&args).await);
         }
 
         // 7. Execute via platform

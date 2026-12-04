@@ -697,12 +697,14 @@ test("Sessions follows a rename and a delete made in another window", async () =
   await app.waitFor("label:Open chat Build notes");
   const listReads = rpcCalls(app, "sessions.list");
 
-  // A turn finishing, or a conversation this list does not show, renames nothing here.
+  // A settled turn refreshes activity for the listed conversation only.
+  sessions[1].message_count = 6;
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-2", origin_channel: "gui:chat", origin_run_id: "r-1" } });
+  await app.waitFor("6 messages");
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-9" } });
-  expect(rpcCalls(app, "sessions.list")).toBe(listReads);
+  expect(rpcCalls(app, "sessions.list")).toBe(listReads + 1);
 
   // Another window renames it; the Gateway announces it.
   sessions[1].topic = "Ship notes";
@@ -874,11 +876,53 @@ test("a stored tab the gateway no longer offers renders unavailable", async () =
   await app.waitFor("Gateway: healthy");
 });
 
-test("a DOM-ABI community tab opens its loading surface", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+test("Web opens a DOM-ABI community tab in its isolated frame", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() } });
   await app.waitFor("label:Open Notes");
   await app.press("label:Open Notes");
   await app.waitFor("Loading Notes…");
+});
+
+test("Desktop keeps native Browser and paired browser Panel navigation on the same connection", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "browser.workspace": () => ({ type: "tabs", tabs: [] }) }),
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true, browser_origin: "https://aleph.test" }),
+  } } });
+  await app.press("label:Open Chat");
+  await app.waitFor("Browser");
+  await app.press("Browser");
+  await app.waitFor("label:Browser address");
+  expect(rpcParams(app, "browser.workspace")).toContainEqual({ action: "list" });
+  await app.press("Back to Chat");
+  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Open Notes");
+  await app.press("label:Open Notes");
+  await app.waitFor("Open community module in browser");
+  expect(app.count("Loading Notes…")).toBe(0);
+  expect(rpcCalls(app, "panel.module.get")).toBe(0);
+});
+
+test("Desktop opens Canvas HTML in the browser without reading the HTML asset", async () => {
+  const canvas = {
+    id: "cv-native", title: "HTML fixture", revision: 1, created_at_ms: 1, updated_at_ms: 1,
+    shapes: [{ type: "html", id: "fixture-frame", asset_id: "fixture-asset", z: "V", x: 16, y: 16, w: 230, h: 110 }],
+  };
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({
+      "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 1 }] }),
+      "canvas.get": () => ({ canvas, selection: [] }),
+    }),
+    "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
+  } } });
+  await app.press("label:Open Chat");
+  await app.waitFor("Open Canvas library");
+  await app.press("Open Canvas library");
+  await app.waitFor("label:Open canvas HTML fixture");
+  await app.press("label:Open canvas HTML fixture");
+  await app.waitFor("Open Canvas HTML in browser");
+  expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
+  expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
+  expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
 
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
@@ -1204,7 +1248,7 @@ test("Desktop loopback reconnects without the Remote TokenWall", async () => {
   expect(connections).toEqual([null]);
 });
 
-test("Desktop Remote replicates the first-run Tauri TokenWall", async () => {
+test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
   const app = await openPanel({ host: { handlers: {
     "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true, token_authorization: true }),
@@ -1215,7 +1259,7 @@ test("Desktop Remote replicates the first-run Tauri TokenWall", async () => {
   expect(connections).toEqual([]);
 });
 
-test("Desktop Remote replicates the Tauri token wall and storage", async () => {
+test("Desktop Remote validates and stores the paired token", async () => {
   const connections: unknown[] = [];
   const pairs: unknown[] = [];
   const handlers = {
@@ -3143,6 +3187,7 @@ test("Chat follows a rename but leaves a conversation deleted in another window"
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-1" } });
   await app.waitFor("label:Open chat Renamed notes");
+  await app.waitFor("Renamed notes");
   expect(app.shows("Earlier answer")).toBe(true);
   expect(app.shows("This conversation was deleted in another window.")).toBe(false);
 
@@ -3211,9 +3256,9 @@ test("Chat ignores an existence reply from before the conversation was reopened"
   try {
     await app.waitUntil(() => rpcParams(app, "sessions.list").length > reads);
     openOther = app.press("label:Open chat Build notes");
-    await app.waitFor("s-2");
+    await app.waitFor("Build answer");
     reopen = app.press("label:Open chat Release notes");
-    await app.waitFor("s-1");
+    await app.waitFor("Earlier answer");
   } finally {
     releaseList();
     await Promise.all([update, openOther, reopen]);

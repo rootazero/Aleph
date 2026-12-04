@@ -8,6 +8,7 @@ mod attachment_route;
 mod browser_live_runtime;
 mod browser_provider_viewer;
 mod browser_viewer_route;
+mod browser_workspace;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;

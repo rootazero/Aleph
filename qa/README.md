@@ -10,6 +10,22 @@ behaviour that a unit test can only assert about a pure function.
 
 Run the [native NSH regression](nsh_s2_shell/README.md#native-restart-regression) on a logged-in macOS desktop. It restarts real Gateways and drives two Desktop IPC windows. A rename must update the other window's open Sessions list or Subagents group in place. A deletion after a separate cold restart must clear the other window's open chat and show the deletion notice. All three scenarios run against the file and SQLite stores. / 文件和 SQLite 后端都通过两个原生 NSH 窗口验证会话列表改名、子智能体分组改名和重启后直接删除。
 
+### Native desktop browser workspace / 原生桌面浏览工作区
+
+`nsh_desktop_browser.py` 启动独立 Gateway 和回环 HTTP fixture，通过真实 Desktop IPC 验证两页隔离、Obscura 首帧、Chromium 交接、旧代输入拒绝和点击导航。提供 NSH Shell 时可走 macOS 原生窗口或 Linux GTK，`--packaged` 从解包目录启动发行版 Core 与 Browser Provider。 / The probe launches an isolated Gateway and loopback fixture. It verifies two-tab isolation, Obscura first frames, Chromium handoff, stale input rejection, and click navigation over Desktop IPC. An optional shell drives a native macOS or GTK window. With `--packaged` it starts Core and its Browser Provider from the unpacked release.
+
+```sh
+python3 qa/nsh_desktop_browser.py "$ALEPH_SERVER" "$ALEPH_QA_OBSCURA" target/native-browser-qa --samples 5
+swiftc qa/nsh_s2_shell/winlist.swift -o target/browser-winlist
+swiftc qa/nsh_s3_chat/native-view.swift -o target/browser-native-view
+python3 qa/nsh_desktop_browser.py "$ALEPH_SERVER" "$ALEPH_QA_OBSCURA" target/native-browser-window-qa \
+  --shell "$ALEPH_NSH_SHELL" --winlist target/browser-winlist --native-view target/browser-native-view
+```
+
+macOS 窗口阶段需要登录中的桌面、屏幕录制和辅助功能权限。Linux 窗口阶段使用独立 Xvfb、D-Bus 和已启动的 Openbox，使用可导入 `pyatspi` 的 Python，并安装 `xdotool`、`wmctrl` 与 `scrot`。对解包发行版传入同目录的 `aleph-server` 和 `Aleph`，并将安装目录放在当前用户私有的可信路径下。输出记录采样和监听关闭、Core 进程退出两个时间点。 / The macOS window phase needs a logged-in desktop, screen recording and accessibility permissions. The Linux phase uses a dedicated Xvfb and D-Bus with Openbox, Python with `pyatspi`, `xdotool`, `wmctrl`, and `scrot`. Pass the unpacked `aleph-server` and `Aleph` from the same private, trusted installation. The probe records samples, listener closure and Core exit separately.
+
+实测数据与包身份见双语验证回执。 / The bilingual receipt records measurements and package identities. [验证回执 / Evidence receipt](../docs/superpowers/runs/2026-12-04-native-browser-workspace-evidence.md)
+
 ### Skills provider lifecycle and memory / 技能提供者生命周期与内存
 
 Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. Choose an output directory whose ancestors satisfy the companion installation trust checks, such as a private directory under the user's cache. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。输出目录及其祖先目录须通过伴随程序的安装信任校验，例如用户缓存下的私有目录。
