@@ -19,9 +19,10 @@ fi
 export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang}"
 rm -rf -- "$panel/out-web"
 nsh package --target web -o "$panel/out-web" "$panel"
+package="$panel/out-web/Aleph Panel"
+python3 scripts/patch_nsh_web_nonce.py "$package"
 
 if [[ ${1:-} == --stage-core ]]; then
-    package="$panel/out-web/Aleph Panel"
     test -s "$package/index.html"
     mkdir -p target
     staged=$(mktemp -d target/.nsh-web-panel.XXXXXX)
