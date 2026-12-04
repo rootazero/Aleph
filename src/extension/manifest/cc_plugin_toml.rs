@@ -51,6 +51,9 @@ pub struct CcPluginToml {
     /// Plugin version (semver)
     pub version: Option<String>,
 
+    /// Claude Code settings are detected for diagnostics only.
+    pub settings: Option<serde::de::IgnoredAny>,
+
     /// Plugin description
     pub description: Option<String>,
 
@@ -411,6 +414,7 @@ impl ManifestAdapter for ClaudeCodeTomlAdapter {
         let commands = raw.commands.take();
         let agents = raw.agents.take();
         let hooks = raw.hooks.take();
+        let has_settings = raw.settings.is_some();
         // The runtime kind also depends on the presence of this declaration.
         let mcp_servers = raw.mcp_servers.clone();
         let manifest = manifest_from_toml(raw, plugin_dir)
@@ -490,7 +494,11 @@ impl ManifestAdapter for ClaudeCodeTomlAdapter {
             },
             permissions: manifest.permissions.clone(),
             runtime_manifest: Some(manifest),
-            diagnostics: Vec::new(),
+            diagnostics: component_source::unprojected_settings(
+                plugin_dir,
+                CC_PLUGIN_TOML,
+                has_settings,
+            ),
         })
     }
 
