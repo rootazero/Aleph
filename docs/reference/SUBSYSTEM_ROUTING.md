@@ -23,7 +23,7 @@
 | `src/spend/` `src/providers/metering.rs` | FL §5.22（round-7 的 per-principal 美元上限：`[policies.spend]` → `SpendLedger` → 两条执行臂）· FL §5.25（`install_ledger` / `install_policy` 两个进程级句柄——`MeteringProvider` 的生产构造点散在多个模块（普查 `rg "MeteringProvider::new\("`，剥掉测试模块），所以裁决是进程级而非构造参数穿线） | E.0 E.9 | `qa/spend_budget/run.sh`（**需要真 python3**，Windows 主机上是 UNRUN 而不是 PASS——见 [`qa/README.md`](../../qa/README.md) 该条目） |
 | `src/search/` `src/builtin_tools/search.rs` | FL §3.18 | E.3 E.9 | `qa/web_search/run.sh {reach,order,degrade,empty,fanout,demote}`（SearXNG 是唯一能指向 mock 的后端，其余八个由 `src/search/providers/capability_census.rs` 在源码级覆盖）|
 | `src/browser/` `crates/aleph-browser-provider*/` `src/gateway/browser_provider/` `src/builtin_tools/browser_tools/` | [Browser Provider](BROWSER_PROVIDER.md) · FL §3.12 | E.9 | [Browser QA scenarios and Linux PSS](../../qa/README.md) |
-| `src/extension/` · `src/discovery/` · `src/gateway/handlers/plugins/` | [插件系统 / Plugin system](PLUGIN_SYSTEM.md) · FL §3.10 | E.0 E.4 E.9 | [`qa/plugins/run.sh`](../../qa/plugins/run.sh) · [`qa/plugins/bench_ingestion.py`](../../qa/plugins/bench_ingestion.py) |
+| `src/extension/` · `src/discovery/` · `src/gateway/handlers/plugins/` · `src/gateway/native_plugin/` | [插件系统 / Plugin system](PLUGIN_SYSTEM.md) · FL §3.10 | E.0 E.4 E.9 | [`qa/plugins/run.sh`](../../qa/plugins/run.sh) · [`qa/plugins/bench_ingestion.py`](../../qa/plugins/bench_ingestion.py) |
 | `src/mcp/` · `src/hub/` | FL §5.20 §5.24 · [ALEPH_HUB.md](ALEPH_HUB.md) FL §5.21 | E.9 | `qa/plugins/run.sh` |
 | `src/loop_graph/` `src/workflow/` · `src/identity/` | [GRAPH_LAYER.md](GRAPH_LAYER.md) FL §4.12 · [AGENT_IDENTITY.md](AGENT_IDENTITY.md) FL §5.17 | E.3 E.0 | — |
 | `src/config/` `src/diagnostics/` | FL §5.8 §5.9 §5.10 §5.24 | E.8 E.3 | — |
