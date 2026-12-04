@@ -172,7 +172,7 @@ say "generate a baseline config"
 # `no config generated at …`, which reads like a permissions or path problem;
 # the cause is one line further up the log. Binding the port this run already
 # owns makes the generation boot as isolated as the real one.
-timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
+timeout 25 "$BIN" --port "$GATEWAY_PORT" --bundled-content-only start >"$QA_ROOT/gen.log" 2>&1 &
 GEN_PID=$!
 for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
 kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
@@ -187,7 +187,7 @@ start_server() {
   # redirect below catches only the startup banner. "No output" is not
   # "nothing happened". The subshell `exec`s, so `$!` is the server itself
   # (a `( cd …; start_server )` around the caller would lose SERVER_PID).
-  ( cd "$SERVER_CWD" && exec "$BIN" start ) >>"$QA_ROOT/server.log" 2>&1 &
+  ( cd "$SERVER_CWD" && exec "$BIN" --bundled-content-only start ) >>"$QA_ROOT/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
     curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && return 0
