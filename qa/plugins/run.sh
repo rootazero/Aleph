@@ -137,6 +137,10 @@ case "$SCENARIO" in
     PROVIDERS+=(skills subagents)
     PROVIDER_FLAGS+=(--enable-skills-provider)
     ;;
+  command)
+    PROVIDERS+=(skills)
+    PROVIDER_FLAGS+=(--enable-skills-provider)
+    ;;
   subagent) PROVIDERS+=(subagents) ;;
 esac
 

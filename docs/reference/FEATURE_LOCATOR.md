@@ -1404,9 +1404,13 @@ The dictionary below preserves round-specific implementation evidence and earlie
 - **状态**：✅ 已实现。**关键事实**：'plugins' 在代码里属于 **`src/extension/`**（plugin 是 extension 的一种 kind），不是独立的 plugins 源码目录。**硬化（2026-06-17）**：① WASM hook 执行已连线——`loader.rs::execute_hook` 不再返回 "not yet implemented"，而是复用 WASM runtime 的 `call_tool`（hook = 导出函数），`execute_plugin_hook` 补齐 auto-load 与 `call_plugin_tool` 对称；② marketplace 完整性校验 `installer.rs::verify_plugin_integrity` 修复静默跳过——walk 错误 / `strip_prefix` 失败现在硬失败（此前 `filter_map(ok)` 会把不可读文件排除出哈希 → 篡改归档可绕过校验）。
 #### 当前实现 / Current implementation
 
-`AdapterRegistry` 为发现、暂存安装、设置校验和重载提供同一份声明。Claude Code 支持的贡献、Pi 所选 Markdown 技能和提示词、DSH 字面量 MCP 和技能均走既有注册和启用链路。导入问题通过 `import_diagnostics` 返回。`PluginInstanceKey` 按 canonical scope 与逻辑 ID 标识包，Gateway 的 `selector` 串起安装回执、管理与精确调用。在已授权项目中，裸 ID 先选整个项目包。WASM Tool 和 MCP Tool 分别用现有 Capability lease 与 MCP 客户端生命周期验证所属注册仍有效。
+`AdapterRegistry` 为发现、暂存安装、设置校验和重载提供同一份声明，扫描器复用注册表的候选标记。Claude Code 的 Markdown 命令和 Agent 支持显式单文件路径，包设置通过 `import_diagnostics` 标出。Pi 所选 Markdown 技能和提示词、DSH 字面量 MCP 和技能均走既有注册和启用链路。Git、本地目录、市场和 ZIP 安装先暂存校验再发布。在线 CLI 的 ZIP 与 GitHub Release 保留请求的作用域。
 
-Discovery, staged installation, settings validation and reload consume the same `AdapterRegistry` declarations. Claude Code contributions, selected Pi Markdown resources, and literal DSH MCP and skills use the existing activation and registration paths. `PluginInstanceKey` identifies a package in its canonical scope. Gateway receipts, management and exact calls share its `selector`. Unqualified requests in an authorized workspace select the whole project package. Existing Capability leases fence WASM registrations and the MCP client lifecycle fences retired MCP registrations.
+Discovery, staged installation, settings validation and reload consume the same `AdapterRegistry` declarations. The scanner uses the registry's candidate markers. Claude Code Markdown commands and agents accept explicit file paths, and `import_diagnostics` identifies package settings. Selected Pi Markdown resources and literal DSH MCP and skills use the existing activation paths. Git, local directory, marketplace, and ZIP installs stage and validate candidates before publication. Online CLI ZIP and GitHub release installs retain the requested scope.
+
+`PluginInstanceKey` 按 canonical scope 与逻辑 ID 标识包。Gateway 的 `selector` 串起安装回执、管理与精确调用。在已授权项目中，裸 ID 先选整个项目包。WASM Tool 和 MCP Tool 分别用现有 Capability lease 与 MCP 客户端生命周期验证所属注册仍有效。
+
+`PluginInstanceKey` identifies a package in its canonical scope. Gateway receipts, management, and exact calls share its `selector`. Unqualified requests in an authorized workspace select the whole project package. Existing Capability leases fence WASM registrations and the MCP client lifecycle fences retired MCP registrations.
 
 [格式、策略与 selector / Formats, policy and selectors](PLUGIN_SYSTEM.md) · [生产入口验收 / Production-entry QA](../../qa/plugins/run.sh)
 

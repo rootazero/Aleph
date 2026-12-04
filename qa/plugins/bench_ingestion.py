@@ -100,7 +100,7 @@ def local_git_source(fixture, scratch):
     return source.as_uri()
 
 
-def run_case(server, probe, fixture, repetitions, scratch):
+def run_case(variants, fixture, repetitions, scratch):
     home = scratch / "home"
     installed = home / "plugins/installed"
     installed.parent.mkdir(parents=True)
@@ -108,24 +108,37 @@ def run_case(server, probe, fixture, repetitions, scratch):
     shutil.copytree(fixture, installed)
     env = {**os.environ, "HOME": str(home), "ALEPH_HOME": str(home), "NO_COLOR": "1"}
     source = local_git_source(fixture, scratch)
-    trials = {"cli_discovery_ns": [], "cli_install_ns": [], "probe": []}
+    trials = {
+        label: {"cli_discovery_ns": [], "cli_install_ns": [], "probe": []}
+        for label, _, _ in variants
+    }
     for index in range(repetitions):
-        elapsed, _ = timed_process([server, "plugins", "list"], env, scratch, requests)
-        trials["cli_discovery_ns"].append(elapsed)
-        install_env = {**env, "ALEPH_HOME": str(scratch / f"install-{index}")}
-        elapsed, _ = timed_process([server, "plugins", "install", source], install_env, scratch)
-        trials["cli_install_ns"].append(elapsed)
-        timed_process([server, "plugins", "list"], install_env, scratch, requests[:1])
-        if probe:
-            _, output = timed_process([
-                probe, "--exact", "extension::manifest::bench::measure_ingestion", "--ignored", "--nocapture",
-            ], {**env, "ALEPH_PLUGIN_BENCH_ROOT": str(installed)}, scratch)
-            prefix = "plugin_ingestion_sample="
-            samples = [json.loads(line[len(prefix):]) for line in output.splitlines() if line.startswith(prefix)]
-            if len(samples) != 1 or samples[0]["package_count"] != len(requests):
-                raise RuntimeError("Probe did not report one complete sample")
-            trials["probe"].append(samples[0])
-    return {"package_count": len(requests), "fixture_sha256": digest(fixture), **trials}
+        order = variants if index % 2 == 0 else reversed(variants)
+        for label, server, probe in order:
+            measure_trial(trials[label], server, probe, installed, source, requests, env,
+                          scratch, scratch / f"install-{label}-{index}")
+    return {
+        label: {"package_count": len(requests), "fixture_sha256": digest(fixture), **samples}
+        for label, samples in trials.items()
+    }
+
+
+def measure_trial(trials, server, probe, installed, source, requests, env, scratch, install_home):
+    elapsed, _ = timed_process([server, "plugins", "list"], env, scratch, requests)
+    trials["cli_discovery_ns"].append(elapsed)
+    install_env = {**env, "ALEPH_HOME": str(install_home)}
+    elapsed, _ = timed_process([server, "plugins", "install", source], install_env, scratch)
+    trials["cli_install_ns"].append(elapsed)
+    timed_process([server, "plugins", "list"], install_env, scratch, requests[:1])
+    if probe:
+        _, output = timed_process([
+            probe, "--exact", "extension::manifest::bench::measure_ingestion", "--ignored", "--nocapture",
+        ], {**env, "ALEPH_PLUGIN_BENCH_ROOT": str(installed)}, scratch)
+        prefix = "plugin_ingestion_sample="
+        samples = [json.loads(line[len(prefix):]) for line in output.splitlines() if line.startswith(prefix)]
+        if len(samples) != 1 or samples[0]["package_count"] != len(requests):
+            raise RuntimeError("Probe did not report one complete sample")
+        trials["probe"].append(samples[0])
 
 
 def main():
@@ -137,6 +150,9 @@ def main():
     parser.add_argument("--repetitions", type=int, default=9)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--compare", type=Path, help="Require matching fixtures in this earlier output")
+    parser.add_argument("--baseline-server", type=Path, help="Interleave trials with this archived server")
+    parser.add_argument("--baseline-probe", type=Path)
+    parser.add_argument("--baseline-output", type=Path)
     args = parser.parse_args()
     if args.plant:
         args.fixture.mkdir(parents=True, exist_ok=False)
@@ -145,10 +161,22 @@ def main():
         return
     if not args.server or not args.output or args.repetitions < 1:
         parser.error("measurement requires --server, --output, and at least one repetition")
+    variants = [("candidate", args.server.resolve(), args.probe.resolve() if args.probe else None)]
+    outputs = {"candidate": args.output}
+    if args.baseline_server:
+        if not args.baseline_output or args.baseline_output.resolve() == args.output.resolve():
+            parser.error("interleaved trials require a separate --baseline-output")
+        if bool(args.probe) != bool(args.baseline_probe):
+            parser.error("provide probes for both servers or neither server")
+        variants.insert(0, ("baseline", args.baseline_server.resolve(),
+                            args.baseline_probe.resolve() if args.baseline_probe else None))
+        outputs["baseline"] = args.baseline_output
+    elif args.baseline_probe or args.baseline_output:
+        parser.error("baseline options require --baseline-server")
     fixtures = {"mixed": args.fixture / "mixed"}
     fixtures.update({f"single-{layout}": args.fixture / "one-per-layout" / f"bench-{layout}-00"
                      for layout in LAYOUTS})
-    samples = {}
+    reports = {label: {} for label in outputs}
     compare = json.loads(args.compare.read_text())["cases"] if args.compare else None
     for name, fixture in fixtures.items():
         with tempfile.TemporaryDirectory(prefix="aleph-plugin-bench-") as temporary:
@@ -159,11 +187,10 @@ def main():
                 fixture = parent
             if compare is not None and compare[name]["fixture_sha256"] != digest(fixture):
                 raise ValueError(f"Fixture digest changed for {name}")
-            samples[name] = run_case(
-                args.server.resolve(), args.probe.resolve() if args.probe else None,
-                fixture, args.repetitions, scratch,
-            )
-    args.output.write_text(json.dumps({"cases": samples}, indent=2) + "\n", encoding="utf-8")
+            for label, samples in run_case(variants, fixture, args.repetitions, scratch).items():
+                reports[label][name] = samples
+    for label, output in outputs.items():
+        output.write_text(json.dumps({"cases": reports[label]}, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
