@@ -278,6 +278,20 @@ impl SessionManager {
                     SessionManagerError::DatabaseError(format!("Begin tx failed: {e}"))
                 })?;
 
+                if let Some(seq) = source_seq {
+                    if let Some(id) = tx
+                        .query_row(
+                            "SELECT id FROM messages WHERE session_key = ?1 AND source_seq = ?2",
+                            params![&key_str, seq],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .optional()
+                        .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))?
+                    {
+                        return Ok((id, false));
+                    }
+                }
+
                 // Insert message
                 tx.execute(
                     "INSERT INTO messages (session_key, role, content, timestamp, metadata, \

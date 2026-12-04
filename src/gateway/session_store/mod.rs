@@ -19,6 +19,8 @@ use crate::gateway::session_store::types::{
 };
 use async_trait::async_trait;
 
+mod child;
+
 /// What [`SessionStore::stamp_and_bill_in_range`] did.
 ///
 /// Three answers, not two, because the caller bills on exactly one of them.
@@ -61,6 +63,15 @@ pub trait SessionStore: Send + Sync {
         _expected: Option<&file_backend::ShellSessionIdentity>,
     ) -> Result<Option<file_backend::ShellSessionGuard>, SessionStoreError> {
         Ok(None)
+    }
+
+    /// Atomically materialize a child with its creation ACL and parent relation.
+    /// Existing records must match; ambient caller attribution is never used.
+    async fn ensure_child_session(
+        &self,
+        _relation: &crate::session::store::SubagentRelation,
+    ) -> Result<SessionMetadata, SessionStoreError> {
+        Err(SessionStoreError::Unsupported)
     }
 
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError>;

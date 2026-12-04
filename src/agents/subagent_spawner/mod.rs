@@ -719,6 +719,7 @@ pub(crate) async fn spawn_with_provider(
                     .emit_event(
                         &parent_id,
                         SessionEvent::SubagentSpawned {
+                            attribution: crate::scope::current_scope(),
                             turn_id: turn,
                             child_id: child_key.clone(),
                             flow: flow_name.clone(),
