@@ -57,6 +57,29 @@ fn tool_rows(state: &AppState) -> Vec<&ToolRow> {
 }
 
 #[test]
+fn session_updated_does_not_render_or_change_run() {
+    let mut state = AppState::new("s".into(), "m".into());
+    state.handle_gateway_event(StreamEvent::RunAccepted {
+        run_id: "active-run".into(),
+        session_key: "s".into(),
+        accepted_at: "2026-10-16T00:00:00Z".into(),
+    });
+    let original_transcript = state.messages.clone();
+
+    for (session_key, origin_run_id) in [("s", None), ("other", Some("foreign-run".into()))] {
+        let action = state.handle_gateway_event(StreamEvent::SessionUpdated {
+            session_key: session_key.into(),
+            origin_channel: None,
+            origin_run_id,
+        });
+        assert!(matches!(action, Action::None));
+        assert_eq!(state.session_key, "s");
+        assert_eq!(state.current_run.as_deref(), Some("active-run"));
+        assert_eq!(state.messages, original_transcript);
+    }
+}
+
+#[test]
 fn failure_receipt_after_run_complete_stays_visible_without_reopening_the_run() {
     let mut state = AppState::new("s".into(), "m".into());
     state.handle_gateway_event(StreamEvent::RunAccepted {

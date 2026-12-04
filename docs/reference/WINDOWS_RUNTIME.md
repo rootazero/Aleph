@@ -234,7 +234,7 @@ server binary, since the panel is `rust_embed`-baked into it).
 
 ## Build from source / 源码构建
 
-On Windows x64, install MSVC C++ build tools, WebView2 Runtime, Node.js, protoc, Git Bash, just and NSH CLI 0.6.0. Install the Rust WASM target and the wasm-bindgen CLI version pinned in Cargo.lock. Run `just shell-build` from Git Bash, extract the resulting NSH ZIP, and open `Aleph.exe` beside `aleph-server.exe`. `just shell-dev` starts the development host.
+On Windows x64, install MSVC C++ build tools, WebView2 Runtime, Node.js, Python 3, protoc, Git Bash, just and NSH CLI 0.8.0. Install the Rust WASM target and the wasm-bindgen CLI version pinned in Cargo.lock. Run `just shell-build` from Git Bash, extract the resulting NSH ZIP, and open `Aleph.exe` beside `aleph-server.exe`. `just shell-dev` starts the development host.
 
 Windows x64 使用 NSH ZIP。完整解压后打开 `Aleph.exe`，保留同目录的 `aleph-server.exe`。 [Windows QA](../superpowers/runs/2026-11-27-nsh-r7-windows-qa-prompt.md) · [Release assets](RELEASE.md)
 

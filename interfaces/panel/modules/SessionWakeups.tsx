@@ -4,7 +4,7 @@
 // Panel renders the projection Core returns and asks Core to act. The Panel
 // never decides whether an action is allowed: it reads `allowed_actions` from
 // the row and disables what the server did not permit.
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { SessionWakeupEditor } from "./SessionWakeupEditor";
@@ -18,6 +18,7 @@ import {
   sessionIdOf,
   stampLabel,
   triggerLabel,
+  wakeupSessionLabels,
   type WakeupRow,
   type WakeupSession,
   waitingFor,
@@ -36,6 +37,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
   const openSession = signal<string | null>(null);
   const editor = signal<{ row: WakeupRow | null } | null>(null);
   const loading = signal(false);
+  const loadingSessions = signal(false);
   const saving = signal(false);
   const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
@@ -43,9 +45,10 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
   let pendingRefresh = false;
   let mounted = true;
 
+  const sessionLabels = computed(() => wakeupSessionLabels(sessions() ?? []));
+
   function sessionTitle(sessionId: string): string {
-    const match = sessions()?.find((row) => row.key === sessionId);
-    return match?.label || match?.topic || sessionId || "unknown session";
+    return sessionLabels().get(sessionId) ?? (sessionId || "unknown session");
   }
 
   function openRow(): WakeupRow | null {
@@ -120,6 +123,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
   }
 
   async function loadSessions() {
+    loadingSessions.set(true);
     try {
       const inventory = await readSessions();
       if (!mounted || !sdk.active()) return;
@@ -127,7 +131,15 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
     } catch {
       if (!mounted || !sdk.active()) return;
       sessions.set([]);
+    } finally {
+      if (mounted) loadingSessions.set(false);
     }
+  }
+
+  async function openNewWakeup() {
+    if (loadingSessions()) return;
+    await loadSessions();
+    if (mounted && sdk.active() && !openSession()) editor.set({ row: null });
   }
 
   async function changeWakeup(row: WakeupRow, action: "pause" | "resume" | "stop") {
@@ -193,7 +205,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
         <If when={openRow()} else={<View class="gap-2">
           <Text class="font-semibold text-foreground">Session wakeups</Text>
           <If when={rows() != null}>
-            <Button onPress={() => editor.set({ row: null })} disabled={loading() || saving()}>
+            <Button onPress={() => void openNewWakeup()} disabled={loading() || loadingSessions() || saving()}>
               <Text>New session wakeup</Text>
             </Button>
           </If>

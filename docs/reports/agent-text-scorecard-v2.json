@@ -1,0 +1,91 @@
+{
+  "rows": [
+    {
+      "group": "C",
+      "id": "001ffa20a4bd4d",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "B",
+      "id": "3b06c31710e2ab",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "C",
+      "id": "54b463c1731295",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "A",
+      "id": "61bbc73ae8126f",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "A",
+      "id": "c6803de1be4898",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "B",
+      "id": "cb1099dc9e7e4f",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "B",
+      "id": "e81f1a8c99e13b",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "A",
+      "id": "ec6c6b59e7b899",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    },
+    {
+      "group": "C",
+      "id": "f89a010f427488",
+      "type": 2,
+      "rename_delete": 3,
+      "in_flight": 3,
+      "judge": 2,
+      "total": 10
+    }
+  ],
+  "medians": {
+    "A": 10,
+    "B": 10,
+    "C": 10
+  },
+  "winner": "C"
+}

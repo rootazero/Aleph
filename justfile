@@ -61,6 +61,7 @@ build: panel-tsx-stage swift-bridge
     bash scripts/stage_feishu_provider.sh release
     bash scripts/stage_development_provider.sh release browser
     bash scripts/stage_development_provider.sh release skills
+    bash scripts/stage_development_provider.sh release subagents
     bash scripts/stage_dev_provider.sh release sandbox
     bash scripts/stage_dev_provider.sh release voice
     bash scripts/stage_development_provider.sh release mcp
@@ -74,6 +75,7 @@ build-debug: panel-tsx-stage
     bash scripts/stage_feishu_provider.sh debug
     bash scripts/stage_development_provider.sh debug browser
     bash scripts/stage_development_provider.sh debug skills
+    bash scripts/stage_development_provider.sh debug subagents
     bash scripts/stage_dev_provider.sh debug sandbox
     bash scripts/stage_dev_provider.sh debug voice
     bash scripts/stage_development_provider.sh debug mcp

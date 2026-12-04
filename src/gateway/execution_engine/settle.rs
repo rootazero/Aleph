@@ -80,12 +80,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
     /// Auto-generate the conversation topic from the first real message.
     fn spawn_auto_topic(&self, request: &RunRequest) {
-        let (Some(sm), Some(eb)) = (self.session_manager.clone(), self.event_bus.clone()) else {
-            info!(
-                "Auto-topic: skipped (session_manager={}, event_bus={})",
-                self.session_manager.is_some(),
-                self.event_bus.is_some()
-            );
+        let Some(sm) = self.session_manager.clone() else {
+            info!("Auto-topic: skipped because the session manager is unavailable");
             return;
         };
         let topic_provider = self
@@ -105,15 +101,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             if let Err(e) = sm.set_topic(&topic_session_key, &topic_text).await {
                 warn!(error = %e, "Auto-topic: failed to persist topic");
             } else {
-                let event_json = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "stream.session_updated",
-                    "params": {
-                        "session_key": topic_session_key.to_key_string(),
-                        "topic": topic_text,
-                    }
-                });
-                eb.publish(event_json.to_string());
                 info!(
                     session_key = %topic_session_key.to_key_string(),
                     topic = %topic_text,
