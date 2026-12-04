@@ -115,7 +115,8 @@ impl ToolRow {
 
     #[must_use]
     pub fn is_read_only(&self) -> bool {
-        READ_ONLY_DISPLAY_NAMES.contains(&self.summary.display_name.as_str())
+        !matches!(self.body, RowBody::FileChanges(_))
+            && READ_ONLY_DISPLAY_NAMES.contains(&self.summary.display_name.as_str())
     }
 
     #[must_use]

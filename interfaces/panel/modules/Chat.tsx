@@ -1,10 +1,11 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, horizontalSizeClass, platform, signal, type Signal, Text, View } from "nsh";
+import { batch, cleanup, horizontalSizeClass, platform, signal, type Signal, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
+import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
@@ -30,7 +31,7 @@ const DETAIL_RUN_LIMIT = 12;
 
 type History = {
   session_key: string;
-  messages?: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
+  messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
   session?: { think_level?: string | null };
   run_observation?:
@@ -51,6 +52,7 @@ export type ToolRow = {
   status: "pending" | "running" | "ok" | "error";
   duration_ms: number | null;
   has_diff: boolean;
+  groupable: boolean;
   presentation_omitted: boolean;
 };
 export type ChatRow = TextRow | ToolRow;
@@ -63,6 +65,7 @@ type Patch = RunState & {
   insertBefore?: string;
   reconcile: boolean;
   terminalRun?: string;
+  plan?: Plan;
   error: string | null;
 };
 export type Scrollback = {
@@ -76,7 +79,8 @@ const NO_SCROLLBACK: Scrollback = {
   scrollbackSupported: false, nextBefore: null, scrollbackReset: false,
   needsLatest: false, continuationUnavailable: false,
 };
-type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[] };
+type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[]; plan: Plan | null };
+type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
   sdk: PanelSdk;
@@ -108,6 +112,9 @@ export function Chat(props: {
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
+  const groupRevision = signal(0);
+  const liveArrivals = signal(0);
+  const followRequest = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
@@ -116,6 +123,8 @@ export function Chat(props: {
   const historyFailed = signal(false);
   const recovering = signal(false);
   const activeRun = signal<string | null>(null);
+  const plan = signal<Plan | null>(null);
+  const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
   const immediateRow = signal<string | null>(null);
   const revealPhase = (key: string): RevealPhase => {
@@ -150,6 +159,9 @@ export function Chat(props: {
   let olderRequest = 0;
   let detailRequest = 0;
   let liveRevision = 0;
+  let planRevision = 0;
+  let childRequest: { refresh: boolean } | null = null;
+  let childNavigation = 0;
   const detailOwners = new Map<string, number>();
   const resetWindowRequests = () => {
     ++historyEpoch;
@@ -161,8 +173,13 @@ export function Chat(props: {
 
   const upsert = (row: ChatRow) => {
     const current = rows.get(row.key);
-    if (current) current.set(row);
-    else rows.set(row.key, signal(row));
+    if (current) {
+      const previous = untracked(current);
+      current.set(row);
+      if ((previous.kind === "tool" && previous.groupable) !== (row.kind === "tool" && row.groupable)) {
+        groupRevision.update((revision) => revision + 1);
+      }
+    } else rows.set(row.key, signal(row));
   };
   const runState = (state: RunState) => {
     activeRun.set(state.activeRun);
@@ -172,7 +189,7 @@ export function Chat(props: {
     canResume.set(state.canResume);
   };
   const replace = (snapshot: Snapshot) => {
-    const { rows: committed, limited: detailLimited, unconfirmedRuns: _, ...state } = snapshot;
+    const { rows: committed, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
     const next = committed.map((row) => {
       upsert(row);
       return row.key;
@@ -183,6 +200,7 @@ export function Chat(props: {
       scrolling.set(state);
       keys.set(next);
       runState(state);
+      plan.set(snapshotPlan ?? null);
       limited.set(detailLimited);
     });
   };
@@ -190,11 +208,44 @@ export function Chat(props: {
     const error = failure as Error;
     if (error.message !== "disposed") notice.set(error.message);
   };
+  const clearActivity = () => {
+    childRequest = null;
+    plan.set(null);
+    children.set([]);
+  };
+  const loadChildren = async (key: string) => {
+    if (childRequest) {
+      childRequest.refresh = true;
+      return;
+    }
+    const owner = { refresh: false };
+    childRequest = owner;
+    const request = model.beginChildSnapshot();
+    let retry = false;
+    try {
+      const result = await sdk.invoke("subagent.tree", { root_session: key });
+      if (!sdk.active() || key !== sessionKey() || childRequest !== owner) return;
+      const activity = model.mergeChildSnapshot(request, result) as ChildActivity | null;
+      if (activity) {
+        children.set(activity.nodes);
+        retry = activity.refresh;
+      }
+    } catch (failure) {
+      if (childRequest === owner && failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) children.set([]);
+    } finally {
+      if (childRequest === owner) {
+        childRequest = null;
+        if ((retry || owner.refresh) && sdk.active() && key === sessionKey()) void loadChildren(key);
+      }
+    }
+  };
   const denyHistory = (key: string) => {
+    ++childNavigation;
     sdk.rememberObservation(null);
     model.reset(key);
     hasSessionRecord = false;
     batch(() => {
+      clearActivity();
       reasoning.set(null);
       occupancy.set(null);
       waitingForAdmission.set(true);
@@ -236,11 +287,22 @@ export function Chat(props: {
     if (current.length > 0) replace(model.applyHistoryDetails(current, details) as Snapshot);
   };
 
-  const load = async (terminalRun?: string) => {
+  const readLatestHistory = async (key: string, room: string | null, cursor: string | null) => {
+    const history = (await sdk.invoke("chat.history", {
+      session_key: key, limit: HISTORY_LIMIT, scrollback: {},
+      ...(room ? { room_project_id: room } : {}),
+      run_observation: cursor ? { cursor } : {},
+    })) as History;
+    if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
+    return history;
+  };
+
+  const load = async (terminalRun?: string, preparedHistory?: History) => {
     const key = sessionKey();
     if (!key) return;
     const request = ++historyRequest;
     const revision = liveRevision;
+    const currentPlanRevision = planRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
     if (recovering() && historyFailed()) {
       notice.set(null);
@@ -248,25 +310,23 @@ export function Chat(props: {
     }
     try {
       const room = roomProjectId();
-      const readHistory = async (cursor: string | null) => (await sdk.invoke("chat.history", {
-        session_key: key, limit: HISTORY_LIMIT, scrollback: {},
-        ...(room ? { room_project_id: room } : {}),
-        run_observation: cursor ? { cursor } : {},
-      })) as History;
       const position = sdk.observationPosition();
-      const cursor = position?.target === key ? position.cursor : null;
-      let history = await readHistory(cursor);
+      const cursor = !preparedHistory && position?.target === key ? position.cursor : null;
+      let history = preparedHistory ?? await readLatestHistory(key, room, cursor);
       if (!current()) return;
-      if (cursor && history?.run_observation?.status === "resync_required") {
+      if (cursor && history.run_observation?.status === "resync_required") {
         sdk.rememberObservation(null);
-        history = await readHistory(null);
+        history = await readLatestHistory(key, room, null);
         if (!current()) return;
       }
-      if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
       const messages = history.messages;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
-      const snapshot = model.replaceHistory({ ...history, live_status_stale: liveRevision !== revision }, null) as Snapshot | null;
+      const snapshot = model.replaceHistory({
+        ...history,
+        live_status_stale: liveRevision !== revision,
+        plan_status_stale: planRevision !== currentPlanRevision,
+      }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
@@ -286,7 +346,10 @@ export function Chat(props: {
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
-        if (recovered) flushReveal();
+        if (recovered) {
+          flushReveal();
+          void loadChildren(key);
+        }
       });
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
@@ -340,7 +403,11 @@ export function Chat(props: {
     }
   };
 
-  const apply = (patch: Patch) => {
+  const apply = (patch: Patch, live = false) => {
+    if (live && patch.appendOrder.length > 0) {
+      const newRows = patch.appendOrder.filter((key) => !rows.has(key)).length;
+      if (newRows > 0) liveArrivals.update((count) => count + newRows);
+    }
     for (const row of patch.upsert) upsert(row);
     for (const key of patch.remove) rows.delete(key);
     if (patch.remove.length || patch.appendOrder.length) {
@@ -355,6 +422,10 @@ export function Chat(props: {
       });
     }
     runState(patch);
+    if (patch.plan !== undefined) {
+      ++planRevision;
+      plan.set(patch.plan);
+    }
     if (patch.error) notice.set(`The reply failed: ${patch.error}`);
     if (patch.reconcile) void load(patch.terminalRun);
   };
@@ -389,16 +460,27 @@ export function Chat(props: {
         if (key && !failed && revealPhase(key) === "live") settling.set({ key, run });
         else flushReveal();
       }
-      apply(patch);
+      apply(patch, true);
     });
   };
   sdk.on("stream.", onStream);
+  cleanup(sdk.on("run.subagent_tree", ({ data }) => {
+    const key = sessionKey();
+    if (!key || waitingForAdmission()) return;
+    const activity = model.acceptChildEvent(data) as ChildActivity | null;
+    if (activity) {
+      children.set(activity.nodes);
+      if (activity.refresh) void loadChildren(key);
+    }
+  }));
   sdk.on("approval.", ({ data }) => {
     const session = (data as { session_key?: string } | null)?.session_key;
     if (!session || session === sessionKey()) flushReveal();
   });
   sdk.on("connection.", (event) => {
     if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
+      childRequest = null;
+      ++childNavigation;
       recovering.set(true);
       flushReveal();
       apply(model.interrupt() as Patch);
@@ -408,8 +490,9 @@ export function Chat(props: {
   void load();
 
   const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
-  const switchConversation = (key: string | null, force = false) => {
+  const switchConversation = (key: string | null, force = false, preparedHistory?: History) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
+    ++childNavigation;
     attachments.clear();
     companionComplete.set(false);
     composing = false;
@@ -419,6 +502,7 @@ export function Chat(props: {
     hasSessionRecord = false;
     model.reset(key ?? "");
     batch(() => {
+      clearActivity();
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
@@ -445,8 +529,24 @@ export function Chat(props: {
       thoughtTarget.set(null);
       setFullscreen(null);
     });
-    if (key !== null) void load();
+    if (key !== null) void load(undefined, preparedHistory);
     return true;
+  };
+
+  const openChild = async (key: string) => {
+    const root = sessionKey();
+    if (!root || root === key || !canChangeConversation()) return;
+    const request = ++childNavigation;
+    const parentDraft = draft();
+    const parentFiles = attachments.files();
+    const current = () => sdk.active() && request === childNavigation && root === sessionKey() &&
+      parentDraft === draft() && parentFiles === attachments.files();
+    try {
+      const history = await readLatestHistory(key, null, null);
+      if (current()) switchConversation(key, false, history);
+    } catch {
+      if (current()) notice.set("Subagent history is unavailable.");
+    }
   };
 
   // Store-level updates cover both renames and deletes. Only a current
@@ -522,6 +622,7 @@ export function Chat(props: {
     const selected = selectedModel();
     if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
+    ++childNavigation;
     sending.set(true);
     notice.set(null);
     if (canvasAttachments) {
@@ -551,6 +652,8 @@ export function Chat(props: {
       sessionKey.set(result.session_key);
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      followRequest.update((revision) => revision + 1);
+      if (key === null) void loadChildren(result.session_key);
       if (recovering()) void load();
       return "sent";
     } catch (failure) {
@@ -660,8 +763,10 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
-          <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
+          <TranscriptList keys={keys} groupRevision={groupRevision} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
+            liveArrivals={liveArrivals} followRequest={followRequest}
+            canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}
             onThoughts={(run) => {
               const session = sessionKey();
               if (session && sdk.active()) thoughtTarget.set({ session, run });
@@ -748,6 +853,9 @@ export function Chat(props: {
             </Each>
             <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
           </View>
+        </If>
+        <If when={!fullscreen() && !showFiles() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} openChild={openChild} />
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
           <If when={props.showPixelCompanion()}>

@@ -27,6 +27,16 @@ pub struct DiffRow {
     pub spans: Vec<Span>,
 }
 
+impl DiffRow {
+    #[must_use]
+    pub fn line_number(&self) -> Option<u32> {
+        match self.tag {
+            LineTag::Del => self.old_no,
+            LineTag::Add | LineTag::Ctx => self.new_no,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiffRows {
     pub rows: Vec<DiffRow>,
@@ -406,6 +416,10 @@ mod tests {
                 (None, Some(11), LineTag::Add),
                 (Some(13), Some(12), LineTag::Ctx),
             ]
+        );
+        assert_eq!(
+            r.rows.iter().map(DiffRow::line_number).collect::<Vec<_>>(),
+            vec![Some(10), Some(11), Some(12), Some(11), Some(12)]
         );
     }
 
