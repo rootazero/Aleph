@@ -430,6 +430,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', required=True, type=Path)
     parser.add_argument('--shell', required=True, type=Path)
+    parser.add_argument('--packaged', action='store_true',
+                        help='run an intact app bundle through its default Local connection')
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
     parser.add_argument('--team-details', action='store_true', help='verify scoped Teams detail and rename in GTK')
     parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
@@ -450,7 +452,7 @@ def main():
     home, aleph = root / 'home', root / 'aleph'
     home.mkdir(mode=0o700)
     aleph.mkdir(mode=0o700)
-    port = s2.fixture_port()
+    port = 18790 if args.packaged else s2.fixture_port()
     s2.write_config(aleph, port, root / 'unused-web')
     workspace_file = root / 'agents' / 'main' / 'S5-native.md'
     if args.agent_file:
@@ -486,26 +488,37 @@ def main():
             wm = subprocess.Popen(['openbox'], stdout=wm_log, stderr=wm_log)
             shell = None
             try:
-                gateway.start('gw.sock')
+                if args.packaged:
+                    s2.require(not gateway.https_ready(), 'the packaged Local port is already occupied')
+                    gateway.start(discover_desktop=True)
+                else:
+                    gateway.start('gw.sock')
                 if args.project_workspace:
                     s2.require(gateway.stop() == 0, 'Gateway did not stop before workspace seeding')
                     s2.seed_project_directory(aleph, with_workspace=True)
-                    gateway.start('gw-workspace.sock')
+                    if args.packaged:
+                        gateway.start(discover_desktop=True)
+                    else:
+                        gateway.start('gw-workspace.sock')
                 if args.team_details:
                     coord = s2.seed_observation(aleph, task_activity=True)
                     with sqlite3.connect(coord) as db:
                         db.execute('''INSERT INTO coord_tasks (id, team_id, subject, priority, created_at)
                             VALUES ('s5-native-second', 's4-owned', 'Review next milestone', 'normal', 2)''')
                 endpoint = str(gateway.endpoint)
-                health = subprocess.check_output([str(shell_path), '--desktop-ipc-status', endpoint],
-                                                 env=env, text=True, timeout=12)
-                s2.require(json.loads(health)['status'] == 'healthy', f'IPC health failed: {health}')
-                shell = subprocess.Popen([shell_path], env=env | {
+                if not args.packaged:
+                    health = subprocess.check_output([str(shell_path), '--desktop-ipc-status', endpoint],
+                                                     env=env, text=True, timeout=12)
+                    s2.require(json.loads(health)['status'] == 'healthy', f'IPC health failed: {health}')
+                shell_env = env | {
                     'ALEPH_SHELL_PANEL': 'tsx',
-                    'ALEPH_SHELL_PANEL_IPC': endpoint,
                     'ALEPH_SHELL_HOTKEY': 'disabled',
                     **({'GTK_IM_MODULE': 'ibus', 'XMODIFIERS': '@im=ibus'} if args.ime else {}),
-                }, stdout=panel_log, stderr=panel_log)
+                }
+                shell_env.pop('ALEPH_SHELL_PANEL_IPC', None)
+                if not args.packaged:
+                    shell_env['ALEPH_SHELL_PANEL_IPC'] = endpoint
+                shell = subprocess.Popen([shell_path], env=shell_env, stdout=panel_log, stderr=panel_log)
                 window = exercise(shell.pid, root, ready, release,
                                   observation_endpoint=endpoint if args.observation else None,
                                   attachment=attachment, ime=args.ime)
@@ -546,7 +559,13 @@ def main():
                         except subprocess.TimeoutExpired:
                             child.kill()
                             child.wait()
-                gateway.stop()
+                if shell is not None:
+                    print(f'Native GTK child exit: {shell.returncode}', flush=True)
+                if gateway.child is not None:
+                    gateway_exit = gateway.stop()
+                    print(f'Gateway child exit: {gateway_exit}', flush=True)
+                    s2.require(gateway_exit == 0 and not gateway.https_ready(),
+                               'Gateway did not exit cleanly and close its listener')
     finally:
         provider.shutdown()
     print('PASS native GTK Local Chat', flush=True)

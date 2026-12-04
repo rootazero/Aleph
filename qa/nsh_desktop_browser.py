@@ -243,6 +243,8 @@ def exercise_native_shell(args, root, env, endpoint, origin):
                             f'tell first process whose unix id is {pid}', '-e', command,
                             '-e', 'end tell', '-e', 'end tell'], check=True, timeout=15)
 
+        if args.packaged:
+            find('Overview', 'overview', timeout=50)
         keys('keystroke "3" using command down')
         click('Browser', 'chat')
         click('example.com', 'address', exact=False)
@@ -267,31 +269,35 @@ def exercise_native_shell(args, root, env, endpoint, origin):
         click('Back', 'workspace')
         find('Browser', 'returned-chat')
 
-    ipc = {'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_PANEL_IPC': str(endpoint),
-           'ALEPH_SHELL_HOTKEY': 'disabled'}
-    shell.run('browser-workspace', ipc, settle=6, action=action)
+    shell.run('browser-workspace', shell_environment(endpoint), settle=6, action=action)
+
+
+def shell_environment(endpoint):
+    env = {'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
+    if endpoint is not None:
+        env['ALEPH_SHELL_PANEL_IPC'] = str(endpoint)
+    return env
 
 
 def exercise_gtk_shell(args, env, endpoint, origin):
     from nsh_s3_chat.run_linux import activate, observe, one_window, xdotool
     import pyatspi
 
-    shell_env = env | {
-        'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_PANEL_IPC': str(endpoint),
-        'ALEPH_SHELL_HOTKEY': 'disabled',
-    }
+    shell_env = env | shell_environment(endpoint)
     with (args.evidence / 'desktop-browser-workspace.log').open('w') as log:
         shell = subprocess.Popen([str(args.shell.resolve())], env=shell_env,
                                  stdout=log, stderr=subprocess.STDOUT)
         try:
+            observe(shell.pid, lambda item: item.name == 'Connection: Connected', 'connected')
             activate(shell.pid, 'Open Chat')
             activate(shell.pid, 'Browser')
             window = str(int(one_window(shell.pid), 16))
             address = observe(shell.pid, lambda item: item.name == 'Browser address', 'address')
-            bounds = address.queryComponent().getExtents(pyatspi.SCREEN_COORDS)
+            bounds = address.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+            assert bounds.width > 0 and bounds.height > 0, bounds
             xdotool('windowactivate', '--sync', window)
             assert subprocess.check_output(['xdotool', 'getactivewindow'], text=True).strip() == window
-            xdotool('mousemove', str(bounds.x + bounds.width // 2),
+            xdotool('mousemove', '--window', window, str(bounds.x + bounds.width // 2),
                     str(bounds.y + bounds.height // 2), 'click', '1')
             xdotool('type', '--clearmodifiers', origin + '/')
             activate(shell.pid, 'Go')
@@ -373,9 +379,12 @@ def main():
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         origin = f'http://127.0.0.1:{fixture.server_port}'
+        bundled_shell = args.packaged and args.shell is not None
         with socket.socket() as available:
-            available.bind(('127.0.0.1', 0))
+            available.bind(('127.0.0.1', 18790 if bundled_shell else 0))
             port = available.getsockname()[1]
+        ipc_args = (['--desktop-shutdown-stdin', '--desktop-ipc-auto'] if bundled_shell
+                    else ['--desktop-ipc', str(endpoint)])
         (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
@@ -418,24 +427,41 @@ enabled = false
         with (args.evidence / 'gateway.log').open('w') as log:
             server = subprocess.Popen([str(server_binary), '--bind', '127.0.0.1',
                                        '--port', str(port), '--bundled-content-only',
-                                       '--desktop-ipc', str(endpoint), 'start'],
-                                      env=env, stdout=log, stderr=subprocess.STDOUT)
+                                       *ipc_args, 'start'],
+                                      env=env, stdout=log, stderr=subprocess.STDOUT,
+                                      stdin=subprocess.PIPE if bundled_shell else None)
             try:
-                for _ in range(200):
+                deadline = time.monotonic() + 40
+                while time.monotonic() < deadline:
+                    assert server.poll() is None, 'Gateway exited during startup'
+                    if bundled_shell:
+                        status = subprocess.run([str(server_binary), 'status', '--json'],
+                                                env=env, capture_output=True, timeout=5)
+                        if status.returncode == 0:
+                            advertised = json.loads(status.stdout).get('desktop_ipc')
+                            if advertised:
+                                endpoint = Path(advertised['path'])
                     if endpoint.exists():
                         break
-                    assert server.poll() is None, 'Gateway exited during startup'
-                    time.sleep(0.1)
+                    time.sleep(0.25)
+                else:
+                    raise AssertionError('Gateway did not advertise a Desktop IPC endpoint')
                 with contextlib.closing(Desktop(endpoint)) as desktop:
                     exercise(desktop, origin, args.evidence, args.samples, server.pid)
+                shell_endpoint = None if bundled_shell else endpoint
                 if args.shell and platform.system() == 'Darwin':
-                    exercise_native_shell(args, root, env, endpoint, origin)
+                    exercise_native_shell(args, root, env, shell_endpoint, origin)
                 elif args.shell:
-                    exercise_gtk_shell(args, env, endpoint, origin)
+                    exercise_gtk_shell(args, env, shell_endpoint, origin)
             finally:
                 shutdown = time.monotonic()
                 if server.poll() is None:
-                    server.terminate()
+                    if server.stdin:
+                        with contextlib.suppress(BrokenPipeError):
+                            with server.stdin:
+                                server.stdin.write(b'\n')
+                    else:
+                        server.terminate()
                 listener_closed = None
                 deadline = shutdown + (80 if args.packaged else 15)
                 while time.monotonic() < deadline:
