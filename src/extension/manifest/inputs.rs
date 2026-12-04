@@ -21,10 +21,14 @@ struct PathStamp {
 
 impl PathStamp {
     fn read(path: &Path) -> Self {
+        #[cfg(test)]
+        super::bench::count(|counts| counts.metadata += 1);
         match fs::symlink_metadata(path) {
             Ok(meta) => Self {
                 entry: Ok(FileStamp::from_metadata(&meta)),
                 target: meta.is_symlink().then(|| {
+                    #[cfg(test)]
+                    super::bench::count(|counts| counts.metadata += 1);
                     fs::metadata(path)
                         .map(|meta| FileStamp::from_metadata(&meta))
                         .map_err(|error| error.kind())
@@ -54,6 +58,8 @@ impl SourceObservations {
             );
         }
         for (path, before) in &self.canonical {
+            #[cfg(test)]
+            super::bench::count(|counts| counts.canonicalizations += 1);
             anyhow::ensure!(
                 fs::canonicalize(path).map_err(|error| error.kind()) == *before,
                 "Plugin path changed while reading {}",
@@ -96,6 +102,8 @@ fn observe(path: &Path) {
 pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.canonicalizations += 1);
     let result = fs::canonicalize(path);
     OBSERVATIONS.with_borrow_mut(|active| {
         if let Some(active) = active.as_mut() {
@@ -113,30 +121,40 @@ pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 pub(crate) fn is_file(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.metadata += 1);
     path.is_file()
 }
 
 pub(super) fn is_dir(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.metadata += 1);
     path.is_dir()
 }
 
 pub(super) fn exists(path: impl AsRef<Path>) -> bool {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.metadata += 1);
     path.exists()
 }
 
 pub(super) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.content_reads += 1);
     fs::read_to_string(path)
 }
 
 pub(super) fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.directory_reads += 1);
     fs::read_dir(path)
 }
 
