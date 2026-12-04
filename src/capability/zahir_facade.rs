@@ -37,6 +37,7 @@ use crate::capability::special::{
     AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry, CapturedSpecialEntry,
 };
 use crate::capability::special_dispatch::{CapabilityInvocationError, CapabilityInvocationOrigin};
+use crate::extension::plugin_target::PluginAccess;
 use crate::memory::runtime::{MemoryHandle, MemoryOperation, MemoryRuntime};
 use crate::sync_primitives::{Arc, Weak};
 use crate::tools::registry::{
@@ -2041,49 +2042,43 @@ impl ZahirFacade {
         if let Some((descriptor, _)) = self.describe_graph_recompute(scope) {
             capabilities.push(descriptor);
         }
-        capabilities.extend(
-            self.mcp_leases(&scope.visibility)
-                .into_iter()
-                .map(|lease| lease.descriptor)
-                .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, scope)),
-        );
+        if let Some(source) = self.mcp_source() {
+            capabilities.extend(source.resource_descriptors(
+                &PluginAccess::for_run(),
+                |descriptor| {
+                    Self::mcp_resource_visible(descriptor, &scope.visibility)
+                        && ToolBackendAdapter::descriptor_in_scope(descriptor, scope)
+                },
+            ));
+        }
         capabilities
     }
 
-    fn mcp_leases(
-        &self,
-        visibility: &crate::capability::ownership::VisibilityScope,
-    ) -> Vec<BackendLease> {
-        let Some(source) = self
-            .mcp_source
+    fn mcp_source(&self) -> Option<&crate::mcp::McpManagerHandle> {
+        self.mcp_source
             .get()
             .filter(|_| !self.adapter.registry.is_closed())
-        else {
-            return Vec::new();
-        };
-        let access = crate::extension::plugin_target::PluginAccess::for_run();
-        source
-            .resource_leases(&access)
-            .into_iter()
-            .filter(|lease| {
-                let descriptor = &lease.descriptor;
-                visibility
-                    .allowed_kinds
+    }
+
+    fn mcp_resource_visible(
+        descriptor: &CapabilityDescriptor,
+        visibility: &VisibilityScope,
+    ) -> bool {
+        visibility
+            .allowed_kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|kind| kind == "Resource"))
+            && visibility
+                .allowed_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&descriptor.id.name))
+            && visibility.workspace.as_ref().is_none_or(|workspace| {
+                descriptor
+                    .visibility
+                    .workspace
                     .as_ref()
-                    .is_none_or(|kinds| kinds.iter().any(|kind| kind == "Resource"))
-                    && visibility
-                        .allowed_ids
-                        .as_ref()
-                        .is_none_or(|ids| ids.contains(&descriptor.id.name))
-                    && visibility.workspace.as_ref().is_none_or(|workspace| {
-                        descriptor
-                            .visibility
-                            .workspace
-                            .as_ref()
-                            .is_none_or(|owner| owner == workspace)
-                    })
+                    .is_none_or(|owner| owner == workspace)
             })
-            .collect()
     }
 
     fn resolve_resource(&self, reference: &Reference) -> Result<BackendLease, ResolveError> {
@@ -2546,9 +2541,15 @@ impl Zahir for ZahirFacade {
             "mcp.resource" | "mcp.resource-template" | "mcp.prompt"
         ) {
             return self
-                .mcp_leases(&reference.visibility)
-                .into_iter()
-                .find(|lease| lease.descriptor.id == reference.id)
+                .mcp_source()
+                .and_then(|source| {
+                    source.resource_lease(
+                        &PluginAccess::for_run(),
+                        &reference.id,
+                        None,
+                        |descriptor| Self::mcp_resource_visible(descriptor, &reference.visibility),
+                    )
+                })
                 .ok_or(ResolveError::Unknown);
         }
         if reference.id.namespace == SKILL_NAMESPACE {
@@ -2582,11 +2583,18 @@ impl Zahir for ZahirFacade {
     }
 
     fn validate_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {
-        if matches!(&lease.source, BackendSourceEvidence::McpResource(_)) {
-            return self
-                .mcp_leases(&lease.descriptor.visibility)
-                .into_iter()
-                .any(|current| current == *lease)
+        if let BackendSourceEvidence::McpResource(key) = &lease.source {
+            let current = self.mcp_source().and_then(|source| {
+                source.resource_lease(
+                    &PluginAccess::for_run(),
+                    &lease.descriptor.id,
+                    Some(key),
+                    |descriptor| {
+                        Self::mcp_resource_visible(descriptor, &lease.descriptor.visibility)
+                    },
+                )
+            });
+            return (current.as_ref() == Some(lease))
                 .then_some(())
                 .ok_or(ResolveError::StaleOwner);
         }

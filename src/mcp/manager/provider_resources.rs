@@ -1,5 +1,7 @@
 //! Ownership projection for the Resource, resource template and Prompt facets of MCP.
 
+use std::collections::HashMap;
+
 use aleph_mcp_provider_ipc::{CatalogSnapshot, ConnectionStatus};
 use sha2::{Digest, Sha256};
 
@@ -9,7 +11,8 @@ use crate::capability::{
         ProjectionMetadata, SchemaRef,
     },
     ownership::{
-        LifetimeScope, OwnerRef, OwnershipTree, RegistrationToken, TaskId, VisibilityScope,
+        LifetimeScope, OwnerGeneration, OwnerRef, OwnershipTree, RegistrationToken, TaskId,
+        VisibilityScope,
     },
 };
 use crate::extension::visibility::ScopeKey;
@@ -20,10 +23,52 @@ pub(super) struct ResourceOwnership {
     pub(super) scope: ScopeKey,
 }
 
-pub(super) fn descriptors(
-    snapshot: &CatalogSnapshot,
-    scope: &ScopeKey,
-) -> Vec<CapabilityDescriptor> {
+#[derive(Default)]
+pub(super) struct ResourcePublication {
+    descriptors: Vec<CapabilityDescriptor>,
+    tokens: Vec<RegistrationToken>,
+    by_id: HashMap<CapabilityId, usize>,
+}
+
+impl ResourcePublication {
+    pub(super) fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+
+    pub(super) fn descriptors(
+        &self,
+        tree: &OwnershipTree,
+        visible: impl Fn(&CapabilityDescriptor) -> bool,
+    ) -> Vec<CapabilityDescriptor> {
+        self.descriptors
+            .iter()
+            .zip(&self.tokens)
+            .filter(|(descriptor, token)| {
+                visible(descriptor) && tree.source_binding_generation(token, token).is_some()
+            })
+            .map(|(descriptor, _)| descriptor.clone())
+            .collect()
+    }
+
+    pub(super) fn resource(
+        &self,
+        tree: &OwnershipTree,
+        id: &CapabilityId,
+    ) -> Option<(CapabilityDescriptor, OwnerGeneration)> {
+        let &index = self.by_id.get(id)?;
+        let token = &self.tokens[index];
+        let generation = tree.source_binding_generation(token, token)?;
+        Some((self.descriptors[index].clone(), generation))
+    }
+
+    pub(super) fn retire(&mut self, tree: &OwnershipTree) {
+        for token in std::mem::take(self).tokens {
+            tree.rollback_if_matches(&token);
+        }
+    }
+}
+
+fn descriptors(snapshot: &CatalogSnapshot, scope: &ScopeKey) -> Vec<CapabilityDescriptor> {
     if snapshot.status != ConnectionStatus::Ready {
         return Vec::new();
     }
@@ -92,25 +137,40 @@ fn fingerprint(value: &impl serde::Serialize) -> [u8; 32] {
 impl ResourceOwnership {
     pub(super) fn replace(
         &self,
-        previous: &[RegistrationToken],
+        previous: &ResourcePublication,
         snapshot: &CatalogSnapshot,
-    ) -> Option<Vec<RegistrationToken>> {
-        let entries = descriptors(snapshot, &self.scope)
-            .into_iter()
-            .map(|descriptor| {
-                (
-                    descriptor.id,
-                    descriptor.owner,
-                    descriptor.lifetime,
-                    descriptor.visibility,
-                )
-            });
-        match self.tree.replace_source_bindings(previous, None, entries) {
-            Ok(tokens) => tokens,
-            Err(error) => {
-                tracing::warn!(?error, "MCP Resource ownership publication was refused");
-                None
-            }
-        }
+    ) -> Option<ResourcePublication> {
+        let descriptors = descriptors(snapshot, &self.scope);
+        let registrations = descriptors.iter().map(|descriptor| {
+            (
+                descriptor.id.clone(),
+                descriptor.owner.clone(),
+                descriptor.lifetime,
+                descriptor.visibility.clone(),
+            )
+        });
+        let mut tokens =
+            match self
+                .tree
+                .replace_source_bindings(&previous.tokens, None, registrations)
+            {
+                Ok(tokens) => tokens?,
+                Err(error) => {
+                    tracing::warn!(?error, "MCP Resource ownership publication was refused");
+                    return None;
+                }
+            };
+        let by_id: HashMap<_, _> = descriptors
+            .iter()
+            .enumerate()
+            .map(|(index, descriptor)| (descriptor.id.clone(), index))
+            .collect();
+        // The tree returns one token per registration in unspecified order.
+        tokens.sort_by_cached_key(|token| by_id[token.capability()]);
+        Some(ResourcePublication {
+            descriptors,
+            tokens,
+            by_id,
+        })
     }
 }
