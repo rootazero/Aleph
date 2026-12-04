@@ -3709,6 +3709,33 @@ test("tool grouping keeps a visible reader and shows member states when collapse
   expect(app.shows("▸ Explored 2 calls")).toBe(true);
 });
 
+test("a folded non-leading tool reader stays open as the transcript grows", async () => {
+  const { handlers } = chatGateway({ "trace.tool_output": () => ({
+    tool_call_id: "read-2", offset: 0, total_bytes: 13, source: "inline", text: "second output", truncated: false,
+  }) });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Read both files");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  for (const [index, file] of ["a.txt", "b.txt"].entries()) {
+    const tool_call_id = `read-${index + 1}`;
+    await app.host.send("aleph.event", toolEvent({ tool_call_id,
+      change: { kind: "started", display_name: "Read", args_text: file } }, index * 2 + 1));
+    await app.host.send("aleph.event", toolEvent({ ...toolFinish, tool_call_id }, index * 2 + 2));
+  }
+  await app.press("▸ Explored 2 calls");
+  await app.press("label:Expand Read · b.txt");
+  await app.waitFor("second output");
+  await app.press("Open full screen");
+  await app.waitFor("Close reader");
+  await app.host.send("aleph.event", chunk("Another transcript row", 5));
+  expect(app.shows("Close reader")).toBe(true);
+  expect(app.shows("second output")).toBe(true);
+  await app.press("Close reader");
+  await app.waitFor("second output");
+  expect(rpcParams(app, "trace.tool_output")).toHaveLength(1);
+});
+
 test("edit card shows recorded diff, opens full screen and pages masked output", async () => {
   const { handlers } = chatGateway({
     "trace.tool_output": (params) => {
@@ -3739,6 +3766,16 @@ test("edit card shows recorded diff, opens full screen and pages masked output",
   await app.waitFor("Exit full screen");
   expect(app.shows("label:Open Sessions")).toBe(false);
   expect(app.shows("你😀")).toBe(true);
+  await app.setViewport(600, 900);
+  expect(app.shows("Before")).toBe(false);
+  await app.setViewport(1500, 900);
+  await app.waitFor("Before");
+  await app.waitFor("After");
+  await app.waitFor("before change");
+  await app.waitFor("after change");
+  await app.setViewport(600, 900);
+  expect(app.shows("Before")).toBe(false);
+  await app.waitFor("after change");
   await app.keyboard.press("escape");
   await app.waitFor("label:Open Sessions");
   expect(app.shows("你😀")).toBe(true);

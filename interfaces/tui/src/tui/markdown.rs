@@ -941,7 +941,7 @@ fn render_code_block_with(
 /// the colored bullet/quote prefix) survive on every wrapped row — including
 /// spans that straddle a wrap boundary, which are split with their style carried
 /// to both halves.
-fn wrap_line_spans(spans: &[Span<'static>], width: usize) -> Vec<Line<'static>> {
+pub(super) fn wrap_line_spans(spans: &[Span<'static>], width: usize) -> Vec<Line<'static>> {
     if width == 0 || spans.is_empty() {
         return vec![Line::from(spans.to_vec())];
     }

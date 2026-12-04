@@ -1,7 +1,7 @@
-import { cleanup, effect, Text, untracked, View, type ViewRef } from "nsh";
+import { cleanup, effect, Text, token, untracked, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import type { ToolRow } from "../Chat";
-import { Diff, type Change } from "./Diff";
+import { Diff, type DiffSource } from "./Diff";
 import type { outputReader } from "./output";
 
 const status: Record<ToolRow["status"], string> = {
@@ -11,12 +11,16 @@ const status: Record<ToolRow["status"], string> = {
   error: "Failed",
 };
 
+const statusRole = {
+  pending: "tr-tool-pending", running: "tr-tool-running", ok: "tr-tool-ok", error: "tr-tool-err",
+} as const satisfies Record<ToolRow["status"], string>;
+
 type Reader = ReturnType<typeof outputReader>;
 
 export function ToolCard(props: {
   row: () => ToolRow;
   reader: () => Reader | undefined;
-  diff: (expanded: boolean) => Change[];
+  diff: DiffSource;
   focusedReader: () => boolean;
   onToggle: () => void;
   onFullscreen: () => void;
@@ -53,7 +57,7 @@ export function ToolCard(props: {
         <View class="flex-row flex-wrap items-center justify-between gap-1">
           <Text class="text-foreground">{title()}</Text>
           <View class="flex-row gap-2">
-            <Text class={row().status === "error" ? "text-destructive" : "text-muted-foreground"}>{status[row().status]}</Text>
+            <Text style={{ color: token(statusRole[row().status]) || token("muted-foreground") }}>{status[row().status]}</Text>
             <If when={row().duration_ms !== null}><Text class="text-muted-foreground">{row().duration_ms} ms</Text></If>
           </View>
         </View>
@@ -64,7 +68,7 @@ export function ToolCard(props: {
             class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
             <Text>{props.focusedReader() ? "Exit full screen" : "Open full screen"}</Text>
           </Button>
-          <If when={row().has_diff}><Diff read={props.diff} /></If>
+          <If when={row().has_diff}><Diff source={props.diff} callKey={() => row().key} /></If>
           <If when={row().presentation_omitted}><Text class="text-muted-foreground">Recorded changes were omitted.</Text></If>
           <If when={settled() && expectsDiff() && !row().has_diff && !row().presentation_omitted}>
             <Text class="text-muted-foreground">No recorded diff.</Text>

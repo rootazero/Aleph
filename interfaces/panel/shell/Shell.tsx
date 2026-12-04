@@ -346,6 +346,13 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const changeDiffViewMode = (mode: Prefs["diffViewMode"]) => {
+    const current = prefs();
+    if (!current) return;
+    const stored = PanelModel.setDiffViewMode(current.stored, mode);
+    if (stored) keepPrefs(stored);
+  };
+
   // A stored form that needed repair is written back, but the Panel shows
   // either way: storage that refuses the write must not leave it blank.
   void loadStored().then((stored) => {
@@ -581,7 +588,8 @@ export function Shell() {
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          appearance={() => prefs()?.appearance} route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
+                          appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
                       }}
                     </Each>
                   </View>
@@ -594,6 +602,7 @@ export function Shell() {
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
+                onDiffViewMode={changeDiffViewMode}
                 view={view}
                 onMove={(key, forward) => edit((stored) => PanelModel.moveTab(stored, key, forward))}
                 onHidden={(key, hidden) => edit((stored) => PanelModel.setHidden(stored, key, hidden))}
@@ -641,6 +650,8 @@ function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   revision: number; projectGeneration: number;
   appearance: () => Prefs["appearance"] | undefined;
+  diffViewMode: () => Prefs["diffViewMode"];
+  fontFactor: () => number;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
 }) {
@@ -662,7 +673,8 @@ function ModuleSlot(props: {
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
-      return <Chat sdk={sdk} setReaderMode={props.setReaderMode} canvasRoute={() => {
+      return <Chat sdk={sdk} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
+        fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
