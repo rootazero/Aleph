@@ -68,4 +68,26 @@ Across the 26 changed Rust files under `src/`, physical lines went from 41,417 t
 | Cursor schema migration / Cursor 迁移 | Executed the original table and candidate migration SQL against a populated SQLite fixture. The old token, lease, generation, and sequence fence survived. Two turns sharing a call ID could reserve different sequences, and a duplicate sequence was rejected. / 用有存量数据的 SQLite fixture 执行原表结构与候选迁移 SQL，保留旧 token、租约、代次和序号边界，允许不同轮次复用 call ID，并拒绝重复序号。 |
 | Archived Gateway fixture smoke / 已归档 Gateway 验收脚本冒烟 | `denied`, `parked`, and `attribute` passed 5, 12, and 29 assertions with the archived `5076fa9d3` binary. / 用归档的 `5076fa9d3` 二进制执行 `denied`、`parked` 和 `attribute`，分别通过 5、12 和 29 条断言。 |
 | Exact baseline Gateway fixtures / 精确基线 Gateway 场景 | `denied` and `parked` passed on both sides of a same-binary timing calibration with matching withheld responses and resume counters. `attribute` passed 29 assertions after staging the Gateway and the real subagents companion under a private trusted directory. / `denied` 与 `parked` 在同一精确基线二进制的两组计时校验中均通过，withheld 响应与续跑计数相同。将 Gateway 和真实 subagents companion 放入私有可信目录后，`attribute` 通过 29 条断言。 |
-| Candidate Gateway crash tests and end-to-end A/B / 候选版 Gateway 崩溃验收与端到端 A/B | The host OOM killer stopped the executable build, including the serial backend and allocator retry, before the candidate binary was produced. That leaves the six new process scenarios and matched baseline/candidate Gateway measurements pending. / 整机 OOM killer 在候选二进制生成前终止了可执行构建，包括串行后端和分配器重试。六个新增进程场景及精确基线与候选 Gateway 对照测量仍待验证。 |
+| Candidate Gateway executable / 候选版 Gateway 可执行构建 | The memory-bounded dev build with `test-helpers` completed in 27m17s. The kernel log recorded zero additional OOM kills during the build, and cleanup removed the temporary swap. / 带 `test-helpers` 的 dev 构建在受控内存下耗时 27 分 17 秒。构建期间内核日志无新增 OOM kill，临时 swap 已清理。 |
+| Candidate Gateway compatibility / 候选版 Gateway 兼容验证 | The real `denied` and `parked` process fixtures passed 5 and 12 assertions. / 真实进程场景 `denied` 和 `parked` 分别通过 5 和 12 条断言。 |
+
+## Memory-bounded Gateway build / 受控内存构建
+
+The initial host OOM killed `rustc` at 11,303,060 KiB anonymous RSS. The successful retry used one Cargo job, one Rust front-end and back-end job for `alephcore`, 128 Core codegen units, and compiler-local jemalloc. The transient systemd build unit used `MemoryHigh=9G`, `MemoryMax=10G`, and `MemorySwapMax=8G`. The host already had 512 MiB of saturated swap. The retry temporarily activated a private 10 GiB swap file and removed it after the build. The kernel journal and `swapon --show` verified zero additional OOM kills and the removal of the temporary file.
+
+先前整机 OOM 在 `rustc` 匿名 RSS 达到 11,303,060 KiB 时结束了进程。成功重试对 `alephcore` 使用一个 Cargo job、各一个 Rust 前端与后端 job、128 个代码生成单元和编译器专用 jemalloc。临时 systemd 构建单元设置 `MemoryHigh=9G`、`MemoryMax=10G`、`MemorySwapMax=8G`。宿主机原有的 512 MiB swap 已满，重试期间临时启用私有 10 GiB swap 文件，构建完成后清理。内核日志及 `swapon --show` 分别证实无新增 OOM kill，以及临时 swap 已移除。
+
+## Candidate Gateway crash scenarios / 候选版 Gateway 崩溃场景
+
+Each stage used a fresh Gateway home, the real Gateway and CLI, a mock model provider, and actual process kill and restart. The recovery turn re-evaluates current Ask-tier permission. The fixture grants only `memory_runtime_status` explicitly and changes that grant to `deny` after the original Gateway dies in the denial case. Barrier markers count actual handler entry independently of committed SQLite rows. Both live-lease cases verify that a competing CLI resume reports busy before the Gateway is killed again. Each stage observes one durable answer and one resumed model turn across two restarts.
+
+每个场景使用独立 Gateway home、真实 Gateway 与 CLI、模拟模型 Provider，以及真实进程强杀和重启。恢复轮次重新检查当前 Ask 档权限。验收配置仅显式授权 `memory_runtime_status`，拒绝场景在原 Gateway 死后把本项授权改为 `deny`。阶段标记独立于 SQLite 持久记录，统计实际 handler 进入次数。两个活跃租约场景均验证竞争的 CLI 恢复请求返回 busy，然后再次强杀 Gateway。两次重启后，每个场景均只有一个持久响应和一次模型续跑。
+
+| Stage / 场景 | Reservations / 预留 | Replay handler entries / 重放入口次数 | Durable answer / 持久响应 | Passed assertions / 通过断言 |
+| --- | ---: | ---: | --- | ---: |
+| `replay-original` | 1 | 1 | Actual Memory status, Off / 真实状态 Off | 25 |
+| `replay-claim` | 1 | 0 | Repair after expiry / 过期后修复 | 34 |
+| `replay-entry` | 1 | 1 | Repair after expiry / 过期后修复 | 34 |
+| `replay-denied` | 0 | 0 | Repair / 修复 | 25 |
+| `replay-withheld` | 0 | 0 | Repair / 修复 | 26 |
+| `replay-identity` | 0 | 0 | Repair / 修复 | 26 |

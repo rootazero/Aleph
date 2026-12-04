@@ -62,17 +62,17 @@
 //     pre-flight (`drive bg`: a job that settles within 2 s is exit 78,
 //     never green). The sandbox itself stays `enabled = true`.
 //
-// usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> <resume:true|false> [bash-policy] [embed-stall|replay-denied]
+// usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> <resume:true|false> [bash-policy] [embed-stall|replay-allow|replay-denied]
 import fs from "node:fs";
 
 const [path, gatewayPort, mockPort, resumeEnabled = "true", bashPolicy = "allow", mode = ""] =
   process.argv.slice(2);
 if (!path || !gatewayPort || !mockPort) {
-  console.error("usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> [resume] [bash-policy] [embed-stall|replay-denied]");
+  console.error("usage: patch_r2.mjs <config.toml> <gateway-port> <mock-port> [resume] [bash-policy] [embed-stall|replay-allow|replay-denied]");
   process.exit(2);
 }
-if (!["", "embed-stall", "replay-denied"].includes(mode)) {
-  console.error(`patch_r2: unknown 6th argument ${JSON.stringify(mode)} (expected "embed-stall" or "replay-denied")`);
+if (!["", "embed-stall", "replay-allow", "replay-denied"].includes(mode)) {
+  console.error(`patch_r2: unknown 6th argument ${JSON.stringify(mode)}`);
   process.exit(2);
 }
 const embedStall = mode === "embed-stall";
@@ -218,7 +218,7 @@ system_prompt = "QA fixture."
 
 [policies.tool_permissions.overrides]
 bash = "${bashPolicy}"
-${mode === "replay-denied" ? 'memory_runtime_status = "deny"\n' : ''}`;
+${mode === "replay-denied" ? 'memory_runtime_status = "deny"\n' : mode === "replay-allow" ? 'memory_runtime_status = "allow"\n' : ''}`;
 
 fs.writeFileSync(path, src, "utf8");
 
