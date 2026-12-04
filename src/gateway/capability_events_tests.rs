@@ -738,6 +738,12 @@ async fn production_events_reach_zahir_ws_and_same_sequence_audit() {
         tree.clone(),
     );
     let specials = CapabilityHandlerRegistry::new();
+    // Publish the runtime adapters before observing changes to the fixture sources.
+    crate::capability::tool_adapters::register_canonical_adapters_with_tools(
+        &specials,
+        Some(&registry),
+    )
+    .unwrap();
     let facade = ZahirFacade::new_with_memory_and_policy_and_specials_and_events(
         registry.clone(),
         tree,
@@ -746,6 +752,8 @@ async fn production_events_reach_zahir_ws_and_same_sequence_audit() {
         specials.clone(),
         hub.clone(),
     );
+    specials.bind_domain_facade(&facade).unwrap();
+    facade.reconcile_registry_bindings();
     let bus = Arc::new(GatewayEventBus::new());
     let mut ws = bus.subscribe();
     let bridge = CapabilityEventBridge::start(hub.subscribe(EventFilter::default()), bus);
