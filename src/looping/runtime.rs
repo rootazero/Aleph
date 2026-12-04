@@ -661,9 +661,9 @@ impl WakeupRuntime {
         if state.creator_principal.is_none() {
             return Ok(());
         }
-        let Some(wake) = self
-            .registry
-            .clock_due(&state.session_id, state.instance, now)?
+        let Some((state, wake)) =
+            self.registry
+                .clock_due(&state.session_id, state.instance, now)?
         else {
             return Ok(());
         };

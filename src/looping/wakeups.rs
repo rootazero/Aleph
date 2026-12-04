@@ -234,7 +234,7 @@ impl LoopRegistry {
         session_id: &str,
         instance: u64,
         now: u64,
-    ) -> Result<Option<WakeIntent>> {
+    ) -> Result<Option<(LoopState, WakeIntent)>> {
         self.store.change(session_id, |row| {
             let state = row
                 .as_mut()
@@ -257,7 +257,7 @@ impl LoopRegistry {
                 .wakeup
                 .as_ref()
                 .filter(|wake| wake.admitted_at_ms.is_none())
-                .cloned()
+                .map(|wake| (state.clone(), wake.clone()))
         })
     }
 
@@ -495,7 +495,7 @@ mod tests {
             .unwrap()
             .state
             .instance;
-        let wake = registry
+        let (_, wake) = registry
             .clock_due("session", instance, 110)
             .unwrap()
             .unwrap();
@@ -523,6 +523,49 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_snapshot_and_admission_follow_prompt_edits() {
+        let registry = LoopRegistry::default();
+        let mut state = LoopState::new(
+            "session",
+            "original",
+            Cadence::Fixed { interval_ms: 10 },
+            100,
+        );
+        state.creator_principal = Some("creator".into());
+        state.next_wake_ms = Some(110);
+        let snapshot = registry.try_put(state, None).unwrap().unwrap().state;
+        let instance = snapshot.instance;
+        assert!(registry.commit_field_update(snapshot.with_prompt("edited"), true));
+
+        let (dispatch, pending) = registry
+            .clock_due("session", instance, 110)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dispatch.prompt, "edited");
+        let reason = WakeReason::TaskSettled {
+            task_id: "task-1".into(),
+            status: aleph_protocol::loop_wakeups::TaskOutcome::Completed,
+        };
+        registry
+            .store
+            .change("session", |row| {
+                record(row.as_mut().unwrap(), reason.clone())
+            })
+            .unwrap();
+        assert!(registry.commit_field_update(dispatch.with_prompt("latest"), true));
+        assert!(!registry.admit_wakeup(&pending.origin, 111).unwrap());
+
+        let (dispatch, replacement) = registry
+            .clock_due("session", instance, 111)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dispatch.prompt, "latest");
+        assert_eq!(replacement.reasons, vec![reason]);
+        assert_ne!(pending.origin, replacement.origin);
+        assert!(registry.admit_wakeup(&replacement.origin, 111).unwrap());
+    }
+
+    #[test]
     fn pause_reissues_committed_event_without_reusing_a_pending_schedule_permit() {
         let registry = LoopRegistry::default();
         let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100);
@@ -530,7 +573,7 @@ mod tests {
         state.next_wake_ms = Some(110);
         let row = registry.try_put(state, None).unwrap().unwrap();
         let instance = row.state.instance;
-        let before = registry
+        let (_, before) = registry
             .clock_due("session", instance, 110)
             .unwrap()
             .unwrap();
@@ -562,11 +605,11 @@ mod tests {
         state.next_wake_ms = Some(110);
         let row = registry.try_put(state, None).unwrap().unwrap();
         let instance = row.state.instance;
-        let first = registry
+        let (_, first) = registry
             .clock_due("session", instance, 110)
             .unwrap()
             .unwrap();
-        let retry = registry
+        let (_, retry) = registry
             .clock_due("session", instance, 121)
             .unwrap()
             .unwrap();
@@ -584,7 +627,7 @@ mod tests {
                 );
             })
             .unwrap();
-        let mixed = registry
+        let (_, mixed) = registry
             .clock_due("session", instance, 122)
             .unwrap()
             .unwrap();

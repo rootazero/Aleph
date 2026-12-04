@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -154,8 +154,10 @@ async def wait_until(read, condition, label, timeout=25):
         await asyncio.sleep(0.2)
 
 
-async def desktop_pause(endpoint, session, key):
+@asynccontextmanager
+async def desktop_peer(endpoint):
     reader, writer = await asyncio.open_unix_connection(endpoint)
+    session_updates = set()
 
     async def call(method, params):
         request_id = str(uuid.uuid4())
@@ -167,21 +169,23 @@ async def desktop_pause(endpoint, session, key):
                 size = int.from_bytes(await reader.readexactly(4), "big")
                 assert 0 < size <= 8 * 1024 * 1024, size
                 reply = json.loads(await reader.readexactly(size))
-                if reply.get("id") == request_id:
-                    assert "result" in reply, (method, reply)
-                    return reply["result"]
+                assert reply.get("jsonrpc") == "2.0", (method, reply)
+                if "method" in reply:
+                    assert "id" not in reply, (method, reply)
+                    if reply["method"] == "stream.session_updated":
+                        session_updates.add(reply["params"]["session_key"])
+                    continue
+                assert reply.get("id") == request_id and "result" in reply and "error" not in reply, (method, reply)
+                return reply["result"]
 
     try:
-        await call("system.hello", {
+        hello = await call("system.hello", {
             "protocol": {"major": 1, "minor": 0},
             "client": {"name": "loop-qa", "version": "1", "platform": "desktop", "ui_runtime": "test"},
-            "features": [],
+            "features": ["live_events"],
         })
-        params = {"action": "pause", "session": session, "idempotency_key": str(uuid.uuid4())}
-        paused = await call("loop.wakeup.manage", params)
-        assert paused["success"] and paused["row"]["key"] == key, paused
-        replay = await call("loop.wakeup.manage", params)
-        assert replay == paused, (paused, replay)
+        assert "live_events" in hello["features"], hello
+        yield call, session_updates
     finally:
         writer.close()
         await writer.wait_closed()
@@ -207,7 +211,10 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
             encoding="utf-8",
         )
 
-        async with gateway(server, root, env, port, "gateway-first", desktop_endpoint=endpoint) as rpc:
+        async with (
+            gateway(server, root, env, port, "gateway-first", desktop_endpoint=endpoint) as rpc,
+            (desktop_peer(endpoint) if endpoint else nullcontext()) as desktop,
+        ):
             identity = await rpc.result("users.me")
             seeded = await rpc.result("chat.send", {"message": "QA original context", "channel": "gui:loop-qa"})
             session = seeded["session_key"]
@@ -242,10 +249,16 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
                 denied = await member.call("loop.wakeup.manage", {"action": "stop", "session": session})
                 assert "error" in denied, denied
 
-            if endpoint is None:
+            if desktop is None:
                 await rpc.result("loop.wakeup.manage", {"action": "pause", "session": session})
             else:
-                await desktop_pause(endpoint, session, first["key"])
+                call_desktop, session_updates = desktop
+                # Reuse the connection that received live events during the initial chat and wake.
+                params = {"action": "pause", "session": session, "idempotency_key": str(uuid.uuid4())}
+                paused = await call_desktop("loop.wakeup.manage", params)
+                assert paused["success"] and paused["row"]["key"] == first["key"], paused
+                assert await call_desktop("loop.wakeup.manage", params) == paused
+                assert session in session_updates, session_updates
             paused = await wait_until(row, lambda current: current["status"] == "paused" and not current["cleanup_pending"],
                                       "The fixed loop never finished pausing")
             await chat('/cron manage create --name "QA independent Cron" --prompt "QA cron tick" '
