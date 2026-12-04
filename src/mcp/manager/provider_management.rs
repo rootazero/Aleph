@@ -156,12 +156,23 @@ impl ProviderManager {
     }
 
     pub(super) fn list_servers(&self) -> Vec<McpServerInfo> {
+        self.settings_servers(None)
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect()
+    }
+
+    pub(super) fn settings_servers(
+        &self,
+        access: Option<&PluginAccess>,
+    ) -> Vec<(McpServerInfo, ScopeKey)> {
         let mut rows: Vec<_> = self
             .definitions()
             .iter()
+            .filter(|row| access.is_none_or(|access| access.allows(row.scope())))
             .map(|row| {
                 let (health, catalog) = status(row);
-                McpServerInfo {
+                let info = McpServerInfo {
                     id: row.config.id.clone(),
                     name: row.config.name.clone(),
                     transport: row.config.transport,
@@ -172,10 +183,11 @@ impl ProviderManager {
                         .map_or(0, |c| c.resource_templates.len()),
                     prompt_count: catalog.as_ref().map_or(0, |c| c.prompts.len()),
                     health: health.status,
-                }
+                };
+                (info, row.scope().clone())
             })
             .collect();
-        rows.sort_by(|left, right| left.id.cmp(&right.id));
+        rows.sort_by(|(left, _), (right, _)| left.id.cmp(&right.id));
         rows
     }
 

@@ -2206,6 +2206,52 @@ async fn a_slash_command_owned_by_an_invisible_plugin_is_refused_before_dispatch
     assert_eq!(registry.calls(), 0);
 }
 
+/// A queued mode retains its command identity and is rechecked at dispatch.
+#[tokio::test]
+async fn stale_catalog_slash_is_refused_before_dispatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = gate_test_agent(&temp, "slash-activation").await;
+    let registry = Arc::new(CountingToolRegistry::new());
+    let engine = slash_engine(Arc::clone(&registry));
+    let emitter = Arc::new(TestEmitter::new());
+    let session = SessionKey::main("slash-activation");
+    let request = slash_request(&session, Some("operator"));
+    let mode = serde_json::json!({
+        "type": "direct_tool", "tool_id": "cron_manage", "args": "",
+        "catalog_command_id": "builtin:cron_manage"
+    })
+    .to_string();
+    let error = engine
+        .execute_slash_command_fast_path(
+            "slash-run",
+            &mode,
+            &request,
+            agent.clone(),
+            emitter.clone(),
+            None,
+        )
+        .await
+        .expect_err("a cached mode requires the command catalog");
+    assert!(matches!(error, ExecutionError::Failed(reason) if reason.contains("unavailable")));
+
+    let mut config = crate::Config::default();
+    config
+        .commands
+        .builtin_enabled
+        .insert("builtin:cron_manage".into(), false);
+    let config = Arc::new(RwLock::new(config));
+    let catalog = Arc::new(crate::tool_metadata::ToolCatalog::new());
+    catalog.bind_command_config(&config);
+    *engine.command_parser.write().await =
+        Some(Arc::new(crate::command::CommandParser::new(catalog)));
+    let error = engine
+        .execute_slash_command_fast_path("slash-run", &mode, &request, agent, emitter, None)
+        .await
+        .expect_err("a cached mode cannot bypass a disabled command");
+    assert!(matches!(error, ExecutionError::Failed(reason) if reason.contains("disabled")));
+    assert_eq!(registry.calls(), 0);
+}
+
 /// The operator gate (`method_authz`): a chat-tier channel cannot reconfigure
 /// Aleph through a slash command either. `agent_delete` also declares
 /// `requires_confirmation`, so it is gated for EVERY caller — see below.

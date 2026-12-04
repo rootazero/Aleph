@@ -238,7 +238,12 @@ impl ToolQuery {
     /// (lowest) distance wins. Returns canonical names (no leading `/`),
     /// nearest first. Powers the channel router's "did you mean?" reply
     /// (`try_send_unknown_command_help`).
-    pub async fn suggest_commands(&self, needle: &str, max: usize) -> Vec<String> {
+    pub async fn suggest_commands(
+        &self,
+        needle: &str,
+        max: usize,
+        enabled: impl Fn(&UnifiedTool) -> bool,
+    ) -> Vec<String> {
         use crate::builtin_tools::meta_tools::levenshtein_distance;
 
         let needle = needle.trim().trim_start_matches('/').to_lowercase();
@@ -255,7 +260,7 @@ impl ToolQuery {
             let tools = self.tools.read().await;
             tools
                 .values()
-                .filter(|t| t.is_active())
+                .filter(|t| t.is_active() && enabled(t))
                 .map(|t| {
                     (
                         t.name.clone(),

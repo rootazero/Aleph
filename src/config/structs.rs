@@ -49,6 +49,24 @@ fn is_default_session(s: &crate::routing::config::SessionConfig) -> bool {
 // Config
 // =============================================================================
 
+/// Durable activation intent for built-in slash commands.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CommandsConfig {
+    /// Boolean overrides keyed by the canonical catalog command ID.
+    #[serde(default)]
+    pub builtin_enabled: BTreeMap<String, bool>,
+}
+
+impl CommandsConfig {
+    pub(crate) fn builtin_is_enabled(&self, id: &str) -> bool {
+        Self::is_recovery(id) || self.builtin_enabled.get(id).copied().unwrap_or(true)
+    }
+
+    pub(crate) fn is_recovery(id: &str) -> bool {
+        matches!(id, "builtin:help" | "builtin:stop" | "builtin:abort")
+    }
+}
+
 /// Application configuration
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Config {
@@ -74,6 +92,9 @@ pub struct Config {
     /// used to report success and change nothing.
     #[serde(default)]
     pub rules: Vec<RoutingRuleConfig>,
+    /// Built-in slash command settings.
+    #[serde(default)]
+    pub commands: CommandsConfig,
     #[serde(default)]
     pub thought_translation: super::types::thought_translation::ThoughtTranslationConfig,
     /// Behavior configuration (Phase 6)
@@ -455,6 +476,30 @@ impl Config {
         }
     }
 
+    pub(crate) fn channel_is_enabled(&self, id: &str) -> bool {
+        !self
+            .channels
+            .get(id)
+            .is_some_and(ChannelInstanceConfig::is_explicitly_disabled)
+    }
+
+    pub(crate) fn webhook_activation_changes(&self, next: &Self) -> Vec<String> {
+        self.channels
+            .keys()
+            .chain(next.channels.keys())
+            .filter(|id| self.webhook_activation(id) != next.webhook_activation(id))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    fn webhook_activation(&self, id: &str) -> Option<bool> {
+        let declaration = self.channels.get(id)?;
+        (ChannelInstanceConfig::declared_type(id, declaration) == Some("webhook"))
+            .then(|| !ChannelInstanceConfig::is_explicitly_disabled(declaration))
+    }
+
     /// Parse the `channels` `HashMap` into resolved channel instances.
     ///
     /// Type resolution rules:
@@ -515,6 +560,7 @@ impl Default for Config {
             providers: HashMap::new(),
             // AI-first: no builtin rules, user defines custom rules in config.toml
             rules: vec![],
+            commands: CommandsConfig::default(),
             thought_translation: Default::default(),
             behavior: Some(BehaviorConfig::default()),
             search: None,

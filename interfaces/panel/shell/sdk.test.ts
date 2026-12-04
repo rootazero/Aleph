@@ -2,6 +2,7 @@
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
+import { capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting, type CapabilitySetting } from "./capabilitySettings";
 
 const BINDING = "real-socket-1";
 const CONNECTED: ConnectionState = { state: "connected", endpoint: "https://aleph.test", subject: null, pairing: false, voice_binding: BINDING };
@@ -96,6 +97,31 @@ function standIn() {
     },
   };
 }
+
+test("capability settings preserve distinct source rows and use the observed revision for a write", async () => {
+  const fake = standIn();
+  const sdk = createSdk("aleph:settings", 1, fake.shell);
+  const item: CapabilitySetting = {
+    id: "mcp:fixture", kind: "mcp", category: "MCP", label: "Fixture", origin: "local",
+    aliases: ["/mcp:fixture"], configured_enabled: true, effective_enabled: true,
+    runtime_state: "cold", editable: true, revision: "first",
+  };
+  const plugin = { ...item, id: "plugin:fixture", kind: "plugin", category: "plugins", aliases: [] };
+  const listing = capabilitySettings(sdk);
+  fake.answer({ items: [item, plugin] });
+  expect(await listing).toEqual([item, plugin]);
+
+  const writing = setCapabilitySetting(sdk, item, false);
+  expect(fake.calls[1].envelope).toEqual({
+    method: "capabilities.settings.set", params: { id: item.id, enabled: false, revision: "first" },
+  });
+  const saved = { ...item, configured_enabled: false, revision: "second" };
+  fake.answer({ item: saved, outcome: "restart_required" });
+  const receipt = await writing;
+  expect(receipt.item).toEqual(saved);
+  expect(capabilityReceiptMessage(receipt)).toContain("Restart");
+  expect(capabilityRevisionConflict(new Error("revision_conflict"))).toBe(false);
+});
 
 test("invokeOnConnection completes after module disposal but stays fenced to its generation", async () => {
   const fake = standIn();

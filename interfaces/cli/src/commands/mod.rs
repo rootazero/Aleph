@@ -7,6 +7,7 @@
 pub mod ask;
 pub mod audit_cmd;
 pub mod calls;
+pub mod capability_settings;
 pub mod channels_cmd;
 pub mod chat;
 pub mod chat_cmd;

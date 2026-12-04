@@ -520,7 +520,7 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.equal(env.location.hash, "#/chat");
   assert.deepEqual(await host.call("aleph.initialRoute", null), { module: "aleph:chat" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { module: "aleph:chat" } });
-  for (const settings of ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "channels/voice_call", "plugins"]) {
+  for (const settings of ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "channels/voice_call", "plugins", "commands", "capability-groups"]) {
     const hash = settings === "all" ? "#/settings" : `#/settings/${settings}`;
     assert.deepEqual(await host.call("aleph.navigate", { settings }), { result: null });
     assert.equal(env.location.hash, hash);
