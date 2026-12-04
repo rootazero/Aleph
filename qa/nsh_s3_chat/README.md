@@ -116,7 +116,7 @@ node qa/nsh_s3_chat/panel-motion.cjs \
   /tmp/aleph-motion-web/ticket /tmp/aleph-motion-web/capture
 ```
 
-For Windows Local, start the loopback fixture with `--port 18790` in a fresh directory. Launch the debug shell with scratch `ALEPH_HOME`, `APPDATA`, `LOCALAPPDATA`, and `WEBVIEW2_USER_DATA_FOLDER` paths. Set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to `--remote-debugging-address=127.0.0.1 --remote-debugging-port=18265`. Run the same capture against `http://127.0.0.1:18790/`, pass `-` for the ticket, and append `http://127.0.0.1:18265` for CDP. / Windows Local 使用全新的夹具目录，启动时传 `--port 18790`。用临时 Aleph 与 WebView2 配置和上述回环调试参数启动调试壳。回放使用 `http://127.0.0.1:18790/`，票据参数传 `-`，最后传入 CDP 地址。
+For Windows Local, start the loopback fixture with `--port 18790` in a fresh directory. Launch the Windows debug shell with `packaged-tsx-panel`, `ALEPH_SHELL_PANEL=tsx`, and scratch `ALEPH_HOME`, `APPDATA`, `LOCALAPPDATA`, and `WEBVIEW2_USER_DATA_FOLDER` paths. Set `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` to `--remote-debugging-address=127.0.0.1 --remote-debugging-port=18265`. Run the same capture against `http://127.0.0.1:18790/v1/panel/`, pass `-` for the ticket, and append `http://127.0.0.1:18265` for CDP. / Windows Local 使用全新的夹具目录，启动时传 `--port 18790`。启动带 `packaged-tsx-panel` 的调试壳时，设 `ALEPH_SHELL_PANEL=tsx`，并使用临时 Aleph 与 WebView2 配置和上述回环调试参数。回放使用 `http://127.0.0.1:18790/v1/panel/`，票据参数传 `-`，最后传入 CDP 地址。
 
 For the TUI, start a fresh loopback fixture without `--tls`. Install `node-pty@1.1.0` and `@xterm/headless@5.5.0` in the disposable prefix. Pass the fixture port and profile to the PTY runner. / TUI 使用不带 `--tls` 的新回环夹具。在同一临时依赖目录安装这两个 PTY 包，再向回放脚本传入夹具的端口和配置目录。
 
