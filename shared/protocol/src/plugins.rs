@@ -302,6 +302,15 @@ pub struct PluginInstallParams {
     pub scope: Option<String>,
 }
 
+/// Parameters for `plugins.installFromZip`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallFromZipParams {
+    /// Base64-encoded archive contents.
+    pub data: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
 /// Parameters for `plugin.install` — the unified entry point that classifies
 /// `source` as a marketplace name or a git URL server-side (R4: the shell does
 /// not decide).

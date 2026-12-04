@@ -133,7 +133,7 @@ case "$SCENARIO" in
     ;;
 esac
 case "$SCENARIO" in
-  composition)
+  composition|visibility)
     PROVIDERS+=(skills subagents)
     PROVIDER_FLAGS+=(--enable-skills-provider)
     ;;
@@ -234,7 +234,7 @@ install)
   start_server || exit 1
   say "drive direct installs"
   python3 "$HERE/drive_install.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" \
-    "$QA_ROOT" "$BIN" "$INSTALLED" || RC=$?
+    "$QA_ROOT" "$BIN" "$CLI" "$INSTALLED" || RC=$?
   ;;
 
 manifest)
