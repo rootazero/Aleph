@@ -19,6 +19,7 @@ pub mod audit;
 pub mod auth;
 pub mod browser;
 pub mod browser_live;
+pub mod browser_workspace;
 pub mod btw;
 pub mod canvas;
 pub mod capability;

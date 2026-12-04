@@ -97,6 +97,15 @@ impl Target {
         }
         Target::Local(path)
     }
+
+    fn uses_desktop_ipc(&self) -> bool {
+        match self {
+            Self::Local(_) => true,
+            #[cfg(all(unix, feature = "embedded-core"))]
+            Self::Bundled => true,
+            Self::Remote(_) | Self::Unavailable(_) => false,
+        }
+    }
 }
 
 /// Serves the Panel's host functions while the surface lives.
@@ -346,6 +355,9 @@ impl Shared {
     fn connection(&self) -> Value {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
+        if self.target.uses_desktop_ipc() {
+            state["native_browser_workspace"] = json!(true);
+        }
         if let Target::Remote(gateway) = &self.target {
             state["endpoint"] = json!(gateway);
             state["pairing"] = json!(link.state == "disconnected");
@@ -803,12 +815,15 @@ mod tests {
     fn remote_target_takes_precedence_over_any_local_override() {
         let socket = std::env::temp_dir().join("aleph.sock");
         let remote = "wss://gw.example/ws";
-        assert_eq!(
-            Target::resolve(Some(remote), Some(socket.clone().into())),
-            Target::Remote(remote.into()),
-        );
+        let remote_target = Target::resolve(Some(remote), Some(socket.clone().into()));
+        assert_eq!(remote_target, Target::Remote(remote.into()));
+        assert!(!remote_target.uses_desktop_ipc());
         #[cfg(all(unix, feature = "embedded-core"))]
-        assert_eq!(Target::resolve(None, None), Target::Bundled);
+        {
+            let bundled = Target::resolve(None, None);
+            assert_eq!(bundled, Target::Bundled);
+            assert!(bundled.uses_desktop_ipc());
+        }
         #[cfg(not(all(unix, feature = "embedded-core")))]
         assert!(matches!(
             Target::resolve(None, None),

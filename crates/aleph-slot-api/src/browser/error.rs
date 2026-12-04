@@ -191,14 +191,10 @@ pub enum BrowserError {
 
     /// The engine took the command but has not answered inside the budget.
     ///
-    /// **Not a failure verdict.** The request is still queued and the engine
-    /// may still answer; what elapsed is our patience, not its life. Says so
-    /// explicitly, because a model that reads "timed out" as "the page is
-    /// broken" retries the whole plan instead of the one call.
+    /// The CDP reply deadline elapsed while the operation's effect was still unknown.
     #[error(
-        "{engine} did not answer {method} within {waited_secs}s — the request is still \
-         queued, not refused. Retry the same call, or move this profile to the other \
-         engine with browser_session{{action:\"switch_engine\"}} if it keeps stalling."
+        "{engine} did not answer {method} within {waited_secs}s. The operation's \
+         outcome is unknown. Check the current page state before trying again."
     )]
     EngineBusy {
         engine: Engine,
@@ -224,6 +220,14 @@ pub enum BrowserError {
          starts a fresh one."
     )]
     EngineFailure { engine: Engine, reason: String },
+
+    /// A CDP command yielded no trustworthy reply, so its effect is unknown.
+    #[error("{engine} could not confirm {method}: {reason}")]
+    CdpOutcomeUnknown {
+        engine: Engine,
+        method: String,
+        reason: String,
+    },
 
     /// The profile already has a live engine, and it is not the one asked for.
     ///
@@ -352,6 +356,7 @@ impl BrowserError {
             | Self::ChromeMcpTransport(_)
             | Self::Io(_)
             | Self::EngineFailure { .. }
+            | Self::CdpOutcomeUnknown { .. }
             | Self::Cdp { .. } => Class::Transport,
             Self::TabNotFound(_) => Class::SelectorMiss,
             Self::TabGone { .. } => Class::TabGone,

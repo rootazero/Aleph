@@ -501,7 +501,10 @@ async fn execute(
     text: &str,
     request: &JsonRpcRequest,
 ) -> io::Result<String> {
-    if !super::v1_request_mounted(&request) && !is_native_capture_method(&request.method) {
+    if !super::v1_request_mounted(request)
+        && !is_native_capture_method(&request.method)
+        && request.method != aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD
+    {
         return serialize(&JsonRpcResponse::error(
             request.id.clone(),
             METHOD_NOT_FOUND,

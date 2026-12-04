@@ -7,6 +7,7 @@
 // rules here are tested on their own (`sdk.test.ts`).
 
 export type ConnectionState = {
+  native_browser_workspace?: true;
   state: "connecting" | "connected" | "disconnected" | "unavailable";
   endpoint: string;
   subject: string | null;
