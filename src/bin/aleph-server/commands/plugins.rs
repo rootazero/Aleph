@@ -73,99 +73,27 @@ pub async fn handle_plugins_list() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Handle plugins install command
 pub async fn handle_plugins_install(url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    use alephcore::extension::default_plugins_dir;
-    use alephcore::extension::manifest::adapter::AdapterRegistry;
+    use alephcore::extension::marketplace::installer::install_plugin_from_git_or_local;
 
     println!("Installing plugin from {url}...");
+    let install_root = alephcore::extension::default_plugins_dir();
+    let source = url.to_owned();
+    let (path, plugin) = tokio::task::spawn_blocking(move || {
+        install_plugin_from_git_or_local(&source, &install_root)
+    })
+    .await??;
 
-    let plugins_dir = default_plugins_dir();
-
-    // Ensure plugins directory exists
-    if !tokio::fs::try_exists(&plugins_dir).await.unwrap_or(false) {
-        tokio::fs::create_dir_all(&plugins_dir).await?;
-    }
-
-    let repo_name = url
-        .split_once('?')
-        .or_else(|| url.split_once('#'))
-        .map_or(url, |(path, _)| path)
-        .trim_end_matches('/')
-        .split('/')
-        .next_back()
-        .unwrap_or("plugin")
-        .trim_end_matches(".git");
-    // The repo name is derived from external (URL) input — reject anything that
-    // could escape the plugins dir or otherwise resolve outside it.
-    if repo_name.is_empty()
-        || repo_name == "."
-        || repo_name == ".."
-        || repo_name.contains('/')
-        || repo_name.contains('\\')
-    {
-        return Err(format!("cannot derive a safe plugin directory name from URL: {url}").into());
-    }
-    let dest_path = plugins_dir.join(repo_name);
-
-    if let Err(reason) =
-        alephcore::extension::ensure_plugin_destination_is_safe(&plugins_dir, &dest_path)
-    {
-        return Err(reason.to_string().into());
-    }
-
-    if tokio::fs::try_exists(&dest_path).await.unwrap_or(false) {
-        return Err(format!("Plugin already exists at: {}", dest_path.display()).into());
-    }
-
-    // Clone the repository off the async executor; git2 is synchronous.
-    println!("Cloning repository...");
-    let url = url.to_string();
-    let dest_path_clone = dest_path.clone();
-    let clone_result =
-        tokio::task::spawn_blocking(move || git2::Repository::clone(&url, &dest_path_clone))
-            .await?;
-    match clone_result {
-        Ok(_) => {
-            if let Err(reason) = alephcore::extension::ensure_plugin_root_within_authoritative(
-                &plugins_dir,
-                &dest_path,
-            ) {
-                let _ = std::fs::remove_dir_all(&dest_path);
-                return Err(reason.to_string().into());
-            }
-            println!("Repository cloned successfully.");
-
-            // Validate the installed plugin via AdapterRegistry
-            let registry = AdapterRegistry::with_defaults();
-            match registry.parse_dir(&dest_path) {
-                Ok(output) => {
-                    let name = output.name.unwrap_or_else(|| output.plugin_id.clone());
-                    let version = output.version.unwrap_or_else(|| "-".to_string());
-                    let description = output.description.unwrap_or_else(|| "-".to_string());
-                    let capabilities_count = output.capabilities.len();
-                    println!();
-                    println!("Plugin installed successfully!");
-                    println!("  Name:        {name}");
-                    println!("  Version:     {version}");
-                    println!("  Description: {description}");
-                    println!("  Path:        {}", dest_path.display());
-                    println!("  Capabilities: {capabilities_count}");
-                }
-                Err(e) => {
-                    // Cleanup on failure
-                    eprintln!("Warning: Plugin cloned but failed to load: {e}");
-                    eprintln!(
-                        "The plugin directory has been kept at: {}",
-                        dest_path.display()
-                    );
-                    eprintln!("You may need to check the plugin's manifest file.");
-                }
-            }
-        }
-        Err(e) => {
-            return Err(format!("Failed to clone repository: {e}").into());
-        }
-    }
-
+    let name = plugin.name.as_deref().unwrap_or(&plugin.plugin_id);
+    let version = plugin.version.as_deref().unwrap_or("-");
+    let description = plugin.description.as_deref().unwrap_or("-");
+    let capabilities = plugin.capabilities.len();
+    println!();
+    println!("Plugin installed successfully!");
+    println!("  Name:        {name}");
+    println!("  Version:     {version}");
+    println!("  Description: {description}");
+    println!("  Path:        {}", path.display());
+    println!("  Capabilities: {capabilities}");
     Ok(())
 }
 
