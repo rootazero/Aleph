@@ -449,12 +449,8 @@ pub struct QueryResult {
     /// absent means "not told", never "none".
     #[serde(default)]
     pub node_count: u32,
-    /// `true` when the walk stopped on [`QueryTreeParams::max_nodes`], i.e. the
-    /// subtree is **incomplete**.
-    ///
-    /// A silent cut is the dangerous version of this: a model handed a pruned
-    /// tree with no marker concludes the control it is looking for does not
-    /// exist, and goes off to do something else. Say it out loud instead.
+    /// `true` when a bound stops the walk or the provider reports that the
+    /// returned subtree is incomplete. A partial tree cannot prove absence.
     #[serde(default)]
     pub truncated: bool,
 }
@@ -462,8 +458,12 @@ pub struct QueryResult {
 /// One owner-checked observation rooted at an exact native window.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AxWindowObservation {
+    /// The scoped tree. On Windows, omitted children or unavailable selector
+    /// evidence also set `tree.truncated`.
     pub tree: QueryResult,
     pub focused: Option<AxElement>,
+    /// Whether the provider determined the focus within this scope. A known
+    /// absence is represented by `focus_known: true` and `focused: None`.
     pub focus_known: bool,
 }
 

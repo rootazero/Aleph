@@ -132,14 +132,14 @@ async fn the_focused_element_is_enriched() {
 
 mod reference_fixture {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, OnceLock};
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
     use aleph_desktop::DesktopError;
     use aleph_protocol::desktop_bridge::methods::ax::{
         AxMutation, AxReferenceAction, AxReferenceError, AxReferenceSnapshot, AxSnapshotRequest,
-        NativeAxReference,
+        NativeAxReference, QueryByRoleParams,
     };
     use windows::core::{w, HSTRING};
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -149,7 +149,7 @@ mod reference_fixture {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgItem, GetMessageW,
         GetWindowLongPtrW, PostThreadMessageW, RegisterClassW, SetWindowLongPtrW, SetWindowTextW,
         TranslateMessage, GWLP_USERDATA, HMENU, MSG, WINDOW_EX_STYLE, WM_APP, WM_COMMAND, WM_QUIT,
-        WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE,
+        WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
 
     const REPLACE_SECOND_WINDOW: u32 = WM_APP + 1;
@@ -158,6 +158,14 @@ mod reference_fixture {
     const EDIT_ID: usize = 103;
     const WINDOW_TITLE: &str = "Aleph UIA reference fixture";
     const BUTTON_TITLE: &str = "Count this press";
+    const WIDE_CHILDREN: usize = 80;
+    const WIDE_CHILD_TITLE: &str = "Wide fixture child";
+
+    #[derive(Clone, Copy)]
+    enum Layout {
+        Standard { extra_children: usize },
+        Leaf,
+    }
 
     struct Fixture {
         thread: u32,
@@ -168,9 +176,13 @@ mod reference_fixture {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_layout(Layout::Standard { extra_children: 0 })
+        }
+
+        fn with_layout(layout: Layout) -> Self {
             let (started, ready) = mpsc::sync_channel(1);
             let (replacement, replaced) = mpsc::channel();
-            let join = thread::spawn(move || fixture_thread(started, replacement));
+            let join = thread::spawn(move || fixture_thread(started, replacement, layout));
             let (thread, windows) = ready
                 .recv_timeout(Duration::from_secs(5))
                 .expect("fixture start");
@@ -222,20 +234,26 @@ mod reference_fixture {
         HWND(id as usize as *mut core::ffi::c_void)
     }
 
-    fn fixture_thread(started: mpsc::SyncSender<(u32, [u64; 2])>, replacement: mpsc::Sender<u64>) {
-        // SAFETY: registration, creation, message handling and destruction are
-        // confined to this owning GUI thread.
+    fn fixture_thread(
+        started: mpsc::SyncSender<(u32, [u64; 2])>,
+        replacement: mpsc::Sender<u64>,
+        layout: Layout,
+    ) {
+        static WINDOW_CLASS: OnceLock<()> = OnceLock::new();
+        // SAFETY: registration is process-wide. Each thread owns its windows and message loop.
         unsafe {
-            let instance = GetModuleHandleW(None).expect("fixture module instance");
-            let class = WNDCLASSW {
-                hInstance: instance.into(),
-                lpfnWndProc: Some(window_proc),
-                lpszClassName: w!("AlephAxReferenceTestWindow"),
-                ..Default::default()
-            };
-            assert_ne!(RegisterClassW(&class), 0, "register fixture class");
-            let first = create_window(40);
-            let mut second = create_window(420);
+            WINDOW_CLASS.get_or_init(|| {
+                let instance = GetModuleHandleW(None).expect("fixture module instance");
+                let class = WNDCLASSW {
+                    hInstance: instance.into(),
+                    lpfnWndProc: Some(window_proc),
+                    lpszClassName: w!("AlephAxReferenceTestWindow"),
+                    ..Default::default()
+                };
+                assert_ne!(RegisterClassW(&class), 0, "register fixture class");
+            });
+            let first = create_window(40, Layout::Standard { extra_children: 0 });
+            let mut second = create_window(420, layout);
             started
                 .send((GetCurrentThreadId(), [window_id(first), window_id(second)]))
                 .expect("fixture receiver");
@@ -243,7 +261,7 @@ mod reference_fixture {
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 if msg.hwnd.0.is_null() && msg.message == REPLACE_SECOND_WINDOW {
                     DestroyWindow(second).expect("close selected window");
-                    second = create_window(420);
+                    second = create_window(420, layout);
                     replacement
                         .send(window_id(second))
                         .expect("fixture replacement receiver");
@@ -257,15 +275,19 @@ mod reference_fixture {
         }
     }
 
-    fn create_window(x: i32) -> HWND {
-        // SAFETY: register and call this on the fixture's GUI thread only.
+    fn create_window(x: i32, layout: Layout) -> HWND {
+        // SAFETY: the owning GUI thread registers the class and creates each window.
         unsafe {
             let instance = GetModuleHandleW(None).expect("fixture module instance");
             let root = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("AlephAxReferenceTestWindow"),
                 &HSTRING::from(WINDOW_TITLE),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                WS_VISIBLE
+                    | match layout {
+                        Layout::Standard { .. } => WS_OVERLAPPEDWINDOW,
+                        Layout::Leaf => WS_POPUP,
+                    },
                 x,
                 100,
                 320,
@@ -276,6 +298,9 @@ mod reference_fixture {
                 None,
             )
             .expect("create fixture window");
+            let Layout::Standard { extra_children } = layout else {
+                return root;
+            };
             for (id, class, text, y) in [
                 (PRESS_ID, w!("BUTTON"), BUTTON_TITLE, 20),
                 (STATUS_ID, w!("STATIC"), "Presses: 0", 60),
@@ -296,6 +321,23 @@ mod reference_fixture {
                     None,
                 )
                 .expect("create fixture control");
+            }
+            for index in 0..extra_children {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("BUTTON"),
+                    &HSTRING::from(WIDE_CHILD_TITLE),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                    20 + (index % 16) as i32 * 15,
+                    20 + (index / 16) as i32 * 22,
+                    14,
+                    20,
+                    Some(root),
+                    Some(HMENU((200 + index) as *mut core::ffi::c_void)),
+                    Some(instance.into()),
+                    None,
+                )
+                .expect("create wide fixture control");
             }
             root
         }
@@ -361,6 +403,159 @@ mod reference_fixture {
             matches!(error, DesktopError::AxReference { code, .. } if code == expected),
             "expected {expected:?}, got {error:?}"
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a real Windows interactive desktop for the owned window fixture"]
+    async fn uia_window_observation_keeps_last_budgeted_node() {
+        let fixture = Fixture::new();
+        let ax = WindowsAccessibility::new();
+        let pid = fixture.pid();
+        let limits = QueryTreeParams {
+            pid: Some(pid),
+            max_depth: 8,
+            max_nodes: 1,
+        };
+        let tree = ax
+            .query_window_observation(pid, fixture.windows[1], limits)
+            .await
+            .expect("observe the exact window")
+            .tree;
+        assert_eq!(tree.node_count, 1);
+        let root = tree.element.expect("the admitted root must be returned");
+        assert_eq!(root.title.as_deref(), Some(WINDOW_TITLE));
+        assert!(root.children.is_empty());
+        assert!(tree.truncated);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a real Windows interactive desktop for the owned leaf window"]
+    async fn uia_window_observation_accepts_leaf_at_depth_zero() {
+        let fixture = Fixture::with_layout(Layout::Leaf);
+        let ax = WindowsAccessibility::new();
+        let pid = fixture.pid();
+        let limits = QueryTreeParams {
+            pid: Some(pid),
+            max_depth: 0,
+            max_nodes: 128,
+        };
+        let tree = ax
+            .query_window_observation(pid, fixture.windows[1], limits)
+            .await
+            .expect("observe the leaf window")
+            .tree;
+        assert_eq!(tree.node_count, 1);
+        assert!(!tree.truncated, "a successful empty child list is complete");
+        let root = tree.element.expect("leaf root");
+        assert_eq!(root.title.as_deref(), Some(WINDOW_TITLE));
+        assert!(root.children.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a real Windows interactive desktop for the owned wide window fixture"]
+    async fn uia_window_observation_depth_cutoff() {
+        let fixture = Fixture::with_layout(Layout::Standard {
+            extra_children: WIDE_CHILDREN,
+        });
+        let ax = WindowsAccessibility::new();
+        let pid = fixture.pid();
+        let window = fixture.windows[1];
+        let mut limits = QueryTreeParams {
+            pid: Some(pid),
+            max_depth: 1,
+            max_nodes: 512,
+        };
+        let root = ax
+            .query_window_observation(pid, window, limits.clone())
+            .await
+            .expect("prove the fixture topology")
+            .tree
+            .element
+            .expect("wide fixture root");
+        assert_eq!(
+            root.children
+                .iter()
+                .filter(|child| child.title.as_deref() == Some(WIDE_CHILD_TITLE))
+                .count(),
+            WIDE_CHILDREN,
+        );
+
+        limits.max_depth = 0;
+        for sample in 0..=10 {
+            let start = std::time::Instant::now();
+            let tree = ax
+                .query_window_observation(pid, window, limits.clone())
+                .await
+                .expect("observe the exact window at depth zero")
+                .tree;
+            let elapsed = start.elapsed();
+            let root = tree.element.expect("the cutoff retains the root");
+            assert_eq!(root.title.as_deref(), Some(WINDOW_TITLE));
+            assert!(root.children.is_empty());
+            assert_eq!(tree.node_count, 1);
+            assert!(tree.truncated);
+            println!(
+                "depth_cutoff sample={sample} time_us={}",
+                elapsed.as_micros()
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a real Windows interactive desktop for the owned wide window fixture"]
+    async fn uia_snapshot_limits_and_role_projection() {
+        let fixture = Fixture::with_layout(Layout::Standard {
+            extra_children: WIDE_CHILDREN,
+        });
+        let ax = WindowsAccessibility::new();
+        let pid = fixture.pid();
+        let mut options = request(pid, Some(fixture.windows[1]));
+        options.max_elements = 1;
+        let row_limited = ax.snapshot_references(options.clone()).await.unwrap();
+        assert_eq!(row_limited.elements.len(), 1);
+        assert!(row_limited.total_interactable > 1);
+        assert!(row_limited.truncated);
+        assert!(!row_limited.tree_truncated);
+
+        options.max_nodes = 1;
+        let tree_limited = ax.snapshot_references(options).await.unwrap();
+        assert_eq!(tree_limited.nodes_walked, 1);
+        assert!(tree_limited.tree_truncated);
+
+        let tree = ax
+            .query_tree(QueryTreeParams {
+                pid: Some(pid),
+                max_depth: 12,
+                max_nodes: 128,
+            })
+            .await
+            .unwrap();
+        let roles = ax
+            .query_by_role(QueryByRoleParams {
+                role: "AXButton".into(),
+                pid: Some(pid),
+                max_nodes: 128,
+            })
+            .await
+            .unwrap();
+        let mut pending = vec![tree.element.as_ref().expect("fixture root")];
+        let mut expected = Vec::new();
+        while let Some(node) = pending.pop() {
+            if node.role == "AXButton" {
+                expected.push(node.title.as_deref());
+            }
+            pending.extend(node.children.iter().rev());
+        }
+        assert!(expected.contains(&Some(BUTTON_TITLE)));
+        assert_eq!(roles.node_count, tree.node_count);
+        assert_eq!(roles.truncated, tree.truncated);
+        assert!(roles.elements.iter().all(|row| row.children.is_empty()));
+        let titles: Vec<_> = roles
+            .elements
+            .iter()
+            .map(|row| row.title.as_deref())
+            .collect();
+        assert_eq!(titles, expected);
     }
 
     #[tokio::test]
