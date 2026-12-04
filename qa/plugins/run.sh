@@ -256,6 +256,12 @@ PY
   export TMPDIR="$QA_ROOT/native-tmp"
   start_server || exit 1
   python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
+  if [ "$RC" -eq 0 ]; then
+    say "restart after the disabled Pi package was updated"
+    stop_server
+    start_server || exit 1
+    python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" restart || RC=$?
+  fi
   ;;
 
 native-dsh)
@@ -282,7 +288,13 @@ config.chmod(0o600)
 PY
   export TMPDIR="$QA_ROOT/native-tmp" ALEPH_QA_DSH_KEY="local-qa-fixture-key"
   start_server || exit 1
-  python3 "$HERE/drive_native_dsh.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" || RC=$?
+  python3 "$HERE/drive_native_dsh.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
+  if [ "$RC" -eq 0 ]; then
+    say "restart after the disabled DSH package was updated"
+    stop_server
+    start_server || exit 1
+    python3 "$HERE/drive_native_dsh.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" restart || RC=$?
+  fi
   ;;
 
 install)

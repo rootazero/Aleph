@@ -65,9 +65,37 @@ pub(crate) struct NativeApproval {
 pub(crate) struct PreparedNativeLaunch {
     pub package: PreparedNativePackage,
     pub declaration: NativeDeclaration,
-    pub host: NativeHostConfig,
+    pub host: PreparedNativeHost,
     pub dsh_model: Option<NativeDshModel>,
     pub approval: NativeApproval,
+}
+
+pub(crate) struct PreparedNativeHost {
+    pub executable: PathBuf,
+    pub entrypoint: PathBuf,
+    pub entry_snapshot: PathBuf,
+}
+
+impl PreparedNativeHost {
+    fn copy(config: NativeHostConfig, state: &Path, digest: &mut Sha256) -> anyhow::Result<Self> {
+        let executable = state.join(if cfg!(windows) { "node.exe" } else { "node" });
+        let entry_snapshot = state.join("host-entry.mjs");
+        for (source, snapshot) in [
+            (&config.executable, &executable),
+            (&config.entrypoint, &entry_snapshot),
+        ] {
+            fs::copy(source, snapshot)?;
+            let mut file = File::open(snapshot)?;
+            let mut artifact = Sha256::new();
+            copy_and_hash(&mut file, &mut io::sink(), &mut artifact)?;
+            digest.update(artifact.finalize());
+        }
+        Ok(Self {
+            executable,
+            entrypoint: config.entrypoint,
+            entry_snapshot,
+        })
+    }
 }
 
 impl PreparedNativeLaunch {
@@ -133,7 +161,7 @@ impl PreparedNativeLaunch {
         );
 
         let mut digest = Sha256::new();
-        digest.update(b"Aleph native approval v2\0");
+        digest.update(b"Aleph native approval v3\0");
         digest.update(env!("CARGO_PKG_VERSION").as_bytes());
         digest.update(include_bytes!("../gateway/native_plugin/resolve.mjs"));
         digest.update(serde_json::to_vec(&(
@@ -149,12 +177,7 @@ impl PreparedNativeLaunch {
             ));
             digest.update(serde_json::to_vec(config)?);
         }
-        for path in [&host.executable, &host.entrypoint] {
-            let mut file = File::open(path)?;
-            let mut artifact = Sha256::new();
-            copy_and_hash(&mut file, &mut io::sink(), &mut artifact)?;
-            digest.update(artifact.finalize());
-        }
+        let host = PreparedNativeHost::copy(host, package.state_dir(), &mut digest)?;
         let approval = NativeApproval {
             digest: hex::encode(digest.finalize()),
         };

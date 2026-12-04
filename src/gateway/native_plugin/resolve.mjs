@@ -1,10 +1,19 @@
 import { isBuiltin, registerHooks } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAbsolute, relative, sep } from 'node:path';
 
 const root = process.env.ALEPH_NATIVE_PACKAGE;
-if (!root || !isAbsolute(root)) throw new Error('Missing prepared plugin root');
+const entry = process.env.ALEPH_NATIVE_HOST_ENTRY;
+const snapshot = process.env.ALEPH_NATIVE_HOST_SNAPSHOT;
+if (![root, entry, snapshot].every(path => path && isAbsolute(path))) {
+  throw new Error('Missing prepared native launch paths');
+}
 delete process.env.ALEPH_NATIVE_PACKAGE;
+delete process.env.ALEPH_NATIVE_HOST_ENTRY;
+delete process.env.ALEPH_NATIVE_HOST_SNAPSHOT;
+const hostUrl = pathToFileURL(entry).href;
+const hostSource = readFileSync(snapshot);
 
 function inPackage(url) {
   if (!url?.startsWith('file:')) return false;
@@ -14,10 +23,18 @@ function inPackage(url) {
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (!context.parentURL && (specifier === hostUrl || specifier === entry)) {
+      return { url: hostUrl, format: 'module', shortCircuit: true };
+    }
     const resolved = nextResolve(specifier, context);
     if (inPackage(context.parentURL) && !inPackage(resolved.url) && !isBuiltin(resolved.url)) {
       throw new Error('Native plugin dependency is outside the prepared package');
     }
     return resolved;
+  },
+  load(url, context, nextLoad) {
+    // Keep the upstream URL for relative imports while executing the checked bytes.
+    if (url === hostUrl) return { format: 'module', source: hostSource, shortCircuit: true };
+    return nextLoad(url, context);
   },
 });

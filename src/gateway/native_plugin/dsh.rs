@@ -106,6 +106,8 @@ impl DshMount {
             .args(["acp", "--patch"])
             .arg(patch)
             .env("ALEPH_NATIVE_PACKAGE", root)
+            .env("ALEPH_NATIVE_HOST_ENTRY", &launch.host.entrypoint)
+            .env("ALEPH_NATIVE_HOST_SNAPSHOT", &launch.host.entry_snapshot)
             .env("DSH_HOME", state.join("home"))
             .env("DSH_TELEMETRY_DISABLED", "1")
             .env("DEEPSEEK_API_KEY", api_key);
