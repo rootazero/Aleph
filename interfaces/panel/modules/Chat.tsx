@@ -8,7 +8,7 @@ import { TranscriptList } from "./chat/TranscriptList";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
-import { Sessions, type SessionRow } from "./Sessions";
+import { Sessions } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
@@ -457,9 +457,11 @@ export function Chat(props: {
     if (!key || update?.session_key !== key || update.origin_run_id) return;
     void (async () => {
       try {
-        const result = await sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
+        const result = await sdk.invoke("sessions.list") as { sessions?: Array<{ key?: unknown } | null> } | null;
         if (!sdk.active() || key !== sessionKey() || !Array.isArray(result?.sessions)) return;
-        if (result.sessions.some((row) => row.key === key)) return;
+        // A malformed row makes the reply unusable as evidence of deletion.
+        if (result.sessions.some((row) => typeof row?.key !== "string" || row.key.length === 0)) return;
+        if (result.sessions.some((row) => row?.key === key)) return;
         if (switchConversation(null, true)) notice.set("This conversation was deleted in another window.");
       } catch {
         // A failed existence check is not evidence that the conversation was deleted.
