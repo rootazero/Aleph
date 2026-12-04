@@ -418,7 +418,8 @@ class Desktop:
     def main_window(self, pid):
         result = subprocess.run([str(self.winlist), str(pid)], capture_output=True, text=True, timeout=10)
         windows = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-        return next((w for w in windows if w['layer'] == 0 and w['name'] == 'Aleph'), None)
+        candidates = [w for w in windows if w['layer'] == 0 and w['name'] == 'Aleph']
+        return max(candidates, key=lambda w: (w['onscreen'], w['width'] * w['height']), default=None)
 
     def bring_to_front(self, pid):
         # A freshly launched shell may still be staged when activation returns.

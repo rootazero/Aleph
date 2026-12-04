@@ -1,4 +1,4 @@
-use super::ChatState;
+use super::{ChatState, GroupChanges, GroupEntry, GroupProjection};
 use serde_json::{json, Value};
 
 fn text(run: &str, seq: u64, content: &str) -> Value {
@@ -599,6 +599,41 @@ fn resume_inserts_a_label_for_late_first_frame_without_a_history_reload() {
     let late = model.accept(text("r-1", 1, "late first reply"));
     assert_eq!(late["insertAfter"], "unconfirmed/r-1");
     assert_eq!(late["activeRun"], "r-2");
+}
+
+#[test]
+fn panel_groups_match_rebuild_after_live_and_prepend() {
+    let mut projection = GroupProjection::default();
+    let row = |key: &str, run: Option<&str>| GroupEntry {
+        key: key.to_owned(),
+        run: run.map(str::to_owned),
+    };
+    let mut raw = vec![
+        row("a", Some("r")),
+        row("b", Some("r")),
+        row("note", None),
+        row("c", Some("r")),
+    ];
+    projection.rebuild(raw.clone());
+    assert_eq!(projection.layout().0, ["a", "note", "c"]);
+    let mut changes = GroupChanges::default();
+    projection.replace(2..3, [], &mut changes);
+    raw.remove(2);
+    assert_eq!(projection.layout().1["a"], ["a", "b", "c"]);
+    let unchanged = row("b", Some("r"));
+    projection.update(unchanged, &mut changes);
+    assert_eq!(changes.splices.len(), 1);
+    let prepended = row("older", Some("r"));
+    projection.replace(0..0, [prepended.clone()], &mut changes);
+    raw.insert(0, prepended);
+    let edit = row("b", None);
+    projection.update(edit.clone(), &mut changes);
+    raw[2] = edit;
+    let mut full = GroupProjection::default();
+    full.rebuild(raw);
+    assert_eq!(projection.layout(), full.layout());
+    assert_eq!(projection.layout().1["older"], ["older", "a"]);
+    assert_eq!(projection.layout().0, ["older", "b", "c"]);
 }
 
 #[test]

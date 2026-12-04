@@ -41,27 +41,54 @@ const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
   unavailable: "bg-destructive",
 };
 
-export function Sidebar(props: {
+type SidebarModulesProps = {
   view: () => PanelView | null;
-  connection: () => ConnectionState;
   settingsOpen: () => boolean;
   compact: () => boolean;
   density: () => Density;
   chinese: () => boolean;
   onOpen: (key: string) => void;
+};
+
+export function SidebarModules(props: SidebarModulesProps) {
+  const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
+    ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
+  const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
+  return (
+    <Scroll class="flex-1">
+      <View class={DENSITY_CLASSES[props.density()].gap}>
+        <Each of={props.view()?.slots ?? []} key={(slot) => `${slot.key}#${slot.state}`}>
+          {(slot) => (
+            <If when={slot().state === "live"}
+              else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · unavailable`)}</Text>}>
+              <Button
+                onPress={() => props.onOpen(slot().key)}
+                accessibilityLabel={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
+                class={`${row()} ${!props.settingsOpen() && slot().key === props.view()?.layout.active ? "bg-sidebar-accent" : "active:bg-muted"}`}
+              >
+                <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
+              </Button>
+            </If>
+          )}
+        </Each>
+      </View>
+    </Scroll>
+  );
+}
+
+export function Sidebar(props: SidebarModulesProps & {
+  connection: () => ConnectionState;
   onSettings: () => void;
   onMore: () => void;
   pendingApprovals: () => number;
+  onWidth?: (width: number) => void;
 }) {
-  const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
-    ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
   const moreText = () => props.chinese() ? "更多" : "More";
   const settingsText = () => props.chinese() ? "设置" : "Settings";
   const connectionLabel = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
-  // Compact width keeps a rail of initials; the accessibility label stays full.
-  const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
+  const shown = (text: string) => props.compact() ? text.slice(0, 1).toUpperCase() : text;
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
-  const selected = (on: boolean) => (on ? "bg-sidebar-accent" : "active:bg-muted");
   const moreLabel = () => {
     const count = props.pendingApprovals();
     if (!count) return moreText();
@@ -72,28 +99,10 @@ export function Sidebar(props: {
   return (
     <View
       class={`${props.compact() ? "w-14" : "w-52"} border-r border-sidebar-border bg-sidebar p-2 ${DENSITY_CLASSES[props.density()].gap}`}
+      onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
-      {/* Only the menu scrolls; the connection state and Settings stay put. */}
-      <Scroll class="flex-1">
-        <View class={DENSITY_CLASSES[props.density()].gap}>
-          <Each of={props.view()?.slots ?? []} key={(slot) => `${slot.key}#${slot.state}`}>
-            {(slot) => (
-              <If
-                when={slot().state === "live"}
-                else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · unavailable`)}</Text>}
-              >
-                <Button
-                  onPress={() => props.onOpen(slot().key)}
-                  accessibilityLabel={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
-                  class={`${row()} ${selected(!props.settingsOpen() && slot().key === props.view()?.layout.active)}`}
-                >
-                  <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
-                </Button>
-              </If>
-            )}
-          </Each>
-        </View>
-      </Scroll>
+      <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
+        density={props.density} chinese={props.chinese} onOpen={props.onOpen} />
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <Button onPress={props.onMore} accessibilityLabel={moreLabel()} class={row()}>
           <Text class="text-sidebar-foreground">{shown(moreText())}</Text>
@@ -111,7 +120,8 @@ export function Sidebar(props: {
           <Text class="text-muted-foreground">{connectionLabel()}</Text>
         </If>
       </View>
-      <Button onPress={props.onSettings} accessibilityLabel={settingsText()} class={`${row()} ${selected(props.settingsOpen())}`}>
+      <Button onPress={props.onSettings} accessibilityLabel={settingsText()}
+        class={`${row()} ${props.settingsOpen() ? "bg-sidebar-accent" : "active:bg-muted"}`}>
         <Text class="text-sidebar-foreground">{shown(settingsText())}</Text>
       </Button>
     </View>

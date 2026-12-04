@@ -23,7 +23,7 @@ pub enum FileChangeKind {
     Deleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LineTag {
     Ctx,
@@ -31,13 +31,13 @@ pub enum LineTag {
     Del,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HunkLine {
     pub tag: LineTag,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Hunk {
     /// 1-based first line of this hunk in the OLD file.
     pub old_start: u32,
@@ -48,7 +48,7 @@ pub struct Hunk {
 
 /// Why no hunks are attached. A closed set: a renderer shows the reason and
 /// NEVER guesses (a missing pre-image is not "created").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unavailable {
     /// Either side is not valid UTF-8 text, or carries a NUL inside the

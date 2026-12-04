@@ -39,10 +39,12 @@ def keys(pid, body):
         f'{body}\n'
         'end tell'
     )
-    subprocess.run(['osascript', '-e', script], check=True, capture_output=True, timeout=20)
+    result = subprocess.run(['osascript', '-e', script], capture_output=True, text=True, timeout=20)
+    if result.returncode:
+        raise RuntimeError(f'Native keyboard action failed: {result.stderr.strip()}')
 
 
-def native_text(desktop, pid, shot, expected, timeout=15, *, words=False):
+def native_text(desktop, pid, shot, expected, timeout=15, *, words=False, where=None):
     """Wait for text actually rendered in the owned native window."""
     path = desktop.out / f'{shot}.png'
     deadline = time.monotonic() + timeout
@@ -50,7 +52,7 @@ def native_text(desktop, pid, shot, expected, timeout=15, *, words=False):
     capture_error = None
     while True:
         window = desktop.main_window(pid)
-        if window and window['onscreen']:
+        if window and window['onscreen'] and window['width'] >= 400:
             try:
                 subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(path)],
                                check=True, capture_output=True, timeout=20)
@@ -60,7 +62,8 @@ def native_text(desktop, pid, shot, expected, timeout=15, *, words=False):
                 # Vision may cold-start its text model while the fixture is building.
                 scan = subprocess.check_output([str(desktop.native_view), 'words' if words else 'read', str(path)], timeout=45)
                 rows = json.loads(scan)
-                match = next((row for row in rows if expected.search(row['text'])), None)
+                match = next((row for row in rows if expected.search(row['text'])
+                              and (where is None or where(row))), None)
                 if match:
                     return match
         elif timeout:
@@ -105,7 +108,10 @@ def native_scrollback(desktop, key, first_tail_marker, evidence):
         native_input(desktop, pid, 'click', session)
         marker = re.compile('desktophello$', re.IGNORECASE)
         oldest = re.compile(re.escape(OLDEST_MARKER), re.IGNORECASE)
-        tail = native_text(desktop, pid, 'desktop-tail', marker)
+        def in_transcript(row):
+            return 0.2 < row['x'] < 0.98 and 0.18 < row['y'] < 0.86
+
+        tail = native_text(desktop, pid, 'desktop-tail', marker, where=in_transcript)
         anchor = re.compile(f'^{re.escape(first_tail_marker)}$')
         for _ in range(12):
             native_input(desktop, pid, 'up', tail)
@@ -138,9 +144,25 @@ def native_scrollback(desktop, key, first_tail_marker, evidence):
     return action
 
 
+def native_control(desktop, pid, action, *names, roles=None):
+    tree = subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=10)
+    labels = {label for row in json.loads(tree)
+              if roles is None or row['role'] in roles for label in row['labels']}
+    name = next((name for name in names if name in labels), None)
+    s2.require(name is not None, f'Expected {action} on {names}; available labels: {sorted(labels)}')
+    subprocess.run([str(desktop.session_ax), action, str(pid), name], check=True, timeout=10)
+
+
+def native_press(desktop, pid, *names):
+    native_control(desktop, pid, 'press', *names)
+
+
+def focus_composer(desktop, pid):
+    native_control(desktop, pid, 'focus-text', 'Message', '消息', roles={'AXTextField', 'AXTextArea'})
+
+
 def pick_attachment(desktop, pid, path):
-    attach = native_text(desktop, pid, 'desktop-attachment-button', re.compile(r'Attach files', re.I))
-    native_input(desktop, pid, 'click', attach)
+    native_press(desktop, pid, 'Attach files', '添加附件')
     keys(pid, '''
       repeat 30 times
         if exists sheet 1 of window 1 then exit repeat
@@ -150,10 +172,13 @@ def pick_attachment(desktop, pid, path):
       delay 0.5
       key code 5 using {command down, shift down}
     ''')
-    time.sleep(0.3)
     keys(pid, f'''
-      set focusedField to value of attribute "AXFocusedUIElement"
-      if role of focusedField is not "AXTextField" and role of focusedField is not "AXComboBox" then error "Folder path field is not focused"
+      repeat 25 times
+        set focusedField to value of attribute "AXFocusedUIElement"
+        if role of focusedField is "AXTextField" or role of focusedField is "AXComboBox" then exit repeat
+        delay 0.2
+      end repeat
+      if role of focusedField is not "AXTextField" and role of focusedField is not "AXComboBox" then error "Folder path field is not focused: " & role of focusedField
       set value of focusedField to {json.dumps(str(path.parent) + '/')}
       key code 36
       delay 0.5
@@ -171,8 +196,7 @@ def pick_attachment(desktop, pid, path):
       if exists sheet 1 of window 1 then error "Open panel remained open after selection"
     ''')
     native_text(desktop, pid, 'desktop-attachment-draft', re.compile(re.escape(path.name), re.I))
-    composer = native_text(desktop, pid, 'desktop-attachment-composer', re.compile(r'Message Aleph', re.I))
-    native_input(desktop, pid, 'click', composer)
+    focus_composer(desktop, pid)
 
 
 def verify_image_preview(attachment, screenshot):
@@ -244,16 +268,13 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
                 row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'),
                                   words=label == 'Close')
                 native_input(desktop, pid, 'click', row)
-            native_text(desktop, pid, 'desktop-file-composer', re.compile(r'Message Aleph', re.I))
+            focus_composer(desktop, pid)
         if continuity is not None:
             marker = re.compile('desktophello$', re.IGNORECASE)
             native_text(desktop, pid, 'desktop-before-settings', marker)
-            settings = re.compile(r'^Settings$')
-            button = native_text(desktop, pid, 'desktop-settings-entry', settings)
-            native_input(desktop, pid, 'click', button)
-            native_text(desktop, pid, 'desktop-settings-open', re.compile(r'^Appearance$'))
-            button = native_text(desktop, pid, 'desktop-settings-exit', settings)
-            native_input(desktop, pid, 'click', button)
+            native_press(desktop, pid, '外观与设置', 'Settings')
+            native_text(desktop, pid, 'desktop-settings-open', re.compile(r'^(Appearance|外观)$'))
+            native_press(desktop, pid, '外观与设置', '设置', 'Settings')
             restored = native_text(desktop, pid, 'desktop-after-settings', marker)
             continuity['settings_restore'] = {'pid': pid, 'restored_marker': restored['text']}
 
@@ -365,6 +386,10 @@ def receipt(args):
             desktop.native_view = root / 'native-view'
             subprocess.run(['swiftc', str(HERE / 'native-view.swift'), '-o', str(desktop.native_view)],
                            check=True, timeout=90)
+        if args.continuity or attachment is not None:
+            desktop.session_ax = root / 'session-ax'
+            subprocess.run(['swiftc', str(HERE.parent / 'nsh_s2_shell/session_restart_ax.swift'),
+                            '-o', str(desktop.session_ax)], check=True, timeout=90)
         with (out / 'gateway.log').open('w', encoding='utf-8') as log:
             gateway = s2.Gateway(args.server, root, env, port, log)
             try:

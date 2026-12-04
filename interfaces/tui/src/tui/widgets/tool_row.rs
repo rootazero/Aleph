@@ -29,9 +29,9 @@ use ratatui::{
     text::{Line, Span},
 };
 use shared_ui_logic::transcript::{
-    collapse_hint, diff_rows, expand_hint, fmt_duration_ms, fold, spinner_frame, stats_label,
-    DiffView, FoldBody, FoldPolicy, Modality, RowBody, RowStatus, SemanticColor, ToolGroup,
-    ToolRow,
+    DiffRow, DiffView, DiffViewMode, FoldBody, FoldPolicy, Modality, RowBody, RowStatus,
+    SemanticColor, SplitDiffRow, ToolGroup, ToolRow, collapse_hint, diff_rows, expand_hint,
+    fmt_duration_ms, fold, spinner_frame, split_diff_rows, stats_label,
 };
 
 use crate::tui::theme::palette;
@@ -233,10 +233,91 @@ fn tag_mark(tag: aleph_protocol::file_change::LineTag) -> (&'static str, Semanti
     }
 }
 
+fn diff_spans(row: &DiffRow) -> Vec<Span<'static>> {
+    let (_, role) = tag_mark(row.tag);
+    row.spans
+        .iter()
+        .map(|span| {
+            let mut st = style(role);
+            if span.emphasis {
+                st = st.add_modifier(Modifier::REVERSED);
+            }
+            Span::styled(span.text.replace('\t', "    "), st)
+        })
+        .collect()
+}
+
+fn split_cell(
+    row: Option<&DiffRow>,
+    number: Option<u32>,
+    gutter_width: usize,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let Some(row) = row else { return Vec::new() };
+    let (mark, _) = tag_mark(row.tag);
+    let number = number.map_or_else(String::new, |n| n.to_string());
+    let prefix = format!("{number:>gutter_width$} {mark} ");
+    crate::tui::markdown::wrap_line_spans(&diff_spans(row), width.saturating_sub(prefix.len()))
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut line)| {
+            let gutter = if index == 0 {
+                prefix.clone()
+            } else {
+                " ".repeat(prefix.len())
+            };
+            line.spans
+                .insert(0, Span::styled(gutter, style(SemanticColor::DiffGutter)));
+            line
+        })
+        .collect()
+}
+
+fn paint_split_row(
+    row: &SplitDiffRow,
+    body_width: usize,
+    digits: usize,
+    emitted: &mut usize,
+    out: &mut Vec<Line<'static>>,
+) {
+    const DIVIDER: &str = " │ ";
+    let left_width = body_width.saturating_sub(3) / 2;
+    let right_width = body_width.saturating_sub(3 + left_width);
+    let old = split_cell(
+        row.old.as_ref(),
+        row.old.as_ref().and_then(|line| line.old_no),
+        digits,
+        left_width,
+    );
+    let new = split_cell(
+        row.new.as_ref(),
+        row.new.as_ref().and_then(|line| line.new_no),
+        digits,
+        right_width,
+    );
+    let height = old.len().max(new.len());
+    let mut old = old.into_iter();
+    let mut new = new.into_iter();
+    for _ in 0..height {
+        let left = old.next().unwrap_or_default();
+        let mut spans = vec![body_prefix(*emitted)];
+        let padding = left_width.saturating_sub(left.width());
+        spans.extend(left.spans);
+        spans.push(Span::raw(" ".repeat(padding)));
+        spans.push(Span::styled(DIVIDER, style(SemanticColor::DiffGutter)));
+        if let Some(right) = new.next() {
+            spans.extend(right.spans);
+        }
+        out.push(Line::from(spans));
+        *emitted += 1;
+    }
+}
+
 /// The `⎿` slot for a structured change set.
 fn file_changes_body(
     changes: &[aleph_protocol::file_change::FileChange],
     expanded: bool,
+    layout: (u16, DiffViewMode),
     modality: Modality,
     out: &mut Vec<Line<'static>>,
     hints: &mut Vec<usize>,
@@ -255,64 +336,88 @@ fn file_changes_body(
             ]));
             emitted += 1;
         }
-        match diff_rows(change, expanded) {
-            // Says WHY, and never falls back to rendering the change as if it
-            // had simply touched nothing (spec §8).
-            DiffView::Unavailable(_) => {
-                out.push(Line::from(vec![
-                    body_prefix(emitted),
-                    Span::styled(stats_label(change), style(SemanticColor::Dim)),
-                ]));
-                emitted += 1;
-            }
-            DiffView::Rows(rows) => {
-                for row in &rows.rows {
-                    let (mark, role) = tag_mark(row.tag);
-                    let mut spans = vec![
-                        body_prefix(emitted),
-                        Span::styled(
-                            format!("{} \u{2502} {mark}", gutter(row)),
-                            style(SemanticColor::DiffGutter),
-                        ),
-                    ];
-                    for s in &row.spans {
-                        let mut st = style(role);
-                        if s.emphasis {
-                            st = st.add_modifier(Modifier::REVERSED);
-                        }
-                        spans.push(Span::styled(s.text.clone(), st));
+        let (width, diff_mode) = layout;
+        let body_width = width.saturating_sub(BODY_INDENT);
+        let digits = change
+            .hunks
+            .iter()
+            .map(|hunk| {
+                let last = hunk
+                    .old_start
+                    .max(hunk.new_start)
+                    .saturating_add(hunk.lines.len() as u32);
+                last.max(1).ilog10() as usize + 1
+            })
+            .max()
+            .unwrap_or(1);
+        let min_split = 64u32.max((2 * (digits + 3 + 2) + 3) as u32);
+        let (hidden, hunks) = if diff_mode.split_at(body_width.into(), 100, min_split) {
+            match split_diff_rows(change, expanded) {
+                DiffView::Rows(body) => {
+                    for row in &body.rows {
+                        paint_split_row(row, body_width as usize, digits, &mut emitted, out);
                     }
-                    out.push(Line::from(spans));
-                    emitted += 1;
+                    (body.hidden_rows, body.hidden_hunks)
                 }
-                if rows.hidden_hunks > 0 {
-                    let unit = if rows.hidden_hunks == 1 {
-                        "hunk"
-                    } else {
-                        "hunks"
-                    };
-                    hints.push(out.len());
-                    out.push(Line::from(vec![
-                        Span::styled(BODY_CONT.to_string(), style(SemanticColor::ToolRail)),
-                        Span::styled(
-                            format!(
-                                "\u{2026} +{} {unit} ({} to expand)",
-                                rows.hidden_hunks,
-                                match modality {
-                                    Modality::Mouse => "click",
-                                    Modality::Key(k) => k,
-                                }
-                            ),
-                            style(SemanticColor::Dim),
-                        ),
-                    ]));
-                    emitted += 1;
-                } else if rows.hidden_rows > 0 {
-                    hints.push(out.len());
-                    out.push(hint_line(rows.hidden_rows, modality));
-                    emitted += 1;
-                }
+                DiffView::Unavailable(_) => (0, 0),
             }
+        } else {
+            match diff_rows(change, expanded) {
+                DiffView::Rows(body) => {
+                    for row in &body.rows {
+                        let (mark, _) = tag_mark(row.tag);
+                        let gutter = format!("{} │ {mark}", gutter(row));
+                        let content_width =
+                            usize::from(body_width).saturating_sub(gutter.chars().count());
+                        for (index, line) in
+                            crate::tui::markdown::wrap_line_spans(&diff_spans(row), content_width)
+                                .into_iter()
+                                .enumerate()
+                        {
+                            let column = if index == 0 {
+                                gutter.clone()
+                            } else {
+                                " ".repeat(gutter.chars().count())
+                            };
+                            let mut spans = vec![
+                                body_prefix(emitted),
+                                Span::styled(column, style(SemanticColor::DiffGutter)),
+                            ];
+                            spans.extend(line.spans);
+                            out.push(Line::from(spans));
+                            emitted += 1;
+                        }
+                    }
+                    (body.hidden_rows, body.hidden_hunks)
+                }
+                DiffView::Unavailable(_) => (0, 0),
+            }
+        };
+        if change.unavailable.is_some() {
+            out.push(Line::from(vec![
+                body_prefix(emitted),
+                Span::styled(stats_label(change), style(SemanticColor::Dim)),
+            ]));
+            emitted += 1;
+        } else if hunks > 0 {
+            let unit = if hunks == 1 { "hunk" } else { "hunks" };
+            let action = match modality {
+                Modality::Mouse => "click",
+                Modality::Key(key) => key,
+            };
+            hints.push(out.len());
+            out.push(Line::from(vec![
+                body_prefix(emitted),
+                Span::styled(
+                    format!("… +{hunks} {unit} ({action} to expand)"),
+                    style(SemanticColor::Dim),
+                ),
+            ]));
+            emitted += 1;
+        } else if hidden > 0 {
+            hints.push(out.len());
+            out.push(hint_line(hidden, modality));
+            emitted += 1;
         }
     }
 }
@@ -335,7 +440,13 @@ pub struct RowRender {
 
 /// Render one tool row.
 #[must_use]
-pub fn render_tool_row(row: &ToolRow, now_ms: u64, width: u16, modality: Modality) -> RowRender {
+pub fn render_tool_row(
+    row: &ToolRow,
+    now_ms: u64,
+    width: u16,
+    modality: Modality,
+    diff_mode: DiffViewMode,
+) -> RowRender {
     let mut out = vec![header_line(row, now_ms)];
     if width <= BODY_INDENT {
         return RowRender {
@@ -358,7 +469,14 @@ pub fn render_tool_row(row: &ToolRow, now_ms: u64, width: u16, modality: Modalit
         ),
         RowBody::Text(_) => has_body = false,
         RowBody::FileChanges(changes) => {
-            file_changes_body(changes, row.expanded, modality, &mut out, &mut hints);
+            file_changes_body(
+                changes,
+                row.expanded,
+                (width, diff_mode),
+                modality,
+                &mut out,
+                &mut hints,
+            );
         }
     }
     // An error that printed nothing still has to say what went wrong —
@@ -429,6 +547,7 @@ pub fn render_tool_group(
     now_ms: u64,
     width: u16,
     modality: Modality,
+    diff_mode: DiffViewMode,
 ) -> Vec<Line<'static>> {
     // `●` U+25CF, one column like every row glyph, so a group headline and the
     // rows under it start their text in the same column.
@@ -438,7 +557,7 @@ pub fn render_tool_group(
     ])];
     if group.expanded {
         for row in &group.rows {
-            out.extend(render_tool_row(row, now_ms, width, modality).lines);
+            out.extend(render_tool_row(row, now_ms, width, modality, diff_mode).lines);
         }
     }
     out
@@ -447,10 +566,14 @@ pub fn render_tool_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render_tool_row(row: &ToolRow, now_ms: u64, width: u16, modality: Modality) -> RowRender {
+        super::render_tool_row(row, now_ms, width, modality, DiffViewMode::Auto)
+    }
+    use aleph_protocol::ToolResult;
     use aleph_protocol::file_change::{
         FileChange, FileChangeKind, Hunk, HunkLine, LineTag, Unavailable,
     };
-    use aleph_protocol::ToolResult;
     use serde_json::json;
 
     fn text(lines: &[Line<'_>]) -> Vec<String> {
@@ -541,7 +664,7 @@ mod tests {
             kind: FileChangeKind::Modified,
             hunks: vec![Hunk {
                 old_start: 30,
-                new_start: 30,
+                new_start: 42,
                 lines: vec![
                     HunkLine {
                         tag: LineTag::Del,
@@ -575,7 +698,28 @@ mod tests {
         let out = text(&render_tool_row(&row, 0, 80, KEY_MODALITY).lines);
         assert!(out[0].contains("+12 -3"), "{out:?}");
         assert!(out.iter().any(|l| l.contains("30 \u{2502} -")), "{out:?}");
-        assert!(out.iter().any(|l| l.contains("30 \u{2502} +")), "{out:?}");
+        assert!(out.iter().any(|l| l.contains("42 \u{2502} +")), "{out:?}");
+        for (mode, width, split) in [
+            (DiffViewMode::Auto, 110, true),
+            (DiffViewMode::Unified, 110, false),
+            (DiffViewMode::Split, 72, true),
+            (DiffViewMode::Split, 60, false),
+        ] {
+            let rendered = super::render_tool_row(&row, 0, width, KEY_MODALITY, mode);
+            assert!(
+                rendered
+                    .lines
+                    .iter()
+                    .all(|line| line.width() <= usize::from(width))
+            );
+            let out = text(&rendered.lines);
+            assert_eq!(
+                out.iter()
+                    .any(|line| line.contains("DEFAULT_THEME") && line.contains("resolve")),
+                split,
+                "{mode:?} at {width}: {out:?}"
+            );
+        }
     }
 
     /// A withheld diff renders the REASON. The failure this guards against is
@@ -753,8 +897,10 @@ mod tests {
         let mut row = ToolRow::new("c9", "noop", &json!({}));
         row.start(0);
         row.finish(&ToolResult::success(""), 10, 10);
-        assert!(render_tool_row(&row, 0, 80, KEY_MODALITY)
-            .toggles
-            .is_empty());
+        assert!(
+            render_tool_row(&row, 0, 80, KEY_MODALITY)
+                .toggles
+                .is_empty()
+        );
     }
 }

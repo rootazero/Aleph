@@ -2,13 +2,12 @@ import { cleanup, effect, keymap, List, reduceMotion, signal, Text, untracked, V
 import { Button } from "nsh/base";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { PanelSdk } from "../../shell/sdk";
-import type { Change } from "./Diff";
+import type { DiffSource } from "./Diff";
 import { MessageBody, type Diagram } from "./MessageBody";
 import type { RevealPhase } from "./liveTextReveal";
 import { outputReader } from "./output";
 import { ToolCard } from "./ToolCard";
 import { createTranscriptFollow } from "./transcriptFollow";
-import { groupToolCalls } from "./toolGroups";
 
 type Reader = ReturnType<typeof outputReader>;
 
@@ -17,7 +16,7 @@ function TranscriptItem(props: {
   reveal: () => RevealPhase;
   reader: (key: string) => Reader | undefined;
   diagram: (source: string) => Diagram;
-  diff: (key: string, expanded: boolean) => Change[];
+  diff: DiffSource;
   fullscreen: () => string | null;
   bindLauncher: (key: string, ref?: ViewRef) => void;
   onToggle: (key: string) => void;
@@ -55,7 +54,7 @@ function TranscriptItem(props: {
       </If>
     }>
       <ToolCard row={tool} reader={() => props.reader(tool().key)}
-        diff={(expanded) => props.diff(tool().key, expanded)}
+        diff={props.diff}
         focusedReader={() => props.fullscreen() === tool().key}
         bindFullscreen={(ref) => launcherRef.set(ref)}
         onToggle={() => props.onToggle(tool().key)} onFullscreen={() => props.onFullscreen(tool().key)} />
@@ -65,7 +64,9 @@ function TranscriptItem(props: {
 
 export function TranscriptList(props: {
   keys: () => string[];
-  groupRevision: () => number;
+  callKeys: () => string[];
+  group: (key: string) => string[] | undefined;
+  groupAnchor: (key: string) => string;
   liveArrivals: () => number;
   followRequest: () => number;
   canJump: () => boolean;
@@ -83,45 +84,20 @@ export function TranscriptList(props: {
   reloadLatest: () => void;
   canLoadOlder: () => boolean;
   diagram: (source: string) => Diagram;
-  diff: (key: string, expanded: boolean) => Change[];
+  diff: DiffSource;
 }) {
   const open = signal(new Map<string, Reader>());
   const following = signal(true);
   const newRows = signal(0);
-  const layout = signal(groupToolCalls([], () => undefined));
-  const expanded = signal(new Set<string>());
+  const expanded = signal(new Map<string, boolean>());
   const launchers = new Map<string, ViewRef>();
-  const groupOpen = (members: string[]) => members.some((key) => expanded().has(key));
+  const groupOpen = (members: string[]) => members.some((key) => expanded().get(key) ?? open().has(key));
   const toggleGroup = (members: string[]) => {
-    const next = new Set(expanded());
-    const close = groupOpen(members);
-    for (const key of members) {
-      if (close) next.delete(key);
-      else next.add(key);
-    }
+    const next = new Map(expanded());
+    const shouldOpen = !groupOpen(members);
+    for (const key of members) next.set(key, shouldOpen);
     expanded.set(next);
   };
-  effect(() => {
-    const keys = props.keys();
-    props.groupRevision();
-    untracked(() => {
-      const previous = layout();
-      const next = groupToolCalls(keys, (key) => {
-        const row = props.row(key)?.();
-        return row?.kind === "tool" && row.groupable ? row.run_id : undefined;
-      });
-      const readers = open();
-      const inherited = new Set(expanded());
-      for (const members of next.groups.values()) {
-        if (members.some((key) => previous.groups.has(key) || previous.anchor.has(key))) continue;
-        if (members.some((key) => readers.has(key))) {
-          for (const key of members) inherited.add(key);
-        }
-      }
-      if (inherited.size !== expanded().size) expanded.set(inherited);
-      layout.set(next);
-    });
-  });
   const groupStatus = (members: string[]) => {
     const counts = { pending: 0, running: 0, ok: 0, error: 0 };
     for (const key of members) {
@@ -139,7 +115,7 @@ export function TranscriptList(props: {
   let layoutGeneration = 0;
   let allowResume = false;
   const follow = createTranscriptFollow((offset) => list?.scrollToOffset({ offset, animated: false }));
-  const tail = () => layout().keys.at(-1);
+  const tail = () => props.keys().at(-1);
   const animate = () => {
     if (frame !== undefined || !follow.following()) return;
     frame = requestAnimationFrame((now) => {
@@ -210,7 +186,7 @@ export function TranscriptList(props: {
       if (session !== nextSession) {
         stop();
         follow.reset();
-        expanded.set(new Set());
+        expanded.set(new Map());
         following.set(true);
         newRows.set(0);
         allowResume = false;
@@ -244,7 +220,7 @@ export function TranscriptList(props: {
     }
   };
   const position = (key: string) => {
-    const index = layout().keys.indexOf(layout().anchor.get(key) ?? key);
+    const index = props.keys().indexOf(props.groupAnchor(key));
     if (index >= 0) {
       interrupt();
       list?.scrollToIndex({ index, animated: false, viewPosition: 0 });
@@ -254,12 +230,12 @@ export function TranscriptList(props: {
     const key = props.fullscreen();
     if (!key) return;
     props.setFullscreen(null);
-    const anchor = layout().anchor.get(key) ?? key;
-    const group = layout().groups.get(anchor);
+    const anchor = props.groupAnchor(key);
+    const group = props.group(anchor);
     const target = group && !groupOpen(group) ? `group/${anchor}` : key;
     const launcher = launchers.get(target);
     if (launcher) requestAnimationFrame(() => { if (launchers.get(target) === launcher && !props.fullscreen()) launcher.focus(); });
-    else if (open().has(key) && props.keys().includes(key)) {
+    else if (open().has(key) && props.row(key)) {
       restoreFocus = target;
       position(key);
     }
@@ -281,11 +257,11 @@ export function TranscriptList(props: {
     }
   };
   effect(() => {
-    const keys = new Set(props.keys());
+    props.callKeys();
     untracked(() => {
-      for (const key of open().keys()) if (!keys.has(key)) close(key);
+      for (const key of open().keys()) if (!props.row(key)) close(key);
       const fullscreen = props.fullscreen();
-      if (fullscreen && !keys.has(fullscreen)) leaveFullscreen();
+      if (fullscreen && !props.row(fullscreen)) leaveFullscreen();
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
@@ -332,7 +308,7 @@ export function TranscriptList(props: {
       </If>
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
-      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={layout().keys} keyExtractor={(key) => key}
+      <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
         empty={<Text class="text-muted-foreground">No messages yet</Text>}
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
@@ -347,7 +323,7 @@ export function TranscriptList(props: {
         {(item) => {
           let ref: ViewRef | undefined;
           return <View ref={(node) => { ref = node; }} onLayout={() => tailLayout(item(), ref)}>
-            <If when={layout().groups.get(item())} else={renderItem(item)}>
+            <If when={props.group(item())} else={renderItem(item)}>
               {(members) => <View class="gap-1 py-1">
                 <Button ref={(node) => bindLauncher(`group/${item()}`, node)}
                   testID={`chat-tool-group-${item()}`}

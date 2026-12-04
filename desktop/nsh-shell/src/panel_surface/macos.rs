@@ -64,6 +64,10 @@ fn make_surface(context: ComponentContext) -> Box<dyn NativeComponent> {
         });
     };
     let channel = HostChannel::default();
+    let window_top = context.clone();
+    super::bind_window_top(&channel, move |data| {
+        window_top.emit(super::WINDOW_TOP, data)
+    });
     let view = AppView::new(
         mtm,
         AppOptions {
