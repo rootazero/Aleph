@@ -292,7 +292,7 @@ mod tests {
             registry.try_put(state, None).unwrap().unwrap();
         }
         let pending = registry.get("pending").unwrap();
-        let wake = registry
+        let (_, wake) = registry
             .clock_due("pending", pending.instance, 110)
             .unwrap()
             .unwrap();
