@@ -2,15 +2,15 @@
 
 use std::sync::{Arc, Weak};
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::native::{NativeApproval, NativeDeclaration};
+use super::native::{NativeApproval, NativeDeclaration, PreparedNativeLaunch};
 use super::plugin_target::PluginAccess;
 use super::visibility::PluginInstanceKey;
 use super::ExtensionManager;
-use crate::gateway::native_plugin::PiMount;
+use crate::gateway::native_plugin::{dsh_agent, DshMount, PiMount};
 use crate::session::events::ToolOutput;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::handlers::ToolHandler;
@@ -20,20 +20,56 @@ use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, T
 pub(super) struct MountedNative {
     origin: super::PluginOrigin,
     approval: NativeApproval,
-    host: Arc<PiMount>,
-    registration: RegistrationHandle,
-    tool: super::ToolRegistration,
+    runtime: NativeRuntime,
+}
+
+enum NativeRuntime {
+    Pi {
+        host: Arc<PiMount>,
+        registration: RegistrationHandle,
+        tool: super::ToolRegistration,
+    },
+    Dsh {
+        host: Arc<DshMount>,
+        registration: Arc<dsh_agent::DshAgentPublication>,
+    },
+}
+
+impl NativeRuntime {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Pi { host, .. } => host.require_ready().is_ok(),
+            Self::Dsh { host, .. } => host.require_ready().is_ok(),
+        }
+    }
+
+    fn cancel(&self) {
+        match self {
+            Self::Pi {
+                host, registration, ..
+            } => {
+                host.cancel();
+                let _ = registration.dispose();
+            }
+            Self::Dsh { host, registration } => {
+                host.cancel();
+                registration.dispose();
+            }
+        }
+    }
 }
 
 impl MountedNative {
     fn cancel(&self) {
-        self.host.cancel();
-        let _ = self.registration.dispose();
+        self.runtime.cancel();
     }
 
     async fn stop(self) -> Result<()> {
         self.cancel();
-        self.host.stop().await
+        match &self.runtime {
+            NativeRuntime::Pi { host, .. } => host.stop().await,
+            NativeRuntime::Dsh { host, .. } => host.stop().await,
+        }
     }
 }
 
@@ -78,29 +114,52 @@ impl ExtensionManager {
             self.retire_native_locked(instance).await?;
             return Err(error.into());
         }
-        let incumbent = self
-            .native_mounts
-            .lock()
-            .unwrap()
-            .get(instance)
-            .map(|mount| {
-                (
-                    mount.registration.clone(),
-                    mount.approval == approval && mount.host.require_ready().is_ok(),
-                )
-            });
-        if !reload && incumbent.as_ref().is_some_and(|(_, ready)| *ready) {
-            return Ok(());
-        }
+        let old_pi_registration = {
+            let mounts = self.native_mounts.lock().unwrap();
+            let incumbent = mounts.get(instance);
+            if !reload
+                && incumbent
+                    .is_some_and(|mount| mount.approval == approval && mount.runtime.ready())
+            {
+                return Ok(());
+            }
+            incumbent.and_then(|mount| match &mount.runtime {
+                NativeRuntime::Pi { registration, .. } => Some(registration.clone()),
+                NativeRuntime::Dsh { .. } => None,
+            })
+        };
         let launch = self.prepare_native_launch(instance).await?;
         ensure!(
             launch.approval == approval,
             "Native package changed. Review its current approval digest"
         );
-        match launch.declaration {
-            NativeDeclaration::Dsh { .. } => bail!("DSH native runtime is not available"),
-            NativeDeclaration::Pi { .. } => {}
+        let runtime = match launch.declaration {
+            NativeDeclaration::Pi { .. } => {
+                Self::start_native_pi(instance, launch, &registry, old_pi_registration.as_ref())
+                    .await?
+            }
+            NativeDeclaration::Dsh { .. } => Self::start_native_dsh(instance, launch).await?,
+        };
+        let expired = self.native_mounts.lock().unwrap().insert(
+            instance.clone(),
+            MountedNative {
+                origin,
+                approval,
+                runtime,
+            },
+        );
+        if let Some(expired) = expired {
+            expired.stop().await?;
         }
+        Ok(())
+    }
+
+    async fn start_native_pi(
+        instance: &PluginInstanceKey,
+        launch: PreparedNativeLaunch,
+        registry: &crate::tools::ToolHandlerRegistry,
+        incumbent: Option<&RegistrationHandle>,
+    ) -> Result<NativeRuntime> {
         let host = Arc::new(PiMount::start(instance, launch).await?);
         let logical_name = format!("native_pi_{}", instance.plugin_id);
         let handler = Arc::new(PiTool {
@@ -121,7 +180,7 @@ impl ExtensionManager {
         let mut published = None;
         let publication = host.publish_ready(|| {
             let registration = match incumbent {
-                Some((ref old, _)) => {
+                Some(old) => {
                     match registry.replace_registration(old, descriptor.clone(), handler.clone()) {
                         Err(ToolError::NotFound { .. }) => {
                             registry.register(descriptor, handler)?
@@ -139,25 +198,49 @@ impl ExtensionManager {
             return Err(error);
         }
         let registration = published.expect("native capability was published");
-        let expired = self.native_mounts.lock().unwrap().insert(
-            instance.clone(),
-            MountedNative {
-                origin,
-                approval,
-                host: Arc::clone(&host),
-                registration: registration.clone(),
-                tool,
-            },
-        );
         let cancellation = host.cancellation();
+        let on_exit = registration.clone();
         tokio::spawn(async move {
             cancellation.cancelled().await;
-            let _ = registration.dispose();
+            let _ = on_exit.dispose();
         });
-        if let Some(expired) = expired {
-            expired.stop().await?;
-        }
-        Ok(())
+        Ok(NativeRuntime::Pi {
+            host,
+            registration,
+            tool,
+        })
+    }
+
+    async fn start_native_dsh(
+        instance: &PluginInstanceKey,
+        launch: PreparedNativeLaunch,
+    ) -> Result<NativeRuntime> {
+        let projection = crate::capability::projection_host::projection_host()
+            .context("Native DSH requires the Agent capability registry")?;
+        let host = Arc::new(DshMount::start(instance, launch).await?);
+        let publication = (|| {
+            host.mark_ready()?;
+            let registration =
+                dsh_agent::DshAgentPublication::publish(projection, instance, &host)?;
+            host.require_ready()?;
+            Ok::<_, anyhow::Error>(Arc::new(registration))
+        })();
+        let registration = match publication {
+            Ok(registration) => registration,
+            Err(error) => {
+                host.stop().await?;
+                return Err(error);
+            }
+        };
+        let cancellation = host.cancellation();
+        let on_exit = Arc::downgrade(&registration);
+        tokio::spawn(async move {
+            cancellation.cancelled().await;
+            if let Some(registration) = on_exit.upgrade() {
+                registration.dispose();
+            }
+        });
+        Ok(NativeRuntime::Dsh { host, registration })
     }
 
     pub(super) fn ready_native_tools(&self) -> Vec<super::ToolRegistration> {
@@ -165,8 +248,12 @@ impl ExtensionManager {
             .lock()
             .unwrap()
             .values()
-            .filter(|mount| mount.host.require_ready().is_ok())
-            .map(|mount| mount.tool.clone())
+            .filter_map(|mount| match &mount.runtime {
+                NativeRuntime::Pi { host, tool, .. } if host.require_ready().is_ok() => {
+                    Some(tool.clone())
+                }
+                _ => None,
+            })
             .collect()
     }
 
@@ -231,12 +318,15 @@ impl ExtensionManager {
         name: &str,
         args: Value,
     ) -> Option<Result<Value>> {
-        let host = self
-            .native_mounts
-            .lock()
-            .unwrap()
-            .get(instance)
-            .map(|mount| Arc::clone(&mount.host))?;
+        let host =
+            self.native_mounts
+                .lock()
+                .unwrap()
+                .get(instance)
+                .and_then(|mount| match &mount.runtime {
+                    NativeRuntime::Pi { host, .. } => Some(Arc::clone(host)),
+                    NativeRuntime::Dsh { .. } => None,
+                })?;
         Some(
             async {
                 ensure!(
@@ -249,6 +339,31 @@ impl ExtensionManager {
             }
             .await,
         )
+    }
+
+    pub(crate) async fn invoke_native_dsh_agent(
+        &self,
+        instance: &PluginInstanceKey,
+        access: &PluginAccess,
+        prompt: String,
+    ) -> Result<Value> {
+        ensure!(
+            access.allows(&instance.scope),
+            "Native DSH Agent is outside the authorized project"
+        );
+        let reference = self
+            .native_mounts
+            .lock()
+            .unwrap()
+            .get(instance)
+            .and_then(|mount| match &mount.runtime {
+                NativeRuntime::Dsh { registration, .. } => Some(registration.reference().clone()),
+                NativeRuntime::Pi { .. } => None,
+            })
+            .context("Native DSH Agent is not mounted")?;
+        let projection = crate::capability::projection_host::projection_host()
+            .context("Native DSH Agent registry is unavailable")?;
+        dsh_agent::invoke(projection, &reference, access, prompt).await
     }
 }
 

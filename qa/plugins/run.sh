@@ -6,6 +6,7 @@
 #   ./qa/plugins/run.sh install    # Git install validates before publishing
 #                                  # through both the offline CLI and Gateway
 #   ./qa/plugins/run.sh native-approval # approve an exact prepared Pi package
+#   ./qa/plugins/run.sh native-dsh      # observe real Cordis tools over ACP
 #   ./qa/plugins/run.sh scaffold   # `aleph plugin init` output really installs
 #   ./qa/plugins/run.sh browse     # marketplace contents are listable, and a
 #                                  # name found that way actually installs
@@ -255,6 +256,33 @@ PY
   export TMPDIR="$QA_ROOT/native-tmp"
   start_server || exit 1
   python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
+  ;;
+
+native-dsh)
+  : "${ALEPH_QA_NODE:?Set an absolute path to Node}"
+  : "${ALEPH_QA_DSH:?Set an absolute path to the DSH JavaScript entrypoint}"
+  bun_bin="${ALEPH_QA_BUN:-$(command -v bun)}"
+  : "${bun_bin:?Set a path to Bun for offline fixture bundling}"
+  python3 "$HERE/drive_native_dsh.py" prepare "$QA_ROOT" "$ALEPH_QA_DSH" "$bun_bin" || exit 1
+  start_mock /etc/hostname scripted "$QA_ROOT/native-dsh-tools.json" "$QA_ROOT/native-dsh-model.jsonl" || exit 1
+  mkdir -p "$ALEPH_HOME/data" "$QA_ROOT/native-tmp"
+  python3 - "$ALEPH_QA_NODE" "$ALEPH_QA_DSH" "$ALEPH_HOME/data/plugins.toml" "$MOCK_PORT" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+node, dsh, config = map(Path, sys.argv[1:4])
+node, dsh = (path.resolve(strict=True) for path in (node, dsh))
+config.write_text(
+    f"[native_hosts.dsh]\nexecutable = {json.dumps(str(node))}\nentrypoint = {json.dumps(str(dsh))}\n"
+    f"[native_hosts.dsh_model]\nbase_url = 'http://127.0.0.1:{sys.argv[4]}'\n"
+    "model = 'qa-native-dsh-model'\napi_key_env = 'ALEPH_QA_DSH_KEY'\n"
+)
+config.chmod(0o600)
+PY
+  export TMPDIR="$QA_ROOT/native-tmp" ALEPH_QA_DSH_KEY="local-qa-fixture-key"
+  start_server || exit 1
+  python3 "$HERE/drive_native_dsh.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" || RC=$?
   ;;
 
 install)
@@ -898,7 +926,7 @@ PY
   fi
   ;;
 *)
-  echo "unknown scenario '$SCENARIO' (manifest | install | native-approval | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
+  echo "unknown scenario '$SCENARIO' (manifest | install | native-approval | native-dsh | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
 esac
 
 say "server warnings about plugins"

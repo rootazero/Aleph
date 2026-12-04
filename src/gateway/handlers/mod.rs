@@ -413,6 +413,7 @@ impl HandlerRegistry {
         registry.register("plugins.enable", plugins::handle_enable);
         registry.register("plugins.disable", plugins::handle_disable);
         registry.register("plugins.callTool", plugins::handle_call_tool);
+        registry.register("plugins.callAgent", plugins::handle_call_agent);
 
         // Plugin handlers (singular — only the verbs that have a client; the rest were cut 2026-09-20)
         registry.register("plugin.install", plugins::handle_install_unified);

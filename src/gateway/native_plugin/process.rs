@@ -27,6 +27,7 @@ mod tests;
 pub(super) struct NativeProcess {
     pub(super) provider: ProviderHandle,
     pub(super) generation: u64,
+    pub(super) pid: u32,
     cancelled: CancellationToken,
     settled: watch::Receiver<Option<StopResult>>,
 }
@@ -59,6 +60,10 @@ impl NativeProcess {
             ProcessError::Spawn(error) => anyhow!(error).context("start native plugin host"),
             ProcessError::Ownership(error) => anyhow!(error).context("claim native plugin host"),
         })?;
+        let pid = process
+            .child
+            .id()
+            .context("native plugin host PID missing")?;
         let stdin = process.child.stdin.take();
         let stdout = process.child.stdout.take();
         let (started_tx, started_rx) = oneshot::channel();
@@ -66,6 +71,7 @@ impl NativeProcess {
         let native = Self {
             provider,
             generation,
+            pid,
             cancelled: CancellationToken::new(),
             settled,
         };
@@ -175,6 +181,32 @@ impl NativeProcess {
 impl Drop for NativeProcess {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+pub(super) struct CancelUnfinished<'a> {
+    process: &'a NativeProcess,
+    armed: bool,
+}
+
+impl<'a> CancelUnfinished<'a> {
+    pub(super) fn new(process: &'a NativeProcess) -> Self {
+        Self {
+            process,
+            armed: true,
+        }
+    }
+
+    pub(super) fn complete(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelUnfinished<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.process.cancel();
+        }
     }
 }
 
