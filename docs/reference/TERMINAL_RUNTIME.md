@@ -61,9 +61,9 @@ On macOS, the guardian runs with the Provider's existing OS privileges. The OS m
 
 ## Panel module lifecycle / Panel 模块生命周期
 
-The standalone terminal entry owns only its UI resources: the SDK polling task, the two DOM roots, the Leptos `Owner`, PTY event subscriptions, resize/observer callbacks, animation frames, and the loaded module handle. `mount` creates the local executor before the SDK adapter starts its connection polling, then creates one sidebar surface and one Canvas surface. `unmount` is idempotent and releases those resources; it clears both roots and never calls `pty.close`.
+The shared NSH Terminal view subscribes to PTY events, connection warnings and connection state. Unmount removes those subscriptions and clears the input and resize timers. The Core owns the PTY session and maintains its attach state across view remounts.
 
-独立 Terminal module 只拥有 UI 资源：SDK polling task、两个 DOM root、Leptos `Owner`、PTY 事件订阅、resize/observer 回调、animation frame 和已加载 module handle。`mount` 会先初始化浏览器 `spawn_local` executor，再创建 SDK adapter，最后创建 sidebar 与 Canvas 两个 surface。`unmount` 幂等释放这些资源并清空两个 root；它绝不调用 `pty.close`。
+NSH 共用的 Terminal 视图订阅 PTY 事件、连接警告和连接状态。卸载时清除订阅及输入、尺寸调整定时器。PTY 会话和重新挂载时使用的 attach 状态由 Core 管理。
 
 The default wide Panel unmounts the terminal when leaving its route, rather than hiding a running view. Leaving a route, disabling a tab, or replacing a module releases UI resources without closing its PTY session. Only an explicit New or Close gesture sends `pty.spawn` or `pty.close`; an empty list, remount, and reconnect never do. Capacity eviction, provider disable, and daemon shutdown can end sessions independently. On return, the Panel lists surviving sessions and attaches to the selection. Gateway viewport registration remains connection-scoped; UI unmount does not send a viewport detach.
 

@@ -4,8 +4,8 @@
 //!
 //! - `aleph.rpc` `{ method, params, voice_binding? }` -> `{ result }` | `{ error: { code, message } }`
 //!   Voice RPCs carry a host-only binding to the current authenticated link.
-//! - `aleph.pair` accepts the original Tauri Panel's ticket, device token, or
-//!   legacy shared token. The Panel persists long-lived tokens in NSH Storage.
+//! - `aleph.pair` accepts a bootstrap ticket, device token, or legacy shared
+//!   token. The Panel persists long-lived tokens in NSH Storage.
 //! - `aleph.connect` reconnects with a Panel-supplied token; Local Desktop IPC
 //!   needs no token because the operating system authenticates the same user.
 //! - `aleph.connection` -> the current connection state
@@ -16,9 +16,8 @@
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
 //!
-//! Local uses Desktop IPC when supported. Remote uses the original Tauri
-//! Panel's token authorization through the Gateway WebSocket, without an OS
-//! keychain dependency.
+//! Local uses Desktop IPC when supported. Remote authorizes a token over the
+//! Gateway WebSocket and uses NSH Storage for persistence.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -73,7 +72,7 @@ const LIVENESS_TICK: Duration = Duration::from_secs(1);
 pub(crate) enum Target {
     Local(PathBuf),
     Remote(String),
-    #[cfg(all(unix, feature = "embedded-core"))]
+    #[cfg(all(any(unix, windows), feature = "embedded-core"))]
     Bundled,
     Unavailable(&'static str),
 }
@@ -83,19 +82,33 @@ impl Target {
         if let Some(gateway) = remote {
             return Target::Remote(gateway.to_owned());
         }
-        if !cfg!(unix) {
+        if !aleph_client::local_ipc::AVAILABLE {
             return Target::Unavailable("Desktop IPC is unavailable on this platform");
         }
         let Some(path) = ipc.map(PathBuf::from) else {
-            #[cfg(all(unix, feature = "embedded-core"))]
+            #[cfg(all(any(unix, windows), feature = "embedded-core"))]
             return Target::Bundled;
-            #[cfg(not(all(unix, feature = "embedded-core")))]
+            #[cfg(not(all(any(unix, windows), feature = "embedded-core")))]
             return Target::Unavailable("ALEPH_SHELL_PANEL_IPC is not set");
         };
+        #[cfg(windows)]
+        if aleph_client::local_ipc::windows::validate_endpoint(&path).is_err() {
+            return Target::Unavailable("ALEPH_SHELL_PANEL_IPC must be a local named pipe");
+        }
+        #[cfg(unix)]
         if !path.is_absolute() || path.file_name().is_none() {
             return Target::Unavailable("ALEPH_SHELL_PANEL_IPC must be an absolute socket path");
         }
         Target::Local(path)
+    }
+
+    fn uses_desktop_ipc(&self) -> bool {
+        match self {
+            Self::Local(_) => true,
+            #[cfg(all(unix, feature = "embedded-core"))]
+            Self::Bundled => true,
+            Self::Remote(_) | Self::Unavailable(_) => false,
+        }
     }
 }
 
@@ -182,7 +195,7 @@ impl Handle {
         let voice_available = voice_available && !matches!(target, Target::Remote(_));
         let state = match target {
             Target::Local(_) | Target::Remote(_) => "connecting",
-            #[cfg(all(unix, feature = "embedded-core"))]
+            #[cfg(all(any(unix, windows), feature = "embedded-core"))]
             Target::Bundled => "connecting",
             Target::Unavailable(_) => "unavailable",
         };
@@ -346,11 +359,28 @@ impl Shared {
     fn connection(&self) -> Value {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
+        if self.target.uses_desktop_ipc() {
+            state["native_browser_workspace"] = json!(true);
+        }
         if let Target::Remote(gateway) = &self.target {
-            let token_authorization = !remote::is_loopback(gateway);
             state["endpoint"] = json!(gateway);
-            state["pairing"] = json!(token_authorization && link.state == "disconnected");
-            state["token_authorization"] = json!(token_authorization);
+            state["pairing"] = json!(link.state == "disconnected");
+            state["token_authorization"] = json!(true);
+            if let Ok(mut url) = url::Url::parse(gateway) {
+                let scheme = match url.scheme() {
+                    "ws" => Some("http"),
+                    "wss" => Some("https"),
+                    _ => None,
+                };
+                if scheme.is_some_and(|scheme| url.set_scheme(scheme).is_ok()) {
+                    state["browser_origin"] = json!(url.origin().ascii_serialization());
+                }
+            }
+        }
+        #[cfg(all(any(unix, windows), feature = "embedded-core"))]
+        if matches!(self.target, Target::Bundled) {
+            let browser = aleph_client::ConnectionTarget::Local.panel_url();
+            state["browser_origin"] = json!(browser.trim_end_matches('/'));
         }
         if let Some(binding) = link.voice_binding {
             state["voice_binding"] = json!(binding);
@@ -466,7 +496,7 @@ impl Shared {
                     .map_err(|error| (error.code, error.message.to_owned()));
             }
             Target::Local(path) => path.clone(),
-            #[cfg(all(unix, feature = "embedded-core"))]
+            #[cfg(all(any(unix, windows), feature = "embedded-core"))]
             Target::Bundled => aleph_desktop_host::local_server::bundled_desktop_endpoint()
                 .await
                 .map_err(|error| (PANEL_HOST_UNAVAILABLE, error))?,
@@ -804,12 +834,15 @@ mod tests {
     fn remote_target_takes_precedence_over_any_local_override() {
         let socket = std::env::temp_dir().join("aleph.sock");
         let remote = "wss://gw.example/ws";
-        assert_eq!(
-            Target::resolve(Some(remote), Some(socket.clone().into())),
-            Target::Remote(remote.into()),
-        );
+        let remote_target = Target::resolve(Some(remote), Some(socket.clone().into()));
+        assert_eq!(remote_target, Target::Remote(remote.into()));
+        assert!(!remote_target.uses_desktop_ipc());
         #[cfg(all(unix, feature = "embedded-core"))]
-        assert_eq!(Target::resolve(None, None), Target::Bundled);
+        {
+            let bundled = Target::resolve(None, None);
+            assert_eq!(bundled, Target::Bundled);
+            assert!(bundled.uses_desktop_ipc());
+        }
         #[cfg(not(all(unix, feature = "embedded-core")))]
         assert!(matches!(
             Target::resolve(None, None),

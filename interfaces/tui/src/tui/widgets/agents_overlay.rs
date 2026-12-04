@@ -34,7 +34,7 @@ pub fn render_agents_overlay(frame: &mut Frame, state: &AppState, input_area: Re
 }
 
 fn render_list(frame: &mut Frame, state: &AppState, overlay: &AgentsOverlayState, area: Rect) {
-    let ordered = agent_display_order(&state.agents);
+    let ordered = agent_display_order(state.agents.nodes());
     let row_count = u16::try_from(ordered.len()).unwrap_or(u16::MAX);
     let visible = row_count.clamp(1, MAX_VISIBLE_ROWS);
     // rows + borders + hint line

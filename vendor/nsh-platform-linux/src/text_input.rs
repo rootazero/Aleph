@@ -986,6 +986,22 @@ fn attach(cx: &Ctx, editor: &Editor, input: &InputState) {
         if key == gtk::gdk::Key::Escape {
             c.key_press("Escape");
         }
+        // A plain Down in a single-line editor can move focus to a result.
+        // During preedit, the input method still owns candidate navigation.
+        use gtk::gdk::ModifierType as Mod;
+        if key == gtk::gdk::Key::Down
+            && area.is_none()
+            && input.composition.borrow().is_none()
+            && !modifiers.intersects(
+                Mod::SHIFT_MASK
+                    | Mod::CONTROL_MASK
+                    | Mod::ALT_MASK
+                    | Mod::META_MASK
+                    | Mod::SUPER_MASK,
+            )
+        {
+            c.key_press("ArrowDown");
+        }
         if editable
             && is_return(key)
             && submits(submit, modifiers)

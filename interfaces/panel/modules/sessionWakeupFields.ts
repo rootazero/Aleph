@@ -47,6 +47,20 @@ export type WakeupRow = {
 
 export type WakeupSession = { key: string; label?: string | null; topic?: string | null };
 
+export function wakeupSessionLabels(sessions: readonly WakeupSession[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const session of sessions) {
+    const title = session.label || session.topic || session.key;
+    labels.set(session.key, title);
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+  }
+  for (const [key, title] of labels) {
+    if ((counts.get(title) ?? 0) > 1) labels.set(key, `${title} · ${key}`);
+  }
+  return labels;
+}
+
 export type ManageReply = {
   type?: string;
   row?: WakeupRow | null;

@@ -134,6 +134,10 @@ pub struct RequestEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Workspace {
+        principal: String,
+        operation: aleph_protocol::browser_workspace::WorkspaceRequest,
+    },
     Execute {
         profile: AuthorizedProfile,
         operation: Operation,
@@ -255,6 +259,9 @@ pub struct ReplyEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
+    Workspace {
+        result: aleph_protocol::browser_workspace::WorkspaceReply,
+    },
     Executed {
         value: BrowserReply,
         receipt: Option<BrowserReceipt>,
@@ -521,6 +528,11 @@ impl RequestEnvelope {
                 Ok(())
             }
             Request::ListProfiles { scope } => scope.validate(),
+            Request::Workspace { principal, .. }
+                if principal.is_empty() || principal.len() > 256 =>
+            {
+                Err(ValidationError::Operation)
+            }
             Request::PrepareEngine { profile, .. } | Request::SwitchEngine { profile, .. } => {
                 profile.validate()
             }

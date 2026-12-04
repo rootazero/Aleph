@@ -65,6 +65,9 @@ use crate::session::store::SessionEventStore;
 // `synthesize_missing_stamps` (used by both heal_session and the boot
 // reconciler). The drain task and `MessageProjector` itself stay here — they
 // are the single writer and the only path that owns the in-memory state.
+#[cfg(test)]
+mod child_history_tests;
+mod child_relations;
 pub mod projector_sub;
 // Re-export so callers reach the moved types through the canonical
 // `crate::gateway::session_projector::*` path. `MissedSeqs` and `RunSpan` are
@@ -346,8 +349,23 @@ fn spawn_drain(
                         run_start: run_start.get(&id).copied().unwrap_or(0),
                         bus: bus.as_ref(),
                     };
-                    if matches!(project_event(&id, &rec, &ctx).await, Projected::Retry) {
-                        lock_missed(&missed).record(&id, rec.seq);
+                    match project_event(&id, &rec, &ctx).await {
+                        Projected::Retry => lock_missed(&missed).record(&id, rec.seq),
+                        Projected::ChildReady(child) => {
+                            let report = heal_session(
+                                &store,
+                                &child,
+                                &missed,
+                                &pinned_events,
+                                &mut run_start,
+                                HealScope::ChildSeed,
+                            )
+                            .await;
+                            if report.errored {
+                                lock_missed(&missed).record(&id, rec.seq);
+                            }
+                        }
+                        _ => {}
                     }
                     // Bound to a local on purpose: a guard held in the `if`
                     // condition would still be alive inside the block, and
@@ -409,6 +427,9 @@ fn resolve_events(
 /// requested repair is asking about gaps this process never saw.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HealScope {
+    /// A live child seed reads the whole transcript without synthesizing a
+    /// run stamp in the window before its AssistantRunMeta is appended.
+    ChildSeed,
     /// Drain-triggered. The recorded misses are the gaps, so the lowest of them
     /// is the floor — the live path must not re-read a session's whole log on
     /// every back-pressure event.
@@ -450,8 +471,61 @@ async fn heal_session(
     run_start: &mut HashMap<SessionId, EventSeq>,
     scope: HealScope,
 ) -> RepairReport {
+    let mut pending = vec![id.clone()];
+    let mut seen = HashSet::new();
+    let mut report = RepairReport {
+        up_to_date: true,
+        ..Default::default()
+    };
+    while let Some(next) = pending.pop() {
+        if !seen.insert(next.clone()) {
+            continue;
+        }
+        let next_scope = if next != *id && scope == HealScope::KnownGaps {
+            HealScope::ChildSeed
+        } else {
+            scope
+        };
+        let repaired = heal_one_session(
+            store,
+            &next,
+            missed,
+            pinned_events,
+            run_start,
+            next_scope,
+            &mut pending,
+        )
+        .await;
+        report.holes_filled += repaired.holes_filled;
+        report.stamps_reapplied += repaired.stamps_reapplied;
+        report.stamps_synthesized += repaired.stamps_synthesized;
+        report.usage_rebilled += repaired.usage_rebilled;
+        report.errored |= repaired.errored;
+        report.legacy |= repaired.legacy;
+        report.up_to_date &= repaired.up_to_date;
+    }
+    report
+}
+
+async fn heal_one_session(
+    store: &Arc<dyn SessionStore>,
+    id: &SessionId,
+    missed: &Arc<StdMutex<MissedSeqs>>,
+    pinned_events: &Option<Arc<dyn SessionEventStore>>,
+    run_start: &mut HashMap<SessionId, EventSeq>,
+    scope: HealScope,
+    children: &mut Vec<SessionId>,
+) -> RepairReport {
     let mut report = RepairReport::default();
     let key = id.to_key_string();
+
+    if let Some(events) = resolve_events(pinned_events) {
+        if let Err(error) = child_relations::materialize_child(store, &events, id).await {
+            tracing::warn!(session = ?id, %error, "projector heal: child identity refused");
+            report.errored = true;
+            return report;
+        }
+    }
 
     let transcript = match store.get_history(id, None).await {
         Ok(t) => t,
@@ -472,7 +546,7 @@ async fn heal_session(
 
     let claimed = lock_missed(missed).take(id);
     let from = match scope {
-        HealScope::WholeSession => 1,
+        HealScope::WholeSession | HealScope::ChildSeed => 1,
         HealScope::KnownGaps => claimed.iter().next().copied().unwrap_or(1),
     };
 
@@ -518,8 +592,12 @@ async fn heal_session(
                     report.usage_rebilled += 1;
                 }
             }
+            Projected::ChildReady(child) => children.push(child),
             Projected::Nothing => {}
             Projected::Retry => {
+                if matches!(rec.event, SessionEvent::SubagentSpawned { .. }) {
+                    report.errored = true;
+                }
                 retry.insert(rec.seq);
             }
         }
@@ -704,13 +782,16 @@ pub(crate) enum BillOutcome {
 }
 
 /// What one projection step did — the drain's and the heal's shared vocabulary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Projected {
+    ChildReady(SessionId),
     /// A transcript row was appended.
     Row,
     /// An `AssistantRunMeta` stamp landed on a row that had none, together
     /// with whatever the run owed (`bill`).
-    Stamped { bill: BillOutcome },
+    Stamped {
+        bill: BillOutcome,
+    },
     /// Nothing to do: not row-producing, already present, already stamped,
     /// deliberately retired, or a stamp with no row in its run's range.
     Nothing,
@@ -760,6 +841,20 @@ pub(crate) async fn project_event(
         }
     }
     match &rec.event {
+        SessionEvent::SubagentSpawned { child_id, .. } => {
+            let Some(events) = ctx.events else {
+                return Projected::Retry;
+            };
+            match child_relations::materialize_child(ctx.store, events, child_id).await {
+                Ok(true) => Projected::ChildReady(child_id.clone()),
+                Ok(false) => Projected::Retry,
+                Err(error) => {
+                    tracing::warn!(parent = ?id, child = ?child_id, %error,
+                        "projector: child identity refused");
+                    Projected::Retry
+                }
+            }
+        }
         SessionEvent::AssistantMessage { content, usage, .. } => {
             // The tokens of the one call that produced this message. The
             // cross-event accumulator this replaced (`LlmCallStarted` /
@@ -1502,6 +1597,15 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SessionEventStore for UnreadableRetirement {
+        async fn load_subagent_relations(
+            &self,
+            _child: Option<&SessionId>,
+            _after: i64,
+            _limit: usize,
+        ) -> Result<Vec<crate::session::store::SubagentRelation>, SessionError> {
+            Ok(Vec::new())
+        }
+
         async fn append_batch(
             &self,
             _id: &SessionId,
@@ -1556,6 +1660,15 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SessionEventStore for UnreadableRange {
+        async fn load_subagent_relations(
+            &self,
+            _child: Option<&SessionId>,
+            _after: i64,
+            _limit: usize,
+        ) -> Result<Vec<crate::session::store::SubagentRelation>, SessionError> {
+            Ok(Vec::new())
+        }
+
         async fn append_batch(
             &self,
             _id: &SessionId,

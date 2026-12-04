@@ -11,7 +11,7 @@ use crate::{autostart, ipc_status};
 use std::io::Write;
 use std::process::ExitCode;
 
-const HELP: &str = "Usage: aleph-nsh-shell [--connect <origin> | --autostart-status | --desktop-ipc-status <socket>]\n\nConnects to an existing Gateway; does not start, stop or reconfigure a service.\nUse HTTPS for a remote origin. No target or credential URL is persisted.\n--autostart-status reads the current app login item without changing it.\n--desktop-ipc-status reads health over Unix IPC from an already-running Gateway, without opening the Panel or falling back to WebSocket.";
+const HELP: &str = "Usage: aleph-nsh-shell [--connect <origin> | --autostart-status | --desktop-ipc-status <socket>]\n\nConnects to an existing Gateway; does not start, stop or reconfigure a service.\nUse HTTPS for a remote origin. No target or credential URL is persisted.\n--autostart-status reads the current app login item without changing it.\n--desktop-ipc-status reads health over Desktop IPC from an already-running Gateway, without opening the Panel or falling back to WebSocket.";
 
 pub fn run() -> ExitCode {
     let Ok(args) = std::env::args_os()
@@ -72,7 +72,7 @@ pub fn run() -> ExitCode {
         && endpoint.is_none()
         && nonce.is_none()
         && cfg!(feature = "tsx-panel")
-        && panel_mode.as_deref().is_some_and(|mode| mode == "tsx")
+        && panel_mode.as_deref().is_none_or(|mode| mode == "tsx")
     {
         let saved = launch::production(std::env::home_dir().as_deref());
         (saved.settings, saved.rejected_address)
@@ -85,10 +85,10 @@ pub fn run() -> ExitCode {
             }
         }
     };
-    match panel_mode {
-        None => {}
-        Some(value)
-            if value == "tsx" && cfg!(feature = "tsx-panel") && settings.qa_nonce.is_none() =>
+    match panel_mode.as_deref() {
+        mode if mode.is_none_or(|value| value == "tsx")
+            && cfg!(feature = "tsx-panel")
+            && settings.qa_nonce.is_none() =>
         {
             #[cfg(all(
                 feature = "tsx-panel",
@@ -98,6 +98,7 @@ pub fn run() -> ExitCode {
                 crate::panel_surface::register(std::env::var_os(crate::panel_host::IPC_ENV));
             }
         }
+        None => {}
         Some(_) => {
             eprintln!("NSH host refused ALEPH_SHELL_PANEL: only \"tsx\", in a tsx-panel build, without QA");
             return ExitCode::FAILURE;

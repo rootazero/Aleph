@@ -9,6 +9,12 @@ Gateway 在 Capability 投影中登记 `aleph/resources` 下的 `browser.runtime
 | 屏幕帧和 Agent／人的控制 / Frames and agent/human control | Provider 按目标维护一份 `TargetControl`。Gateway 按资源、授权、连接、代际和文档 epoch 过滤帧与输入，并在有序控制通道上处理撤销。 / The provider owns target control. Gateway checks resources, grants, connections, generations, and document epochs and processes revocations on the ordered control channel. [Viewer](../../src/gateway/server/browser_provider_viewer.rs) · [Previews](../../src/browser/live/provider_previews.rs) |
 | 伴侣程序 / Managed companions | Gateway 审批并通过工作区 sandbox 启动伴侣，持有 Provider 租约。Provider 持有预览标签页。 / Gateway admits and launches the companion through the workspace sandbox and retains a provider lease. The provider owns the preview tab. [Companion](../../src/builtin_tools/browser_tools/companion/) |
 
+## 桌面浏览工作区 / Desktop browser workspace
+
+原生 Local NSH 的 Chat → Browser 经同账户 Desktop IPC 调用 `browser.workspace`。Gateway 在 Agent 初始化前注册该方法，使用同一个 Browser Provider Capability 的租约，Provider 持有操作员的逻辑标签页、绑定代及 CDP 目标。操作员的 Obscura 与 Chromium profile 是独立的内部 profile。 / Chat → Browser on native Local NSH calls `browser.workspace` over same-account Desktop IPC. Gateway installs it before Agent initialization and leases the existing Browser Provider capability. The provider owns the operator’s logical tabs, binding generations, and CDP targets in separate internal profiles for each engine. [Gateway route](../../src/gateway/server/browser_workspace.rs) · [Wire contract](../../shared/protocol/src/browser_workspace.rs) · [Provider workspace](../../crates/aleph-browser-provider/src/workspace.rs)
+
+Obscura 首开，Chromium 按需启动。仅当已记录的用户地址和文档代仍匹配，且 Obscura 明确拒绝 `Page.captureScreenshot`（CDP `-32601`），Provider 才自动尝试一次交接。首个 Chromium 画面就绪后提交绑定代并回收原目标，兄弟标签页继续使用原引擎。明确恢复会重新打开入口地址，两个引擎分别保存登录状态。 / Obscura opens first and Chromium starts on demand. One automatic handoff is eligible when the submitted entry URL and document epoch still match and Obscura explicitly rejects `Page.captureScreenshot` with CDP `-32601`. Commit follows the first Chromium frame, then the provider retires the old target. Sibling tabs keep their bindings. Explicit recovery reopens the entry URL with separate engine sign-in state. [Design and triggers](../superpowers/specs/2026-12-04-native-browser-per-tab-fallback-design.md) · [Native QA](../../qa/nsh_desktop_browser.py)
+
 ## 配置与停用 / Configuration and shutdown
 
 ```toml

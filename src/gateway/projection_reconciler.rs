@@ -192,6 +192,36 @@ impl ProjectionReconciler {
         let mut seen: HashSet<SessionId> = HashSet::new();
         let mut out: Vec<SessionId> = Vec::new();
 
+        // Parent relations outlive the activity window and run markers. Page
+        // their durable index so old, completed children are recovery candidates.
+        let mut cursor = 0;
+        loop {
+            match self
+                .event_store
+                .load_subagent_relations(None, cursor, 256)
+                .await
+            {
+                Ok(page) if page.is_empty() => break,
+                Ok(page) => {
+                    for relation in page {
+                        if relation.cursor <= cursor {
+                            report.errored += 1;
+                            return out;
+                        }
+                        cursor = relation.cursor;
+                        if seen.insert(relation.child.clone()) {
+                            out.push(relation.child);
+                        }
+                    }
+                }
+                Err(error) => {
+                    report.errored += 1;
+                    tracing::warn!(%error, "projection reconcile: parent relation scan failed");
+                    break;
+                }
+            }
+        }
+
         match self.event_store.load_run_markers().await {
             Ok(groups) => {
                 // Routing first, then dispositions: a forked child the

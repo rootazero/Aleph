@@ -92,6 +92,16 @@ impl RetiredToolExecutions {
     }
 }
 
+/// A parent relation decoded from the durable log, including retired events.
+#[derive(Debug, Clone)]
+pub struct SubagentRelation {
+    pub cursor: i64,
+    pub parent: SessionId,
+    pub child: SessionId,
+    pub attribution: Option<crate::scope::ScopeAttribution>,
+    pub created_at_ms: i64,
+}
+
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
     /// Append `events` at consecutive seqs starting from `first_seq`, in ONE
@@ -363,6 +373,19 @@ pub trait SessionEventStore: Send + Sync + 'static {
     ) -> Result<Vec<RetiredRunAnchor>, SessionError> {
         let _ = session_id;
         Ok(Vec::new())
+    }
+
+    /// Page authentic parent relations. A child filter uses the relation index;
+    /// boot scans use the rowid cursor. Unsupported stores must refuse recovery.
+    async fn load_subagent_relations(
+        &self,
+        _child: Option<&SessionId>,
+        _after: i64,
+        _limit: usize,
+    ) -> Result<Vec<SubagentRelation>, SessionError> {
+        Err(SessionError::Storage(
+            "subagent relation scan unsupported".into(),
+        ))
     }
 
     /// Cross-session scan for resume detection. Returns, per session, that
@@ -699,6 +722,11 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
 
         CREATE INDEX IF NOT EXISTS idx_session_events_session_type
             ON session_events(session_id, event_type);
+
+        CREATE INDEX IF NOT EXISTS idx_session_events_subagent_child
+            ON session_events(COALESCE(json_extract(payload_json, '$.child_id.ephemeral_id'),
+                json_extract(payload_json, '$.child_id.subagent_id')))
+            WHERE event_type = 'subagent_spawned';
 
         CREATE TABLE IF NOT EXISTS session_replay_cursors (
             session_id      TEXT    NOT NULL,
@@ -2355,6 +2383,94 @@ impl SessionEventStore for SqliteEventStore {
         Ok(out)
     }
 
+    async fn load_subagent_relations(
+        &self,
+        child: Option<&SessionId>,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<SubagentRelation>, SessionError> {
+        let child_json = child
+            .map(serde_json::to_value)
+            .transpose()?
+            .map(|v| v.to_string());
+        let conn = self.conn.lock().await;
+        let filter = if child.is_some() {
+            "AND COALESCE(json_extract(payload_json, '$.child_id.ephemeral_id'),
+                 json_extract(payload_json, '$.child_id.subagent_id')) =
+                 COALESCE(json_extract(?3, '$.ephemeral_id'), json_extract(?3, '$.subagent_id'))"
+        } else {
+            ""
+        };
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT rowid, session_id, seq, payload_json, created_at FROM session_events
+             WHERE event_type = 'subagent_spawned' AND rowid > ?1 {filter}
+             ORDER BY rowid LIMIT ?2"
+            ))
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+        let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<_> {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        };
+        let limit = limit.min(256);
+        let mut out = Vec::new();
+        let mut cursor = after;
+        while out.len() < limit {
+            let page_size = 256i64;
+            let rows = if let Some(child_json) = &child_json {
+                stmt.query_map(params![cursor, page_size, child_json], read)
+            } else {
+                stmt.query_map(params![cursor, page_size], read)
+            }
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+            let mut candidates = 0;
+            for row in rows {
+                let (row_cursor, parent, seq, payload, created_at_ms) =
+                    row.map_err(|e| SessionError::Storage(e.to_string()))?;
+                cursor = row_cursor;
+                candidates += 1;
+                let seq = u64::try_from(seq).map_err(|e| SessionError::Storage(e.to_string()))?;
+                let DecodedRow::Event(record) = decode_row(seq, created_at_ms, &payload) else {
+                    return Err(SessionError::Storage("unreadable subagent relation".into()));
+                };
+                let SessionEvent::SubagentSpawned {
+                    child_id,
+                    attribution,
+                    ..
+                } = record.event
+                else {
+                    return Err(SessionError::Storage(
+                        "invalid subagent relation type".into(),
+                    ));
+                };
+                // Historical encoders omitted serde defaults in nested keys.
+                // The index narrows candidates; decoded identity decides equality.
+                if child.is_some_and(|child| *child != child_id) {
+                    continue;
+                }
+                out.push(SubagentRelation {
+                    cursor,
+                    parent: serde_json::from_str(&parent)?,
+                    child: child_id,
+                    attribution,
+                    created_at_ms,
+                });
+                if out.len() == limit {
+                    break;
+                }
+            }
+            if candidates < page_size {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     async fn load_run_markers(&self) -> Result<Vec<(SessionId, MarkerSlice)>, SessionError> {
         let conn = self.conn.lock().await;
         // The IN-list is rendered from `MARKER_EVENT_TYPES`, never spelled
@@ -3098,6 +3214,17 @@ pub(crate) mod test_support {
 
     #[async_trait]
     impl SessionEventStore for CountingStore {
+        async fn load_subagent_relations(
+            &self,
+            child: Option<&SessionId>,
+            after: i64,
+            limit: usize,
+        ) -> Result<Vec<SubagentRelation>, SessionError> {
+            self.inner
+                .load_subagent_relations(child, after, limit)
+                .await
+        }
+
         async fn append_batch(
             &self,
             session_id: &SessionId,

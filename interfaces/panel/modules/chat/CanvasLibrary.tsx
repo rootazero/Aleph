@@ -13,12 +13,13 @@ type CanvasRow = {
 
 export function CanvasLibrary(props: {
   sdk: PanelSdk;
+  initialCanvas?: string | null;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
   close(): void;
 }) {
   const rows = signal<CanvasRow[]>([]);
-  const opened = signal<string | null>(null);
+  const opened = signal<string | null>(props.initialCanvas ?? null);
   const editor = signal<{ row: CanvasRow | null } | null>(null);
   const title = signal("");
   const busy = signal(false);

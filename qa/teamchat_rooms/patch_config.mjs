@@ -123,7 +123,6 @@ for (const [section, key, value] of [
   ["mcp", "enabled", "false"],
   ["acp", "enabled", "false"],
   ["evolution", "enabled", "false"],
-  ["skills", "enabled", "false"],
   // ON, unlike the busy-input sibling — see the module doc.
   ["memory", "enabled", "true"],
   // Dreaming rewrites the corpus on a timer; a note written mid-run must read

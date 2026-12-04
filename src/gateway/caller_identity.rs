@@ -107,20 +107,22 @@ pub(crate) async fn with_local_desktop_owner<F: std::future::Future>(request: F)
 
 /// Account authorized to manage its own sessions, from a paired credential or local IPC.
 pub(crate) fn current_session_control_user() -> Option<String> {
-    current_caller_verified_user().or_else(|| {
-        use crate::gateway::security::store::OWNER_USER_ID;
-        let desktop = LOCAL_DESKTOP_OWNER
-            .try_with(|bound| *bound)
-            .unwrap_or(false);
-        let user = current_caller_user()?;
-        (desktop
-            && user == OWNER_USER_ID
-            && matches!(
-                current_caller_role().as_deref(),
-                Some("operator" | "member")
-            ))
-        .then_some(user)
-    })
+    current_caller_verified_user().or_else(current_local_desktop_owner)
+}
+
+pub(crate) fn current_local_desktop_owner() -> Option<String> {
+    use crate::gateway::security::store::OWNER_USER_ID;
+    let desktop = LOCAL_DESKTOP_OWNER
+        .try_with(|bound| *bound)
+        .unwrap_or(false);
+    let user = current_caller_user()?;
+    (desktop
+        && user == OWNER_USER_ID
+        && matches!(
+            current_caller_role().as_deref(),
+            Some("operator" | "member")
+        ))
+    .then_some(user)
 }
 
 /// The originating connection's role for the current task, or `None` outside a
