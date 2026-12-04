@@ -1342,9 +1342,8 @@ impl ZahirFacade {
     ///
     /// `entries` membership equals `owner_generations` membership: an entry is
     /// exposed iff its id has a live ownership binding under `scope.visibility`
-    /// (revoked/disposed ids are therefore absent). The kind/namespace filter is
-    /// the SAME [`ToolBackendAdapter::in_scope`] predicate the backend uses — no
-    /// second predicate, no authority counter.
+    /// (revoked/disposed ids are therefore absent) and the tool matches
+    /// [`ToolBackendAdapter::tool_in_scope`].
     #[must_use]
     pub(crate) fn snapshot_entries_in_scope(&self, scope: &Scope) -> FacadeEntriesSnapshot {
         let snap = self.adapter.registry.snapshot_state();
@@ -1383,32 +1382,20 @@ impl ZahirFacade {
                 .collect()
         };
 
-        // Candidate ids: registry entries passing the shared kind/namespace
-        // and behavior-facet filter (`in_scope` does NOT check visibility —
-        // the owner map below supplies that half).
-        let in_scope_ids: Vec<CapabilityId> = snap
+        let in_scope_ids: Vec<_> = snap
             .entries()
             .iter()
-            .filter(|(_, entry)| {
-                let descriptor =
-                    crate::capability::backend::to_descriptor(entry.descriptor.as_ref());
-                ToolBackendAdapter::descriptor_in_scope(&descriptor, scope)
-            })
+            .filter(|(_, entry)| ToolBackendAdapter::tool_in_scope(&entry.descriptor, scope))
             .map(|(name, _)| tool_id(name))
             .collect();
-
-        // ONE bulk owner observation under ONE mutex. Membership is the live
-        // binding set, so revoked/disposed ids are omitted.
         let owner_generations = self.tree.generations_for(in_scope_ids, &scope.visibility);
 
-        // Build the filtered registry cut ONCE and SHARE it behind an `Arc`:
-        // entries share identical id membership with the owner map, and
-        // cloning a snapshot is cheap.
-        let entries: Arc<HashMap<String, RegistryEntry>> = Arc::new(
-            snap.entries()
-                .iter()
-                .filter(|(name, _)| owner_generations.contains_key(&tool_id(name)))
-                .map(|(name, entry)| (name.clone(), entry.clone()))
+        // Every observed ID came from this registry cut. Use the same keys
+        // for the entries so the two maps always have identical membership.
+        let entries = Arc::new(
+            owner_generations
+                .keys()
+                .map(|id| (id.name.clone(), snap.entries()[&id.name].clone()))
                 .collect(),
         );
 
@@ -2533,17 +2520,16 @@ impl Zahir for ZahirFacade {
             .filter(|entry| {
                 ToolBackendAdapter::source_allowed(&entry.descriptor.source, &visibility)
             })
-            .map(|entry| crate::capability::backend::to_descriptor(entry.descriptor.as_ref()))
-            .map(|mut descriptor| {
+            .filter(|entry| ToolBackendAdapter::tool_in_scope(&entry.descriptor, &scope))
+            .filter_map(|entry| {
+                let id = tool_id(&entry.descriptor.name);
+                if special_ids.contains(&id) {
+                    return None;
+                }
+                self.tree.generation(&id, &scope.visibility)?;
+                let mut descriptor = crate::capability::backend::to_descriptor(&entry.descriptor);
                 descriptor.visibility = scope.visibility.clone();
-                descriptor
-            })
-            .filter(|descriptor| !special_ids.contains(&descriptor.id))
-            .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, &scope))
-            .filter(|descriptor| {
-                self.tree
-                    .generation(&descriptor.id, &scope.visibility)
-                    .is_some()
+                Some(descriptor)
             })
             .collect();
         capabilities.extend(special_descriptors);

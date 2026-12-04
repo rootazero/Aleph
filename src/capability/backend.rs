@@ -42,34 +42,29 @@ pub struct ToolBackendAdapter {
 }
 
 impl ToolBackendAdapter {
-    /// Whether `id` falls inside `scope`'s kind / namespace restrictions.
-    ///
-    /// `pub(super)` so the capability sibling module (`zahir_facade`) shares
-    /// THIS predicate when filtering registry change events. The scope
-    /// listings (`enumerate` / `snapshot_capabilities`) filter on the
-    /// DESCRIPTOR instead, through `descriptor_in_scope`, which carries the
-    /// behavior-facet half this id-level predicate does not have.
+    /// Registry removals can be filtered only by their identity.
     pub(super) fn in_scope(id: &CapabilityId, scope: &Scope) -> bool {
-        if let Some(kind) = scope.kind {
-            if kind != CapabilityKind::Tool {
-                return false;
-            }
-        }
-        if let Some(ns) = &scope.namespace {
-            if id.namespace != *ns {
-                return false;
-            }
-        }
-        true
+        Self::identity_in_scope(CapabilityKind::Tool, &id.namespace, scope)
+    }
+
+    fn identity_in_scope(kind: CapabilityKind, namespace: &str, scope: &Scope) -> bool {
+        scope.kind.is_none_or(|requested| kind == requested)
+            && scope
+                .namespace
+                .as_deref()
+                .is_none_or(|requested| namespace == requested)
+    }
+
+    pub(super) fn tool_in_scope(tool: &ToolCapabilityDescriptor, scope: &Scope) -> bool {
+        Self::identity_in_scope(CapabilityKind::Tool, TOOL_NAMESPACE, scope)
+            && scope
+                .facet
+                .is_none_or(|facet| tool_facets(tool).contains(facet))
     }
 
     /// Whether a descriptor falls inside `scope`, including its behavior facet.
     pub(crate) fn descriptor_in_scope(descriptor: &CapabilityDescriptor, scope: &Scope) -> bool {
-        scope.kind.is_none_or(|kind| descriptor.kind == kind)
-            && scope
-                .namespace
-                .as_ref()
-                .is_none_or(|namespace| descriptor.id.namespace == *namespace)
+        Self::identity_in_scope(descriptor.kind, &descriptor.id.namespace, scope)
             && scope.facet.is_none_or(|facet| descriptor.supports(facet))
     }
 
@@ -105,14 +100,14 @@ impl ToolBackendAdapter {
             .entries()
             .values()
             .filter(|entry| Self::source_allowed(&entry.descriptor.source, &visibility))
+            .filter(|entry| Self::tool_in_scope(&entry.descriptor, scope))
             .map(|entry| {
-                let mut descriptor = to_descriptor(entry.descriptor.as_ref());
+                let mut descriptor = to_descriptor(&entry.descriptor);
                 // The registry descriptor is identity-level; the facade binds
                 // the returned descriptor to the requested visibility scope.
                 descriptor.visibility = scope.visibility.clone();
                 descriptor
             })
-            .filter(|d| Self::descriptor_in_scope(d, scope))
             .collect();
         (capabilities, snap.revision())
     }
@@ -140,8 +135,8 @@ impl CapabilityBackend for ToolBackendAdapter {
         snapshot
             .values()
             .filter(|desc| Self::source_allowed(&desc.source, &visibility))
+            .filter(|desc| Self::tool_in_scope(desc, scope))
             .map(|desc| to_descriptor(desc))
-            .filter(|d| Self::descriptor_in_scope(d, scope))
             .collect()
     }
 }
