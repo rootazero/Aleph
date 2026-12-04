@@ -2,6 +2,7 @@
 """Measure matching, durably visible recovery outcomes from two Gateway builds."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import os
@@ -60,6 +61,58 @@ def seed_history(root, session_id, head, at, count):
         )
 
 
+def reuse_call_id(root, session_id):
+    """Give the two interrupted calls the same model ID before the final boot."""
+    database = root / "home/.aleph/data/sessions.db"
+    with closing(sqlite3.connect(database)) as db, db:
+        calls = db.execute(
+            """SELECT turn_id, seq, json_extract(payload_json, '$.call_id')
+               FROM session_events WHERE session_id = ? AND event_type = 'tool_call_requested'
+               ORDER BY seq""",
+            (session_id,),
+        ).fetchall()
+        if len(calls) != 2:
+            raise RuntimeError(f"expected two genuine requests before reuse: {calls!r}")
+        (first_turn, _, first_id), (last_turn, last_seq, last_id) = calls
+        if first_turn == last_turn or first_id == last_id:
+            raise RuntimeError(f"expected two distinct turns and original IDs: {calls!r}")
+        kinds = ("assistant_message", "tool_call_requested", "tool_execution_tracked", "tool_execution_admitted")
+        for kind in kinds:
+            updated = db.execute(
+                """UPDATE session_events SET payload_json = replace(payload_json, ?, ?)
+                   WHERE session_id = ? AND turn_id = ? AND event_type = ? AND instr(payload_json, ?) > 0""",
+                (json.dumps(last_id), json.dumps(first_id), session_id, last_turn, kind, json.dumps(last_id)),
+            )
+            if updated.rowcount != 1:
+                raise RuntimeError(f"expected one {kind} carrying the second ID at request {last_seq}")
+
+
+def invoke_resume(binary, command):
+    deadline = time.monotonic() + 45
+    unavailable = b"503 Service Unavailable: resume is unavailable: this server has no run executor wired"
+    while True:
+        completed = subprocess.run([binary, *command], capture_output=True)
+        if completed.returncode == 0 or unavailable not in completed.stderr or time.monotonic() >= deadline:
+            return completed
+        time.sleep(0.2)
+
+
+def competing_resume(binary, command, root):
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        pending = [clients.submit(invoke_resume, binary, command) for _ in range(2)]
+        responses = [client.result() for client in pending]
+    failed = next((response for response in responses if response.returncode != 0), None)
+    if failed:
+        return failed
+    receipts = [json.loads(response.stdout) for response in responses]
+    (root / "competing-receipts.json").write_text(json.dumps(receipts))
+    winners = [response for response, receipt in zip(responses, receipts) if receipt.get("resumed") == 1]
+    busy = sum(receipt.get("busy", 0) for receipt in receipts)
+    if len(winners) != 1 or busy != 1 or any(receipt.get("errors", 0) for receipt in receipts):
+        raise RuntimeError(f"expected one continuation and one busy receipt: {receipts!r}")
+    return winners[0]
+
+
 def gateway_wrapper():
     root = Path(os.environ["QA_ROOT"])
     binary = os.environ["ZAHIR_AB_GATEWAY"]
@@ -73,21 +126,21 @@ def gateway_wrapper():
             if count and ordinal == 2:
                 seed_history(root, session_id, head, at, count)
                 head += count
+            if ordinal == 3 and os.environ["ZAHIR_AB_REUSE_CALL_ID"] == "1":
+                reuse_call_id(root, session_id)
             mark.write_text(json.dumps([time.monotonic_ns(), session_id, head]))
         else:
             mark.touch()
     elif command[:2] == ["resume", "--json"]:
         session_id, head, _ = session_head(root)
         (root / "resume-1").write_text(json.dumps([time.monotonic_ns(), session_id, head]))
-        deadline = time.monotonic() + 45
-        while True:
-            completed = subprocess.run([binary, *command], capture_output=True)
-            unavailable = b"503 Service Unavailable: resume is unavailable: this server has no run executor wired"
-            if completed.returncode == 0 or unavailable not in completed.stderr or time.monotonic() >= deadline:
-                sys.stdout.buffer.write(completed.stdout)
-                sys.stderr.buffer.write(completed.stderr)
-                sys.exit(completed.returncode)
-            time.sleep(0.2)
+        if os.environ["ZAHIR_AB_COMPETING"] == "1":
+            completed = competing_resume(binary, command, root)
+        else:
+            completed = invoke_resume(binary, command)
+        sys.stdout.buffer.write(completed.stdout)
+        sys.stderr.buffer.write(completed.stderr)
+        sys.exit(completed.returncode)
     os.execv(binary, [binary, *command])
 
 
@@ -111,6 +164,23 @@ def answers_at(database, session_id, head):
     return answers
 
 
+def assert_reused_call_answers(database, session_id, head):
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
+        rows = db.execute(
+            """SELECT event_type = 'tool_call_requested', turn_id, json_extract(payload_json, '$.call_id')
+               FROM session_events WHERE session_id = ? AND retired_at IS NULL AND
+               ((seq <= ? AND event_type = 'tool_call_requested') OR
+                (seq > ? AND event_type IN ('tool_error', 'tool_result')))
+               ORDER BY seq""",
+            (session_id, head, head),
+        ).fetchall()
+    requests = [(turn, call) for requested, turn, call in rows if requested]
+    answers = [(turn, call) for requested, turn, call in rows if not requested]
+    if (len(requests) != 2 or requests[0][0] == requests[1][0] or requests[0][1] != requests[1][1]
+            or sorted(requests) != sorted(answers)):
+        raise RuntimeError(f"expected one answer per reused call ID and turn: {rows!r}")
+
+
 def observe_commits(root, anchor, stopped, observed):
     clock = root / anchor
     database = root / "home/.aleph/data/sessions.db"
@@ -128,11 +198,13 @@ def observe_commits(root, anchor, stopped, observed):
             observed.extend([seen_ns] * (len(answers) - len(observed)))
 
 
-def run_sample(root, stage, label, sample, binary, wrapper, gateway_port, mock_port, history):
+def run_sample(root, stage, label, sample, binary, wrapper, gateway_port, mock_port, history, reuse_id, competing):
     root.mkdir()
     env = dict(os.environ, QA_ROOT=str(root), KEEP="1", SKIP_BUILD="1",
                ALEPH_QA_SERVER_BIN=str(wrapper), ZAHIR_AB_GATEWAY=str(binary),
-               ZAHIR_AB_HISTORY=str(history), GATEWAY_PORT=str(gateway_port), MOCK_PORT=str(mock_port))
+               ZAHIR_AB_HISTORY=str(history), ZAHIR_AB_REUSE_CALL_ID="1" if reuse_id else "0",
+               ZAHIR_AB_COMPETING="1" if competing else "0",
+               GATEWAY_PORT=str(gateway_port), MOCK_PORT=str(mock_port))
     anchor = CLOCKS[stage]
     stopped = threading.Event()
     observed = []
@@ -151,7 +223,10 @@ def run_sample(root, stage, label, sample, binary, wrapper, gateway_port, mock_p
     started_ns, session_id, head = json.loads((root / anchor).read_text())
     boot = sorted(root.glob("boot-*"))[-1]
     boot_ns, _, _ = json.loads(boot.read_text())
-    answers = answers_at(root / "home/.aleph/data/sessions.db", session_id, head)
+    database = root / "home/.aleph/data/sessions.db"
+    answers = answers_at(database, session_id, head)
+    if reuse_id:
+        assert_reused_call_answers(database, session_id, head)
     expected_count = 2 if stage == "attribute" else 1
     if len(observed) != expected_count or len(answers) != expected_count:
         raise RuntimeError(f"{root} expected {expected_count} answers, recorded {len(answers)}, observed {len(observed)} commits")
@@ -166,7 +241,11 @@ def run_sample(root, stage, label, sample, binary, wrapper, gateway_port, mock_p
     timings = {"action_to_first_ms": round((observed[0] - started_ns) / 1_000_000, 3),
                "action_to_last_ms": round((observed[-1] - started_ns) / 1_000_000, 3),
                "boot_to_last_ms": round((observed[-1] - boot_ns) / 1_000_000, 3)}
-    print(json.dumps(dict(stage=stage, label=label, sample=sample, signature=signature, **timings)), flush=True)
+    result = dict(stage=stage, label=label, sample=sample, signature=signature, **timings)
+    if competing:
+        receipts = json.loads((root / "competing-receipts.json").read_text())
+        result["competing_busy"] = sum(receipt.get("busy", 0) for receipt in receipts)
+    print(json.dumps(result), flush=True)
     return timings, signature
 
 
@@ -181,11 +260,18 @@ def main():
     parser.add_argument("--mock-port", type=int, default=19494)
     parser.add_argument("--history-rows", type=int, default=0,
                         help="add synthetic hook memos while the parked fixture is stopped")
+    parser.add_argument("--reuse-call-id", action="store_true",
+                        help="reuse the first model call ID across both attribute turns while the Gateway is stopped")
+    parser.add_argument("--competing", action="store_true", help="issue two concurrent CLI resumes in the parked fixture")
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error("--pairs must be positive")
     if args.history_rows < 0 or (args.history_rows and args.stages != ["parked"]):
         parser.error("--history-rows requires --stages parked and a nonnegative count")
+    if args.reuse_call_id and args.stages != ["attribute"]:
+        parser.error("--reuse-call-id requires --stages attribute")
+    if args.competing and args.stages != ["parked"]:
+        parser.error("--competing requires --stages parked")
     binaries = {"A": args.baseline.resolve(strict=True), "B": args.candidate.resolve(strict=True)}
     result = args.output.resolve()
     result.mkdir(parents=True)
@@ -203,7 +289,8 @@ def main():
             for label in order:
                 root = result / f"{stage}-{sample}-{label}"
                 timings, signature = run_sample(root, stage, label, sample, binaries[label], wrapper,
-                                                args.gateway_port, args.mock_port, args.history_rows)
+                                                args.gateway_port, args.mock_port, args.history_rows,
+                                                args.reuse_call_id, args.competing)
                 if reference is None:
                     reference = signature
                 if signature != reference:
@@ -216,7 +303,8 @@ def main():
             for metric in rows[0]:
                 values = [row[metric] for row in rows]
                 summary[label][metric] = dict(median=round(median(values), 3), min=min(values), max=max(values))
-        print(json.dumps(dict(stage=stage, history_rows=args.history_rows, pairs=args.pairs, summary=summary)), flush=True)
+        print(json.dumps(dict(stage=stage, history_rows=args.history_rows, reused_call_id=args.reuse_call_id,
+                              competing=args.competing, pairs=args.pairs, summary=summary)), flush=True)
 
 
 if __name__ == "__main__":
