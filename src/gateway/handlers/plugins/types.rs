@@ -1,7 +1,5 @@
 //! Plugin handler parameter types
 
-use serde::Deserialize;
-
 use aleph_protocol::plugins::{MarketplacePluginRow, PluginRow, PluginRuntimeStatus};
 
 // The wire shapes below are **not** redefined here. They live in
@@ -12,9 +10,9 @@ use aleph_protocol::plugins::{MarketplacePluginRow, PluginRow, PluginRuntimeStat
 // on every invocation it ever had.
 pub use aleph_protocol::plugins::PluginCallToolParams as CallToolParams;
 pub use aleph_protocol::plugins::PluginInstallParams as InstallParams;
-pub use aleph_protocol::plugins::PluginNameParams as ToggleParams;
 pub use aleph_protocol::plugins::PluginNameParams as UninstallParams;
 pub use aleph_protocol::plugins::PluginReloadParams as ReloadPluginParams;
+pub use aleph_protocol::plugins::PluginToggleParams as ToggleParams;
 
 use crate::extension::PluginInfo;
 
@@ -72,19 +70,6 @@ fn parse_status(label: &str) -> PluginRuntimeStatus {
         "pending" => PluginRuntimeStatus::Pending,
         _ => PluginRuntimeStatus::Error,
     }
-}
-
-// ============================================================================
-// Install Parameters
-// ============================================================================
-
-/// Parameters for plugins.installFromZip
-#[derive(Debug, Deserialize)]
-pub struct InstallFromZipParams {
-    /// Base64-encoded zip data
-    pub data: String,
-    #[serde(default)]
-    pub scope: Option<String>,
 }
 
 // ============================================================================

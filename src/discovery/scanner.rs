@@ -4,8 +4,7 @@
 
 use super::paths::{
     agents_home_dir, aleph_home_dir, claude_home_dir, find_dir_upward, find_git_root,
-    AGENTS_HOME_DIR, AGENT_FILE, ALEPH_HOME_DIR, CLAUDE_HOME_DIR, MCP_CONFIG_FILE, PLUGINS_DIR,
-    SKILL_FILE,
+    AGENTS_HOME_DIR, AGENT_FILE, ALEPH_HOME_DIR, CLAUDE_HOME_DIR, PLUGINS_DIR, SKILL_FILE,
 };
 use super::types::{
     DiscoveredPath, DiscoveryScope, GlobalRoot, PluginDiscovery, ProjectPluginParent, ScanDirectory,
@@ -723,31 +722,7 @@ fn component_marker_file(component_name: &str) -> Option<&'static str> {
 /// Screening it as well would silently drop such a plugin, which is a
 /// behaviour change this module has no reason to make.
 pub(crate) fn has_plugin_manifest(path: &Path) -> bool {
-    const MANIFEST_REL_PATHS: &[&str] = &[
-        ".claude-plugin/plugin.toml",
-        ".claude-plugin/plugin.json",
-        ".codex-plugin/plugin.json",
-        ".cursor-plugin/plugin.json",
-        ".cursorrules",
-        "aleph.plugin.toml",
-        "aleph.plugin.json",
-        MCP_CONFIG_FILE,
-        // Root-level `hooks.json`: the auto-discover adapter detects it
-        // (`AutoDiscoverAdapter::detect`) and parses it
-        // (`AutoDiscoverAdapter::parse`), so a plugin shipping ONLY
-        // `hooks.json` was invisible here — it was never a plugin candidate,
-        // so the adapter never got the chance to claim it.
-        "hooks.json",
-    ];
-    MANIFEST_REL_PATHS
-        .iter()
-        .any(|rel| path.join(rel).is_file())
-        || crate::extension::manifest::adapters::pi::candidate_marker(path)
-        || is_existing_dir_no_follow(&path.join(".cursor/rules"))
-        || is_existing_dir_no_follow(&path.join("skills"))
-        || is_existing_dir_no_follow(&path.join("commands"))
-        || is_existing_dir_no_follow(&path.join("agents"))
-        || is_existing_dir_no_follow(&path.join("hooks"))
+    crate::extension::manifest::adapter::AdapterRegistry::defaults().has_candidate_marker(path)
 }
 
 #[cfg(test)]

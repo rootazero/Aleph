@@ -81,6 +81,8 @@ pub(crate) enum PluginTargetError {
     SelectorCollision,
     #[error("Select an authorized project for this install scope")]
     ProjectRequired,
+    #[error("{0}")]
+    NativeApproval(String),
     #[error(
         "'{0}' was installed by Claude Code (origin claude_cache). Enabling it runs code another tool installed, so the operator turns it on: `aleph plugin enable {0}`, or the Panel's plugin settings. Tell them that; you may still disable it."
     )]

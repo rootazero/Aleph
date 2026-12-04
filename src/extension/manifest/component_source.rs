@@ -30,8 +30,8 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Deserialize;
 
+use super::{adapter::ImportDiagnostic, inputs, parsers};
 use crate::extension::capability::CapabilityDeclaration;
-use crate::extension::manifest::parsers;
 
 /// One of Claude Code's accepted shapes for a component field.
 #[derive(Debug, Clone, Deserialize)]
@@ -66,6 +66,25 @@ impl ComponentSource {
             _ => None,
         }
     }
+}
+
+pub(super) fn unprojected_settings(
+    root: &Path,
+    manifest_path: &str,
+    manifest_has_settings: bool,
+) -> Vec<ImportDiagnostic> {
+    [
+        (manifest_has_settings, manifest_path),
+        (inputs::is_file(root.join("settings.json")), "settings.json"),
+    ]
+    .into_iter()
+    .filter_map(|(present, path)| {
+        present.then(|| ImportDiagnostic {
+            path: path.into(),
+            message: "Claude Code host settings are not imported".into(),
+        })
+    })
+    .collect()
 }
 
 /// Resolve a directory-shaped component field (`skills` / `commands` /
@@ -159,6 +178,39 @@ pub fn resolve_mcp_servers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_settings_diagnostics_keep_static_components() {
+        use crate::extension::capability::SourceFormat;
+        use crate::extension::manifest::adapter::AdapterRegistry;
+
+        for (manifest, content) in [
+            (
+                ".claude-plugin/plugin.json",
+                r#"{"name":"example","settings":{"agent":"ignored"},"agents":["./review.md","../outside.md"]}"#,
+            ),
+            (
+                ".claude-plugin/plugin.toml",
+                "name = 'example'\nagents = ['./review.md', '../outside.md']\n[settings]\nagent = 'ignored'\n",
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("plugin");
+            std::fs::create_dir_all(root.join(".claude-plugin")).unwrap();
+            std::fs::write(root.join(manifest), content).unwrap();
+            std::fs::write(root.join("settings.json"), "not parsed by Aleph").unwrap();
+            std::fs::write(root.join("review.md"), "---\nname: review\n---\nReview the change.").unwrap();
+            std::fs::write(temp.path().join("outside.md"), "---\nname: outside\n---\nOutside.").unwrap();
+
+            let output = AdapterRegistry::with_defaults().parse_dir_fresh(&root).unwrap();
+            assert_eq!(output.source.format, SourceFormat::ClaudeCode);
+            assert!(matches!(output.capabilities.as_slice(), [CapabilityDeclaration::Agent(agent)] if agent.name == "review"));
+            assert_eq!(
+                output.diagnostics.iter().map(|item| item.path.as_path()).collect::<Vec<_>>(),
+                [Path::new(manifest), Path::new("settings.json")],
+            );
+        }
+    }
 
     #[test]
     fn every_claude_code_shape_deserializes() {

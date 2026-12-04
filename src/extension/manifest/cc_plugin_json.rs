@@ -46,6 +46,9 @@ pub struct CcPluginJson {
     /// Plugin version (semver)
     pub version: Option<String>,
 
+    /// Claude Code settings are detected for diagnostics only.
+    pub settings: Option<serde::de::IgnoredAny>,
+
     /// Plugin description
     pub description: Option<String>,
 
@@ -278,6 +281,10 @@ use crate::extension::types::PluginOrigin;
 pub struct ClaudeCodeJsonAdapter;
 
 impl ManifestAdapter for ClaudeCodeJsonAdapter {
+    fn has_candidate_marker(&self, plugin_dir: &Path) -> bool {
+        inputs::is_file(plugin_dir.join(CC_PLUGIN_JSON))
+    }
+
     fn detect(&self, plugin_dir: &Path) -> bool {
         inputs::exists(plugin_dir.join(CC_PLUGIN_JSON))
     }
@@ -363,7 +370,12 @@ impl ManifestAdapter for ClaudeCodeJsonAdapter {
             },
             permissions: manifest.permissions.clone(),
             runtime_manifest: Some(manifest),
-            diagnostics: Vec::new(),
+            native: None,
+            diagnostics: component_source::unprojected_settings(
+                plugin_dir,
+                CC_PLUGIN_JSON,
+                raw.settings.is_some(),
+            ),
         })
     }
 

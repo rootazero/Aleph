@@ -1,4 +1,4 @@
-import { cleanup, effect, List, signal, Text, View } from "nsh";
+import { cleanup, effect, List, signal, Text, View, type InputRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -11,6 +11,59 @@ type Message = {
   author_display_name: string | null;
 };
 
+function TeamMentions(props: {
+  sdk: PanelSdk;
+  team: () => TeamConversation;
+  query: () => string;
+  select(id: string): void;
+}) {
+  const members = signal<string[] | null>(null);
+  const failed = signal(false);
+  let request = 0;
+  async function load(id: string) {
+    const current = ++request;
+    members.set(null);
+    failed.set(false);
+    try {
+      const result = await props.sdk.invoke("teams.get", { team_id: id, include_tasks: false }) as {
+        team?: { id: string };
+        members?: { agent_id: string }[];
+      };
+      if (result.team?.id !== id || !Array.isArray(result.members)) throw new Error("Invalid team details");
+      if (current === request && props.sdk.active()) {
+        const ids = result.members.map((member) => member.agent_id);
+        members.set([...new Set(ids.filter((agent) => typeof agent === "string" && /^[\w-]+$/.test(agent)))]);
+      }
+    } catch {
+      if (current === request && props.sdk.active()) failed.set(true);
+    }
+  }
+  effect(() => void load(props.team().id));
+  const unsubscribe = props.sdk.on("team.changed", ({ data }) => {
+    const id = props.team().id;
+    if ((data as { team_id?: string } | null)?.team_id === id) void load(id);
+  });
+  cleanup(() => { request++; unsubscribe(); });
+  const matches = () => {
+    const roster = members() ?? [];
+    return (roster.length ? ["all", ...roster.filter((agent) => agent !== "all")] : roster)
+      .filter((id) => id.toLowerCase().startsWith(props.query().toLowerCase()));
+  };
+  return <View class="max-h-40 gap-1 rounded-md border border-input bg-sidebar p-2">
+    <If when={failed()}>
+      <Button onPress={() => void load(props.team().id)}><Text>Couldn’t load team members. Retry</Text></Button>
+    </If>
+    <If when={members()} else={<If when={!failed()}><Text>Loading team members…</Text></If>}>
+      <List each={matches()} keyExtractor={(id) => id} style={{ height: Math.max(1, Math.min(4, matches().length)) * 30 }}
+        empty={<Text>No matching team members</Text>}>
+        {(id) => <Button class="h-[30px] items-start px-2" onPress={() => props.select(id())}>
+          <Text>{`@${id()}`}</Text>
+        </Button>}
+      </List>
+    </If>
+  </View>;
+}
+
 export function TeamConversationView(props: {
   sdk: PanelSdk;
   team: () => TeamConversation;
@@ -19,6 +72,9 @@ export function TeamConversationView(props: {
   const { sdk } = props;
   const messages = signal<Message[] | null>(null);
   const draft = signal("");
+  const dismissedMention = signal<string | null>(null);
+  const mention = () => /(?:^|\s)@([\w-]*)$/.exec(draft());
+  let composer: InputRef | undefined;
   const pending = signal(false);
   const run = signal<string | null>(null);
   const historyError = signal<string | null>(null);
@@ -56,6 +112,7 @@ export function TeamConversationView(props: {
     teamId = id;
     settled.clear();
     draft.set("");
+    dismissedMention.set(null);
     run.set(null);
     messages.set(null);
     historyError.set(null);
@@ -150,8 +207,16 @@ export function TeamConversationView(props: {
       <If when={unknown()}>
         <Button onPress={() => { unknown.set(false); notice.set(null); }}><Text>Resume composing</Text></Button>
       </If>
+      <If when={draft() !== dismissedMention() && mention() !== null}>
+        <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.[1] ?? ""} select={(id) => {
+          draft.update((value) => value.replace(/@[\w-]*$/, `@${id} `));
+          composer?.focus();
+        }} />
+      </If>
       <View class="flex-row gap-2">
-        <Input class="flex-1" value={draft()} onChange={({ value }) => draft.set(value)}
+        <Input ref={(node) => { composer = node; }} class="flex-1" value={draft()}
+          onChange={({ value }) => { draft.set(value); dismissedMention.set(null); }}
+          onKeyDown={({ key }) => { if (key === "Escape") dismissedMention.set(draft()); }}
           accessibilityLabel="Message team" placeholder="Message team" onSubmit={() => void send()} />
         <Button disabled={pending() || unknown() || Boolean(run()) || !draft().trim()}
           onPress={() => void send()}><Text>Send to team</Text></Button>

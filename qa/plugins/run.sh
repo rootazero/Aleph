@@ -3,6 +3,10 @@
 #
 #   ./qa/plugins/run.sh manifest   # component-field union, marketplace source
 #                                  # union, plugin-root expansion, durable config
+#   ./qa/plugins/run.sh install    # Git install validates before publishing
+#                                  # through both the offline CLI and Gateway
+#   ./qa/plugins/run.sh native-approval # approve an exact prepared Pi package
+#   ./qa/plugins/run.sh native-dsh      # observe real Cordis tools over ACP
 #   ./qa/plugins/run.sh scaffold   # `aleph plugin init` output really installs
 #   ./qa/plugins/run.sh browse     # marketplace contents are listable, and a
 #                                  # name found that way actually installs
@@ -122,6 +126,26 @@ cleanup() {
 }
 trap cleanup EXIT
 
+PROVIDERS=()
+PROVIDER_FLAGS=()
+case "$SCENARIO" in
+  scope|visibility|dsh|composition|cc-cache)
+    PROVIDERS+=(mcp)
+    PROVIDER_FLAGS+=(--enable-mcp-provider)
+    ;;
+esac
+case "$SCENARIO" in
+  composition|visibility)
+    PROVIDERS+=(skills subagents)
+    PROVIDER_FLAGS+=(--enable-skills-provider)
+    ;;
+  command)
+    PROVIDERS+=(skills)
+    PROVIDER_FLAGS+=(--enable-skills-provider)
+    ;;
+  subagent) PROVIDERS+=(subagents) ;;
+esac
+
 say "build"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   # Two packages, so two invocations: `-p` is positional-ish here -- a single
@@ -133,10 +157,10 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   if ! qa_build -p aleph-cli --bin aleph; then
     echo "cli build failed" >&2; exit 1
   fi
-  if [[ "$SCENARIO" == scope || "$SCENARIO" == visibility ]]; then
-    qa_build -p aleph-mcp-provider --bin aleph-mcp-provider || exit 1
-    (cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh debug mcp) || exit 1
-  fi
+  for provider in "${PROVIDERS[@]}"; do
+    qa_build -p "aleph-$provider-provider" --bin "aleph-$provider-provider" || exit 1
+    (cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh debug "$provider") || exit 1
+  done
 fi
 # Ask cargo where its target dir really is: `.cargo/config.toml` pins a shared
 # absolute one, so a hardcoded `$REPO/target` is wrong from any git worktree.
@@ -154,7 +178,7 @@ say "generate a baseline config"
 # `no config generated at …`, which reads like a permissions or path problem;
 # the cause is one line further up the log. Binding the port this run already
 # owns makes the generation boot as isolated as the real one.
-timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
+timeout 25 "$BIN" --port "$GATEWAY_PORT" --bundled-content-only start >"$QA_ROOT/gen.log" 2>&1 &
 GEN_PID=$!
 for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
 kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
@@ -162,14 +186,14 @@ kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
 
 say "patch config"
 python3 "$BUSY/patch_config.py" "$CONFIG" \
-  --gateway-port "$GATEWAY_PORT" --mock-port "$MOCK_PORT" || exit 1
+  --gateway-port "$GATEWAY_PORT" --mock-port "$MOCK_PORT" "${PROVIDER_FLAGS[@]}" || exit 1
 
 start_server() {
   # stdout is not a TTY here, so tracing goes to $ALEPH_HOME/logs/ -- the
   # redirect below catches only the startup banner. "No output" is not
   # "nothing happened". The subshell `exec`s, so `$!` is the server itself
   # (a `( cd …; start_server )` around the caller would lose SERVER_PID).
-  ( cd "$SERVER_CWD" && exec "$BIN" start ) >>"$QA_ROOT/server.log" 2>&1 &
+  ( cd "$SERVER_CWD" && exec "$BIN" --bundled-content-only start ) >>"$QA_ROOT/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
     curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && return 0
@@ -211,6 +235,76 @@ assert_real_mode() {
 RC=0
 
 case "$SCENARIO" in
+native-approval)
+  say "configure operator-selected Pi runtime"
+  printf '%s\n' '[{"name":"native_pi_qa-native-approval","input":{"command":"qa-native-approval","args":"capability"}},null]' > "$QA_ROOT/native-pi-tools.json"
+  start_mock /etc/hostname scripted "$QA_ROOT/native-pi-tools.json" "$QA_ROOT/native-pi-model.jsonl" || exit 1
+  : "${ALEPH_QA_NODE:?Set an absolute path to Node}"
+  : "${ALEPH_QA_PI:?Set an absolute path to the Pi JavaScript entrypoint}"
+  mkdir -p "$ALEPH_HOME/data"
+  python3 - "$ALEPH_QA_NODE" "$ALEPH_QA_PI" "$ALEPH_HOME/data/plugins.toml" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+node, pi, config = map(Path, sys.argv[1:])
+node, pi = (path.resolve(strict=True) for path in (node, pi))
+config.write_text(f"[native_hosts.pi]\nexecutable = {json.dumps(str(node))}\nentrypoint = {json.dumps(str(pi))}\n")
+config.chmod(0o600)
+PY
+  mkdir -p "$QA_ROOT/native-tmp"
+  export TMPDIR="$QA_ROOT/native-tmp"
+  start_server || exit 1
+  python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
+  if [ "$RC" -eq 0 ]; then
+    say "restart after the disabled Pi package was updated"
+    stop_server
+    start_server || exit 1
+    python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" restart || RC=$?
+  fi
+  ;;
+
+native-dsh)
+  : "${ALEPH_QA_NODE:?Set an absolute path to Node}"
+  : "${ALEPH_QA_DSH:?Set an absolute path to the DSH JavaScript entrypoint}"
+  bun_bin="${ALEPH_QA_BUN:-$(command -v bun)}"
+  : "${bun_bin:?Set a path to Bun for offline fixture bundling}"
+  python3 "$HERE/drive_native_dsh.py" prepare "$QA_ROOT" "$ALEPH_QA_DSH" "$bun_bin" || exit 1
+  start_mock /etc/hostname scripted "$QA_ROOT/native-dsh-tools.json" "$QA_ROOT/native-dsh-model.jsonl" || exit 1
+  mkdir -p "$ALEPH_HOME/data" "$QA_ROOT/native-tmp"
+  python3 - "$ALEPH_QA_NODE" "$ALEPH_QA_DSH" "$ALEPH_HOME/data/plugins.toml" "$MOCK_PORT" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+node, dsh, config = map(Path, sys.argv[1:4])
+node, dsh = (path.resolve(strict=True) for path in (node, dsh))
+config.write_text(
+    f"[native_hosts.dsh]\nexecutable = {json.dumps(str(node))}\nentrypoint = {json.dumps(str(dsh))}\n"
+    f"[native_hosts.dsh_model]\nbase_url = 'http://127.0.0.1:{sys.argv[4]}'\n"
+    "model = 'qa-native-dsh-model'\napi_key_env = 'ALEPH_QA_DSH_KEY'\n"
+)
+config.chmod(0o600)
+PY
+  export TMPDIR="$QA_ROOT/native-tmp" ALEPH_QA_DSH_KEY="local-qa-fixture-key"
+  start_server || exit 1
+  python3 "$HERE/drive_native_dsh.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
+  if [ "$RC" -eq 0 ]; then
+    say "restart after the disabled DSH package was updated"
+    stop_server
+    start_server || exit 1
+    python3 "$HERE/drive_native_dsh.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" restart || RC=$?
+  fi
+  ;;
+
+install)
+  say "start server"
+  start_server || exit 1
+  say "drive direct installs"
+  python3 "$HERE/drive_install.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" \
+    "$QA_ROOT" "$BIN" "$CLI" "$INSTALLED" || RC=$?
+  ;;
+
 manifest)
   say "plant plugin trees"
   python3 "$HERE/plant_plugins.py" "$INSTALLED" "$MARKETPLACES" || exit 1
@@ -844,7 +938,7 @@ PY
   fi
   ;;
 *)
-  echo "unknown scenario '$SCENARIO' (manifest | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
+  echo "unknown scenario '$SCENARIO' (manifest | install | native-approval | native-dsh | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
 esac
 
 say "server warnings about plugins"

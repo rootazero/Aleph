@@ -167,10 +167,19 @@ playwright-report/
 agentstructure/
 archive/*
 !/archive/
+!/archive/historical-documents/
+/archive/historical-documents/*
+!/archive/historical-documents/*.md
+!/archive/proptest-regressions/
+/archive/proptest-regressions/**
+!/archive/proptest-regressions/agent_loop/
+!/archive/proptest-regressions/agent_loop/proptest_decision.txt
 !/archive/removed-model-routing-moa/
 !/archive/removed-model-routing-moa/**
 !/archive/removed-terminal-agent-moa/
 !/archive/removed-terminal-agent-moa/**
+!/archive/removed-tauri-shell/
+!/archive/removed-tauri-shell/**
 !docs/archive/
 _bmad/
 

@@ -46,6 +46,13 @@ async def switch(rpc, action, selector=SELECTOR):
     return "error" not in reply
 
 
+async def start_provider(rpc, log):
+    reply = await rpc.call("mcp_config.provider_start", {})
+    result = reply.get("result") or {}
+    log.check("operator starts the MCP provider",
+              result.get("state") == "ready" and result.get("error") is None, str(reply)[:240])
+
+
 async def main(ws_url, root, phase):
     log = Ledger()
     stdio_log = root / "dsh-stdio.jsonl"
@@ -81,16 +88,17 @@ async def main(ws_url, root, phase):
             log.check("discovery initiated no subprocess or HTTP traffic",
                       not stdio_log.exists() and not http_log.exists())
             log.check("exact HTTP enable accepted", await switch(rpc, "enable", HTTP_SELECTOR))
-            for _ in range(80):
-                http = await row(rpc, HTTP_SELECTOR)
-                if http.get("status") == "error":
-                    break
-                await asyncio.sleep(0.25)
-            log.check("HTTP loopback is refused at readiness with no transport traffic",
-                      http.get("status") == "error" and "SSRF blocked" in json.dumps(http)
-                      and not http_log.exists(), str(http))
+            await start_provider(rpc, log)
+            inventory = await rpc.call("mcp.list", {})
+            servers = (inventory.get("result") or {}).get("servers", [])
+            http = next((server for server in servers
+                         if server.get("id") == "plugin:qa-dsh-http/http"), {})
+            log.check("HTTP discovery publishes no tools and sends no loopback traffic",
+                      (http.get("health") or {}).get("status") in {"unhealthy", "stopped"}
+                      and http.get("tool_count") == 0 and not http_log.exists(), str(http))
             log.check("exact HTTP disable accepted", await switch(rpc, "disable", HTTP_SELECTOR))
             log.check("exact stdio enable accepted", await switch(rpc, "enable"))
+        await start_provider(rpc, log)
         log.check("literal stdio server reached live readiness",
                   await wait_tools(rpc, "loaded", {STDIO_TOOL}))
         run = await rpc.call("chat.send", {
@@ -117,6 +125,7 @@ async def main(ws_url, root, phase):
             log.check("install did not invoke the package script or tagged node",
                       not (root / "dsh-postinstall-marker").exists() and not (root / "dsh-tag-marker").exists())
             log.check("exact re-enable accepted", await switch(rpc, "enable"))
+            await start_provider(rpc, log)
             log.check("stdio tool publishes again from the re-enabled instance",
                       await wait_tools(rpc, "loaded", {STDIO_TOOL}))
     return log.verdict()

@@ -1116,12 +1116,6 @@ fn update_header(surface: &Rc<Surface>, id: NodeId) {
     };
     let title_bar = a.title_bar.unwrap_or_default();
     let allowed = Allowed::of(&a);
-    let layout = decoration_layout(
-        &system_layout(),
-        allowed.minimizable,
-        allowed.maximizable,
-        a.closable != Some(false),
-    );
     let want = if title_bar.style == TitleBarStyle::Hidden {
         Header::Hidden
     } else if !allowed.minimizable || !allowed.maximizable {
@@ -1129,6 +1123,18 @@ fn update_header(surface: &Rc<Surface>, id: NodeId) {
     } else {
         Header::System
     };
+    // Aleph keeps the controls on the right in its custom title bar.
+    let layout = if want == Header::Hidden {
+        ":minimize,maximize,close".to_owned()
+    } else {
+        system_layout()
+    };
+    let layout = decoration_layout(
+        &layout,
+        allowed.minimizable,
+        allowed.maximizable,
+        a.closable != Some(false),
+    );
     if want != current {
         let titlebar: Option<gtk::Widget> = match want {
             Header::System => None,
@@ -1157,6 +1163,7 @@ fn update_header(surface: &Rc<Surface>, id: NodeId) {
         let controls = existing.unwrap_or_else(|| {
             let make = |pack: gtk::PackType, align: gtk::Align| {
                 let controls = gtk::WindowControls::new(pack);
+                controls.set_direction(gtk::TextDirection::Ltr);
                 controls.set_halign(align);
                 controls.set_valign(gtk::Align::Start);
                 controls.set_margin_start(MARGIN);

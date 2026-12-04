@@ -200,6 +200,9 @@ def exercise_native_shell(args, root, env, endpoint, origin):
 
     shell = NativeShell(args.shell.resolve(), args.winlist.resolve(), root, env, args.evidence)
     helper = str(args.native_view.resolve())
+    accessibility = root / 'native-accessibility'
+    source = Path(__file__).with_name('nsh_s2_shell') / 'session_restart_ax.swift'
+    subprocess.run(['swiftc', str(source), '-o', str(accessibility)], check=True, timeout=25)
 
     def action(pid):
         def find(text, name, exact=False, timeout=25):
@@ -243,10 +246,27 @@ def exercise_native_shell(args, root, env, endpoint, origin):
                             f'tell first process whose unix id is {pid}', '-e', command,
                             '-e', 'end tell', '-e', 'end tell'], check=True, timeout=15)
 
+        def browser_button(operation):
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                if operation == 'press':
+                    for label in ('Browser', '打开浏览器'):
+                        result = subprocess.run([str(accessibility), 'press', str(pid), label],
+                                                capture_output=True, timeout=5)
+                        if result.returncode == 0:
+                            return
+                else:
+                    tree = json.loads(subprocess.check_output(
+                        [str(accessibility), 'list', str(pid)], timeout=5))
+                    if any({'Browser', '打开浏览器'}.intersection(row['labels']) for row in tree):
+                        return
+                time.sleep(0.3)
+            raise AssertionError('Expected the Browser button in the native Chat toolbar')
+
         if args.packaged:
             find('Overview', 'overview', timeout=50)
         keys('keystroke "3" using command down')
-        click('Browser', 'chat')
+        browser_button('press')
         click('example.com', 'address', exact=False)
         # System Events' text keystroke can misencode ':' under the host input source.
         segments = (origin + '/').split(':')
@@ -267,7 +287,7 @@ def exercise_native_shell(args, root, env, endpoint, origin):
         click('Open other page', 'page', exact=False)
         find('Other tab', 'click')
         click('Back', 'workspace')
-        find('Browser', 'returned-chat')
+        browser_button('list')
 
     shell.run('browser-workspace', shell_environment(endpoint), settle=6, action=action)
 

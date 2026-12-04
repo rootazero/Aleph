@@ -211,6 +211,9 @@ pub struct PluginEntryConfig {
     /// plugin silently re-grant trust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted: Option<bool>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_approval: Option<super::native::NativeApproval>,
 }
 
 /// Fleet-wide half of the owner trust policy.
@@ -251,6 +254,13 @@ pub struct PluginsConfig {
     /// Owner trust policy. See [`PluginTrustConfig`].
     #[serde(default)]
     pub trust: PluginTrustConfig,
+
+    /// Executable and entrypoint selected by the Core operator for each native host.
+    #[serde(
+        default,
+        skip_serializing_if = "super::native::NativeHostsConfig::is_empty"
+    )]
+    pub native_hosts: super::native::NativeHostsConfig,
 
     #[serde(flatten, default)]
     pub(crate) extra: BTreeMap<String, toml::Value>,
@@ -375,6 +385,30 @@ impl PluginsConfig {
         }
     }
 
+    pub(super) fn set_native_approval(
+        &mut self,
+        instance: &PluginInstanceKey,
+        approval: super::native::NativeApproval,
+    ) -> bool {
+        let entry = self.entry_mut(instance);
+        if entry.native_approval.as_ref() == Some(&approval) {
+            return false;
+        }
+        entry.native_approval = Some(approval);
+        true
+    }
+
+    pub(super) fn native_approval(
+        &self,
+        instance: &PluginInstanceKey,
+    ) -> Option<&super::native::NativeApproval> {
+        self.entry(instance).and_then(|entry| {
+            (entry.enabled == Some(true) && entry.trusted != Some(false))
+                .then_some(entry.native_approval.as_ref())
+                .flatten()
+        })
+    }
+
     fn entry_mut(&mut self, instance: &PluginInstanceKey) -> &mut PluginEntryConfig {
         let entries = match instance.scope {
             ScopeKey::Global => &mut self.entries,
@@ -418,11 +452,10 @@ impl PluginsConfig {
 
     pub(crate) fn set_trusted_for(&mut self, instance: &PluginInstanceKey, trusted: bool) -> bool {
         let entry = self.entry_mut(instance);
-        if entry.trusted == Some(trusted) {
-            return false;
-        }
+        let withdrawn = !trusted && entry.native_approval.take().is_some();
+        let changed = entry.trusted != Some(trusted);
         entry.trusted = Some(trusted);
-        true
+        changed || withdrawn
     }
 
     /// Turn allowlist enforcement on or off. Returns `true` when it changed.
@@ -443,11 +476,10 @@ impl PluginsConfig {
 
     pub(crate) fn set_enabled_for(&mut self, instance: &PluginInstanceKey, enabled: bool) -> bool {
         let entry = self.entry_mut(instance);
-        if entry.enabled == Some(enabled) {
-            return false;
-        }
+        let withdrawn = !enabled && entry.native_approval.take().is_some();
+        let changed = entry.enabled != Some(enabled);
         entry.enabled = Some(enabled);
-        true
+        changed || withdrawn
     }
 
     /// This plugin's stored configuration, as JSON.

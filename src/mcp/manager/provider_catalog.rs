@@ -3,10 +3,10 @@
 use aleph_mcp_provider_ipc::{CatalogSnapshot, ConnectionKey, ConnectionStatus};
 use tokio::sync::watch;
 
-use super::provider_resources::{self, ResourceOwnership};
+use super::provider_resources::{ResourceOwnership, ResourcePublication};
 use crate::capability::{
-    descriptor::CapabilityDescriptor,
-    ownership::{OwnerGeneration, RegistrationToken},
+    descriptor::{CapabilityDescriptor, CapabilityId},
+    ownership::OwnerGeneration,
 };
 use crate::sync_primitives::Arc;
 
@@ -15,7 +15,15 @@ struct CatalogState {
     announced_revision: Option<u64>,
     snapshot: Option<Arc<CatalogSnapshot>>,
     retired: bool,
-    resources: Vec<RegistrationToken>,
+    resources: ResourcePublication,
+}
+
+impl CatalogState {
+    fn current_resources(&self) -> Option<&ResourcePublication> {
+        let snapshot = self.snapshot.as_ref()?;
+        (!self.retired && self.announced_revision == Some(snapshot.revision))
+            .then_some(&self.resources)
+    }
 }
 
 /// One catalog belongs to one Core-issued key for its entire lifetime. Old
@@ -53,8 +61,9 @@ impl BindingCatalog {
             {
                 return false;
             }
-            let had_current_resources = !state.resources.is_empty()
-                && state.snapshot.as_ref().map(|view| view.revision) == state.announced_revision;
+            let had_current_resources = state
+                .current_resources()
+                .is_some_and(|resources| !resources.is_empty());
             state.announced_revision = Some(revision);
             if let Some(ownership) = self
                 .resource_ownership
@@ -112,12 +121,7 @@ impl BindingCatalog {
     }
 
     pub(super) fn has_current_snapshot(&self) -> bool {
-        let state = self.state.borrow();
-        !state.retired
-            && state
-                .snapshot
-                .as_ref()
-                .is_some_and(|snapshot| state.announced_revision == Some(snapshot.revision))
+        self.state.borrow().current_resources().is_some()
     }
 
     pub(super) fn ready(&self) -> Option<Arc<CatalogSnapshot>> {
@@ -128,29 +132,34 @@ impl BindingCatalog {
         .then(|| Arc::clone(snapshot))
     }
 
-    pub(super) fn resources(&self) -> Vec<(CapabilityDescriptor, OwnerGeneration)> {
-        let Some(ownership) = &self.resource_ownership else {
-            return Vec::new();
-        };
-        let state = self.state.borrow();
-        let Some(snapshot) = &state.snapshot else {
-            return Vec::new();
-        };
-        if state.retired || state.announced_revision != Some(snapshot.revision) {
-            return Vec::new();
-        }
-        provider_resources::descriptors(snapshot, &ownership.scope)
-            .into_iter()
-            .filter_map(|descriptor| {
-                let token = state
-                    .resources
-                    .iter()
-                    .find(|token| token.capability() == &descriptor.id)?;
-                let generation = ownership.tree.source_binding_generation(token, token)?;
-                Some((descriptor, generation))
+    pub(super) fn resources(
+        &self,
+        visible: impl Fn(&CapabilityDescriptor) -> bool,
+    ) -> Vec<CapabilityDescriptor> {
+        self.resource_ownership
+            .as_ref()
+            .and_then(|ownership| {
+                let state = self.state.borrow();
+                Some(
+                    state
+                        .current_resources()?
+                        .descriptors(&ownership.tree, visible),
+                )
             })
-            .collect()
+            .unwrap_or_default()
     }
+
+    pub(super) fn resource(
+        &self,
+        id: &CapabilityId,
+    ) -> Option<(CapabilityDescriptor, OwnerGeneration)> {
+        let ownership = self.resource_ownership.as_ref()?;
+        self.state
+            .borrow()
+            .current_resources()?
+            .resource(&ownership.tree, id)
+    }
+
     pub(super) fn is_retired(&self) -> bool {
         self.state.borrow().retired
     }
@@ -167,9 +176,7 @@ impl BindingCatalog {
                 .as_ref()
                 .filter(|_| !state.resources.is_empty())
             {
-                for token in state.resources.drain(..) {
-                    ownership.tree.rollback_if_matches(&token);
-                }
+                state.resources.retire(&ownership.tree);
                 ownership.tree.notify_source_bindings_changed();
             }
             true
@@ -280,14 +287,15 @@ mod tests {
             events.try_recv().unwrap(),
             OwnershipChange::SourceBindingsChanged
         );
-        let old = catalog.resources().pop().unwrap();
-        assert_eq!(old.0.id.name, "same:server:same:server:first");
+        let old = catalog.resources(|_| true).pop().unwrap();
+        assert_eq!(old.id.name, "same:server:same:server:first");
+        let (_, previous_generation) = catalog.resource(&old.id).unwrap();
         assert!(catalog.announce(&key, 2));
         assert_eq!(
             events.try_recv().unwrap(),
             OwnershipChange::SourceBindingsChanged
         );
-        assert!(catalog.resources().is_empty());
+        assert!(catalog.resources(|_| true).is_empty());
         assert!(!catalog.commit(first.clone()));
         assert!(events.try_recv().is_err());
 
@@ -297,16 +305,92 @@ mod tests {
             events.try_recv().unwrap(),
             OwnershipChange::SourceBindingsChanged
         );
-        let new = catalog.resources().pop().unwrap();
-        assert_eq!(new.0.id, old.0.id);
-        assert_ne!(new.1, old.1);
+        let new = catalog.resources(|_| true).pop().unwrap();
+        assert_eq!(new.id, old.id);
+        assert_ne!(catalog.resource(&new.id).unwrap().1, previous_generation);
 
         catalog.retire();
         assert_eq!(
             events.try_recv().unwrap(),
             OwnershipChange::SourceBindingsChanged
         );
-        assert!(catalog.resources().is_empty());
+        assert!(catalog.resources(|_| true).is_empty());
+    }
+
+    #[test]
+    fn ordered_resources_and_point_lookup_follow_each_exact_binding() {
+        use crate::capability::ownership::{LifetimeScope, OwnershipTree};
+        use crate::extension::visibility::ScopeKey;
+        use aleph_mcp_provider_ipc::types::McpResourceTemplate;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let key = key(3, 2, "scope", "owner");
+        let catalog = BindingCatalog::new(
+            key.clone(),
+            Some(ResourceOwnership {
+                tree: tree.clone(),
+                scope: ScopeKey::Global,
+            }),
+        );
+        let mut first = snapshot(&key, 1);
+        for uri in ["file:///z", "file:///a"] {
+            first.resources.push(McpResource {
+                uri: uri.into(),
+                name: uri.into(),
+                description: None,
+                mime_type: None,
+            });
+        }
+        first.resource_templates.push(McpResourceTemplate {
+            uri_template: "file:///{path}".into(),
+            name: "template".into(),
+            description: None,
+            mime_type: None,
+        });
+        first.prompts.push(McpPrompt {
+            name: "file:///z".into(),
+            description: None,
+            arguments: Vec::new(),
+        });
+
+        assert!(catalog.commit(first.clone()));
+        let entries = catalog.resources(|_| true);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|d| (d.id.namespace.as_str(), d.id.name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("mcp.resource", "same:server:file:///z"),
+                ("mcp.resource", "same:server:file:///a"),
+                ("mcp.resource-template", "same:server:file:///{path}"),
+                ("mcp.prompt", "same:server:file:///z"),
+            ]
+        );
+        let revoked = &entries[0];
+        assert!(tree.revoke(&revoked.id));
+        assert!(catalog.resource(&revoked.id).is_none());
+        assert_eq!(catalog.resources(|_| true), entries[1..]);
+        let live_generation = tree.bump(LifetimeScope::External).unwrap();
+        for descriptor in &entries[1..] {
+            assert_eq!(
+                catalog.resource(&descriptor.id),
+                Some((descriptor.clone(), live_generation))
+            );
+        }
+
+        assert!(catalog.announce(&key, 2));
+        assert!(catalog.resources(|_| true).is_empty());
+        let id = &entries[3].id;
+        assert!(catalog.resource(id).is_none());
+        first.revision = 2;
+        assert!(!catalog.commit(first.clone()));
+        assert!(catalog.resource(id).is_none());
+        first.resources.remove(0);
+        assert!(catalog.commit(first));
+        assert_ne!(catalog.resource(id).unwrap().1, live_generation);
+        catalog.retire();
+        assert!(catalog.resource(id).is_none());
     }
 
     #[tokio::test]

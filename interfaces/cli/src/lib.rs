@@ -766,7 +766,7 @@ async fn dispatch_plugin(
             // raw to the daemon, which owns the marketplace-vs-git-url
             // classification (R4: the shell no longer decides).
             if source.starts_with("github:") || source.ends_with(".zip") {
-                plugins_cmd::install(server_url, config, &source, json).await
+                plugins_cmd::install_archive(server_url, config, &source, scope, json).await
             } else {
                 let (client, _events) = AlephClient::connect(server_url, config).await?;
                 let result: serde_json::Value = client
@@ -790,9 +790,12 @@ async fn dispatch_plugin(
         PluginAction::Uninstall { name } => {
             plugins_cmd::uninstall(server_url, config, &name, json).await
         }
-        PluginAction::Enable { name } => plugins_cmd::enable(server_url, config, &name, json).await,
-        PluginAction::Disable { name } => {
-            plugins_cmd::disable(server_url, config, &name, json).await
+        PluginAction::Enable {
+            name,
+            native_digest,
+        } => plugins_cmd::enable(server_url, config, &name, native_digest, json).await,
+        PluginAction::Disable { name, selector } => {
+            plugins_cmd::disable(server_url, config, &name, selector, json).await
         }
         PluginAction::Call {
             plugin,
@@ -801,7 +804,9 @@ async fn dispatch_plugin(
         } => plugins_cmd::call(server_url, config, &plugin, &tool, params.as_deref(), json).await,
         PluginAction::Update { name } => plugins_cmd::update(server_url, config, &name, json).await,
         PluginAction::Reload { name } => plugins_cmd::reload(server_url, config, &name, json).await,
-        PluginAction::Info { name } => plugins_cmd::info(server_url, config, &name, json).await,
+        PluginAction::Info { name, native } => {
+            plugins_cmd::info(server_url, config, &name, native, json).await
+        }
         // Dev tools (local, no server)
         PluginAction::Init {
             name,

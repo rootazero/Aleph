@@ -8,8 +8,8 @@ use serde_json::Value;
 use crate::output;
 use aleph_client::{AlephClient, CliConfig, CliError, CliResult};
 use aleph_protocol::plugins::{
-    PluginCallToolParams, PluginInstallParams, PluginListResult, PluginNameParams,
-    PluginReloadParams, PluginRuntimeStatus,
+    InstallFromZipParams, PluginCallToolParams, PluginListResult, PluginNameParams,
+    PluginReloadParams, PluginRuntimeStatus, PluginToggleParams,
 };
 
 /// Render an empty string as a dash.
@@ -30,12 +30,18 @@ fn dash_if_empty(value: &str) -> String {
 /// The daemon's `installFromZip` handler accepts base64-encoded zip *content*
 /// (not a filesystem path), so the same call works whether the daemon is local
 /// or remote. Keeping the encoding here keeps the interface a pure I/O shim (R4).
-fn zip_install_params(zip_path: &std::path::Path) -> CliResult<Value> {
+fn zip_install_params(
+    zip_path: &std::path::Path,
+    scope: String,
+) -> CliResult<InstallFromZipParams> {
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
     let bytes = fs::read(zip_path).map_err(|e| {
         CliError::Other(format!("Failed to read zip '{}': {e}", zip_path.display()))
     })?;
-    Ok(serde_json::json!({ "data": BASE64.encode(bytes) }))
+    Ok(InstallFromZipParams {
+        data: BASE64.encode(bytes),
+        scope: Some(scope),
+    })
 }
 
 /// Download a file via curl to a local path
@@ -118,15 +124,15 @@ pub async fn list(server_url: &str, config: &CliConfig, json: bool) -> CliResult
     Ok(())
 }
 
-/// Install a plugin from source (URL, path, zip, or github:owner/repo[/name])
-pub async fn install(
+/// Send a local archive or GitHub release asset to the Gateway for scoped installation.
+pub(crate) async fn install_archive(
     server_url: &str,
     config: &CliConfig,
     source: &str,
+    scope: String,
     json: bool,
 ) -> CliResult<()> {
-    // Handle github: prefix — fetch latest release from GitHub API and install from ZIP
-    if source.starts_with("github:") {
+    let params = if source.starts_with("github:") {
         let (owner, repo, _plugin_name) = parse_github_source(source)?;
 
         // Fetch latest release from GitHub API
@@ -176,64 +182,25 @@ pub async fn install(
             .ok_or_else(|| CliError::Other("No download URL in asset".into()))?
             .to_string();
 
-        // Download to temp file
-        let tmp_dir = std::env::temp_dir().join("aleph-plugin-download");
-        fs::create_dir_all(&tmp_dir).map_err(|e| {
-            // Propagate with context: a failed dir create used to surface as
-            // "No such file or directory" from the next write, blaming the
-            // download instead of the directory it could not create.
-            CliError::Other(format!(
-                "cannot create download directory {}: {e}",
-                tmp_dir.display()
-            ))
-        })?;
-        let filename = download_url.rsplit('/').next().unwrap_or("plugin.zip");
-        let zip_path = tmp_dir.join(filename);
+        let tmp_dir = tempfile::Builder::new()
+            .prefix("aleph-plugin-download-")
+            .tempdir()
+            .map_err(|e| {
+                CliError::Other(format!("Cannot create plugin download directory: {e}"))
+            })?;
+        let zip_path = tmp_dir.path().join("plugin.zip");
 
         if !json {
             println!("Downloading plugin from {download_url}...");
         }
         download_file(&download_url, &zip_path)?;
-
-        // Now install via the zip: the daemon expects base64-encoded content.
-        let (client, _events) = AlephClient::connect(server_url, config).await?;
-        let params = zip_install_params(&zip_path)?;
-        let result: Value = client.call("plugins.installFromZip", Some(params)).await?;
-
-        if json {
-            output::print_json(&result);
-        } else {
-            println!("Plugin installed from '{source}'.");
-        }
-
-        client.close().await?;
-        // Clean up
-        let _ = fs::remove_file(&zip_path);
-        return Ok(());
-    }
-
-    let (client, _events) = AlephClient::connect(server_url, config).await?;
-
-    // Field names must match the daemon's RPC param structs:
-    //   plugins.install        → InstallParams { url }
-    //   plugins.installFromZip → InstallFromZipParams { data: base64 }
-    let (method, params) = if source.ends_with(".zip") {
-        (
-            "plugins.installFromZip",
-            zip_install_params(std::path::Path::new(source))?,
-        )
+        zip_install_params(&zip_path, scope)?
     } else {
-        (
-            "plugins.install",
-            serde_json::to_value(PluginInstallParams {
-                url: source.to_string(),
-                scope: None,
-            })
-            .unwrap_or_default(),
-        )
+        zip_install_params(std::path::Path::new(source), scope)?
     };
 
-    let result: Value = client.call(method, Some(params)).await?;
+    let (client, _events) = AlephClient::connect(server_url, config).await?;
+    let result: Value = client.call("plugins.installFromZip", Some(params)).await?;
 
     if json {
         output::print_json(&result);
@@ -271,12 +238,22 @@ pub async fn uninstall(
 }
 
 /// Enable a disabled plugin
-pub async fn enable(server_url: &str, config: &CliConfig, name: &str, json: bool) -> CliResult<()> {
+pub async fn enable(
+    server_url: &str,
+    config: &CliConfig,
+    name: &str,
+    native_digest: Option<String>,
+    json: bool,
+) -> CliResult<()> {
     let (client, _events) = AlephClient::connect(server_url, config).await?;
 
-    let params = PluginNameParams {
+    let target = PluginNameParams {
         name: name.to_string(),
-        selector: None,
+        selector: native_digest.as_ref().map(|_| name.to_owned()),
+    };
+    let params = PluginToggleParams {
+        target,
+        native_digest,
     };
     let result: Value = client.call("plugins.enable", Some(params)).await?;
 
@@ -295,13 +272,14 @@ pub async fn disable(
     server_url: &str,
     config: &CliConfig,
     name: &str,
+    selector: bool,
     json: bool,
 ) -> CliResult<()> {
     let (client, _events) = AlephClient::connect(server_url, config).await?;
 
     let params = PluginNameParams {
         name: name.to_string(),
-        selector: None,
+        selector: selector.then(|| name.to_owned()),
     };
     let result: Value = client.call("plugins.disable", Some(params)).await?;
 
@@ -402,9 +380,29 @@ pub async fn reload(server_url: &str, config: &CliConfig, name: &str, json: bool
 }
 
 /// Show detailed info about a specific plugin
-pub async fn info(server_url: &str, config: &CliConfig, name: &str, json: bool) -> CliResult<()> {
+pub async fn info(
+    server_url: &str,
+    config: &CliConfig,
+    name: &str,
+    native: bool,
+    json: bool,
+) -> CliResult<()> {
     let (client, _events) = AlephClient::connect(server_url, config).await?;
 
+    if native {
+        let result: Value = client
+            .call(
+                "plugins.list",
+                Some(serde_json::json!({"nativePreview": name})),
+            )
+            .await?;
+        let preview = result
+            .get("nativePreview")
+            .ok_or_else(|| CliError::Other("Gateway did not return native approval data".into()))?;
+        output::print_json(preview);
+        client.close().await?;
+        return Ok(());
+    }
     let result: Value = client.call("plugins.list", None::<()>).await?;
 
     // This used to call `result.as_array()` on a response the server has
@@ -461,6 +459,17 @@ pub async fn info(server_url: &str, config: &CliConfig, name: &str, json: bool) 
 mod tests {
     use super::*;
     use aleph_protocol::plugins::PluginRow;
+
+    #[test]
+    fn archive_request_preserves_project_scope() {
+        let archive = tempfile::NamedTempFile::new().unwrap();
+        fs::write(archive.path(), b"zip bytes").unwrap();
+        let params = zip_install_params(archive.path(), "project".into()).unwrap();
+        assert_eq!(
+            serde_json::to_value(params).unwrap(),
+            serde_json::json!({"data": "emlwIGJ5dGVz", "scope": "project"})
+        );
+    }
 
     /// The two tests this replaces were `assert!("my-plugin.zip".ends_with(".zip"))`
     /// and a `json!` literal compared with itself. Both were green for the

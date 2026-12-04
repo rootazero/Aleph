@@ -33,6 +33,11 @@ pub(super) const BROWSER_OWNER: OwnerIdentity =
     owner("browser", "ALEPH_BROWSER_PROVIDER_OWNER_TOKEN", false);
 pub(super) const MCP_OWNER: OwnerIdentity =
     owner("MCP provider", "ALEPH_MCP_PROVIDER_OWNER_TOKEN", true);
+pub(super) const NATIVE_PLUGIN_OWNER: OwnerIdentity = owner(
+    "native plugin host",
+    "ALEPH_NATIVE_PLUGIN_OWNER_TOKEN",
+    false,
+);
 
 const fn owner(
     _name: &'static str,

@@ -870,8 +870,11 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     const before = frames.length;
     await page.getByText('Enable scheduled job', { exact: true }).click();
     await page.getByText('Job status · Enabled', { exact: true }).waitFor();
-    const [toggled, refreshed] = frames.slice(before);
-    assert.deepEqual(frames.slice(before).map(({ request }) => request.method), ['cron.toggle', 'cron.list']);
+    const progressed = frames.slice(before);
+    const writes = progressed.filter(({ request }) => !['cron.list', 'cron.runs'].includes(request.method));
+    assert.deepEqual(writes.map(({ request }) => request.method), ['cron.toggle']);
+    const [toggled] = writes;
+    const refreshed = progressed.find(({ request }) => request.method === 'cron.list');
     assert.deepEqual(toggled.request.params, { job_id: jobId, enabled: true });
     assert.deepEqual(toggled.response.result, { job_id: jobId, enabled: true });
     assert.equal(refreshed.response.result.jobs.find(({ id }) => id === jobId).enabled, true);
@@ -883,10 +886,13 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     await page.getByText('Run scheduled job now', { exact: true }).click();
     await page.getByText('Run queued. Check Recent runs for its result.', { exact: true }).waitFor();
     const progressed = frames.slice(before);
-    assert.deepEqual(progressed.map(({ request }) => request.method), ['cron.run', 'cron.list']);
-    assert.deepEqual(progressed[0].request.params, { job_id: jobId });
-    assert.equal(progressed[0].response.result.triggered, jobId);
-    assert.equal(progressed[0].response.result.status, 'queued');
+    const writes = progressed.filter(({ request }) => !['cron.list', 'cron.runs'].includes(request.method));
+    assert.deepEqual(writes.map(({ request }) => request.method), ['cron.run']);
+    assert.deepEqual(writes[0].request.params, { job_id: jobId });
+    assert.equal(writes[0].response.result.triggered, jobId);
+    assert.equal(writes[0].response.result.status, 'queued');
+    assert.ok(progressed.some(({ request, response }) => request.method === 'cron.list' &&
+      response.result.jobs.some(({ id }) => id === jobId)));
     await page.screenshot({ path: shot('scheduled-job-queued-narrow') });
     step('scheduled_job_queued', { width, jobId });
   }
@@ -901,9 +907,12 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     await page.getByText('Scheduled job deleted.', { exact: true }).waitFor();
     await page.getByText('No scheduled jobs.', { exact: true }).waitFor();
     const progressed = frames.slice(before);
-    assert.deepEqual(progressed.map(({ request }) => request.method), ['cron.delete', 'cron.list']);
-    assert.deepEqual(progressed[0].response.result, { deleted: jobId });
-    assert.equal(progressed[1].response.result.jobs.some(({ id }) => id === jobId), false);
+    const writes = progressed.filter(({ request }) => !['cron.list', 'cron.runs'].includes(request.method));
+    assert.deepEqual(writes.map(({ request }) => request.method), ['cron.delete']);
+    assert.deepEqual(writes[0].request.params, { job_id: jobId });
+    assert.deepEqual(writes[0].response.result, { deleted: jobId });
+    const refreshed = progressed.find(({ request }) => request.method === 'cron.list');
+    assert.equal(refreshed.response.result.jobs.some(({ id }) => id === jobId), false);
     await page.screenshot({ path: shot('scheduled-job-deleted-narrow') });
     step('scheduled_job_deleted', { width, jobId });
   } else {
@@ -1666,7 +1675,8 @@ async function verifyChatCache(page, reply, step) {
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Show cache usage from this provider call');
   await composer.press('Enter');
-  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  await page.getByTestId('chat-transcript').getByText(reply, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Context', exact: true }).click();
   const cache = page.getByText('Cache 75%', { exact: true });
   await cache.waitFor();
   await page.getByRole('button', { name: 'Start new conversation', exact: true }).click();
@@ -1690,7 +1700,7 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   const prompt = 'Test the selected Chat model';
   await composer.fill(prompt);
   await composer.press('Enter');
-  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  await page.getByTestId('chat-transcript').getByText(reply, { exact: true }).waitFor();
   const sends = chat.slice(start).filter(({ request }) => request.method === 'chat.send');
   assert.equal(sends.length, 1);
   assert.deepEqual(sends[0].request.params.model_override, {
@@ -1699,7 +1709,12 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   assert.ok(sends[0].response.result.run_id);
   // The fixture provider bills 100 prompt and 12 output tokens for this turn.
   const occupancy = page.getByText(/^112 \/ [\d,]+ tokens$/, { exact: true });
+  const contextButton = page.getByRole('button', { name: 'Context', exact: true });
+  assert.equal(context.length, 0, 'Context must be read on demand');
+  await contextButton.click();
   await occupancy.waitFor();
+  await page.getByText(/^Last measured request · turn \d+$/).waitFor();
+  assert.equal(context.length, 1);
   await page.screenshot({ path: shot('chat-model-narrow') });
   step('chat_model', { narrowWidth: 390, model: choice.model, provider: choice.provider });
 
@@ -1712,13 +1727,14 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   const saved = sessions.flatMap(({ response }) => response.result?.sessions ?? []).find((row) => row.key === sessionKey);
   assert.ok(saved, 'Sessions did not list the original conversation');
   await page.getByRole('button', { name: `Open chat ${saved.topic || saved.label || saved.key}`, exact: true }).click();
-  await occupancy.waitFor();
+  await contextButton.waitFor();
   assert.ok(chat.slice(historyStart).some(({ request, response }) => request.method === 'chat.history' &&
     request.params?.session_key === sessionKey && response.result?.messages?.some((row) =>
       row.role === 'assistant' && row.context_tokens === 112 && row.context_window > 0)),
   'Expected the original session and persisted measurement after reopening');
-  assert.equal(context.length, 0, 'Context must be read on demand');
-  await page.getByRole('button', { name: 'Context', exact: true }).click();
+  assert.equal(context.length, 1, 'Reopening a conversation must not fetch Context');
+  await contextButton.click();
+  await occupancy.waitFor();
   await page.getByText(/^Last measured request · turn \d+$/).waitFor();
   function verifyCounts(index, sessionKey) {
     const { request, response } = context[index];
@@ -1732,19 +1748,20 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
     const schemaBytes = measured.tools.reduce((bytes, tool) => bytes + tool.schema_bytes + tool.description_bytes, 0);
     return { turn: measured.turn, promptBytes, schemaBytes };
   }
-  const counts = verifyCounts(0, sessionKey);
+  const counts = verifyCounts(1, sessionKey);
+  assert.deepEqual(verifyCounts(0, sessionKey), counts);
   await page.getByText(`System Prompt · ${counts.promptBytes} bytes sent`, { exact: true }).waitFor();
   await page.getByText(`Tool schemas · ${counts.schemaBytes} bytes`, { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Refresh Context', exact: true }).click();
   await page.getByText(`Last measured request · turn ${counts.turn}`, { exact: true }).waitFor();
-  assert.deepEqual(verifyCounts(1, sessionKey), counts);
+  assert.deepEqual(verifyCounts(2, sessionKey), counts);
   await page.screenshot({ path: shot('chat-context-narrow') });
   await newConversation.click();
   await page.getByText('New conversation', { exact: true }).waitFor();
   assert.equal(await page.getByText(/^Last measured request/).count(), 0);
   assert.equal(await occupancy.count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Refresh Context', exact: true }).count(), 0);
-  assert.equal(context.length, 2);
+  assert.equal(context.length, 3);
   step('chat_context', { narrowWidth: 390, sessionKey, ...counts, reads: context.length, removedOnNewConversation: true });
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -1765,9 +1782,10 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   assert.deepEqual(history()[0].response.result.messages, []);
   assert.equal(history()[0].request.params.room_project_id, projectId);
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  const transcript = page.getByTestId('chat-transcript');
   await composer.fill(prompt);
   await composer.press('Enter');
-  await page.getByText(reply, { exact: true }).first().waitFor();
+  await transcript.getByText(reply, { exact: true }).waitFor();
   const sends = chat.filter(({ request }) => request.method === 'chat.send');
   assert.equal(sends.length, 1);
   assert.equal(sends[0].request.params.project_id, projectId);
@@ -1777,7 +1795,7 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   await page.getByLabel('Open Projects', { exact: true }).click();
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
   await page.getByText('Open project chat', { exact: true }).click();
-  await page.getByText(reply, { exact: true }).waitFor();
+  await transcript.getByText(reply, { exact: true }).waitFor();
   assert.equal(claims().length, 2);
   assert.equal(claims()[1].response.result.session_key, sessionKey);
   const reopened = history().slice(beforeReopen).find(({ response }) =>
@@ -2153,8 +2171,14 @@ async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
   await page.getByRole('button', { name: 'Set skill scope standalone', exact: true }).click();
   await page.getByText('Scope: standalone', { exact: true }).waitFor();
   await page.getByText('Skill settings confirmed.', { exact: true }).waitFor();
-  assert.deepEqual(frames.filter(({ request }) => request.method === 'skills.update')
-    .map(({ request }) => request.params), [
+  const updates = frames.filter(({ request }) => request.method === 'skills.update');
+  const keys = updates.map(({ request }) => request.params.idempotency_key);
+  for (const key of keys) assert.match(key, /^[0-9a-f-]{36}$/i);
+  assert.equal(new Set(keys).size, updates.length);
+  assert.deepEqual(updates.map(({ request }) => {
+    const { idempotency_key, ...params } = request.params;
+    return params;
+  }), [
     { skill_id: 's5-persona-check', enabled: false },
     { skill_id: 's5-persona-check', scope: 'standalone' },
   ]);
@@ -2348,6 +2372,7 @@ async function run(fixturePath) {
     const reasoningSessionFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'sessions.') : [];
     const roomChatFrames = fixture.project_chat_reply ? recordRpcFrames(page, 'chat.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
+    const agentSkillFrames = fixture.agent_catalog ? recordRpcFrames(page, 'skills.') : null;
     const sessionListFrames = recordRpcFrames(page, 'sessions.list');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -2637,9 +2662,14 @@ async function run(fixturePath) {
       assert.deepEqual(teams.request.params, { agent_id: 'main' });
       assert.deepEqual(teams.response.result.teams.map((team) => team.id), ['s5-agent-team']);
       await page.getByLabel('Agent skills', { exact: true }).click();
+      await page.getByText('The Skills provider is dormant. Refresh to start it.').waitFor();
+      assert.equal(agentSkillFrames.filter(({ request }) => request.method === 'skills.refresh').length, 0);
+      await page.getByRole('button', { name: 'Refresh skills', exact: true }).click();
       const filter = page.getByLabel('Find Agent skills', { exact: true });
       await filter.fill('s5-persona-check');
       await page.getByLabel('Disable s5-persona-check', { exact: true }).click();
+      const refresh = agentSkillFrames.find(({ request }) => request.method === 'skills.refresh');
+      assert.ok(refresh?.response?.result?.skills?.some(({ id }) => id === 's5-persona-check'));
       await page.getByText('Save skills', { exact: true }).click();
       await page.getByText('Agent skill configuration saved.', { exact: true }).waitFor();
       await page.getByLabel('Allow s5-persona-check', { exact: true }).waitFor();

@@ -1743,6 +1743,32 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
     ) -> Result<RegistrationHandle, ToolError> {
+        self.replace_guarded(descriptor, handler, max_result_tokens, None)
+    }
+
+    pub(crate) fn replace_registration(
+        &self,
+        registration: &RegistrationHandle,
+        descriptor: ToolCapabilityDescriptor,
+        handler: Arc<dyn ToolHandler>,
+    ) -> Result<RegistrationHandle, ToolError> {
+        if registration.name != descriptor.name
+            || !registration.shared.ptr_eq(&Arc::downgrade(&self.shared))
+        {
+            return Err(ToolError::NotFound {
+                name: descriptor.name,
+            });
+        }
+        self.replace_guarded(descriptor, handler, None, Some(registration.revision))
+    }
+
+    fn replace_guarded(
+        &self,
+        descriptor: ToolCapabilityDescriptor,
+        handler: Arc<dyn ToolHandler>,
+        max_result_tokens: Option<usize>,
+        expected_revision: Option<u64>,
+    ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
         let mut observations = Vec::new();
@@ -1754,6 +1780,12 @@ impl ToolHandlerRegistry {
                 let Some(incumbent) = current.value.entry(&name) else {
                     return Err(ToolError::NotFound { name: name.clone() });
                 };
+                if expected_revision.is_some_and(|rev| {
+                    incumbent.descriptor.revision != rev
+                        || incumbent.descriptor.source != descriptor.source
+                }) {
+                    return Err(ToolError::NotFound { name: name.clone() });
+                }
                 if incumbent.cold.is_some()
                     || incumbent.ready.is_some()
                     || current.value.has_plugin_source(&descriptor.source)

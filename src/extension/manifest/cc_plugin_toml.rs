@@ -51,6 +51,9 @@ pub struct CcPluginToml {
     /// Plugin version (semver)
     pub version: Option<String>,
 
+    /// Claude Code settings are detected for diagnostics only.
+    pub settings: Option<serde::de::IgnoredAny>,
+
     /// Plugin description
     pub description: Option<String>,
 
@@ -394,6 +397,10 @@ use crate::extension::types::PluginOrigin;
 pub struct ClaudeCodeTomlAdapter;
 
 impl ManifestAdapter for ClaudeCodeTomlAdapter {
+    fn has_candidate_marker(&self, plugin_dir: &Path) -> bool {
+        inputs::is_file(plugin_dir.join(CC_PLUGIN_TOML))
+    }
+
     fn detect(&self, plugin_dir: &Path) -> bool {
         inputs::exists(plugin_dir.join(CC_PLUGIN_TOML))
     }
@@ -407,6 +414,7 @@ impl ManifestAdapter for ClaudeCodeTomlAdapter {
         let commands = raw.commands.take();
         let agents = raw.agents.take();
         let hooks = raw.hooks.take();
+        let has_settings = raw.settings.is_some();
         // The runtime kind also depends on the presence of this declaration.
         let mcp_servers = raw.mcp_servers.clone();
         let manifest = manifest_from_toml(raw, plugin_dir)
@@ -486,7 +494,12 @@ impl ManifestAdapter for ClaudeCodeTomlAdapter {
             },
             permissions: manifest.permissions.clone(),
             runtime_manifest: Some(manifest),
-            diagnostics: Vec::new(),
+            native: None,
+            diagnostics: component_source::unprojected_settings(
+                plugin_dir,
+                CC_PLUGIN_TOML,
+                has_settings,
+            ),
         })
     }
 

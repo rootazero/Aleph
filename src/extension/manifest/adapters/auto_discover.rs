@@ -17,14 +17,30 @@ use crate::extension::types::PluginOrigin;
 
 pub struct AutoDiscoverAdapter;
 
+const CONTRIBUTION_DIRS: &[&str] = &["skills", "commands", "agents", "hooks"];
+const SIDECARS: &[&str] = &["hooks.json", ".mcp.json"];
+
 impl ManifestAdapter for AutoDiscoverAdapter {
+    fn has_candidate_marker(&self, dir: &Path) -> bool {
+        CONTRIBUTION_DIRS
+            .iter()
+            .any(|relative| inputs::is_dir_no_follow(dir.join(relative)))
+            || SIDECARS
+                .iter()
+                .any(|relative| inputs::is_file(dir.join(relative)))
+    }
+
     fn detect(&self, dir: &Path) -> bool {
-        inputs::is_dir(dir.join("skills"))
-            || inputs::is_dir(dir.join("commands"))
-            || inputs::is_dir(dir.join("agents"))
-            || inputs::exists(dir.join("hooks"))
-            || inputs::exists(dir.join("hooks.json"))
-            || inputs::exists(dir.join(".mcp.json"))
+        CONTRIBUTION_DIRS.iter().any(|relative| {
+            let path = dir.join(relative);
+            if *relative == "hooks" {
+                inputs::exists(path)
+            } else {
+                inputs::is_dir(path)
+            }
+        }) || SIDECARS
+            .iter()
+            .any(|relative| inputs::exists(dir.join(relative)))
     }
 
     fn parse(&self, dir: &Path) -> Result<AdapterOutput> {
@@ -107,6 +123,7 @@ impl ManifestAdapter for AutoDiscoverAdapter {
             },
             permissions: vec![],
             runtime_manifest: super::super::auto_discover_manifest(dir).ok(),
+            native: None,
             diagnostics: Vec::new(),
         })
     }

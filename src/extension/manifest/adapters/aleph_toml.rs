@@ -23,6 +23,11 @@ use crate::extension::types::PluginOrigin;
 pub struct AlephTomlAdapter;
 
 impl ManifestAdapter for AlephTomlAdapter {
+    fn has_candidate_marker(&self, plugin_dir: &Path) -> bool {
+        inputs::is_file(plugin_dir.join(ALEPH_PLUGIN_TOML))
+            || inputs::is_file(plugin_dir.join(super::super::ALEPH_PLUGIN_MANIFEST))
+    }
+
     fn detect(&self, plugin_dir: &Path) -> bool {
         inputs::exists(plugin_dir.join(ALEPH_PLUGIN_TOML))
     }
@@ -97,6 +102,7 @@ impl ManifestAdapter for AlephTomlAdapter {
             },
             permissions: manifest.permissions.clone(),
             runtime_manifest: Some(manifest),
+            native: None,
             diagnostics: Vec::new(),
         })
     }

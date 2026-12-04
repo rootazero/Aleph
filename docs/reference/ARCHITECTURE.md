@@ -216,6 +216,12 @@ A live facet-filtered subscription tracks the Tool names represented by its snap
 
 实时 facet 订阅记录快照和已入队变更所表示的 Tool 名称。注册表替换可使 Tool 进入、退出或留在作用域内，宿主以该次发布的 revision 发送 `Registered`、`Unregistered` 或 `Replaced`。队列溢出时，`Invalidated` 和新快照替换待发送变更，并同步重置成员集合。
 
+### 出站 MCP 目录读取 / Outbound MCP catalog reads
+
+已挂载的 Zahir 从 Core 的 `BindingCatalog` 读取出站 MCP Resource、Template、Prompt。连接目录决定连接活性与 PluginAccess。成功提交的目录保存有序描述符、完整 ID 索引和精确注册令牌。`OwnershipTree` 逐次提供实时 generation。Zahir 在列举和解析时应用请求可见性，验证时按发放连接键定位并比较完整 lease。读取路径只访问已有目录和连接。 [MCP Capability](MCP_CAPABILITY.md)
+
+The mounted Zahir reads outbound MCP Resources, templates, and prompts from the Core `BindingCatalog`. The connection definitions own liveness and PluginAccess. Each committed catalog holds ordered descriptors, a full-ID index and exact registration tokens. `OwnershipTree` supplies the live generation on each read. Zahir applies request visibility when listing and resolving, and validates the full lease against its issuing connection key. Reads use the existing catalogs and connections. [MCP Capability](MCP_CAPABILITY.md)
+
 ### Current Generic Gateway source-owned capability read/lease slice / 当前 Generic Gateway 源所有 capability read/lease 切片（2026-10-30）
 
 The bounded Generic Gateway implementation now has a source-owned asynchronous read/lease surface over existing `ChannelRegistry` Bound entries. `describe_bound_capabilities`, `list_bound_capabilities`, and `project_bound_capabilities` share one source publication cut. `resolve_bound_capability` captures source evidence, validates provider generation and ownership without holding source locks, then revalidates the source cut before returning `BoundChannelCapture`. This is a derived read model over `ChannelRegistry`, `ProviderHandle`, and `OwnershipTree`; it is not a second registry, descriptor catalog, runtime table, `CapabilityBackend`, or universal `ZahirFacade` mount.

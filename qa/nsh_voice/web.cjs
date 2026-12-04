@@ -361,8 +361,15 @@ async function run(fixturePath) {
     wire = observe(page, fixture.origin);
     report.phase = 'pair';
     const response = await page.goto(`${fixture.origin}/v1/panel/`);
-    check(response?.ok() && createHash('sha256').update(await response.body()).digest('hex') ===
-      fixture.panel_index_sha256, 'served_panel_matches_fixture');
+    check(response?.ok(), 'served_panel_response');
+    const servedIndex = await response.text();
+    const bootTag = /(<script type="module") nonce="([A-Za-z0-9+/]{32})"( data-aleph-nsh-boot src="nsh-start\.)/;
+    const nonce = servedIndex.match(bootTag)?.[2];
+    check(nonce && response.headers()['content-security-policy']?.includes(`'nonce-${nonce}'`),
+      'served_panel_boot_nonce');
+    const index = servedIndex.replace(bootTag, '$1$3');
+    check(createHash('sha256').update(index).digest('hex') === fixture.panel_index_sha256,
+      'served_panel_matches_fixture');
     await page.getByText('Pair this browser with Aleph').waitFor();
     await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.ticket);
     await page.getByText('Pair with ticket').click();

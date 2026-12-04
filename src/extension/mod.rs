@@ -49,6 +49,8 @@ pub mod manifest;
 pub mod mcp_config;
 #[cfg(test)]
 mod mcp_plugin_tests;
+pub(crate) mod native;
+mod native_runtime;
 mod panel;
 pub(crate) mod panel_publication;
 mod plugin_ops;
@@ -325,6 +327,7 @@ pub struct ExtensionManager {
     /// Instance ownership, not a callable registry or a desired-state store.
     runtime_owners:
         Arc<StdMutex<HashMap<visibility::PluginInstanceKey, Arc<runtime_owner::RuntimeOwner>>>>,
+    native_mounts: StdMutex<HashMap<visibility::PluginInstanceKey, native_runtime::MountedNative>>,
 
     /// Weak self-reference installed at the single Arc ownership boundary.
     /// Retained activation work may borrow the live manager's authorities
@@ -511,6 +514,7 @@ impl ExtensionManager {
             reload_count: AtomicU64::new(0),
             scopes: Arc::new(StdMutex::new(HashMap::new())),
             runtime_owners: Arc::new(StdMutex::new(HashMap::new())),
+            native_mounts: StdMutex::new(HashMap::new()),
             activation_manager: StdMutex::new(None),
             owner_trust_policy: Arc::new(crate::sync_primitives::RwLock::new(owner_trust_policy)),
             plugins_config,
@@ -1428,6 +1432,7 @@ impl ExtensionManager {
         &self,
         ctx: &visibility::VisibilityCtx,
     ) -> Vec<ToolRegistration> {
+        let native_tools = self.ready_native_tools();
         let view = self
             .plugin_runtime_view
             .read()
@@ -1435,8 +1440,9 @@ impl ExtensionManager {
         let mut visible: Vec<ToolRegistration> = view
             .tools
             .values()
-            .filter(|tool| view.package_visible(&tool.plugin_id, ctx))
             .cloned()
+            .chain(native_tools)
+            .filter(|tool| view.package_visible(&tool.plugin_id, ctx))
             .collect();
         visible.sort_by(|a, b| view.tool_order(a, b));
         let mut seen = HashSet::new();
