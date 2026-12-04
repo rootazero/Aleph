@@ -94,7 +94,7 @@ start_server() {
   ALEPH_QA_REPLAY_PAUSE="$replay_pause" "$BIN" start >>"$QA_ROOT/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 90); do
-    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && return 0
+    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/ready" 2>/dev/null && return 0
     kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died on boot" >&2; tail -40 "$QA_ROOT/server.log" >&2; return 1; }
     sleep 0.5
   done
@@ -217,9 +217,19 @@ say "generate a baseline config"
 # owns makes the generation boot as isolated as the real one.
 timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
 GEN_PID=$!
-for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
+# Wait for the bootstrap server to finish initializing its databases before
+# stopping it. The config file is written before the security migration runs.
+gen_ready=0
+for _ in $(seq 1 50); do
+  if [ -f "$CONFIG" ] && curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/ready" 2>/dev/null; then
+    gen_ready=1
+    break
+  fi
+  kill -0 "$GEN_PID" 2>/dev/null || break
+  sleep 0.5
+done
 kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
-[ -f "$CONFIG" ] || { echo "no config generated at $CONFIG" >&2; tail -20 "$QA_ROOT/gen.log" >&2; exit 1; }
+[ "$gen_ready" = 1 ] || { echo "config generation did not become ready at $CONFIG" >&2; tail -20 "$QA_ROOT/gen.log" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Every stage is Node (the `node` guard sits above the first use, next to the
@@ -311,7 +321,9 @@ case "$STAGE" in
   replay-*)
     export ALEPH_QA_REPLAY_DIR="$QA_ROOT/replay-barriers"
     mkdir -p "$ALEPH_QA_REPLAY_DIR"
-    node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false "$BASH_POLICY" || exit 1
+    # Recovery rechecks the current Ask-tier policy. Grant the one audited tool
+    # explicitly so the denial scenario can revoke that same grant after death.
+    node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false "$BASH_POLICY" replay-allow || exit 1
     start_server original-admission || exit 1
     drive replay send || exit 1
     hard_kill_server
