@@ -1,10 +1,44 @@
-//! From a wire `FileChange` to paintable rows. Unified layout only (spec
-//! R-3 / §5): every row has an old/new line number, a tag, and spans where
-//! `emphasis` marks the changed words of a paired Del/Add line (a second
-//! LCS over tokens — pi-cc-extensions `diff-inline.ts`), budgeted so a
-//! minified file never costs a quadratic table.
+//! Paintable unified and split rows from Aleph's structured file changes.
+//! Word spans and output rows have independent budgets.
 
-use aleph_protocol::file_change::{FileChange, Hunk, LineTag, Unavailable};
+use aleph_protocol::file_change::{FileChange, Hunk, HunkLine, LineTag, Unavailable};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffViewMode {
+    #[default]
+    Auto,
+    Unified,
+    Split,
+}
+
+impl DiffViewMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "unified" => Some(Self::Unified),
+            "split" => Some(Self::Split),
+            _ => None,
+        }
+    }
+
+    pub fn split_at(self, width: u32, auto_min: u32, split_min: u32) -> bool {
+        match self {
+            Self::Auto => width >= auto_min.max(split_min),
+            Self::Split => width >= split_min,
+            Self::Unified => false,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Unified => "unified",
+            Self::Split => "split",
+        }
+    }
+}
 
 pub const COLLAPSED_DIFF_ROWS: usize = 2;
 pub const EXPANDED_DIFF_ROWS: usize = 400;
@@ -13,13 +47,13 @@ pub const LCS_CELL_BUDGET_EXPANDED: usize = 1_000_000;
 /// Lines longer than this get no inline spans (guards minified files).
 pub const MAX_INLINE_LINE_CHARS: usize = 700;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Span {
     pub text: String,
     pub emphasis: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiffRow {
     pub old_no: Option<u32>,
     pub new_no: Option<u32>,
@@ -37,11 +71,27 @@ impl DiffRow {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DiffRows {
-    pub rows: Vec<DiffRow>,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SplitDiffRow {
+    pub old: Option<DiffRow>,
+    pub new: Option<DiffRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffRows<T = DiffRow> {
+    pub rows: Vec<T>,
     pub hidden_rows: usize,
     pub hidden_hunks: usize,
+}
+
+impl<T> Default for DiffRows<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            hidden_rows: 0,
+            hidden_hunks: 0,
+        }
+    }
 }
 
 /// What [`diff_rows`] answers with — a **sum**, not a struct with an ignorable
@@ -57,10 +107,10 @@ pub struct DiffRows {
 /// renderer that forgets does not compile rather than showing nothing and
 /// saying nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DiffView {
+pub enum DiffView<T = DiffRow> {
     /// Hunks were computed. Empty `rows` here means what it says: the change
     /// touched no lines.
-    Rows(DiffRows),
+    Rows(DiffRows<T>),
     /// The server withheld the hunks and said why. Render the reason —
     /// [`stats_label`] turns it into the sentence, and its counts are still
     /// exact for `Redacted` and for the `MAX_HUNK_LINES` flavour of
@@ -208,10 +258,18 @@ pub fn word_spans(del: &str, add: &str, cell_budget: usize) -> (Vec<Span>, Vec<S
     }
 }
 
-fn hunk_rows(h: &Hunk, budget: usize, out: &mut Vec<DiffRow>) {
+fn run_end(lines: &[HunkLine], start: usize, tag: LineTag) -> usize {
+    start
+        + lines[start..]
+            .iter()
+            .take_while(|line| line.tag == tag)
+            .count()
+}
+
+fn hunk_rows(h: &Hunk, budget: usize, limit: usize, out: &mut Vec<DiffRow>) {
     let (mut old_no, mut new_no) = (h.old_start, h.new_start);
     let mut i = 0;
-    while i < h.lines.len() {
+    while i < h.lines.len() && out.len() < limit {
         let l = &h.lines[i];
         match l.tag {
             LineTag::Ctx => {
@@ -221,49 +279,41 @@ fn hunk_rows(h: &Hunk, budget: usize, out: &mut Vec<DiffRow>) {
                     tag: LineTag::Ctx,
                     spans: plain(&l.text),
                 });
-                old_no += 1;
-                new_no += 1;
+                old_no = old_no.saturating_add(1);
+                new_no = new_no.saturating_add(1);
                 i += 1;
             }
             LineTag::Del => {
                 // Pair a Del run with the Add run that immediately follows it.
                 let del_start = i;
-                while i < h.lines.len() && h.lines[i].tag == LineTag::Del {
-                    i += 1;
-                }
-                let add_start = i;
-                while i < h.lines.len() && h.lines[i].tag == LineTag::Add {
-                    i += 1;
-                }
+                let add_start = run_end(&h.lines, del_start, LineTag::Del);
+                i = run_end(&h.lines, add_start, LineTag::Add);
                 let dels = &h.lines[del_start..add_start];
                 let adds = &h.lines[add_start..i];
-                let pairs = dels.len().max(adds.len());
-                let mut pending_adds: Vec<Vec<Span>> = Vec::with_capacity(adds.len());
-                for k in 0..pairs {
-                    match (dels.get(k), adds.get(k)) {
-                        (Some(d), Some(a)) => {
-                            let (ds, as_) = word_spans(&d.text, &a.text, budget);
-                            out.push(DiffRow {
-                                old_no: Some(old_no),
-                                new_no: None,
-                                tag: LineTag::Del,
-                                spans: ds,
-                            });
-                            old_no += 1;
-                            pending_adds.push(as_);
+                let visible = limit - out.len();
+                let visible_dels = dels.len().min(visible);
+                let visible_adds = adds.len().min(visible - visible_dels);
+                let mut pending_adds = Vec::with_capacity(visible_adds);
+                for (index, del) in dels.iter().take(visible_dels).enumerate() {
+                    let spans = if let Some(add) = adds.get(index) {
+                        let (old, new) = word_spans(&del.text, &add.text, budget);
+                        if index < visible_adds {
+                            pending_adds.push(new);
                         }
-                        (Some(d), None) => {
-                            out.push(DiffRow {
-                                old_no: Some(old_no),
-                                new_no: None,
-                                tag: LineTag::Del,
-                                spans: plain(&d.text),
-                            });
-                            old_no += 1;
-                        }
-                        (None, Some(a)) => pending_adds.push(plain(&a.text)),
-                        (None, None) => {}
-                    }
+                        old
+                    } else {
+                        plain(&del.text)
+                    };
+                    out.push(DiffRow {
+                        old_no: Some(old_no),
+                        new_no: None,
+                        tag: LineTag::Del,
+                        spans,
+                    });
+                    old_no = old_no.saturating_add(1);
+                }
+                for add in adds.iter().take(visible_adds).skip(pending_adds.len()) {
+                    pending_adds.push(plain(&add.text));
                 }
                 for spans in pending_adds {
                     out.push(DiffRow {
@@ -272,7 +322,7 @@ fn hunk_rows(h: &Hunk, budget: usize, out: &mut Vec<DiffRow>) {
                         tag: LineTag::Add,
                         spans,
                     });
-                    new_no += 1;
+                    new_no = new_no.saturating_add(1);
                 }
             }
             LineTag::Add => {
@@ -282,7 +332,7 @@ fn hunk_rows(h: &Hunk, budget: usize, out: &mut Vec<DiffRow>) {
                     tag: LineTag::Add,
                     spans: plain(&l.text),
                 });
-                new_no += 1;
+                new_no = new_no.saturating_add(1);
                 i += 1;
             }
         }
@@ -313,36 +363,130 @@ pub fn diff_rows(change: &FileChange, expanded: bool) -> DiffView {
     } else {
         COLLAPSED_DIFF_ROWS
     };
-    let mut all: Vec<DiffRow> = Vec::new();
-    let mut hunk_starts: Vec<usize> = Vec::with_capacity(change.hunks.len());
-    for h in &change.hunks {
-        hunk_starts.push(all.len());
-        hunk_rows(h, budget, &mut all);
+    let mut rows = Vec::new();
+    let mut hidden_rows = 0;
+    let mut hidden_hunks = 0;
+    for hunk in &change.hunks {
+        let before = rows.len();
+        hunk_rows(hunk, budget, limit, &mut rows);
+        let visible = rows.len() - before;
+        hidden_rows += hunk.lines.len() - visible;
+        if visible == 0 && !hunk.lines.is_empty() {
+            hidden_hunks += 1;
+        }
     }
-    let total = all.len();
-    if total <= limit {
-        return DiffView::Rows(DiffRows {
-            rows: all,
-            hidden_rows: 0,
-            hidden_hunks: 0,
-        });
-    }
-    // A hunk is hidden only when its FIRST row falls at or past the cut —
-    // one whose start is still before `limit` has at least one visible row,
-    // even if the cut lands exactly on the next hunk's boundary.
-    let hidden_hunks = hunk_starts.iter().filter(|&&start| start >= limit).count();
-    all.truncate(limit);
     DiffView::Rows(DiffRows {
-        rows: all,
-        hidden_rows: total - limit,
+        rows,
+        hidden_rows,
         hidden_hunks,
     })
+}
+
+/// Align consecutive deletions and additions inside each hunk. The row
+/// budget counts source lines, so a pair uses two slots and context uses one.
+pub fn split_diff_rows(change: &FileChange, expanded: bool) -> DiffView<SplitDiffRow> {
+    if let Some(why) = change.unavailable {
+        return DiffView::Unavailable(why);
+    }
+    let (mut remaining, budget) = if expanded {
+        (EXPANDED_DIFF_ROWS, LCS_CELL_BUDGET_EXPANDED)
+    } else {
+        (COLLAPSED_DIFF_ROWS, LCS_CELL_BUDGET_COLLAPSED)
+    };
+    let mut rows = Vec::new();
+    let mut hidden_rows = 0;
+    let mut hidden_hunks = 0;
+    for hunk in &change.hunks {
+        let before = remaining;
+        project_split_hunk(hunk, budget, &mut remaining, &mut rows);
+        let visible = before - remaining;
+        hidden_rows += hunk.lines.len() - visible;
+        if visible == 0 && !hunk.lines.is_empty() {
+            hidden_hunks += 1;
+        }
+        // A pair may straddle the budget. Later hunks must stay hidden too.
+        if visible < hunk.lines.len() {
+            remaining = 0;
+        }
+    }
+    DiffView::Rows(DiffRows {
+        rows,
+        hidden_rows,
+        hidden_hunks,
+    })
+}
+
+fn project_split_hunk(
+    hunk: &Hunk,
+    budget: usize,
+    remaining: &mut usize,
+    rows: &mut Vec<SplitDiffRow>,
+) {
+    let mut old_no = hunk.old_start;
+    let mut new_no = hunk.new_start;
+    let mut index = 0;
+    while index < hunk.lines.len() && *remaining > 0 {
+        let line = &hunk.lines[index];
+        if line.tag == LineTag::Ctx {
+            let context = DiffRow {
+                old_no: Some(old_no),
+                new_no: Some(new_no),
+                tag: LineTag::Ctx,
+                spans: plain(&line.text),
+            };
+            rows.push(SplitDiffRow {
+                old: Some(context.clone()),
+                new: Some(context),
+            });
+            old_no = old_no.saturating_add(1);
+            new_no = new_no.saturating_add(1);
+            index += 1;
+            *remaining -= 1;
+            continue;
+        }
+        let add_start = run_end(&hunk.lines, index, LineTag::Del);
+        let end = run_end(&hunk.lines, add_start, LineTag::Add);
+        let dels = &hunk.lines[index..add_start];
+        let adds = &hunk.lines[add_start..end];
+        for pair in 0..dels.len().max(adds.len()) {
+            let old = dels.get(pair);
+            let new = adds.get(pair);
+            let size = usize::from(old.is_some()) + usize::from(new.is_some());
+            if size > *remaining {
+                return;
+            }
+            let (old_spans, new_spans) = match (old, new) {
+                (Some(old), Some(new)) => word_spans(&old.text, &new.text, budget),
+                (Some(old), None) => (plain(&old.text), Vec::new()),
+                (None, Some(new)) => (Vec::new(), plain(&new.text)),
+                (None, None) => unreachable!(),
+            };
+            rows.push(SplitDiffRow {
+                old: old.map(|_| DiffRow {
+                    old_no: Some(old_no),
+                    new_no: None,
+                    tag: LineTag::Del,
+                    spans: old_spans,
+                }),
+                new: new.map(|_| DiffRow {
+                    old_no: None,
+                    new_no: Some(new_no),
+                    tag: LineTag::Add,
+                    spans: new_spans,
+                }),
+            });
+            old_no = old_no.saturating_add(u32::from(old.is_some()));
+            new_no = new_no.saturating_add(u32::from(new.is_some()));
+            *remaining -= size;
+        }
+        index = end;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aleph_protocol::file_change::{FileChangeKind, HunkLine};
+    use aleph_protocol::file_change::FileChangeKind;
 
     fn line(tag: LineTag, s: &str) -> HunkLine {
         HunkLine {
@@ -389,6 +533,48 @@ mod tests {
             .collect();
         assert_eq!(em_d, vec!["foo"]);
         assert_eq!(em_a, vec!["bar"]);
+    }
+
+    #[test]
+    fn split_pairs_within_hunks_and_counts_hidden_source_lines() {
+        let c = change(vec![
+            Hunk {
+                old_start: 10,
+                new_start: 20,
+                lines: vec![
+                    line(LineTag::Del, "let x = a"),
+                    line(LineTag::Del, "extra"),
+                    line(LineTag::Add, "let x = b"),
+                ],
+            },
+            Hunk {
+                old_start: 40,
+                new_start: 50,
+                lines: vec![line(LineTag::Add, "separate")],
+            },
+        ]);
+        let DiffView::Rows(full) = split_diff_rows(&c, true) else {
+            panic!("expected a split diff")
+        };
+        assert_eq!(full.rows.len(), 3);
+        assert_eq!(full.rows[0].old.as_ref().unwrap().old_no, Some(10));
+        assert_eq!(full.rows[0].new.as_ref().unwrap().new_no, Some(20));
+        assert!(full.rows[0]
+            .old
+            .as_ref()
+            .unwrap()
+            .spans
+            .iter()
+            .any(|span| span.emphasis));
+        assert_eq!(full.rows[1].old.as_ref().unwrap().old_no, Some(11));
+        assert!(full.rows[1].new.is_none());
+        assert!(full.rows[2].old.is_none());
+        assert_eq!(full.rows[2].new.as_ref().unwrap().new_no, Some(50));
+        let DiffView::Rows(preview) = split_diff_rows(&c, false) else {
+            panic!("expected a split diff")
+        };
+        assert_eq!(preview.rows.len(), 1);
+        assert_eq!((preview.hidden_rows, preview.hidden_hunks), (2, 1));
     }
 
     #[test]

@@ -25,12 +25,54 @@ use crate::tui::widgets::{
     theme_picker::render_theme_picker,
 };
 
+/// The transcript the frame keeps when everything fits.
+const CHAT_MIN_ROWS: u16 = 5;
+
+/// Allocate rows to the transcript and docks after reserving input and status.
+/// Give each populated dock a status row before spending space on details.
+fn vertical_budget(height: u16, input_h: u16, tasks_h: u16, agents_h: u16) -> (u16, u16, u16) {
+    // The hint line and the status bar are one row each and never give up.
+    let avail = height.saturating_sub(input_h.saturating_add(2));
+
+    // A dock with content keeps one status row. The plan comes first: it has
+    // no overlay of its own, while the sub-agent list is reachable through
+    // `/agents`.
+    let dock_budget = avail.saturating_sub(1);
+    let mut tasks = u16::from(tasks_h > 0).min(dock_budget);
+    let mut agents = u16::from(agents_h > 0).min(dock_budget.saturating_sub(tasks));
+    let mut budget = avail - tasks - agents;
+
+    // The transcript keeps its comfortable size before the docks spend theirs
+    // on detail rows.
+    let mut chat = budget.min(CHAT_MIN_ROWS);
+    budget -= chat;
+
+    // The docks fill their detail rows, the one with the most room first.
+    while budget > 0 {
+        let tasks_room = tasks_h.saturating_sub(tasks);
+        let agents_room = agents_h.saturating_sub(agents);
+        if tasks_room == 0 && agents_room == 0 {
+            break;
+        }
+        if tasks_room >= agents_room {
+            tasks += 1;
+        } else {
+            agents += 1;
+        }
+        budget -= 1;
+    }
+
+    // Whatever is left belongs to the transcript.
+    chat += budget;
+    (chat, tasks, agents)
+}
+
 /// Render the full TUI layout: chat area, docked tasks/agents panels, input
 /// area, status bar, and overlays.
 pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
-    // One draft row between two thin rules; long drafts remain capped.
-    let input_h = input_height(textarea, 3, 8);
     let full_area = frame.area();
+    // Reserve one transcript row alongside the hint and status rows.
+    let input_h = input_height(textarea, 3, 8).min(full_area.height.saturating_sub(3).max(2));
     let colors = crate::tui::theme::theme();
     frame.buffer_mut().set_style(
         full_area,
@@ -43,9 +85,10 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
 
     let tasks_h = tasks_panel_height(state.plan.as_ref(), state.tasks_panel_visible);
     let agents_h = agents_panel_height(state.agents.nodes());
+    let (chat_h, tasks_h, agents_h) = vertical_budget(main_area.height, input_h, tasks_h, agents_h);
 
     let chunks = Layout::vertical([
-        Constraint::Min(5),           // Chat area
+        Constraint::Length(chat_h),   // Chat area
         Constraint::Length(tasks_h),  // Tasks panel (0 = hidden)
         Constraint::Length(agents_h), // Agents panel (0 = hidden)
         Constraint::Length(input_h),  // Input area
@@ -177,11 +220,119 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aleph_protocol::plan::{PlanItem, PlanItemStatus, PlanSnapshot};
+    use aleph_protocol::subagent_tree::{NodeLifecycle, SubagentNode};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
     fn new_state() -> AppState {
         AppState::new("s".to_string(), "m".to_string())
+    }
+
+    fn plan() -> PlanSnapshot {
+        PlanSnapshot {
+            objective: Some("ship it".into()),
+            items: vec![
+                PlanItem {
+                    text: "step one".into(),
+                    status: PlanItemStatus::Completed,
+                },
+                PlanItem {
+                    text: "step two".into(),
+                    status: PlanItemStatus::InProgress,
+                },
+            ],
+            complete: false,
+        }
+    }
+
+    fn node(id: &str) -> SubagentNode {
+        SubagentNode {
+            node_id: id.into(),
+            parent_id: None,
+            depth: 1,
+            root_session: "agent:s".into(),
+            task: format!("task {id}"),
+            model: None,
+            lifecycle: NodeLifecycle::Running,
+            started_at_ms: 0,
+            elapsed_ms: 5000,
+            tool_count: 3,
+            last_tool: Some("grep".into()),
+            last_activity: Some("tool_called".into()),
+            result_preview: None,
+            child_session: None,
+            total_tokens: Some(232_500),
+        }
+    }
+
+    /// The transcript takes the slack when the docks fit: the frame is not
+    /// padded with empty rows below the transcript.
+    #[test]
+    fn the_transcript_takes_the_slack_when_the_docks_fit() {
+        // 24 rows: input 3, hint 1, status 1 → 19 rows for chat + docks.
+        let (chat, tasks, agents) = vertical_budget(24, 3, 3, 2);
+        assert_eq!((tasks, agents), (3, 2));
+        assert_eq!(chat, 19 - 5);
+    }
+
+    #[test]
+    fn an_eight_row_terminal_keeps_transcript_and_plan_with_a_wrapped_draft() {
+        assert_eq!(vertical_budget(8, 4, 3, 2), (1, 1, 0));
+    }
+
+    #[test]
+    fn an_eight_row_terminal_keeps_the_transcript_with_a_long_draft() {
+        let mut term = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let mut state = new_state();
+        let textarea = TextArea::new((1..=8).map(|n| format!("Draft line {n}")).collect());
+        term.draw(|frame| render(frame, &mut state, &textarea))
+            .unwrap();
+        assert!(state.text_selection_area.height > 0);
+        assert!(buffer_text(&term).contains("Draft line"));
+    }
+
+    /// A short terminal keeps one status row per dock: the counts are the
+    /// only place the plan progress and the sub-agent status are visible.
+    #[test]
+    fn a_short_terminal_keeps_one_status_row_per_dock() {
+        let (chat, tasks, agents) = vertical_budget(12, 3, 3, 2);
+        assert!(tasks >= 1, "the plan status row is gone: {tasks}");
+        assert!(agents >= 1, "the sub-agent status row is gone: {agents}");
+        assert_eq!(
+            chat + tasks + agents,
+            12 - 3 - 2,
+            "the budget must fill the frame exactly"
+        );
+    }
+
+    /// A short terminal used to hide a dock: the layout solver
+    /// gave the transcript its minimum before the dock rows were considered,
+    /// so plan progress and sub-agent status disappeared exactly when the
+    /// user needed them.
+    #[test]
+    fn a_short_terminal_keeps_both_dock_status_rows() {
+        // Eight rows is a small but real terminal window.
+        let backend = TestBackend::new(80, 8);
+        let mut term = Terminal::new(backend).unwrap();
+        let mut state = new_state();
+        state.plan = Some(plan());
+        let request = state.agents.begin_snapshot();
+        state
+            .agents
+            .merge_snapshot("agent:s", request, vec![node("n1")]);
+        let textarea = TextArea::default();
+
+        term.draw(|f| render(f, &mut state, &textarea)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(
+            screen.contains("tasks"),
+            "the plan status row is gone:\n{screen}"
+        );
+        assert!(
+            screen.contains("Agents"),
+            "the sub-agent status row is gone:\n{screen}"
+        );
     }
 
     /// The `/context` overlay reaches the screen through the real `render`.

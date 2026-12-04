@@ -1,6 +1,8 @@
 // Dialog widget: renders an inline confirmation dialog for AskUser events
 // as a centered overlay with a question and selectable options.
 
+use std::ops::Range;
+
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
@@ -11,7 +13,18 @@ use ratatui::{
 
 use crate::tui::app::{ApprovalState, DialogState};
 use crate::tui::interaction::{InteractionController, ModalOwner, SubmissionPhase};
+use crate::tui::markdown::wrap_line_spans;
 use crate::tui::theme::theme;
+
+/// Cells of inner width that still fit an options column and a preview
+/// column side by side.
+const PREVIEW_SPLIT_MIN_WIDTH: u16 = 72;
+
+/// Rows the preview pane may use, including its label row.
+const PREVIEW_MAX_ROWS: u16 = 12;
+
+/// Share of the split arrangement given to the options column.
+const PREVIEW_OPTIONS_PERCENT: u16 = 55;
 
 /// The answer buffer as it should appear on screen.
 ///
@@ -59,7 +72,7 @@ fn hint_for(dialog: &DialogState) -> &'static str {
 /// Render the confirmation dialog as a centered overlay.
 #[cfg(test)]
 pub fn render_dialog(frame: &mut Frame, dialog: &DialogState, area: Rect) {
-    render_dialog_with_status(frame, dialog, area, None, false);
+    render_dialog_with_status(frame, dialog, area, None, false, None);
 }
 
 /// Render exactly the owner's card. Keyboard routing must query the same
@@ -92,6 +105,7 @@ pub fn render_active_interaction(
                     area,
                     status,
                     controller.active_was_superseded(),
+                    controller.active_preview(),
                 );
             }
         }
@@ -197,13 +211,50 @@ fn render_dialog_with_status(
     area: Rect,
     status: Option<&str>,
     superseded: bool,
+    preview: Option<&str>,
 ) {
-    // Calculate dialog dimensions
-    let dialog_width = area.width.clamp(20, 70);
-    let option_count = u16::try_from(dialog.options.len()).unwrap_or(u16::MAX);
+    let preview_text = preview.map(sanitize_preview);
+    let has_preview = preview_text
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty());
+
+    // A preview needs room of its own: widen the dialog when the terminal has
+    // space for it, and keep the plain width when it does not.
+    let dialog_width = area.width.min(if has_preview { 100 } else { 70 });
+    let inner_width = dialog_width.saturating_sub(2);
+
+    // Side by side needs two readable columns. Below that the preview moves
+    // under the options; the highlighted choice stays where it is either way.
+    let split = has_preview && inner_width >= PREVIEW_SPLIT_MIN_WIDTH;
+    let (options_width, preview_width) = if split {
+        let options = (inner_width * PREVIEW_OPTIONS_PERCENT / 100).max(1);
+        (options, inner_width.saturating_sub(options))
+    } else {
+        (inner_width, inner_width)
+    };
+    let (options, selected) = option_lines(dialog, options_width);
+    let option_rows = u16::try_from(options.len()).unwrap_or(u16::MAX);
+    let preview_body = preview_lines(preview_text.as_deref(), preview_width);
+
+    // Rows for the preview pane: the label row plus the wrapped text, capped
+    // so a long preview cannot push the dialog off the screen.
+    let preview_rows = if has_preview {
+        u16::try_from(preview_body.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(1)
+            .clamp(1, PREVIEW_MAX_ROWS)
+    } else {
+        0
+    };
+
     // Height: 2 borders + 1 blank + question lines (estimate 2) + 1 blank +
-    // options + 1 input + 1 hint
-    let dialog_height = (option_count.saturating_add(8)).min(area.height);
+    // body + 1 input + 1 hint
+    let body_rows = if split {
+        option_rows.max(preview_rows)
+    } else {
+        option_rows.saturating_add(preview_rows)
+    };
+    let dialog_height = (body_rows.saturating_add(8)).min(area.height);
 
     // Center the dialog
     let dialog_rect = centered_rect(dialog_width, dialog_height, area);
@@ -227,19 +278,19 @@ fn render_dialog_with_status(
         return;
     }
 
-    // Split inner area into question + options + answer line + hint
+    // Split inner area into question + options/preview + answer line + hint
     let chunks = Layout::vertical([
-        Constraint::Length(1),            // blank line
-        Constraint::Min(2),               // question
-        Constraint::Length(1),            // blank line
-        Constraint::Length(option_count), // options (absent for free text)
-        Constraint::Length(1),            // typed answer
-        Constraint::Length(1),            // hint line
+        Constraint::Length(1),         // blank line
+        Constraint::Min(2),            // question
+        Constraint::Length(1),         // blank line
+        Constraint::Length(body_rows), // options and preview
+        Constraint::Length(1),         // typed answer
+        Constraint::Length(1),         // hint line
     ])
     .split(inner);
 
     let question_area = chunks.get(1).copied().unwrap_or_default();
-    let options_area = chunks.get(3).copied().unwrap_or_default();
+    let body_area = chunks.get(3).copied().unwrap_or_default();
     let input_area = chunks.get(4).copied().unwrap_or_default();
     let hint_area = chunks.get(5).copied().unwrap_or_default();
 
@@ -251,51 +302,45 @@ fn render_dialog_with_status(
     .wrap(Wrap { trim: true });
     frame.render_widget(question, question_area);
 
-    // Render options
-    let mut option_lines: Vec<Line> = dialog
-        .options
-        .iter()
-        .enumerate()
-        .map(|(i, opt)| {
-            let is_selected = i == dialog.selected;
-            let style = if is_selected {
-                Style::default()
-                    .fg(theme().primary)
-                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-            } else {
-                Style::default().fg(theme().muted)
-            };
-            let mark = if dialog.multi_select {
-                if dialog.checked.contains(&(i as u32)) {
-                    "[x] "
-                } else {
-                    "[ ] "
-                }
-            } else {
-                ""
-            };
-            Line::from(Span::styled(format!("  {mark}[{}] {opt}", i + 1), style))
-        })
-        .collect();
-
-    // If the option list overflows the visible area, signal that there is
-    // more below — without this, the user has no way to know the list was
-    // truncated and pressing a high number key silently does nothing.
-    let total_options = dialog.options.len();
-    let visible_options = options_area.height as usize;
-    if total_options > visible_options && visible_options >= 2 {
-        // Trade one option row for the indicator so the hint actually fits.
-        let reserve = visible_options - 1;
-        let hidden = total_options - reserve;
-        option_lines.truncate(reserve);
-        option_lines.push(Line::from(Span::styled(
-            format!("  \u{2193} {hidden} more"),
-            Style::default().fg(theme().muted),
-        )));
+    // Render the options and the preview of the highlighted option. The two
+    // share one body: side by side when the dialog is wide enough, stacked
+    // when it is not. The split is measured here, not by the layout solver,
+    // so the option list keeps its rows and the preview takes what is left.
+    if split {
+        let options_w = options_width.min(body_area.width);
+        let preview_w = body_area.width.saturating_sub(options_w);
+        let options_area = Rect {
+            x: body_area.x,
+            y: body_area.y,
+            width: options_w,
+            height: body_area.height,
+        };
+        let preview_area = Rect {
+            x: body_area.x.saturating_add(options_w),
+            y: body_area.y,
+            width: preview_w,
+            height: body_area.height,
+        };
+        render_options(frame, options, selected, options_area);
+        render_preview_pane(frame, preview_area, &preview_body);
+    } else {
+        let options_h = option_rows.min(body_area.height);
+        let preview_h = body_area.height.saturating_sub(options_h);
+        let options_area = Rect {
+            x: body_area.x,
+            y: body_area.y,
+            width: body_area.width,
+            height: options_h,
+        };
+        let preview_area = Rect {
+            x: body_area.x,
+            y: body_area.y.saturating_add(options_h),
+            width: body_area.width,
+            height: preview_h,
+        };
+        render_options(frame, options, selected, options_area);
+        render_preview_pane(frame, preview_area, &preview_body);
     }
-
-    let options_widget = Paragraph::new(option_lines);
-    frame.render_widget(options_widget, options_area);
 
     // Render the typed answer. Always present, including in pick mode where it
     // is empty: a permanently reserved line is how the user discovers that
@@ -323,6 +368,159 @@ fn render_dialog_with_status(
         Style::default().fg(theme().muted),
     )));
     frame.render_widget(hint, hint_area);
+}
+
+fn option_lines(dialog: &DialogState, width: u16) -> (Vec<Line<'static>>, Range<usize>) {
+    let mut lines = Vec::new();
+    let mut selected = 0..0;
+    for (i, option) in dialog.options.iter().enumerate() {
+        let focused = i == dialog.selected;
+        let style = if focused {
+            Style::default()
+                .fg(theme().primary)
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            Style::default().fg(theme().muted)
+        };
+        let mark = if !dialog.multi_select {
+            ""
+        } else if dialog.checked.contains(&(i as u32)) {
+            "[x] "
+        } else {
+            "[ ] "
+        };
+        let first = lines.len();
+        let option = Span::styled(format!("  {mark}[{}] {option}", i + 1), style);
+        lines.extend(wrap_line_spans(&[option], usize::from(width)));
+        if focused {
+            selected = first..lines.len();
+        }
+    }
+    (lines, selected)
+}
+
+fn render_options(
+    frame: &mut Frame,
+    mut lines: Vec<Line<'static>>,
+    selected: Range<usize>,
+    area: Rect,
+) {
+    let height = usize::from(area.height);
+    if height == 0 {
+        return;
+    }
+    if lines.len() > height {
+        let indicator = height > 1 && selected.len() < height;
+        let capacity = height - usize::from(indicator);
+        let start = selected.end.saturating_sub(capacity).min(selected.start);
+        let end = (start + capacity).min(lines.len());
+        let above = start > 0;
+        let below = end < lines.len();
+        lines.truncate(end);
+        lines.drain(..start);
+        if indicator {
+            let direction = match (above, below) {
+                (true, true) => "↕",
+                (true, false) => "↑",
+                _ => "↓",
+            };
+            lines.push(Line::styled(
+                format!("  {direction} more"),
+                Style::default().fg(theme().muted),
+            ));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// Render the preview of the highlighted option.
+///
+/// The pane is inert: it never takes focus and it never edits the draft. Its
+/// rows are clipped, and a clipped pane says so — a bare cut would read as
+/// "this is the whole preview".
+fn render_preview_pane(frame: &mut Frame, area: Rect, body: &[String]) {
+    if area.height == 0 || area.width == 0 || body.is_empty() {
+        return;
+    }
+    let capacity = usize::from(area.height);
+    let mut rows: Vec<Line<'static>> = vec![Line::from(Span::styled(
+        " Preview ",
+        Style::default().fg(theme().muted),
+    ))];
+    let body_capacity = capacity.saturating_sub(1);
+    let visible = body.len().min(body_capacity);
+    for line in body.iter().take(visible) {
+        rows.push(super::compact::fit_line(
+            Line::from(Span::raw(line.clone())),
+            usize::from(area.width),
+        ));
+    }
+    let hidden = body.len() - visible;
+    if hidden > 0 {
+        let notice = Line::from(Span::styled(
+            format!("… +{hidden} more line(s)"),
+            Style::default().fg(theme().muted),
+        ));
+        if rows.len() < capacity {
+            rows.push(notice);
+        } else if rows.len() > 1 {
+            // No room for both the text and the notice: the notice wins,
+            // because a truncated preview must not look complete.
+            rows.pop();
+            rows.push(notice);
+        }
+    }
+    frame.render_widget(Paragraph::new(rows), area);
+}
+
+/// The preview text, wrapped to the width of the pane.
+///
+/// The preview arrives from the server as prose, so it is wrapped here rather
+/// than by the terminal: the pane then knows exactly how many rows it needs.
+fn preview_lines(text: Option<&str>, width: u16) -> Vec<String> {
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    let width = usize::from(width).max(1);
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        if line.trim().is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        lines.extend(
+            textwrap::wrap(line, width)
+                .into_iter()
+                .map(|line| line.into_owned()),
+        );
+    }
+    lines
+}
+
+/// Strip everything the terminal would act on.
+///
+/// Preview text arrives from the server: escape sequences, carriage returns
+/// and cursor moves would act on the user's screen instead of being read.
+/// The preview is inert text, so control characters and invisible direction
+/// overrides become spaces.
+fn sanitize_preview(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' => '\n',
+            '\t' => ' ',
+            c if c.is_control() => ' ',
+            c if is_invisible(c) => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Characters that are invisible but reorder or hide what the user reads.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2069 | 0xFEFF
+    )
 }
 
 /// Render the tool-approval overlay: a red-bordered modal a parked Ask-tier run
@@ -491,11 +689,17 @@ mod tests {
     /// `command_palette` uses so a regression on what the user actually sees
     /// is caught here, not only in a code review.
     fn paint(dialog: &DialogState, w: u16, h: u16) -> String {
+        paint_rows(dialog, None, w, h).join("\n")
+    }
+
+    /// The visible rows of the same overlay, with the preview of the
+    /// highlighted option.
+    fn paint_rows(dialog: &DialogState, preview: Option<&str>, w: u16, h: u16) -> Vec<String> {
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
         let backend = TestBackend::new(w, h);
         let mut term = Terminal::new(backend).expect("backend");
-        term.draw(|f| render_dialog(f, dialog, f.area()))
+        term.draw(|f| render_dialog_with_status(f, dialog, f.area(), None, false, preview))
             .expect("draw");
         let buf = term.backend().buffer().clone();
         (0..h)
@@ -507,8 +711,7 @@ mod tests {
                     })
                     .collect::<String>()
             })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect()
     }
 
     #[test]
@@ -641,6 +844,155 @@ mod tests {
         assert!(
             !screen.contains("more"),
             "spurious scroll indicator on a short list:\n{screen}"
+        );
+    }
+
+    /// A roomy terminal shows the preview next to the options: the user reads
+    /// the choice and its consequence in the same glance, without scrolling.
+    #[test]
+    fn a_wide_dialog_shows_the_preview_beside_the_options() {
+        let dialog = dialog_with(vec!["alpha", "bravo", "charlie"]);
+        let rows = paint_rows(&dialog, Some("PREVIEW-BODY"), 120, 30);
+        let option_row = rows
+            .iter()
+            .position(|row| row.contains("[1] alpha"))
+            .expect("first option");
+        let preview_row = rows
+            .iter()
+            .position(|row| row.contains("PREVIEW-BODY"))
+            .expect("preview body");
+        // Beside means in the same band as the list: the preview starts one
+        // row under the first option, not under the whole list.
+        assert_eq!(
+            preview_row,
+            option_row + 1,
+            "the preview must sit beside the options:\n{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("Preview")),
+            "the preview pane is not labelled:\n{rows:?}"
+        );
+    }
+
+    #[test]
+    fn long_option_labels_keep_their_distinguishing_text_beside_the_preview() {
+        let dialog = dialog_with(vec![
+            "Apply this configuration for all sessions with alpha routing",
+            "Apply this configuration for all sessions with bravo routing",
+        ]);
+        let rows = paint_rows(&dialog, Some("PREVIEW-BODY"), 80, 24);
+        assert!(
+            rows.iter().any(|row| row.contains("alpha routing")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("bravo routing")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_dialog_scrolls_to_the_selected_option() {
+        let mut dialog = dialog_with(vec!["zero", "one", "two", "three", "four", "last choice"]);
+        dialog.selected = 5;
+        let rows = paint_rows(&dialog, Some("PREVIEW-BODY"), 80, 11);
+        assert!(
+            rows.iter().any(|row| row.contains("[6] last choice")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_selected_option_can_use_every_available_row() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut term = Terminal::new(TestBackend::new(30, 3)).unwrap();
+        term.draw(|frame| {
+            render_options(
+                frame,
+                vec![
+                    Line::raw("previous option"),
+                    Line::raw("selected first line"),
+                    Line::raw("selected second line"),
+                    Line::raw("selected distinguishing end"),
+                    Line::raw("next option"),
+                ],
+                1..4,
+                frame.area(),
+            );
+        })
+        .unwrap();
+        let screen = term.backend().buffer();
+        let last_line: String = (0..30).map(|x| screen[(x, 2)].symbol()).collect();
+        assert_eq!(last_line.trim_end(), "selected distinguishing end");
+    }
+
+    /// A narrow terminal has no room for two columns: the preview moves under
+    /// the options. The highlighted choice does not move with it.
+    #[test]
+    fn a_narrow_dialog_stacks_the_preview_under_the_options() {
+        let dialog = dialog_with(vec!["alpha", "bravo", "charlie"]);
+        let rows = paint_rows(&dialog, Some("PREVIEW-BODY"), 60, 30);
+        let option_row = rows
+            .iter()
+            .position(|row| row.contains("[1] alpha"))
+            .expect("first option");
+        let preview_row = rows
+            .iter()
+            .position(|row| row.contains("PREVIEW-BODY"))
+            .expect("preview body");
+        // Under the options means after the last option and the pane label.
+        assert_eq!(
+            preview_row,
+            option_row + 4,
+            "the preview must be stacked under the options:\n{rows:?}"
+        );
+    }
+
+    /// A preview that does not fit says so. A silent cut would read as
+    /// "this is the whole preview".
+    #[test]
+    fn a_preview_that_does_not_fit_is_clipped_and_says_so() {
+        let dialog = dialog_with(vec!["alpha", "bravo", "charlie"]);
+        let long = (1..=20)
+            .map(|index| format!("line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rows = paint_rows(&dialog, Some(&long), 60, 24);
+        let screen = rows.join("\n");
+        assert!(
+            screen.contains("more line"),
+            "a clipped preview must say that it is clipped:\n{screen}"
+        );
+    }
+
+    /// The preview is server text shown in the user's terminal: it must not
+    /// be able to act on the screen.
+    #[test]
+    fn a_preview_cannot_act_on_the_terminal() {
+        let dialog = dialog_with(vec!["alpha"]);
+        let hostile = "\u{1b}[31mred\u{1b}[0m\u{7}bell\u{202e}";
+        let screen = paint_rows(&dialog, Some(hostile), 60, 24).join("\n");
+        assert!(
+            !screen.contains('\u{1b}') && !screen.contains('\u{7}'),
+            "the preview kept a terminal control character:\n{screen:?}"
+        );
+        assert!(
+            !screen.contains('\u{202e}'),
+            "the preview kept a direction override:\n{screen:?}"
+        );
+    }
+
+    /// A question without a preview keeps the plain overlay: no empty pane,
+    /// no reserved rows.
+    #[test]
+    fn a_question_without_a_preview_has_no_preview_pane() {
+        let dialog = dialog_with(vec!["alpha"]);
+        let screen = paint(&dialog, 60, 24);
+        assert!(
+            !screen.contains("Preview"),
+            "an empty preview pane was drawn:\n{screen}"
         );
     }
 }

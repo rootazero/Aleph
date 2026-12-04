@@ -1,8 +1,9 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, platform, signal, type InputRef, type Signal, Text, untracked, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, platform, signal, type InputRef, type Signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
+import type { DiffViewMode } from "../shell/prefs";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
@@ -22,7 +23,7 @@ import { createExecutionApprovals, ExecutionApprovalList } from "./chat/Executio
 import { createDraftAttachments } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
-import type { Change } from "./chat/Diff";
+import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -53,12 +54,15 @@ export type ToolRow = {
   status: "pending" | "running" | "ok" | "error";
   duration_ms: number | null;
   has_diff: boolean;
-  groupable: boolean;
   presentation_omitted: boolean;
 };
 export type ChatRow = TextRow | ToolRow;
 type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
+type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
 type Patch = RunState & {
+  visibleSplices: VisibleSplice[];
+  groupUpsert: Record<string, string[]>;
+  groupRemove: string[];
   upsert: ChatRow[];
   remove: string[];
   appendOrder: string[];
@@ -80,7 +84,14 @@ const NO_SCROLLBACK: Scrollback = {
   scrollbackSupported: false, nextBefore: null, scrollbackReset: false,
   needsLatest: false, continuationUnavailable: false,
 };
-type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[]; plan: Plan | null };
+type Snapshot = RunState & Scrollback & {
+  rows: ChatRow[];
+  visibleOrder: string[];
+  groups: Record<string, string[]>;
+  limited: boolean;
+  unconfirmedRuns: string[];
+  plan: Plan | null;
+};
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
@@ -88,6 +99,8 @@ export function Chat(props: {
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   showPixelCompanion: () => boolean;
+  diffViewMode: () => DiffViewMode;
+  fontFactor: () => number;
 }) {
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
@@ -114,6 +127,13 @@ export function Chat(props: {
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
+  const diff: DiffSource = {
+    splitAt: (width) => {
+      const mode = props.diffViewMode();
+      return mode !== "unified" && width / props.fontFactor() >= (mode === "auto" ? 800 : 480);
+    },
+    read: (key, expanded, split) => model.diffView(key, expanded, split) as Change[],
+  };
   const intent = sdk.intent();
   const team = signal<TeamConversation | null>(typeof intent?.team_id === "string" && typeof intent.team_name === "string"
     ? { id: intent.team_id, name: intent.team_name } : null);
@@ -128,7 +148,31 @@ export function Chat(props: {
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
+  const visibleKeys = signal<string[]>([]);
+  const groups = new Map<string, string[]>();
+  const groupAnchors = new Map<string, string>();
   const groupRevision = signal(0);
+  const group = (key: string) => { groupRevision(); return groups.get(key); };
+  const groupAnchor = (key: string) => groupAnchors.get(key) ?? key;
+  const updateGroups = (removed: string[], upsert: Record<string, string[]>) => {
+    const updates = Object.entries(upsert);
+    if (removed.length === 0 && updates.length === 0) return;
+    for (const key of [...removed, ...updates.map(([key]) => key)]) {
+      for (const member of groups.get(key) ?? []) groupAnchors.delete(member);
+      groups.delete(key);
+    }
+    for (const [key, members] of updates) {
+      groups.set(key, members);
+      for (const member of members) groupAnchors.set(member, key);
+    }
+    groupRevision.update((revision) => revision + 1);
+  };
+  const resetGroups = () => {
+    groups.clear();
+    groupAnchors.clear();
+    visibleKeys.set([]);
+    groupRevision.update((revision) => revision + 1);
+  };
   const liveArrivals = signal(0);
   const followRequest = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
@@ -191,13 +235,8 @@ export function Chat(props: {
 
   const upsert = (row: ChatRow) => {
     const current = rows.get(row.key);
-    if (current) {
-      const previous = untracked(current);
-      current.set(row);
-      if ((previous.kind === "tool" && previous.groupable) !== (row.kind === "tool" && row.groupable)) {
-        groupRevision.update((revision) => revision + 1);
-      }
-    } else rows.set(row.key, signal(row));
+    if (current) current.set(row);
+    else rows.set(row.key, signal(row));
   };
   const runState = (state: RunState) => {
     activeRun.set(state.activeRun);
@@ -207,7 +246,7 @@ export function Chat(props: {
     canResume.set(state.canResume);
   };
   const replace = (snapshot: Snapshot) => {
-    const { rows: committed, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
+    const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
     const next = committed.map((row) => {
       upsert(row);
       return row.key;
@@ -217,6 +256,8 @@ export function Chat(props: {
     batch(() => {
       scrolling.set(state);
       keys.set(next);
+      updateGroups([...groups.keys()], snapshotGroups);
+      visibleKeys.set(visibleOrder);
       runState(state);
       plan.set(snapshotPlan ?? null);
       limited.set(detailLimited);
@@ -271,6 +312,7 @@ export function Chat(props: {
       resetWindowRequests();
       rows.clear();
       keys.set([]);
+      resetGroups();
       scrolling.set(NO_SCROLLBACK);
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
@@ -439,6 +481,22 @@ export function Chat(props: {
         return next;
       });
     }
+    updateGroups(patch.groupRemove, patch.groupUpsert);
+    if (patch.visibleSplices.length > 0) {
+      visibleKeys.update((prior) => {
+        let next = prior.slice();
+        for (const splice of patch.visibleSplices) {
+          if (splice.remove.length > 0) {
+            const removed = new Set(splice.remove);
+            next = next.filter((key) => !removed.has(key));
+          }
+          const at = splice.before === undefined ? -1 : next.indexOf(splice.before);
+          if (at === -1) next.push(...splice.insert);
+          else next.splice(at, 0, ...splice.insert);
+        }
+        return next;
+      });
+    }
     runState(patch);
     if (patch.plan !== undefined) {
       ++planRevision;
@@ -538,6 +596,7 @@ export function Chat(props: {
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
+      resetGroups();
       loading.set(key !== null);
       historyReady.set(key === null);
       waitingForAdmission.set(key !== null);
@@ -841,7 +900,7 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
-          <TranscriptList keys={keys} groupRevision={groupRevision} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
+          <TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}
@@ -853,7 +912,7 @@ export function Chat(props: {
             loadOlder={() => void loadOlder()} reloadLatest={() => void load()}
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
-            diff={(key, expanded) => model.diffView(key, expanded) as Change[]} />
+            diff={diff} />
         </If>
         <If when={!fullscreen() && activeRun()}>
           <If when={canResume()}>
@@ -901,7 +960,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !showFiles()}>
-          <Questionnaire state={clarification} />
+          <Questionnaire state={clarification} fontFactor={props.fontFactor} />
           <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
@@ -934,7 +993,7 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !showFiles() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} openChild={openChild} />
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
           <If when={props.showPixelCompanion()}>

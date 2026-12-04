@@ -436,6 +436,24 @@ pub(super) async fn execute_local_command(
                 )),
             }
         }
+        LocalCommand::Diff { mode } => {
+            use shared_ui_logic::transcript::DiffViewMode;
+            if let Some(mode) = DiffViewMode::parse(&mode) {
+                state.diff_view_mode = mode;
+                state.chat_line_cache = crate::tui::widgets::chat_area::LineCache::default();
+                let label = mode.as_str();
+                let message = match app::diff_setting::remember(mode) {
+                    Ok(()) => format!("Diff layout: {label}"),
+                    Err(error) => format!("Diff layout: {label} (not saved: {error})"),
+                };
+                state.add_system_message(message);
+            } else {
+                state.add_system_message(format!(
+                    "Diff layout: {} (usage: /diff auto|unified|split)",
+                    state.diff_view_mode.as_str()
+                ));
+            }
+        }
         LocalCommand::Verbose => {
             state.toggle_verbose();
             let mode = if state.verbose { "on" } else { "off" };

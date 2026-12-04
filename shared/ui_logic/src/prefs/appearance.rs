@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::transcript::SemanticColor;
+
 /// Light/dark surface family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -359,13 +361,13 @@ pub fn theme_tokens(appearance: &Appearance) -> Value {
     json!({
         "cssVars": {
             "theme": { "radius": format!("{radius}rem") },
-            "light": scheme_tokens(appearance.accent.palette(false)),
-            "dark": scheme_tokens(appearance.accent.palette(true)),
+            "light": scheme_tokens(appearance.accent.palette(false), false),
+            "dark": scheme_tokens(appearance.accent.palette(true), true),
         }
     })
 }
 
-fn scheme_tokens(palette: AccentPalette) -> Value {
+fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
     let mut tokens = Map::new();
     for name in ["primary", "sidebar-primary", "ring", "chart-1"] {
         tokens.insert(name.to_owned(), Value::from(palette.primary));
@@ -373,6 +375,34 @@ fn scheme_tokens(palette: AccentPalette) -> Value {
     tokens.insert("sidebar-accent".to_owned(), Value::from(palette.selected));
     for name in ["primary-foreground", "sidebar-primary-foreground"] {
         tokens.insert(name.to_owned(), Value::from(palette.on_primary));
+    }
+    for (role, light, dark_color) in [
+        (SemanticColor::Dim, "#526070", "#a7b0bd"),
+        (SemanticColor::ToolPending, "#526070", "#a7b0bd"),
+        (SemanticColor::ToolOk, "#186347", "#86d5ae"),
+        (SemanticColor::ToolErr, "#a72538", "#ff9da5"),
+        (SemanticColor::DiffAdd, "#17593c", "#9ce1b6"),
+        (SemanticColor::DiffDel, "#912638", "#ffb0b7"),
+        (SemanticColor::DiffCtx, "#324154", "#d0d9e5"),
+        (SemanticColor::DiffGutter, "#526070", "#a7b0bd"),
+    ] {
+        tokens.insert(
+            role.css_var()[2..].to_owned(),
+            Value::from(if dark { dark_color } else { light }),
+        );
+    }
+    tokens.insert(
+        SemanticColor::ToolRunning.css_var()[2..].to_owned(),
+        Value::from(palette.primary),
+    );
+    for (role, light, dark_color) in [
+        (SemanticColor::DiffAdd, "#e8f5ed", "#163429"),
+        (SemanticColor::DiffDel, "#faeaec", "#3b222a"),
+    ] {
+        tokens.insert(
+            format!("{}-bg", &role.css_var()[2..]),
+            Value::from(if dark { dark_color } else { light }),
+        );
     }
     Value::Object(tokens)
 }
