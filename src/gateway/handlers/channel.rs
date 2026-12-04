@@ -510,6 +510,13 @@ pub async fn handle_start(
         let config_snapshot = app_config.read().await;
         match config_snapshot.channels.get(channel_id.as_str()) {
             Some(channel_config) => {
+                if ChannelInstanceConfig::is_explicitly_disabled(channel_config) {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        "Channel is disabled in configuration",
+                    );
+                }
                 let channel_type =
                     ChannelInstanceConfig::declared_type(channel_id.as_str(), channel_config);
                 if config_only && channel_type.is_none() {

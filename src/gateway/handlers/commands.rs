@@ -306,6 +306,20 @@ pub async fn handle_list_from_registry(
         }
     }
     if !matches!(access, PluginAccess::Denied) {
+        if let Some(manager) = tool_registry.command_mcp() {
+            let slash_access = PluginAccess::Scoped(visibility.clone());
+            for id in manager.scoped_server_ids(&slash_access) {
+                if !id.contains(':') && tool_registry.mcp_command_enabled(&id).await {
+                    let name = format!("mcp:{id}");
+                    tools.push(UnifiedTool::new(
+                        name.clone(),
+                        &name,
+                        format!("List tools from {id}"),
+                        crate::tool_metadata::ToolSource::Mcp { server: id },
+                    ));
+                }
+            }
+        }
         if let Some(provider) = crate::skill::provider::current() {
             let operator = crate::tools::turn_context::role_is_operator(
                 crate::gateway::caller_identity::current_caller_role().as_deref(),

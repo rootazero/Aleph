@@ -4,6 +4,7 @@ import { cleanup, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
+import { CapabilityActivation, createCapabilitySettings } from "./CapabilityActivation";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
@@ -106,7 +107,7 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins"] as const;
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins", "commands", "capability-groups"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number] | `channels/${string}`;
 
 export function isSettingsSection(value: unknown): value is SettingsSection {
@@ -129,6 +130,7 @@ export function Settings(props: {
   onGatewayLanguage: (language: string | null) => void;
 }) {
   const sdk = props.gatewaySdk();
+  const capabilities = sdk ? createCapabilitySettings(sdk) : null;
   const pluginsOpen = signal(false);
   const workspacesOpen = signal(false);
   const channelsOpen = signal(false);
@@ -155,6 +157,21 @@ export function Settings(props: {
         <If when={sdk && shows("browser")}>
           {() => sdk && <GatewayBrowser sdk={sdk} />}
         </If>
+        <If when={capabilities && shows("browser")}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} />}
+        </If>
+        <If when={capabilities && shows("execution")}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title="Execution capabilities" />}
+        </If>
+        <If when={capabilities && shows("memory")}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["memory"]} />}
+        </If>
+        <If when={capabilities && shows("commands")}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["builtin"]} title="Built-in commands" />}
+        </If>
+        <If when={capabilities && shows("capability-groups")}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["group"]} title="Capability groups" />}
+        </If>
         <If when={sdk && shows("network")}>
           {() => sdk && <GatewayNetwork sdk={sdk} />}
         </If>
@@ -172,11 +189,14 @@ export function Settings(props: {
         <If when={sdk && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
           {() => sdk && <GatewayMcp sdk={sdk} />}
         </If>
+        <If when={capabilities && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["mcp"]} title="MCP server availability" />}
+        </If>
         <If when={sdk && props.section() === "all"}>
           <Button onPress={() => acpOpen.set(!acpOpen())}><Text>{acpOpen() ? "Close ACP settings" : "Open ACP settings"}</Text></Button>
         </If>
         <If when={sdk && (props.section() === "acp" || (props.section() === "all" && acpOpen()))}>
-          {() => sdk && <GatewayAcp sdk={sdk} />}
+          {() => sdk && <GatewayAcp sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && props.section() === "all"}>
           <Button onPress={() => searchOpen.set(!searchOpen())}><Text>{searchOpen() ? "Close Search settings" : "Open Search settings"}</Text></Button>
@@ -221,6 +241,9 @@ export function Settings(props: {
         </If>
         <If when={sdk && (props.section() === "channels" || channelPlatform() !== "" || (props.section() === "all" && channelsOpen()))}>
           {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} />}
+        </If>
+        <If when={capabilities && (props.section() === "channels" || channelPlatform() !== "" || (props.section() === "all" && channelsOpen()))}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === "" || item.origin === channelPlatform()} title="Configured channels" />}
         </If>
         <If when={shows("appearance")}>
           <Text class="text-lg text-foreground">Appearance</Text>
@@ -270,12 +293,12 @@ export function Settings(props: {
         <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} />}</If>
-        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
         <If when={sdk && props.section() === "all"}>
           <Button onPress={() => pluginsOpen.set(!pluginsOpen())}><Text>{pluginsOpen() ? "Close plugin settings" : "Open plugin settings"}</Text></Button>
         </If>
         <If when={sdk && (props.section() === "plugins" || (props.section() === "all" && pluginsOpen()))}>
-          {() => sdk && <GatewayPlugins sdk={sdk} />}
+          {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
       </View>

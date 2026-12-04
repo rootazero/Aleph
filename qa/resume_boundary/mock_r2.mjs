@@ -90,7 +90,7 @@ const textOf = (content) => {
     .join(" ");
 };
 
-const MARKER = /qa-(dangle|burst|spawn|bg|poll|kill|receipt)(?::([\w-]+))?/g;
+const MARKER = /qa-(dangle|burst|spawn|bg|poll|kill|receipt|replay-status)(?::([\w-]+))?/g;
 
 // `async` because two arms wait: the `slow`-tagged end and the child hold.
 // One handler per request, so a held turn never blocks another session's.
@@ -143,6 +143,9 @@ const decide = async (body) => {
   // `qa-poll:12-a` → process 12; the suffix after the id is only there to
   // keep the marker unique per turn.
   const pid = Number.parseInt(String(arg ?? ""), 10);
+  if (verb === "replay-status") {
+    return { kind: "tools", calls: [{ name: "memory_runtime_status", input: {} }] };
+  }
   if (verb === "receipt") {
     return { kind: "tools", calls: [{ name: "bash", input: { cmd: "echo qa-durable-receipt" } }] };
   }

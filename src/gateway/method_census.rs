@@ -127,6 +127,8 @@ pub(crate) mod tests {
         // Existing method_admin treatment only: discovery and UI remain subject
         // to authentication, session/mount ownership and per-resource Policy.
         ("capabilities.describe", Class::Open),
+        ("capabilities.settings.list", Class::Admin),
+        ("capabilities.settings.set", Class::Admin),
         ("capabilities.terminal.invoke", Class::Admin),
         ("capabilities.ui.ack", Class::Open),
         ("capabilities.ui.attach", Class::Open),

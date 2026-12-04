@@ -72,6 +72,8 @@ pub struct ToolCatalog {
     /// Consulted alongside `is_active` when emitting native tool schemas so
     /// the LLM never sees a tool whose dependencies are dead.
     health: Arc<ToolHealthCache>,
+    command_config: std::sync::OnceLock<std::sync::Weak<AsyncRwLock<crate::Config>>>,
+    command_mcp: std::sync::OnceLock<crate::mcp::McpManagerHandle>,
 }
 
 impl Default for ToolCatalog {
@@ -104,6 +106,8 @@ impl ToolCatalog {
             query: ToolQuery::new(Arc::clone(&tools)),
             state: ToolState::new(tools),
             health,
+            command_config: std::sync::OnceLock::new(),
+            command_mcp: std::sync::OnceLock::new(),
         }
     }
 
@@ -308,9 +312,68 @@ impl ToolCatalog {
         self.query.list_all_for_ui().await
     }
 
+    /// Bind slash discovery and admission to the current Core configuration.
+    pub fn bind_command_config(&self, config: &Arc<AsyncRwLock<crate::Config>>) {
+        let result = self.command_config.set(Arc::downgrade(config));
+        debug_assert!(result.is_ok(), "slash command configuration already bound");
+    }
+
+    pub(crate) fn bind_command_mcp(&self, manager: crate::mcp::McpManagerHandle) {
+        let result = self.command_mcp.set(manager);
+        debug_assert!(result.is_ok(), "MCP slash manager already bound");
+    }
+
+    pub(crate) fn command_mcp(&self) -> Option<&crate::mcp::McpManagerHandle> {
+        self.command_mcp.get()
+    }
+
+    pub(crate) async fn mcp_command_enabled(&self, server: &str) -> bool {
+        match self.command_config() {
+            Some(config) => {
+                let config = config.read().await;
+                config.effective_mcp_provider_policy().enabled
+                    && config.mcp.server_is_enabled(server)
+            }
+            None => true,
+        }
+    }
+
+    fn configured_command(config: &crate::Config, tool: &UnifiedTool) -> bool {
+        match &tool.source {
+            super::ToolSource::Mcp { server } => {
+                config.effective_mcp_provider_policy().enabled
+                    && config.mcp.server_is_enabled(server)
+            }
+            _ => !tool.id.starts_with("builtin:") || config.commands.builtin_is_enabled(&tool.id),
+        }
+    }
+
+    fn command_config(&self) -> Option<Arc<AsyncRwLock<crate::Config>>> {
+        self.command_config.get()?.upgrade()
+    }
+
+    pub(crate) async fn command_is_enabled(&self, id: &str) -> bool {
+        if !id.starts_with("builtin:") {
+            return true;
+        }
+        match self.command_config() {
+            Some(config) => config.read().await.commands.builtin_is_enabled(id),
+            None => true,
+        }
+    }
+
+    async fn enabled_commands(&self, mut tools: Vec<UnifiedTool>) -> Vec<UnifiedTool> {
+        if let Some(config) = self.command_config() {
+            let config = config.read().await;
+            tools.retain(|tool| Self::configured_command(&config, tool));
+        }
+        tools
+    }
+
     /// List active tools visible to a specific channel
     pub async fn list_for_channel(&self, channel: ChannelType) -> Vec<UnifiedTool> {
-        self.query.list_for_channel(channel).await
+        self.enabled_commands(self.query.list_for_channel(channel).await)
+            .await
     }
 
     /// Resolve a slash command input to a registered tool
@@ -321,7 +384,18 @@ impl ToolCatalog {
     /// Suggest up to `max` command names closest to an unknown `needle` for
     /// "did you mean?" replies (scores canonical names + aliases).
     pub async fn suggest_commands(&self, needle: &str, max: usize) -> Vec<String> {
-        self.query.suggest_commands(needle, max).await
+        let config = self.command_config();
+        let commands = match &config {
+            Some(config) => Some(config.read().await),
+            None => None,
+        };
+        self.query
+            .suggest_commands(needle, max, |tool| {
+                commands
+                    .as_ref()
+                    .is_none_or(|config| Self::configured_command(config, tool))
+            })
+            .await
     }
 
     /// Check if a name is a namespace (has active tools with that prefix)
@@ -336,7 +410,8 @@ impl ToolCatalog {
 
     /// List root-level commands for UI (Flat Namespace Mode)
     pub async fn list_root_commands(&self) -> Vec<UnifiedTool> {
-        self.query.list_root_commands().await
+        self.enabled_commands(self.query.list_root_commands().await)
+            .await
     }
 
     /// List tools by MCP server name

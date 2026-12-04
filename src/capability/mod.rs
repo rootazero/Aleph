@@ -55,6 +55,7 @@ pub mod projection_host;
 pub mod provider;
 pub mod provider_backend;
 pub mod provider_registry;
+pub(crate) mod settings;
 pub mod special;
 pub mod special_dispatch;
 #[cfg(test)]

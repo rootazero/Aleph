@@ -73,6 +73,8 @@ impl PluginAccess {
 pub(crate) enum PluginTargetError {
     #[error("Plugin not found")]
     NotFound,
+    #[error("Plugin activation changed; read the current revision and retry")]
+    ActivationConflict,
     #[error("Multiple plugin instances match; specify a selector")]
     Ambiguous { selectors: Vec<String> },
     #[error("Plugin instance selector is ambiguous")]

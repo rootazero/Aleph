@@ -46,6 +46,56 @@ pub struct GroupView {
     members: Vec<MemberView>,
 }
 
+impl GroupView {
+    pub(crate) fn capability_setting(
+        &self,
+    ) -> aleph_protocol::capability_settings::CapabilitySetting {
+        use aleph_protocol::capability_settings::CapabilitySetting;
+
+        let error = self
+            .members
+            .iter()
+            .find_map(|member| match &member.outcome {
+                Some(MemberOutcome::Failed { error }) => Some(error.clone()),
+                _ => None,
+            });
+        let pending = self
+            .members
+            .iter()
+            .any(|member| matches!(member.outcome, Some(MemberOutcome::Pending)));
+        let runtime_state = if error.is_some() {
+            "failed"
+        } else if pending {
+            "pending"
+        } else if self.enabled {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        CapabilitySetting {
+            id: format!("group:{}", self.id),
+            kind: "group".into(),
+            category: "capability groups".into(),
+            label: self.id.to_string(),
+            origin: "Aleph".into(),
+            scope: None,
+            aliases: Vec::new(),
+            configured_enabled: self.enabled,
+            effective_enabled: self.enabled && error.is_none() && !pending,
+            runtime_state: runtime_state.into(),
+            blocked_reason: error,
+            editable: true,
+            revision: self.revision.capability_setting_revision(),
+        }
+    }
+}
+
+impl GroupRevision {
+    fn capability_setting_revision(&self) -> String {
+        format!("{}:{}", self.incarnation, self.sequence)
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct MemberView {
     id: GroupMember,
@@ -258,6 +308,11 @@ impl GroupRuntime {
             )));
         }
         Ok(())
+    }
+
+    pub(crate) fn setting_revision(&self, id: &GroupId) -> String {
+        self.revision(&self.state(), id)
+            .capability_setting_revision()
     }
 
     fn revision(&self, state: &State, id: &GroupId) -> GroupRevision {

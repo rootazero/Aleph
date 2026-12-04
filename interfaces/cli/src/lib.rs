@@ -479,6 +479,10 @@ async fn dispatch_config(
         ConfigAction::Set { path, value } => {
             config_cmd::set(server_url, &path, &value, config, json).await
         }
+        ConfigAction::Capabilities { list, set, enabled } => {
+            commands::capability_settings::run(server_url, config, json, list, set.zip(enabled))
+                .await
+        }
         ConfigAction::Validate => config_cmd::validate(server_url, config, json).await,
         ConfigAction::Reload => config_cmd::reload(server_url, config, json).await,
         ConfigAction::Schema { output } => {
@@ -1291,6 +1295,55 @@ async fn dispatch_chat_control(
 mod tests {
     use super::Cli;
     use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn capability_settings_cli_accepts_interactive_and_scriptable_forms() {
+        for args in [
+            vec!["aleph", "config", "capabilities"],
+            vec!["aleph", "config", "capabilities", "--list"],
+            vec![
+                "aleph",
+                "config",
+                "capabilities",
+                "--set",
+                "terminal:native",
+                "false",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&args).is_ok(),
+                "failed to parse {args:?}"
+            );
+        }
+        for args in [
+            vec![
+                "aleph",
+                "config",
+                "capabilities",
+                "--set",
+                "terminal:native",
+                "off",
+            ],
+            vec![
+                "aleph",
+                "config",
+                "capabilities",
+                "--set",
+                "terminal:native",
+            ],
+            vec![
+                "aleph",
+                "config",
+                "capabilities",
+                "--list",
+                "--set",
+                "terminal:native",
+                "true",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "accepted {args:?}");
+        }
+    }
 
     /// clap validates its own argument definitions with `debug_assert`s that
     /// only run inside `Args::parse()` — so a duplicate short flag is not a

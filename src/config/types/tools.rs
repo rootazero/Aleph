@@ -282,9 +282,18 @@ pub struct McpConfig {
     #[serde(default = "default_mcp_enabled")]
     pub enabled: bool,
 
+    /// Durable admission overrides keyed by the exact MCP server ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub server_enabled: std::collections::BTreeMap<String, bool>,
     /// External servers configuration
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_servers: Vec<McpExternalServerConfig>,
+}
+
+impl McpConfig {
+    pub fn server_is_enabled(&self, server_id: &str) -> bool {
+        self.enabled && self.server_enabled.get(server_id) != Some(&false)
+    }
 }
 
 pub const fn default_mcp_enabled() -> bool {
@@ -299,6 +308,7 @@ impl Default for McpConfig {
     fn default() -> Self {
         Self {
             enabled: default_mcp_enabled(),
+            server_enabled: Default::default(),
             external_servers: Vec::new(),
         }
     }
