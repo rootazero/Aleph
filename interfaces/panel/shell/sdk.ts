@@ -11,8 +11,10 @@ export type ConnectionState = {
   endpoint: string;
   subject: string | null;
   pairing: boolean;
-  /** Desktop Remote uses the original Tauri token wall and NSH Storage. */
+  /** Desktop Remote uses device tokens stored in NSH Storage. */
   token_authorization?: true;
+  /** Public browser origin of the native connection, without credentials. */
+  browser_origin?: string;
   /** Opaque host-issued identity for this actual live connection. */
   voice_binding?: string;
 };
@@ -48,6 +50,7 @@ export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "log
 export type PanelRoute =
   | { section: DashboardSection }
   | { community: string }
+  | { canvas: string }
   | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
   | { module: "aleph:agents" | "aleph:chat" | "aleph:sessions" | "aleph:teams" | "aleph:terminal" };
 

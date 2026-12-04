@@ -12,7 +12,7 @@
 
 ```
 Panel 右栏宿主        interfaces/webchat/src/components/workspace_panel.rs   WorkspaceBody 体切换 tab 条 + 左缘 resizer；Canvas 体 keep-alive（§6）
-Panel (Leptos WASM)   interfaces/webchat/src/platform/wide/views/canvas/   编辑器（SVG 形状层 + CSS transform 视口 + HTML overlay）
+NSH Panel             interfaces/panel/modules/chat/CanvasEditor.tsx   共享 Canvas 编辑器与浏览器 HTML 渲染入口
    ↕ JSON-RPC (WS)          interfaces/webchat/src/{api,state}/canvas.rs
 Gateway RPC 面        src/gateway/handlers/canvas.rs                        canvas.* 八方法族
 Gateway 事件面        GatewayEventFrame::CanvasUpdated                      topic "canvas.updated"，ByCanvasScope 可见性分类

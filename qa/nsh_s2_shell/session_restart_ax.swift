@@ -27,7 +27,14 @@ func accessibilityTree(_ windows: [AXUIElement], target: String?,
                       kAXIdentifierAttribute, kAXPlaceholderValueAttribute]
             .compactMap { attribute(element, $0) as? String }
             .filter { !$0.isEmpty }
-        rows.append(["role": role, "labels": labels, "level": depth])
+        var row: [String: Any] = ["role": role, "labels": labels, "level": depth]
+        if let focused = attribute(element, kAXFocusedAttribute) as? Bool, focused {
+            row["focused"] = true
+        }
+        if let selected = attribute(element, kAXSelectedAttribute) as? Bool, selected {
+            row["selected"] = true
+        }
+        rows.append(row)
         if let target, labels.contains(target), action?(element, role) == true {
             acted = true
             return
@@ -64,6 +71,18 @@ func waitForForeground(_ pid: pid_t) {
     }
 }
 
+func keyStroke(_ key: CGKeyCode, flags: CGEventFlags = []) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down) else {
+            fail("Could not create keyboard event")
+        }
+        event.flags = flags
+        event.post(tap: .cghidEventTap)
+        if down { usleep(40_000) }
+    }
+}
+
 func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
     waitForForeground(pid)
     let source = CGEventSource(stateID: .hidSystemState)
@@ -79,21 +98,14 @@ func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
     }
     let originalChange = pasteboard.changeCount
     // Real keyboard events update the NSH input binding. Setting AXValue alone leaves it stale.
-    func command(_ key: CGKeyCode) {
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)
-            event?.flags = .maskCommand
-            event?.post(tap: .cghidEventTap)
-        }
-    }
-    command(0) // A
+    keyStroke(0, flags: .maskCommand) // A
     usleep(80_000)
     guard pasteboard.changeCount == originalChange else { fail("Clipboard changed before the fixture could paste") }
     pasteboard.clearContents()
     let pasteboardReady = pasteboard.setString(text, forType: .string)
     let fixtureChange = pasteboard.changeCount
     if pasteboardReady {
-        command(9) // V
+        keyStroke(9, flags: .maskCommand) // V
         usleep(500_000)
     }
     if pasteboard.changeCount == fixtureChange {
@@ -123,7 +135,7 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "list", "press", "replace-text":
+case "list", "press", "replace-text", "submit-text", "arrow-from-text", "size":
     let operation = args[0]
     let count = operation == "list" ? 2 : operation == "press" ? 3 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
@@ -131,19 +143,34 @@ case "list", "press", "replace-text":
         fail("NSH process \(pid) exited before the \(operation) action")
     }
     let app = AXUIElementCreateApplication(pid)
-    if operation == "replace-text" {
+    if operation == "replace-text" || operation == "submit-text" || operation == "arrow-from-text" {
         guard CGPreflightPostEventAccess() else { fail("Grant Accessibility permission to send native input") }
-        running.unhide()
-        if #available(macOS 14, *) {
-            running.activate(options: [.activateAllWindows])
-        } else {
-            running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+            running.unhide()
+            if #available(macOS 14, *) {
+                running.activate(options: [.activateAllWindows])
+            } else {
+                running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            }
+            waitForForeground(pid)
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
         }
-        waitForForeground(pid)
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.5))
     }
     let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-    if operation == "list" {
+    if operation == "size" {
+        guard let window = windows.first, let width = Double(args[2]), let height = Double(args[3]) else {
+            fail("Expected a native window and numeric dimensions")
+        }
+        var requested = CGSize(width: width, height: height)
+        guard let value = AXValueCreate(.cgSize, &requested),
+              AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) == .success,
+              let actual = attribute(window, kAXSizeAttribute), CFGetTypeID(actual) == AXValueGetTypeID() else {
+            fail("Could not resize the native window")
+        }
+        var size = CGSize.zero
+        guard AXValueGetValue(actual as! AXValue, .cgSize, &size) else { fail("No native window size") }
+        print("\(size.width) \(size.height)")
+    } else if operation == "list" {
         let rows = accessibilityTree(windows, target: nil, action: nil)
         print(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
     } else {
@@ -153,9 +180,11 @@ case "list", "press", "replace-text":
             }
             guard role == kAXTextFieldRole, let point = textFieldCenter(element) else { return false }
             replaceText(at: point, with: args[3], in: pid)
+            if operation == "submit-text" { keyStroke(36) } // Return
+            if operation == "arrow-from-text" { keyStroke(125) } // Down arrow
             return true
         }
     }
 default:
-    fail("Expected check, launch, list, press, or replace-text")
+    fail("Expected check, launch, list, press, replace-text, submit-text, arrow-from-text, or size")
 }

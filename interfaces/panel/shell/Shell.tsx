@@ -14,6 +14,7 @@ import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
+import { BrowserPanelButton } from "./BrowserPanelButton";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
 import { Terminal } from "../modules/Terminal";
@@ -50,6 +51,8 @@ function readWebRoute(route: unknown): WebRoute | null {
   }
   const community = (route as { community?: unknown } | null)?.community;
   if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
+  const canvas = (route as { canvas?: unknown } | null)?.canvas;
+  if (typeof canvas === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(canvas)) return { canvas };
   const value = route as { module?: unknown; view?: unknown } | null;
   if ((value?.module === "aleph:agents" || value?.module === "aleph:chat"
     || value?.module === "aleph:projects" || value?.module === "aleph:sessions"
@@ -145,6 +148,7 @@ export function Shell() {
     }
     const target = "section" in route ? OVERVIEW
       : "community" in route ? community ?? OVERVIEW
+      : "canvas" in route ? "aleph:chat"
       : route.module === "aleph:sessions" && horizontalSizeClass() !== "compact" ? "aleph:chat"
       : route.module;
     const navigated = access.navigate(target, "section" in route ? route : undefined);
@@ -643,9 +647,15 @@ function ModuleSlot(props: {
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
-    return tab && tab.integrity
-      ? <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration} appearance={props.appearance} />
-      : <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
+    if (!tab?.integrity) return <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
+    if (platform.os === "web") {
+      return <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration} appearance={props.appearance} />;
+    }
+    const path = `/panel/${tab.key.replace(":", "/")}`;
+    return <View class="gap-3 p-4">
+      <Text class="text-lg font-semibold">{tab.label}</Text>
+      <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
+    </View>;
   }
   switch (slot.key) {
     case OVERVIEW:
@@ -653,8 +663,10 @@ function ModuleSlot(props: {
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
-      return <Chat sdk={sdk} setReaderMode={props.setReaderMode}
-        showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+      return <Chat sdk={sdk} setReaderMode={props.setReaderMode} canvasRoute={() => {
+        const route = props.route();
+        return route && "canvas" in route ? route.canvas : null;
+      }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
       return <Agents sdk={sdk} />;
     case "aleph:teams":

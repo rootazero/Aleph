@@ -27,7 +27,7 @@
 
 ## 🛠 Tech Stack & Do NOT introduce
 
-**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆层 SQLite + sqlite-vec · 接口 JSON Schema (schemars)。生产 Leptos/WASM Panel 由浏览器与 NSH WebView 共用，TSX 和 Native Components 经显式开发入口启用。 / See [current and target mounts](DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移).
+**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆层 SQLite + sqlite-vec · 接口 JSON Schema (schemars)。共享 NSH TSX Panel 在桌面使用原生控件，浏览器使用 Gateway 提供的 NSH Web 构建。 / See [current and target mounts](DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移).
 
 **Do NOT introduce unless explicitly requested**（基于 R1/R3/R7 推导，违者不得合入）:
 

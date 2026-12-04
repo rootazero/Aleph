@@ -693,12 +693,14 @@ test("Sessions follows a rename and a delete made in another window", async () =
   await app.waitFor("label:Open chat Build notes");
   const listReads = rpcCalls(app, "sessions.list");
 
-  // A turn finishing, or a conversation this list does not show, renames nothing here.
+  // A settled turn refreshes activity for the listed conversation only.
+  sessions[1].message_count = 6;
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-2", origin_channel: "gui:chat", origin_run_id: "r-1" } });
+  await app.waitFor("6 messages");
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-9" } });
-  expect(rpcCalls(app, "sessions.list")).toBe(listReads);
+  expect(rpcCalls(app, "sessions.list")).toBe(listReads + 1);
 
   // Another window renames it; the Gateway announces it.
   sessions[1].topic = "Ship notes";
@@ -870,11 +872,23 @@ test("a stored tab the gateway no longer offers renders unavailable", async () =
   await app.waitFor("Gateway: healthy");
 });
 
-test("a DOM-ABI community tab opens its loading surface", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+test("Web opens a DOM-ABI community tab in its isolated frame", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() } });
   await app.waitFor("label:Open Notes");
   await app.press("label:Open Notes");
   await app.waitFor("Loading Notes…");
+});
+
+test("Desktop routes community content to the paired browser Panel", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
+  } } });
+  await app.waitFor("label:Open Notes");
+  await app.press("label:Open Notes");
+  await app.waitFor("Open community module in browser");
+  expect(app.count("Loading Notes…")).toBe(0);
+  expect(rpcCalls(app, "panel.module.get")).toBe(0);
 });
 
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
@@ -1200,7 +1214,7 @@ test("Desktop loopback reconnects without the Remote TokenWall", async () => {
   expect(connections).toEqual([null]);
 });
 
-test("Desktop Remote replicates the first-run Tauri TokenWall", async () => {
+test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
   const app = await openPanel({ host: { handlers: {
     "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true, token_authorization: true }),
@@ -1211,7 +1225,7 @@ test("Desktop Remote replicates the first-run Tauri TokenWall", async () => {
   expect(connections).toEqual([]);
 });
 
-test("Desktop Remote replicates the Tauri token wall and storage", async () => {
+test("Desktop Remote validates and stores the paired token", async () => {
   const connections: unknown[] = [];
   const pairs: unknown[] = [];
   const handlers = {
@@ -3060,6 +3074,7 @@ test("Chat follows a rename but leaves a conversation deleted in another window"
   await app.host.send("aleph.event", { topic: "stream.session_updated",
     data: { type: "session_updated", session_key: "s-1" } });
   await app.waitFor("label:Open chat Renamed notes");
+  await app.waitFor("Renamed notes");
   expect(app.shows("Earlier answer")).toBe(true);
   expect(app.shows("This conversation was deleted in another window.")).toBe(false);
 
