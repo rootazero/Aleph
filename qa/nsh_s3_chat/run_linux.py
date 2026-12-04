@@ -20,10 +20,9 @@ import pyatspi
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'nsh_s2_shell'))
-import run as s2
-
-import fixture_provider
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nsh_s2_shell import run as s2
+from nsh_s3_chat import fixture_provider
 
 
 def walk(node):
@@ -453,7 +452,7 @@ def main():
     home.mkdir(mode=0o700)
     aleph.mkdir(mode=0o700)
     port = 18790 if args.packaged else s2.fixture_port()
-    s2.write_config(aleph, port, root / 'unused-web')
+    s2.write_config(aleph, port, root / 'unused-web', tls_enabled=not args.packaged)
     workspace_file = root / 'agents' / 'main' / 'S5-native.md'
     if args.agent_file:
         workspace_file.parent.mkdir(parents=True)
@@ -481,6 +480,8 @@ def main():
         'RUST_LOG': 'info',
         'NO_PROXY': '127.0.0.1,localhost',
     }
+    for name in ('XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
+        Path(env[name]).mkdir(mode=0o700)
     try:
         with (root / 'gateway.log').open('w') as gateway_log, \
                 (root / 'panel.log').open('w') as panel_log, (root / 'wm.log').open('w') as wm_log:
@@ -488,6 +489,14 @@ def main():
             wm = subprocess.Popen(['openbox'], stdout=wm_log, stderr=wm_log)
             shell = None
             try:
+                deadline = time.monotonic() + 8
+                while True:
+                    if subprocess.run(['wmctrl', '-m'], stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, timeout=2).returncode == 0:
+                        break
+                    s2.require(wm.poll() is None and time.monotonic() < deadline,
+                               'Openbox did not become ready')
+                    time.sleep(0.2)
                 if args.packaged:
                     s2.require(not gateway.https_ready(), 'the packaged Local port is already occupied')
                     gateway.start(discover_desktop=True)
@@ -519,9 +528,18 @@ def main():
                 if not args.packaged:
                     shell_env['ALEPH_SHELL_PANEL_IPC'] = endpoint
                 shell = subprocess.Popen([shell_path], env=shell_env, stdout=panel_log, stderr=panel_log)
-                window = exercise(shell.pid, root, ready, release,
-                                  observation_endpoint=endpoint if args.observation else None,
-                                  attachment=attachment, ime=args.ime)
+                try:
+                    window = exercise(shell.pid, root, ready, release,
+                                      observation_endpoint=endpoint if args.observation else None,
+                                      attachment=attachment, ime=args.ime)
+                except (RuntimeError, AssertionError):
+                    if shell.poll() is None:
+                        with (root / 'mapped-windows.log').open('w') as log:
+                            subprocess.run(['wmctrl', '-lp'], stdout=log, stderr=log,
+                                           timeout=5, check=False)
+                        subprocess.run(['scrot', '-o', str(root / 'failure.png')],
+                                       timeout=5, check=False)
+                    raise
                 if attachment is not None:
                     evidence = fixture_provider.verify_archived_attachment(aleph, attachment)
                     print('PASS GTK attachment:', json.dumps(evidence), flush=True)

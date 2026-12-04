@@ -48,14 +48,14 @@ def fixture_port():
 
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
-                 cron_enabled=False, preview_bookmarks=False):
+                 cron_enabled=False, preview_bookmarks=False, *, tls_enabled=True):
     web_path = '' if panel_web_dir is None else f'panel_web_dir = {json.dumps(str(panel_web_dir))}\n'
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
 {web_path}panel_web_preview_bookmarks = {str(preview_bookmarks).lower()}
 [gateway.tls]
-enabled = {'false' if reverse_proxy else 'true'}
+enabled = {str(tls_enabled and not reverse_proxy).lower()}
 [gateway.trusted_proxy]
 enabled = {'true' if reverse_proxy else 'false'}
 trusted_ips = ["127.0.0.1"]
