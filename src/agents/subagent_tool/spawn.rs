@@ -1,8 +1,7 @@
 //! Background spawn + `AgentRuntime` construction for `SubagentTool`.
 //!
-//! All three call sites (foreground sync, sync batch, background) route
-//! their per-call `CancellationToken` through `cancel_for_child_with` so a
-//! cancelled harness propagates to its subagents.
+//! Background children transfer cancellation to the tracker when dispatch is committed.
+//! Foreground children stay attached to the tool call.
 
 use std::panic::AssertUnwindSafe;
 
@@ -306,7 +305,7 @@ impl SubagentTool {
         use BackgroundLaunchError::{BeforeDispatch, Cancelled, ExistingDispatch};
 
         let supervised = supervised_dispatch.is_some();
-        if supervised && harness_cancel.is_cancelled() {
+        if harness_cancel.is_cancelled() {
             return Err(Cancelled);
         }
         let request_id = supervised_dispatch
@@ -357,10 +356,12 @@ impl SubagentTool {
             }
         })?;
 
+        // The normal tool dispatch cancels its call token as soon as it returns.
+        // A committed background launch belongs to the session's tracker.
         let cancel_token = if supervised {
             harness_cancel.child_token()
         } else {
-            self.cancel_for_child_with(harness_cancel)
+            CancellationToken::new()
         };
         self.background.background_tracker.register_with_meta(
             request_id.clone(),
@@ -374,6 +375,10 @@ impl SubagentTool {
                 child_session: Some(child_session.clone()),
             },
         );
+        // Observe cancellation that raced the durable intent and registration.
+        if harness_cancel.is_cancelled() {
+            cancel_token.cancel();
+        }
         // Phase 1 — emit Spawned so the panel tree shows the node immediately.
         self.background
             .background_tracker
@@ -402,10 +407,7 @@ impl SubagentTool {
                 },
             });
 
-        // Held past the `build_runtime` move so the spawned run task can fire
-        // it on completion, terminating the `cancel_for_child_with` bridge
-        // watcher (otherwise it parks until process exit).
-        let bridge_cancel = cancel_token.clone();
+        let child_cancel = cancel_token.clone();
         let mut runtime = self.build_runtime(child_chain, cancel_token, true, lease.clone());
         if let Some(harness_sink) = self.trace.trace_sink.clone() {
             let wrapper: std::sync::Arc<dyn crate::harness::TraceSink> = std::sync::Arc::new(
@@ -471,7 +473,7 @@ impl SubagentTool {
         // `tracker.list_for_scope` to surface any child left in
         // `running` across restarts.
         tokio::spawn(AssertUnwindSafe(async move {
-            let _cancel_guard = CancelGuard::new(bridge_cancel.clone());
+            let _cancel_guard = CancelGuard::new(child_cancel.clone());
             let runtime_config = AgentRuntimeConfig {
                 identity: AgentIdentity {
                     agent_def,
@@ -687,10 +689,7 @@ impl SubagentTool {
                 tool_calls_made: settled_tools,
                 total_tokens: settled_tokens,
             });
-            // Terminate the per-call cancel bridge watcher now the child run is
-            // done (no-op if it already fired via cancel). Keeps background
-            // spawns from leaking one parked task apiece.
-            bridge_cancel.cancel();
+            child_cancel.cancel();
             if let Some((session_id, result)) = announce {
                 tracker
                     .events

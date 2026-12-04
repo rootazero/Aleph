@@ -654,15 +654,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// (`find_steering_target_id`, with no run excluded — the empty exclusion id
     /// never matches a real run).
     ///
-    /// A leader that delegated work (`task_manage` / bash-code / delegate
-    /// workflows) registers its member run's REAL engine `run_id` in the
-    /// `BackgroundAgentTracker` under `root_session = leader`. Without this
-    /// walk, cancelling the leader left that member DETACHED — still running,
-    /// still burning tokens, with no way back to it. Firing the same
-    /// cooperative per-run token (`cancel`) for each tracked child closes that
-    /// leak; a child id that is not a live engine run (e.g. an in-process
-    /// subagent) is simply a harmless `cancel` miss. The walk happens whether or
-    /// not this session had a run of its own.
+    /// Delegated member runs use engine run IDs. Background subagents use
+    /// their tracker tokens. Both use the same root-session selection.
     async fn cancel_runs_keyed_on(
         &self,
         session_key: &crate::routing::session_key::SessionKey,
@@ -681,11 +674,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         };
         // Also cancel any in-flight delegated child runs owned by this
         // session, regardless of whether the leader had its own run.
-        let children = self
-            .subagents
-            .tracker()
-            .running_runs_of_session(&session_key.to_key_string());
-        for child in children {
+        let tracker = self.subagents.tracker();
+        let root = session_key.to_key_string();
+        for child in tracker.running_runs_of_session(&root) {
+            tracker.cancel_in_scope(&child, Some(&root));
             let _ = self.cancel(&child).await;
         }
         Ok(own)
