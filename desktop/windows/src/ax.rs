@@ -1018,7 +1018,9 @@ mod imp {
 
     impl SnapshotWalk<'_> {
         fn visit(&mut self, el: &IUIAutomationElement, depth: u32) {
-            let exhausted = self.budget.spend();
+            if !self.budget.admit() {
+                return;
+            }
             // SAFETY: cached read with live fallback. Native child windows
             // must belong to the captured top-level window.
             let hwnd = unsafe {
@@ -1051,8 +1053,8 @@ mod imp {
                     });
                 }
             }
-            if !exhausted && depth > 0 && !self.budget.exhausted() {
-                walk_children(self.walker, self.cache, el, self.budget, |child| {
+            if depth > 0 {
+                let _ = walk_children(self.walker, self.cache, el, self.budget, |child| {
                     self.visit(child, depth - 1);
                 });
             }
@@ -1065,10 +1067,7 @@ mod imp {
             id: &str,
         ) -> Option<NativeAxReference> {
             let identity = ProviderIdentity::capture(self.uia, el)?;
-            let control_type = control_type_of(el);
-            if control_type == 0 {
-                return None;
-            }
+            let control_type = control_type_of(el)?;
             let index = self.retained.len() as u32;
             self.retained.push(RetainedElement {
                 element: el.clone(),
@@ -1165,8 +1164,16 @@ mod imp {
     /// it; `set_value` through UI Automation does not need visibility) and loses
     /// its bounds, which `usable_bounds` then filters out of the marks.
     fn node_of(el: &IUIAutomationElement) -> AxElement {
-        let role = control_type_to_ax_role(control_type_of(el)).to_string();
-        let title = nonempty(name_of(el));
+        read_node(el).element
+    }
+
+    struct NodeRead {
+        element: AxElement,
+        selector_known: bool,
+    }
+
+    fn read_node(el: &IUIAutomationElement) -> NodeRead {
+        let (role, title, selector_known) = project_selector(control_type_of(el), name_of(el));
         let bounds = if is_offscreen(el) {
             None
         } else {
@@ -1187,26 +1194,38 @@ mod imp {
             .ok()
             .map(BOOL::as_bool);
 
-        AxElement {
-            secure: Some(is_secure_element(el, &role)),
-            enabled,
-            role,
-            title,
-            // Values are read on demand, never for every node of a walk.
-            value: None,
-            bounds,
-            pid,
-            // `settable` / `actions` / `url` stay `None` here — see the doc
-            // comment. `None` is the wire's "not told"; reporting `Some(false)`
-            // would be an outright lie.
-            ..Default::default()
+        NodeRead {
+            selector_known,
+            element: AxElement {
+                secure: Some(is_secure_element(el, &role)),
+                enabled,
+                role,
+                title,
+                // Values and affordances are read on demand.
+                value: None,
+                bounds,
+                pid,
+                ..Default::default()
+            },
         }
     }
 
+    fn project_selector(
+        control_type: Option<i32>,
+        name: Option<String>,
+    ) -> (String, Option<String>, bool) {
+        let known = control_type.is_some() && name.is_some();
+        let role = control_type_to_ax_role(control_type.unwrap_or_default()).to_owned();
+        (role, name.and_then(nonempty), known)
+    }
+
     /// The element's UIA `ControlType` id, cached read first.
-    fn control_type_of(el: &IUIAutomationElement) -> i32 {
+    fn control_type_of(el: &IUIAutomationElement) -> Option<i32> {
         // SAFETY: cached read with a live-getter fallback.
-        unsafe { el.CachedControlType().or_else(|_| el.CurrentControlType()) }.map_or(0, |ct| ct.0)
+        unsafe { el.CachedControlType().or_else(|_| el.CurrentControlType()) }
+            .ok()
+            .map(|ct| ct.0)
+            .filter(|&ct| ct != 0)
     }
 
     fn nonempty(text: String) -> Option<String> {
@@ -1218,12 +1237,12 @@ mod imp {
         unsafe { el.CurrentIsPassword() }.map_or(true, BOOL::as_bool)
     }
 
-    /// The element's `Name`, empty when unknown.
-    fn name_of(el: &IUIAutomationElement) -> String {
+    /// A successful empty `Name` is valid selector evidence.
+    fn name_of(el: &IUIAutomationElement) -> Option<String> {
         // SAFETY: cached read with a live-getter fallback.
         unsafe { el.CachedName().or_else(|_| el.CurrentName()) }
+            .ok()
             .map(|b| b.to_string())
-            .unwrap_or_default()
     }
 
     /// Whether UI Automation says this element is not currently on screen.
@@ -1265,7 +1284,7 @@ mod imp {
                     .unwrap_or_default(),
             )
         };
-        let name = name_of(el);
+        let name = name_of(el).unwrap_or_default();
         super::is_password_like(
             role,
             &[name.as_str(), automation_id.as_str(), class_name.as_str()],
@@ -1366,36 +1385,29 @@ mod imp {
         None
     }
 
-    /// The two things that stop a walk: how many nodes are left, and how much
-    /// wall clock is left.
-    ///
-    /// Both were previously spelled out at four call sites as a `&mut usize`
-    /// compared against `MAX_NODES`; folding them into one value is what makes
-    /// adding the deadline a change in one place rather than four, and keeps
-    /// "have we run out?" a single question every walker asks the same way.
+    /// The node allowance and wall-clock deadline shared by a UIA walk.
     struct Budget {
-        allowance: usize,
-        remaining: std::cell::Cell<usize>,
+        allowance: u32,
+        remaining: std::cell::Cell<u32>,
         deadline: Instant,
     }
 
     impl Budget {
-        /// `max_nodes` comes from the protocol (already clamped by the caller);
-        /// it used to be a private `MAX_NODES = 4_000` here, one of three
-        /// different per-platform answers to the same question.
         fn new(max_nodes: u32) -> Self {
-            let allowance = max_nodes as usize;
             Self {
-                allowance,
-                remaining: std::cell::Cell::new(allowance),
+                allowance: max_nodes,
+                remaining: std::cell::Cell::new(max_nodes),
                 deadline: Instant::now() + WALK_BUDGET,
             }
         }
 
-        /// Charge one node and report whether the walk must stop now.
-        fn spend(&self) -> bool {
-            self.remaining.set(self.remaining.get().saturating_sub(1));
-            self.exhausted()
+        /// Reserve one node before reading it, even when it uses the last slot.
+        fn admit(&self) -> bool {
+            if self.exhausted() {
+                return false;
+            }
+            self.remaining.set(self.remaining.get() - 1);
+            true
         }
 
         fn exhausted(&self) -> bool {
@@ -1404,7 +1416,7 @@ mod imp {
 
         /// Nodes charged so far.
         fn spent(&self) -> u32 {
-            u32::try_from(self.allowance.saturating_sub(self.remaining.get())).unwrap_or(u32::MAX)
+            self.allowance - self.remaining.get()
         }
     }
 
@@ -1419,6 +1431,9 @@ mod imp {
         budget: &Budget,
         out: &mut Vec<(RankCandidate, IUIAutomationElement)>,
     ) {
+        if !budget.admit() {
+            return;
+        }
         let node = node_of(el);
         let center = node
             .bounds
@@ -1432,19 +1447,10 @@ mod imp {
             },
             el.clone(),
         ));
-        if budget.spend() || depth_remaining == 0 {
-            return;
-        }
-        // SAFETY: walker child/sibling traversal; windows-rs surfaces "no
-        // element" as Err, terminating each loop naturally.
-        let mut next = unsafe { walker.GetFirstChildElementBuildCache(el, cache) };
-        while let Ok(child) = next {
-            collect_candidates(walker, cache, &child, depth_remaining - 1, budget, out);
-            if budget.exhausted() {
-                break;
-            }
-            // SAFETY: walker sibling traversal; terminates at end of child list.
-            next = unsafe { walker.GetNextSiblingElementBuildCache(&child, cache) };
+        if depth_remaining > 0 {
+            let _ = walk_children(walker, cache, el, budget, |child| {
+                collect_candidates(walker, cache, child, depth_remaining - 1, budget, out);
+            });
         }
     }
 
@@ -1755,16 +1761,27 @@ mod imp {
         el: &IUIAutomationElement,
         depth_remaining: u32,
         budget: &Budget,
-    ) -> AxElement {
-        let mut node = node_of(el);
-        if budget.spend() || depth_remaining == 0 {
-            return node;
+    ) -> Option<AxElement> {
+        if !budget.admit() {
+            return None;
         }
-        walk_children(walker, cache, el, budget, |child| {
-            node.children
-                .push(walk(walker, cache, child, depth_remaining - 1, budget));
-        });
-        node
+        let mut node = node_of(el);
+        if depth_remaining > 0 {
+            let _ = walk_children(walker, cache, el, budget, |child| {
+                if let Some(child) = walk(walker, cache, child, depth_remaining - 1, budget) {
+                    node.children.push(child);
+                }
+            });
+        }
+        Some(node)
+    }
+
+    fn child_or_end<T>(result: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+        match result {
+            // windows-rs returns an empty error for a successful null interface pointer.
+            Err(error) if error.code().is_ok() => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     fn walk_children(
@@ -1773,16 +1790,21 @@ mod imp {
         el: &IUIAutomationElement,
         budget: &Budget,
         mut visit: impl FnMut(&IUIAutomationElement),
-    ) {
-        // SAFETY: read-only control-view traversal. A null result terminates traversal.
-        let mut next = unsafe { walker.GetFirstChildElementBuildCache(el, cache) };
-        while let Ok(child) = next {
+    ) -> windows::core::Result<()> {
+        if budget.exhausted() {
+            return Ok(());
+        }
+        // SAFETY: read-only control-view navigation on the owning MTA.
+        let mut next = child_or_end(unsafe { walker.GetFirstChildElementBuildCache(el, cache) })?;
+        while let Some(child) = next {
             visit(&child);
             if budget.exhausted() {
                 break;
             }
-            next = unsafe { walker.GetNextSiblingElementBuildCache(&child, cache) };
+            // SAFETY: read-only control-view navigation on the owning MTA.
+            next = child_or_end(unsafe { walker.GetNextSiblingElementBuildCache(&child, cache) })?;
         }
+        Ok(())
     }
 
     fn focused_element(
@@ -1795,16 +1817,17 @@ mod imp {
         let el = unsafe { uia.GetFocusedElementBuildCache(cache) }
             .ok()
             .filter(in_scope)?;
-        Some(focused_summary(&el, strict))
+        Some(enriched_node(&el, strict).element)
     }
 
-    fn focused_summary(el: &IUIAutomationElement, strict: bool) -> AxElement {
-        let mut node = node_of(el);
+    fn enriched_node(el: &IUIAutomationElement, strict: bool) -> NodeRead {
+        let mut read = read_node(el);
         if strict {
-            node.secure = Some(node.secure == Some(true) || current_password_or_unknown(el));
+            read.element.secure =
+                Some(read.element.secure == Some(true) || current_password_or_unknown(el));
         }
-        enrich(el, &mut node, strict, true);
-        node
+        enrich(el, &mut read.element, strict, true);
+        read
     }
 
     pub(super) fn query_focused(uia: &IUIAutomation) -> Result<Option<AxElement>> {
@@ -1829,9 +1852,8 @@ mod imp {
         let walker = unsafe { uia.ControlViewWalker() }
             .map_err(|e| DesktopError::PlatformError(format!("ControlViewWalker failed: {e}")))?;
         let budget = Budget::new(max_nodes);
-        let element = walk(&walker, &cache, &root, max_depth, &budget);
         Ok(QueryResult {
-            element: Some(element),
+            element: walk(&walker, &cache, &root, max_depth, &budget),
             node_count: budget.spent(),
             // Either bound ending the walk means the same thing to the caller:
             // what came back is not all of it.
@@ -1868,7 +1890,7 @@ mod imp {
             raw: &raw,
             cache: &cache,
             budget: &budget,
-            incomplete: false,
+            evidence: WindowEvidence::default(),
         };
         let element = observation.visit(&cached_root, limits.max_depth.min(SNAPSHOT_MAX_DEPTH));
         // SAFETY: read-only focus and ancestry evidence on the owning MTA.
@@ -1876,7 +1898,7 @@ mod imp {
         let membership = focus.as_ref().and_then(|el| scope.membership(&raw, el));
         let focused = focus
             .filter(|_| membership == Some(true))
-            .map(|el| focused_summary(&el, true));
+            .map(|el| enriched_node(&el, true));
         let current_root = scope.root(uia).ok_or_else(unsupported_window)?;
         // SAFETY: Both read-only elements were obtained on this MTA.
         if !identity.matches(uia, &current_root)
@@ -1884,15 +1906,46 @@ mod imp {
         {
             return Err(unsupported_window());
         }
-        Ok(AxWindowObservation {
-            tree: QueryResult {
-                element,
-                node_count: budget.spent(),
-                truncated: observation.incomplete || budget.exhausted(),
-            },
-            focus_known: membership.is_some(),
-            focused,
-        })
+        Ok(observation
+            .evidence
+            .finish(element, &budget, membership, focused))
+    }
+
+    #[derive(Default)]
+    struct WindowEvidence {
+        incomplete: bool,
+    }
+
+    impl WindowEvidence {
+        fn node(&mut self, read: NodeRead) -> AxElement {
+            self.incomplete |= !read.selector_known;
+            read.element
+        }
+
+        fn children(&mut self, complete: windows::core::Result<bool>) {
+            self.incomplete |= !matches!(complete, Ok(true));
+        }
+
+        fn finish(
+            self,
+            element: Option<AxElement>,
+            budget: &Budget,
+            focus_membership: Option<bool>,
+            focused: Option<NodeRead>,
+        ) -> AxWindowObservation {
+            let focused = focused
+                .filter(|read| read.selector_known)
+                .map(|read| read.element);
+            AxWindowObservation {
+                tree: QueryResult {
+                    element,
+                    node_count: budget.spent(),
+                    truncated: self.incomplete || budget.exhausted(),
+                },
+                focus_known: focus_membership == Some(false) || focused.is_some(),
+                focused,
+            }
+        }
     }
 
     struct WindowObservationWalk<'a> {
@@ -1901,26 +1954,32 @@ mod imp {
         raw: &'a IUIAutomationTreeWalker,
         cache: &'a IUIAutomationCacheRequest,
         budget: &'a Budget,
-        incomplete: bool,
+        evidence: WindowEvidence,
     }
 
     impl WindowObservationWalk<'_> {
         fn visit(&mut self, el: &IUIAutomationElement, depth: u32) -> Option<AxElement> {
-            if self.budget.spend() || !self.scope.contains(self.raw, el) {
-                self.incomplete = true;
+            if !self.budget.admit() || !self.scope.contains(self.raw, el) {
+                self.evidence.incomplete = true;
                 return None;
             }
-            let mut node = node_of(el);
-            node.secure = Some(node.secure == Some(true) || current_password_or_unknown(el));
-            enrich(el, &mut node, true, true);
+            let mut node = self.evidence.node(enriched_node(el, true));
             let (walker, cache, budget) = (self.walker, self.cache, self.budget);
-            walk_children(walker, cache, el, budget, |child| {
-                if depth == 0 {
-                    self.incomplete = true;
-                } else if let Some(child) = self.visit(child, depth - 1) {
-                    node.children.push(child);
-                }
-            });
+            if !budget.exhausted() {
+                let complete = if depth == 0 {
+                    // SAFETY: only the existence of a child matters here, so skip its cache.
+                    child_or_end(unsafe { walker.GetFirstChildElement(el) })
+                        .map(|child| child.is_none())
+                } else {
+                    walk_children(walker, cache, el, budget, |child| {
+                        if let Some(child) = self.visit(child, depth - 1) {
+                            node.children.push(child);
+                        }
+                    })
+                    .map(|()| true)
+                };
+                self.evidence.children(complete);
+            }
             Some(node)
         }
     }
@@ -1937,7 +1996,7 @@ mod imp {
         // consistent with `query_tree` / `desktop_som`.
         let tree = query_tree(uia, pid, ROLE_SCAN_DEPTH, max_nodes)?;
         let mut out = Vec::new();
-        if let Some(root) = tree.element.as_ref() {
+        if let Some(root) = tree.element {
             collect_role(root, role, &mut out);
         }
         Ok(QueryListResult {
@@ -1947,20 +2006,128 @@ mod imp {
         })
     }
 
-    /// Depth-first collection of every node whose role equals `role`. Matches
-    /// are pushed as childless clones — the tool surface only needs the matched
-    /// element's own role/title/bounds, not its subtree.
-    fn collect_role(node: &AxElement, role: &str, out: &mut Vec<AxElement>) {
+    /// Collect childless matches in the same depth-first order as the tree.
+    fn collect_role(mut node: AxElement, role: &str, out: &mut Vec<AxElement>) {
+        let children = std::mem::take(&mut node.children);
         if node.role == role {
-            // Detach the node from its subtree; every other field, affordances
-            // included, is carried over verbatim.
-            out.push(AxElement {
-                children: Vec::new(),
-                ..node.clone()
-            });
+            out.push(node);
         }
-        for child in &node.children {
+        for child in children {
             collect_role(child, role, out);
+        }
+    }
+
+    #[cfg(test)]
+    mod observation_tests {
+        use super::*;
+        use windows::core::Error;
+        use windows::Win32::Foundation::E_FAIL;
+        use windows::Win32::UI::Accessibility::UIA_ButtonControlTypeId;
+
+        #[test]
+        fn successful_null_navigation_is_distinct_from_a_provider_error() {
+            assert!(matches!(child_or_end::<()>(Err(Error::empty())), Ok(None)));
+            let error = child_or_end::<()>(Err(Error::from_hresult(E_FAIL)))
+                .expect_err("a failed provider read cannot prove an empty child list");
+            assert_eq!(error.code(), E_FAIL);
+        }
+
+        fn selector_read(control_type: Option<i32>, name: Option<&str>) -> NodeRead {
+            let (role, title, selector_known) =
+                project_selector(control_type, name.map(str::to_owned));
+            NodeRead {
+                element: AxElement {
+                    role,
+                    title,
+                    ..Default::default()
+                },
+                selector_known,
+            }
+        }
+
+        #[test]
+        fn exact_window_evidence_distinguishes_missing_selector_from_empty_name() {
+            let button = Some(UIA_ButtonControlTypeId.0);
+            let budget = Budget::new(2);
+            assert!(budget.admit());
+            for (control_type, name, known) in [
+                (button, Some(""), true),
+                (button, None, false),
+                (None, Some("Run"), false),
+            ] {
+                let mut evidence = WindowEvidence::default();
+                let element = evidence.node(selector_read(control_type, name));
+                let observed = evidence.finish(
+                    Some(element),
+                    &budget,
+                    Some(true),
+                    Some(selector_read(control_type, name)),
+                );
+                assert_eq!(observed.tree.truncated, !known);
+                assert_eq!(observed.tree.node_count, 1);
+                assert_eq!(observed.focus_known, known);
+                assert_eq!(observed.focused.is_some(), known);
+                if let Some(focused) = observed.focused {
+                    assert_eq!(focused.role, "AXButton");
+                    assert!(focused.title.is_none());
+                }
+            }
+        }
+
+        #[test]
+        fn exact_window_evidence_distinguishes_leaf_child_and_navigation_failure() {
+            let budget = Budget::new(2);
+            assert!(budget.admit());
+            for (child, truncated) in [
+                (Err(Error::empty()), false),
+                (Ok(()), true),
+                (Err(Error::from_hresult(E_FAIL)), true),
+            ] {
+                let mut evidence = WindowEvidence::default();
+                let root =
+                    evidence.node(selector_read(Some(UIA_ButtonControlTypeId.0), Some("Run")));
+                evidence.children(child_or_end(child).map(|child| child.is_none()));
+                let observed = evidence.finish(Some(root), &budget, Some(false), None);
+                assert_eq!(observed.tree.truncated, truncated);
+                assert_eq!(observed.tree.node_count, 1);
+                assert!(observed.tree.element.is_some());
+                assert!(observed.focus_known);
+                assert!(observed.focused.is_none());
+            }
+            let mut evidence = WindowEvidence::default();
+            let root = evidence.node(selector_read(Some(UIA_ButtonControlTypeId.0), Some("Run")));
+            evidence.children(Err(Error::from_hresult(E_FAIL)));
+            let observed = evidence.finish(Some(root), &budget, None, None);
+            assert!(observed.tree.truncated);
+            assert!(!observed.focus_known);
+        }
+
+        #[test]
+        fn role_projection_preserves_preorder_and_omits_children() {
+            fn button(title: &str, children: Vec<AxElement>) -> AxElement {
+                AxElement {
+                    role: "AXButton".into(),
+                    title: Some(title.into()),
+                    children,
+                    ..Default::default()
+                }
+            }
+            let parent = button("parent", vec![button("child", vec![])]);
+            let root = AxElement {
+                role: "AXWindow".into(),
+                children: vec![parent, button("sibling", vec![])],
+                ..Default::default()
+            };
+            let mut matches = Vec::new();
+            collect_role(root, "AXButton", &mut matches);
+            assert_eq!(
+                matches
+                    .iter()
+                    .filter_map(|node| node.title.as_deref())
+                    .collect::<Vec<_>>(),
+                ["parent", "child", "sibling"]
+            );
+            assert!(matches.iter().all(|node| node.children.is_empty()));
         }
     }
 }
