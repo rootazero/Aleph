@@ -32,6 +32,12 @@ On Linux, each stdio process tree has a separate guardian that can reap its desc
 
 Each outbound connection publishes complete catalog revisions for Tools, Resources, Resource templates, Prompts, and instructions. Tools use the existing Tool Registry. Resources, templates, and prompts appear as Resources in the Capability view. Project, plugin, Provider, and connection identity bound the lifetime of each binding. Catalog updates, disconnects, and generation retirement revoke the corresponding old bindings. Core owns OAuth refresh and the authorization and model call for Sampling. Loss of a dispatched operation's confirmed result surfaces as outcome unknown to prevent automatic replay of external effects.
 
+目录在提交时构建 Resource、Template 和 Prompt 描述符，按完整 Capability ID 与 `OwnershipTree` 返回的注册令牌配对。`describe` 按已发布的顺序列出当前可见条目。`resolve` 在可见且活跃的连接内按完整 ID 查询。`validate_lease` 以发放 lease 的 `ConnectionKey` 找到对应连接，复验实时所有权并比较完整 lease。目录收到更新公告后，旧版本立即退出读取视图，直到新版本成功提交。连接退役时精确撤回对应令牌。
+
+At catalog commit, Resource, template, and prompt descriptors are paired by full capability ID with registration tokens returned by `OwnershipTree`. `describe` lists currently visible entries in publication order. `resolve` looks up the full ID across visible live connections. `validate_lease` locates the issuing `ConnectionKey`, checks live ownership, and compares the full lease. An update announcement withdraws the old revision from reads until the new revision commits. Connection retirement revokes its exact tokens.
+
+- [Resource publication](../../src/mcp/manager/provider_resources.rs) · [Manager read path](../../src/mcp/manager/handle.rs) · [Verification](../superpowers/runs/2026-12-04-zahir-mcp-catalog-read-verification.md)
+
 入站 `[mcp_server]` 和 `/mcp` 由 Gateway 持有，按既有身份、授权、可见性和明确的 expose 范围投影工具。出站 MCP 连接支持 stdio、Streamable HTTP 和 legacy SSE。插件内存扩展通过精确的服务所有权调用。子代理可以引用已登记且可见的 MCP 服务。内联命令需要与子运行及命令定义绑定的执行授权。当前子代理入口没有这种授权，遇到内联声明会提示改用已登记的引用。
 
 Gateway hosts inbound `[mcp_server]` and `/mcp`, projecting tools through existing identity, authorization, visibility, and expose policy. Outbound MCP connections support stdio, Streamable HTTP, and legacy SSE. Plugin memory extensions call through their exact owned server binding. Subagents can reference visible, registered MCP servers. Inline commands require an execution grant bound to the child run and the command definition. The current spawn entry has no such grant and directs inline definitions to the registered-reference path.
