@@ -903,6 +903,55 @@ async fn panel_route_serves_index_with_csp() {
 }
 
 #[tokio::test]
+async fn panel_boot_nonce_matches_each_document_and_never_changes_asset_policy() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("index.html"),
+        format!(
+            "<!doctype html>{}0123456789.js\"></script>",
+            super::NSH_BOOT_TAG
+        ),
+    )
+    .unwrap();
+    std::fs::write(root.path().join("runtime.js"), "export {};").unwrap();
+    let app = super::panel_routes(Some(root.path()));
+    let mut nonces = std::collections::HashSet::new();
+    for path in [
+        "/v1/panel/",
+        "/v1/panel/index.html",
+        "/v1/panel/viewer.html",
+        "/v1/panel/",
+    ] {
+        let (parts, body) = get_panel(app.clone(), path).await.into_parts();
+        assert_eq!(parts.status, StatusCode::OK, "{path}");
+        assert_eq!(parts.headers[header::CACHE_CONTROL], "no-store");
+        let csp = parts.headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let nonce = csp
+            .split(';')
+            .find_map(|directive| directive.trim().strip_prefix("script-src "))
+            .and_then(|sources| {
+                sources
+                    .split_whitespace()
+                    .find_map(|source| source.strip_prefix("'nonce-")?.strip_suffix('\''))
+            })
+            .expect("script-src has the document nonce");
+        assert!(nonces.insert(nonce.to_owned()));
+        assert!(!csp.contains("'unsafe-inline'"));
+        let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap();
+        assert!(html.contains(&format!("nonce=\"{nonce}\" data-aleph-nsh-boot")));
+    }
+    let asset = get_panel(app, "/v1/panel/runtime.js").await;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(
+        asset.headers()[header::CONTENT_SECURITY_POLICY],
+        super::panel_content_security_policy(None)
+    );
+}
+
+#[tokio::test]
 async fn plaintext_panel_requires_literal_private_loopback() {
     let package = tempfile::tempdir().unwrap();
     std::fs::write(package.path().join("index.html"), "NSH fixture").unwrap();

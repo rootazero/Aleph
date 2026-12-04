@@ -85,13 +85,18 @@ command -v node >/dev/null 2>&1 || { echo "node is required for this fixture" >&
 # per-command `HOME="$REAL_HOME"` guard is not enough on Windows.
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   echo "=== build ==="
-  qa_build --bin aleph-server || { echo "server build failed" >&2; exit 1; }
+  qa_build --locked -p alephcore -p aleph-subagents-provider --bin aleph-server --bin aleph-subagents-provider || exit 1
+  bash "$REPO/scripts/stage_development_provider.sh" debug subagents || exit 1
 fi
 TARGET_DIR="$(cd "$REPO" && cargo metadata --format-version 1 --no-deps 2>/dev/null \
   | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>console.log(JSON.parse(s).target_directory))')"
 SERVER="$TARGET_DIR/debug/aleph-server"
 [ -x "$SERVER" ] || SERVER="$SERVER.exe"
 [ -x "$SERVER" ] || { echo "no server binary under $TARGET_DIR/debug" >&2; exit 1; }
+[ -r "$TARGET_DIR/debug/aleph-providers/subagents/default-revision" ] || {
+  echo "no staged subagents companion under $TARGET_DIR/debug (see just build-debug)" >&2
+  exit 1
+}
 
 # Mixed-form root on Windows: the native server reads `C:/…`, not `/c/…`.
 if [ -z "${QA_ROOT:-}" ]; then

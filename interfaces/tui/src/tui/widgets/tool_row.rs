@@ -218,12 +218,7 @@ fn text_body(
 
 /// One diff row's gutter number: the side that line exists on.
 fn gutter(row: &shared_ui_logic::transcript::DiffRow) -> String {
-    use aleph_protocol::file_change::LineTag;
-    let n = match row.tag {
-        LineTag::Del => row.old_no,
-        LineTag::Add | LineTag::Ctx => row.new_no.or(row.old_no),
-    };
-    match n {
+    match row.line_number() {
         Some(n) => format!("{n:>4}"),
         None => "    ".to_string(),
     }

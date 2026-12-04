@@ -4212,7 +4212,12 @@ async fn start_server_body(
         instance_id: server.instance_id.clone(),
         path: dir.path().join("gw.sock"),
     });
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let private_ipc = args.desktop_ipc_auto.then(|| DesktopIpcEndpoint {
+        instance_id: server.instance_id.clone(),
+        path: PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())),
+    });
+    #[cfg(not(any(unix, windows)))]
     let private_ipc: Option<DesktopIpcEndpoint> = None;
     let desktop_ipc = args
         .desktop_ipc

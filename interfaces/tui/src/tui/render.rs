@@ -42,7 +42,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
     let main_area = full_area;
 
     let tasks_h = tasks_panel_height(state.plan.as_ref(), state.tasks_panel_visible);
-    let agents_h = agents_panel_height(&state.agents);
+    let agents_h = agents_panel_height(state.agents.nodes());
 
     let chunks = Layout::vertical([
         Constraint::Min(5),           // Chat area
@@ -73,7 +73,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
         let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         render_agents_panel(
             frame,
-            &state.agents,
+            state.agents.nodes(),
             state.spinner_frame,
             now_ms,
             agents_area,

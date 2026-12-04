@@ -1051,9 +1051,37 @@ async fn cancel_session_cancels_in_flight_delegated_child() {
         },
     );
 
+    let tracker = engine.subagents.tracker();
+    let child_token = tokio_util::sync::CancellationToken::new();
+    let unrelated_token = tokio_util::sync::CancellationToken::new();
+    for (id, root_session, token) in [
+        (
+            "background-child",
+            leader_key.to_key_string(),
+            child_token.clone(),
+        ),
+        (
+            "unrelated-child",
+            member_key.to_key_string(),
+            unrelated_token.clone(),
+        ),
+    ] {
+        tracker.register_with_meta(
+            id.to_string(),
+            token,
+            "background child".to_string(),
+            crate::agents::background_tracker::SpawnMeta {
+                parent_id: None,
+                depth: 1,
+                root_session,
+                model: None,
+                child_session: None,
+            },
+        );
+    }
+
     // The leader has no own active run — `cancel_session` must still walk
-    // and cancel the delegated child (the child walk runs regardless of
-    // whether an own-run target existed).
+    // and cancel its registered children.
     let cancelled = engine
         .cancel_session(&leader_key)
         .await
@@ -1070,6 +1098,8 @@ async fn cancel_session_cancels_in_flight_delegated_child() {
     member_rx
         .try_recv()
         .expect("cancel_session must have fired the member run's real cancel_tx");
+    assert!(child_token.is_cancelled());
+    assert!(!unrelated_token.is_cancelled());
 
     // Keep the member's RunSlot alive until here, mirroring the neighbouring
     // busy-path tests.
