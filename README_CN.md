@@ -34,7 +34,7 @@ Aleph 最初是一个 headless server。我们围绕真实的桌面 App 重新�
 
 ### 💬 真正的对话体验
 
-精致的聊天面板（Leptos + WASM）：流式响应、代码块、文件拖拽、图片预览、语音输入、内联工具调用、审批弹窗。这是你期待的 Claude / ChatGPT 桌面 App 应有的体验 —— 但你对话的是**你自己的**助手，用着**你自己的**记忆和**你自己的**工具。
+精致的聊天面板（NSH）：流式响应、代码块、文件拖拽、图片预览、语音输入、内联工具调用、审批弹窗。这是你期待的 Claude / ChatGPT 桌面 App 应有的体验 —— 但你对话的是**你自己的**助手，用着**你自己的**记忆和**你自己的**工具。
 
 ### ⚙️ 可视化配置，告别 YAML
 
@@ -97,8 +97,8 @@ Aleph 最初是一个 headless server。我们围绕真实的桌面 App 重新�
 
 ```
                 ┌─────────────────────────────────────────┐
-                │      🖥  桌面宿主（WebView 外壳）          │
-                │  NSH WebView 宿主                        │
+                │      🖥  原生桌面宿主                    │
+                │  NSH AppView 宿主                        │
                 │  聊天面板 · 托盘 · 热键 · 系统通知         │
                 └──────────────────┬──────────────────────┘
                                    │  JSON-RPC（本地）
@@ -126,7 +126,7 @@ Aleph 最初是一个 headless server。我们围绕真实的桌面 App 重新�
 
 完整设计：[docs/reference/ARCHITECTURE.md](docs/reference/ARCHITECTURE.md) · [HARNESS_PHILOSOPHY.md](docs/reference/HARNESS_PHILOSOPHY.md)
 
-> NSH 桌面宿主（`desktop/nsh-shell`）打开由 `aleph-server` 提供的同一份 Leptos/WASM Panel，浏览器也使用该界面。[桌面宿主](docs/reference/DESKTOP_SHELL.md)
+> NSH 桌面宿主（`desktop/nsh-shell`）使用原生控件呈现共享的 NSH TSX Panel。`aleph-server` 提供浏览器构建。[桌面宿主](docs/reference/DESKTOP_SHELL.md)
 
 ---
 
@@ -214,7 +214,7 @@ Aleph/
 │   ├── windows/         # Windows 原生（Win32）
 │   └── linux/           # Linux 原生（Wayland/X11）
 ├── interfaces/
-│   ├── webchat/         # Leptos + WASM Panel UI（桌面与浏览器共用）
+│   ├── panel/           # 共享 NSH TSX Panel（桌面与浏览器）
 │   ├── cli/             # CLI 客户端
 │   └── tui/             # TUI 客户端
 ├── plugins/             # 内置插件 crate

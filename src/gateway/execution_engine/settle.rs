@@ -106,6 +106,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 warn!(error = %e, "Auto-topic: failed to persist topic");
             } else {
                 let event_json = serde_json::json!({
+                    "jsonrpc": "2.0",
                     "method": "stream.session_updated",
                     "params": {
                         "session_key": topic_session_key.to_key_string(),

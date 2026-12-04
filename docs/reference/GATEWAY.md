@@ -851,14 +851,10 @@ has a run is injected into that run and never gets a run of its own
 `src/gateway/execution_engine/gate.rs`). Its returned id would otherwise see no
 frame at all, so the engine emits `StreamEvent::RunJoined { run_id,
 session_key, joined_run_id }` (`stream.run_joined`, topic `run.joined`) and
-returns. It is not `RunComplete`: the Leptos Panel treats `run_complete` as
-"the conversation is idle" and would settle the plan while the joined run is
-still working. Clients release the folded id and follow `joined_run_id` at
-once, so Stop targets the run that is answering and that run's terminal frame
-settles the conversation: Leptos `events.rs` `apply_run_joined` (only when the
-conversation was following the folded id) and NSH Panel `chat_panel.rs`
-`follow_joined_run`, which also keeps an early handoff outside the early-frame
-byte and age limits.
+returns. Clients release the folded id and follow `joined_run_id` at once.
+Stop targets the run that is answering, and that run's terminal frame settles
+the conversation. The shared NSH transcript handler `follow_joined_run` also
+keeps an early handoff outside the early-frame byte and age limits.
 
 **Why position is self-reported by the waiter, not broadcast or polled.** The
 production point is the wait loop itself: `report(ahead)` is called from
@@ -1271,9 +1267,9 @@ opening many idle sockets.
 
 ### Panel recovery / Panel 恢复
 
-The production Leptos Panel connects through `/ws` with `connect`. The bound `/v1/ws` path uses the `/v1/session` credential and `system.hello`. For the current authorized connection, `events_overflow` enters the same reconnect path as an unexpected close. Recovery waits for current-generation application subscription acknowledgements before refreshing `gateway.metrics.run_concurrency`. Its optional `running_seq` and visible running keys come from one run-registry snapshot. The accepted running set drives indicators and route reconciliation. For older responses without a sequence, the Panel retries a bounded number of times when a running-set event crosses the read.
+NSH Web connects through `/v1/ws` with `system.hello`. On paired origins it uses a `/v1/session` credential. Literal HTTP loopback has its own local admission. The browser transport handles `events_overflow` as a disconnect so the Panel can restore its application subscriptions and refresh its selected session from Core.
 
-生产 Leptos Panel 通过 `/ws` 与 `connect` 建连。绑定式 `/v1/ws` 使用 `/v1/session` 凭据与 `system.hello`。当前已授权连接收到 `events_overflow` 时，进入与意外断线相同的重连流程。Panel 等待当前连接的应用级订阅确认，再刷新 `gateway.metrics.run_concurrency`。可选的 `running_seq` 与当前调用者可见的运行集合来自同一份 run registry 快照。被采纳的运行集合统一驱动运行指示和路由对账。较旧响应缺少序号时，若运行集合事件与该读取交错，Panel 会有界重试。
+NSH Web 通过 `/v1/ws` 与 `system.hello` 建连。已配对的来源使用 `/v1/session` 凭据，明文 literal loopback 则走本地准入。浏览器传输层把 `events_overflow` 作为断线处理，Panel 可重新订阅应用事件并从 Core 刷新选中的会话。
 
 The selected session waits for its own `stream.*` subscription acknowledgement, then reloads its current history window from Core. Epoch, selection, and window guards fence the writeback. The reload reconciles later run routes and peer messages by durable identity where available. If a terminal event crosses the history or trace read, the Panel retries once while the same connection, selection, and history window remain current. It merges the live terminal reply with durable text, trace steps, and matching local attachments. An attachment receipt belongs to the first valid persisted user seed for its run, including when that seed later leaves the active prompt. The feed is live delivery. Recovery reads current snapshots and durable history.
 
@@ -1283,7 +1279,7 @@ For a Think reply, `chat.history.source_seq` and `TextEmitted.assistant_source_s
 
 Think 回复成功写入持久事件后，`chat.history.source_seq` 与 `TextEmitted.assistant_source_seq` 可指向同一条 assistant 事件。Panel 据此将回放步骤放回历史中的对应位置，并保留正文相同的独立步骤。失败回复保留已收到的正文和错误，本地保留的附件行排在该 run 最早匹配的回复前。scratchpad 完成事件可携带 run 范围内的 `scratchpad_completion_seq`，实时和持久 trace 共享该序号，provider 重试也沿用同一序号空间。Panel 据此对同一次完成只显示一张归档卡，独立完成各自保留。旧记录缺少关联字段时仍独立保留，可能重复显示。
 
-[Leptos connection](../../interfaces/webchat/src/context.rs) · [Run reconciliation](../../interfaces/webchat/src/state/reattach.rs) · [Selected history](../../interfaces/webchat/src/components/chat_sidebar.rs) · [Session projection](../../src/gateway/session_projector.rs) · [Scratchpad trace identity](../../src/gateway/execution_engine/agent_trace_emit_sink.rs) · [Windows Edge fixture](../../qa/panel_ws_overflow/README.md)
+[NSH Web transport](../../interfaces/panel/web/host.js) · [Shared transcript reconciler](../../shared/ui_logic/src/transcript/chat_panel.rs) · [Session projection](../../src/gateway/session_projector.rs) · [Scratchpad trace identity](../../src/gateway/execution_engine/agent_trace_emit_sink.rs)
 
 ### `[gateway.rate_limit]` — the per-principal ceilings, from the operator's side
 

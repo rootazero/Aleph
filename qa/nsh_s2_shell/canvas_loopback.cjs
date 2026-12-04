@@ -38,7 +38,7 @@ async function seedAsset(origin, data, title, kind = 'image', marks = []) {
     if (kind === 'image') Object.assign(shape, { w: 64, h: 64, natural_w: 4, natural_h: 4 });
     await call('canvas.apply', { canvas_id: canvas.id, base_revision: canvas.revision,
       ops: [shape, ...marks].map(shape => ({ op: 'upsert_shape', shape })) });
-    return asset_id;
+    return { assetId: asset_id, canvasId: canvas.id };
   } finally {
     socket.close();
   }
@@ -145,12 +145,19 @@ async function main() {
         document.getElementById('count').onclick = event => event.target.textContent = 'Frame count ' + (++count);
       </script>`;
       const encoded = Buffer.from(markup, 'utf8').toString('base64');
-      const assetId = await seedAsset(origin, encoded, title, 'html');
+      const { assetId, canvasId } = await seedAsset(origin, encoded, title, 'html');
       await page.goto(`${origin}/v1/panel/#/chat`);
       const content = page.frameLocator('iframe').first().frameLocator('iframe[title="Canvas HTML content"]');
-      for (let visit = 0; visit < 2; visit++) {
-        if (visit) await page.reload();
-        await mountedCanvas();
+      for (const entry of ['library', 'direct', 'reload']) {
+        if (entry === 'library') {
+          await mountedCanvas();
+        } else {
+          if (entry === 'direct') await page.goto(`${origin}/v1/panel/#/canvas/${canvasId}`);
+          else await page.reload();
+          await expect(button('Add rectangle')).toBeEnabled();
+          await expect(page.getByLabel('Canvas drawing')).toBeVisible();
+          assert(calls.some(call => call.method === 'canvas.get' && call.params.canvas_id === canvasId && call.reply?.result));
+        }
         try {
           await expect(content.getByText('Isolated Canvas content', { exact: true })).toBeVisible();
         } catch (error) {
@@ -171,7 +178,7 @@ async function main() {
       assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
       assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
       assert.deepEqual(errors, []);
-      console.log(JSON.stringify({ htmlFrame: true, opaqueOrigin: true, interactiveAfterSelection: true, reload: true, legacyAssets: 0 }));
+      console.log(JSON.stringify({ htmlFrame: true, opaqueOrigin: true, interactiveAfterSelection: true, directUrl: true, reload: true, legacyAssets: 0 }));
       return;
     }
     if (annotate) {
@@ -209,7 +216,7 @@ async function main() {
       return;
     }
     if (image && !upload) {
-      const assetId = await seedAsset(origin, image, title);
+      const { assetId } = await seedAsset(origin, image, title);
       await page.goto(`${origin}/v1/panel/#/chat`);
       await mountedCanvas();
       const chunks = () => calls.filter(call => call.method === 'canvas.asset.read_chunk' && call.reply?.result);

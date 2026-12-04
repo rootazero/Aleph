@@ -532,15 +532,17 @@ fn literal_loopback_origin(
     Some(origin)
 }
 
+const NSH_IMPORT_MAP_NONCE: &str = "__ALEPH_NSH_IMPORT_MAP_NONCE__";
+
 /// NSH's browser WebView inherits this policy into its opaque srcdoc.
 /// Allow the checked-in bridge script by hash and its verified Blob import.
-fn panel_content_security_policy() -> &'static HeaderValue {
+fn panel_content_security_policy(nonce: Option<&str>) -> HeaderValue {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use sha2::{Digest, Sha256};
     use std::sync::OnceLock;
 
-    static POLICY: OnceLock<HeaderValue> = OnceLock::new();
-    POLICY.get_or_init(|| {
+    static BRIDGE_DIGEST: OnceLock<String> = OnceLock::new();
+    let digest = BRIDGE_DIGEST.get_or_init(|| {
         let document = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/interfaces/panel/modules/communityDocument.ts"
@@ -551,11 +553,13 @@ fn panel_content_security_policy() -> &'static HeaderValue {
             .expect("community Panel document has a bridge script")
             .0
             .replace("\r\n", "\n");
-        let digest = STANDARD.encode(Sha256::digest(script.as_bytes()));
-        HeaderValue::from_str(&format!(
-            "script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}' blob:; img-src 'self' blob: data:; connect-src 'self'"
-        )).expect("Panel content policy is an ASCII HTTP header")
-    })
+        STANDARD.encode(Sha256::digest(script.as_bytes()))
+    });
+    let nonce_source = nonce.map_or_else(String::new, |nonce| format!(" 'nonce-{nonce}'"));
+    HeaderValue::from_str(&format!(
+        "script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}'{nonce_source} blob:; img-src 'self' blob: data:; connect-src 'self'"
+    ))
+    .expect("Panel content policy is an ASCII HTTP header")
 }
 
 #[cfg(feature = "bundled-web-panel")]
@@ -619,20 +623,60 @@ fn panel_routes(dir: Option<&Path>) -> Router {
             );
         router
     };
-    router.layer(axum::middleware::map_response(
-        |mut response: Response| async move {
-            let headers = response.headers_mut();
-            headers.insert(
-                header::CONTENT_SECURITY_POLICY,
-                panel_content_security_policy().clone(),
-            );
-            headers.insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            );
-            response
-        },
-    ))
+    router.layer(middleware::from_fn(secure_panel_response))
+}
+
+async fn secure_panel_response(request: Request, next: Next) -> Response {
+    let is_entry = matches!(
+        request.uri().path(),
+        "/v1/panel/" | "/v1/panel/index.html" | "/v1/panel/viewer.html"
+    );
+    let mut request = request;
+    if is_entry {
+        // A cached or partial document cannot be used with a fresh nonce.
+        for name in [
+            header::RANGE,
+            header::IF_NONE_MATCH,
+            header::IF_MODIFIED_SINCE,
+        ] {
+            request.headers_mut().remove(name);
+        }
+    }
+    let response = next.run(request).await;
+    let (mut parts, mut body) = response.into_parts();
+    let mut nonce = None;
+    if is_entry && parts.status == StatusCode::OK {
+        let Ok(bytes) = axum::body::to_bytes(body, 1024 * 1024).await else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let Ok(document) = std::str::from_utf8(&bytes) else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        body = if document.contains(NSH_IMPORT_MAP_NONCE) {
+            let value = Uuid::new_v4().simple().to_string();
+            let document = document.replace(NSH_IMPORT_MAP_NONCE, &value);
+            nonce = Some(value);
+            parts.headers.remove(header::CONTENT_LENGTH);
+            document.into()
+        } else {
+            bytes.into()
+        };
+        parts
+            .headers
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        for name in [header::ACCEPT_RANGES, header::ETAG, header::LAST_MODIFIED] {
+            parts.headers.remove(name);
+        }
+    }
+    parts.headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        panel_content_security_policy(nonce.as_deref()),
+    );
+    parts.headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Response::from_parts(parts, body)
 }
 
 async fn viewer_panel_entry(
