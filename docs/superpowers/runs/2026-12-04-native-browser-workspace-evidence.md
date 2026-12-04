@@ -15,6 +15,7 @@ Apple M3 Max，macOS 27.2.1 arm64，Rust 1.99.1，NSH 0.8.0，Obscura 0.2.7，Go
 | macOS Gateway 停机 / Gateway shutdown | 同一生产构建的独立 IPC 演练中，SIGTERM 后 0.055 s 探测到监听关闭，0.106 s 观察到 Core 退出，实际退出码为 0。 / In an isolated IPC run of the same production build, the listener closed within 0.055 s of SIGTERM and Core exited with status 0 within 0.106 s. |
 | 自动交接 / Automatic handoff | 真实 Provider 状态机配脚本化 CDP。生成精确的 `Page.captureScreenshot` `-32601`，验证无效候选回收、保留原页、一次尝试、有效候选提交、旧代失效和原目标回收。 / The production Provider state machine uses scripted CDP to generate the exact unsupported response and verify candidate cleanup, retained source, a single attempt, commit with a valid frame, stale generation rejection and source retirement. |
 | Provider 全量库测试 / Full Provider library suite | 基线 949 通过、7 失败、4 忽略。改造后 951 通过、7 失败、4 忽略，同一组失败。 / 949 passed, 7 failed, 4 ignored at baseline. 951 passed, 7 failed, 4 ignored after the change, with the same failing cases. |
+| 协议与 Desktop IPC 库测试 / Protocol and Desktop IPC library tests | 浏览器协议测试 10 通过。`aleph-client` 的 `local_ipc` 组在基线和改造后均 8 通过、1 失败，同一语音取消测试在 5 s 内未收到预期响应。 / All 10 browser protocol tests passed. The `aleph-client` `local_ipc` suite returned 8 passes and 1 failure on both revisions. The same voice-abort test timed out at 5 s. |
 
 七个基线失败涵盖 Chromium 启动参数断言与 macOS Playwright 托管会话测试，后者受平台进程 containment 约束。 / The seven baseline failures cover a Chromium argument assertion and macOS managed Playwright tests affected by process containment requirements.
 
