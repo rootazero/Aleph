@@ -349,11 +349,32 @@ async fn group_creation_acl_survives_parent_move_and_roster_removal_on_both_back
         with_scope(Some(attr.clone()), store.get_or_create(&parent))
             .await
             .unwrap();
+        let shared = SessionId::main("shared-project-parent");
+        with_scope(Some(attr.clone()), store.get_or_create(&shared))
+            .await
+            .unwrap();
+        let member_child = SessionId::ephemeral("project-member-child");
+        let member_attr = ScopeAttribution {
+            owner_user_id: "u-bob".into(),
+            scope: attr.scope.clone(),
+        };
+        append(&log, &shared, 1, spawn(&member_child, Some(member_attr))).await;
+        append(&log, &member_child, 1, user()).await;
+        append(&log, &member_child, 2, assistant()).await;
+        let projector = MessageProjector::with_event_store(store.clone(), None, Some(log.clone()));
+        assert!(!projector.request_repair(&shared).await.errored);
+        assert!(history(&store, &member_child, "u-bob")
+            .await
+            .result
+            .is_some());
+        assert!(history(&store, &member_child, "u-carol")
+            .await
+            .result
+            .is_none());
         append(&log, &parent, 1, spawn(&child, Some(attr))).await;
         append(&log, &child, 1, user()).await;
         append(&log, &child, 2, assistant()).await;
         store.rescope_attribution(&parent, &new.id).await.unwrap();
-        let projector = MessageProjector::with_event_store(store.clone(), None, Some(log.clone()));
         assert!(!projector.request_repair(&parent).await.errored);
         assert!(history(&store, &child, "u-bob").await.result.is_some());
         assert!(history(&store, &child, "u-carol").await.result.is_none());

@@ -1,7 +1,7 @@
 use super::error::SessionStoreError;
 use super::types::SessionMetadata;
 use crate::gateway::router::SessionKey;
-use crate::scope::ScopeAttribution;
+use crate::scope::{ScopeAttribution, ScopeId};
 use crate::session::store::SubagentRelation;
 
 pub(super) fn child_metadata(
@@ -21,15 +21,18 @@ pub(super) fn child_metadata(
     let (owner_user_id, scope_id) = if let Some(attr) = &relation.attribution {
         let rendered = attr.scope.render();
         if attr.owner_user_id.is_empty()
-            || matches!(&attr.scope, crate::scope::ScopeId::Personal(owner) if owner != &attr.owner_user_id)
+            || matches!(&attr.scope, ScopeId::Personal(owner) if owner != &attr.owner_user_id)
             || ScopeAttribution::from_persisted(Some(&attr.owner_user_id), Some(&rendered)).as_ref()
                 != Some(attr)
         {
             return Err(conflict());
         }
+        // A project's roster governs visibility; its next speaker need not
+        // be the creator recorded on the parent row.
         if !matches!(relation.parent, SessionKey::Group { .. })
-            && (parent.owner_user_id.as_deref() != Some(attr.owner_user_id.as_str())
-                || parent.scope_id.as_deref() != Some(rendered.as_str()))
+            && (parent.scope_id.as_deref() != Some(rendered.as_str())
+                || (!matches!(&attr.scope, ScopeId::Project(_))
+                    && parent.owner_user_id.as_deref() != Some(attr.owner_user_id.as_str())))
         {
             return Err(conflict());
         }
