@@ -4,7 +4,9 @@ use alephcore::capability::backend::{CapabilityBackend, ToolBackendAdapter, TOOL
 use alephcore::capability::descriptor::{CapabilityId, CapabilityKind, CapabilityRevision};
 use alephcore::capability::facade::{CapabilityChange, Cursor};
 use alephcore::capability::ownership::{LifetimeScope, OwnerRef};
-use alephcore::capability::projection_host::{HostSnapshot, ProjectionHandle};
+use alephcore::capability::projection_host::{
+    HostSnapshot, ProjectionHandle, DEFAULT_PENDING_CAPACITY,
+};
 use alephcore::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
 };
@@ -129,6 +131,114 @@ async fn discovery_and_host_agree_on_scopes_and_descriptors() {
     private_effect.visibility = private;
     assert_eq!(facade.describe(scope).capabilities, vec![private_effect]);
     visible.close().await;
+    let outcome = host.close_and_await().await;
+    assert!(outcome.source_joined && outcome.applier_joined);
+}
+
+#[tokio::test]
+async fn facet_subscription_tracks_tool_membership_across_replacements() {
+    let schema = json!({"type": "object"});
+    let registry = registry(2, &schema);
+    let host = ProjectionHost::mount(registry.clone(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let scope = Scope {
+        facet: Some(CapabilityFacet::ExternalEffect),
+        ..Scope::default()
+    };
+    let mut scoped = host.attach(scope.clone());
+    let mut full = host.attach(Scope::default());
+    let id = tool_id("probe_0000");
+    let initial = snapshot(&mut scoped).await;
+    assert_eq!(initial.entries.len(), 1);
+    assert!(initial.entries.contains_key(&id.name));
+    assert_eq!(snapshot(&mut full).await.entries.len(), 2);
+
+    let (descriptor, handler) = probe_tool(&id.name, &schema, ReplayPolicy::Safe);
+    registry.replace(descriptor, handler).unwrap();
+    assert!(matches!(
+        receive(&mut full).await,
+        ProjectionEvent::Change(CapabilityChange::Replaced { id: changed, revision: CapabilityRevision(3) }) if changed == id
+    ));
+    let mut fresh = host.attach(scope.clone());
+    let fresh_snapshot = snapshot(&mut fresh).await;
+    assert_eq!(fresh_snapshot.registry_cursor, Cursor(3));
+    assert!(fresh_snapshot.entries.is_empty());
+    assert!(matches!(
+        receive(&mut scoped).await,
+        ProjectionEvent::Change(CapabilityChange::Unregistered { id: changed, revision: CapabilityRevision(3) }) if changed == id
+    ));
+
+    let (descriptor, handler) = probe_tool(&id.name, &schema, ReplayPolicy::Safe);
+    registry.replace(descriptor, handler).unwrap();
+    assert!(matches!(
+        receive(&mut full).await,
+        ProjectionEvent::Change(CapabilityChange::Replaced { id: changed, revision: CapabilityRevision(4) }) if changed == id
+    ));
+
+    let (descriptor, handler) = probe_tool(&id.name, &schema, ReplayPolicy::Unsafe);
+    registry.replace(descriptor, handler).unwrap();
+    for handle in [&mut scoped, &mut fresh] {
+        assert!(matches!(
+            receive(handle).await,
+            ProjectionEvent::Change(CapabilityChange::Registered { id: changed, revision: CapabilityRevision(5) }) if changed == id
+        ));
+    }
+
+    let (descriptor, handler) = probe_tool(&id.name, &schema, ReplayPolicy::Unsafe);
+    registry.replace(descriptor, handler).unwrap();
+    assert!(matches!(
+        receive(&mut scoped).await,
+        ProjectionEvent::Change(CapabilityChange::Replaced { id: changed, revision: CapabilityRevision(6) }) if changed == id
+    ));
+    let outcome = host.close_and_await().await;
+    assert!(outcome.source_joined && outcome.applier_joined);
+}
+#[tokio::test]
+async fn facet_subscription_resets_membership_after_queue_overflow() {
+    let schema = json!({"type": "object"});
+    let registry = registry(1, &schema);
+    let host = ProjectionHost::mount(registry.clone(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let mut scoped = host.attach(Scope {
+        facet: Some(CapabilityFacet::ExternalEffect),
+        ..Scope::default()
+    });
+    let mut full = host.attach(Scope::default());
+    let id = tool_id("probe_0000");
+    assert!(snapshot(&mut scoped).await.entries.contains_key(&id.name));
+    let initial_revision = snapshot(&mut full).await.registry_cursor.0;
+    for offset in 1..=DEFAULT_PENDING_CAPACITY + 1 {
+        let policy = if offset == DEFAULT_PENDING_CAPACITY + 1 {
+            ReplayPolicy::Safe
+        } else {
+            ReplayPolicy::Unsafe
+        };
+        let (descriptor, handler) = probe_tool(&id.name, &schema, policy);
+        registry.replace(descriptor, handler).unwrap();
+        assert!(matches!(
+            receive(&mut full).await,
+            ProjectionEvent::Change(CapabilityChange::Replaced { id: changed, revision })
+                if changed == id && revision.0 == initial_revision + offset as u64
+        ));
+    }
+    assert!(matches!(
+        receive(&mut scoped).await,
+        ProjectionEvent::Invalidated
+    ));
+    let replacement = snapshot(&mut scoped).await;
+    assert_eq!(
+        replacement.registry_cursor,
+        Cursor(initial_revision + DEFAULT_PENDING_CAPACITY as u64 + 1)
+    );
+    assert!(replacement.entries.is_empty());
+
+    let (descriptor, handler) = probe_tool(&id.name, &schema, ReplayPolicy::Unsafe);
+    registry.replace(descriptor, handler).unwrap();
+    assert!(matches!(
+        receive(&mut scoped).await,
+        ProjectionEvent::Change(CapabilityChange::Registered { id: changed, revision })
+            if changed == id && revision.0 == replacement.registry_cursor.0 + 1
+    ));
     let outcome = host.close_and_await().await;
     assert!(outcome.source_joined && outcome.applier_joined);
 }
