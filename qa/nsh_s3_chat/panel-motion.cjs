@@ -131,7 +131,20 @@ async function main() {
       if (message.type() === 'error') consoleErrors.push(message.text());
     });
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-    if (!cdp) await page.goto(url.href);
+    if (!cdp) {
+      const response = await page.goto(url.href);
+      if (ticket && url.protocol === 'https:') {
+        assert.equal(response?.status(), 200, 'HTTPS Panel entry status');
+        const policy = (await response.allHeaders())['content-security-policy'];
+        const scripts = policy?.split(';').map((directive) => directive.trim().split(/\s+/))
+          .find(([directive]) => directive === 'script-src');
+        const boot = page.locator('script[data-aleph-nsh-boot]');
+        const nonce = await boot.evaluate((script) => script.nonce);
+        assert(nonce && scripts?.includes(`'nonce-${nonce}'`), 'document CSP authorizes the bootstrap import map');
+        assert(!scripts.includes("'unsafe-inline'"), 'strict Panel script policy');
+        await fs.writeFile(path.join(out, 'panel-boot.json'), JSON.stringify({ strictPolicy: true, nonceMatches: true }));
+      }
+    }
     if (ticket) {
       await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 20000 });
       await page.getByPlaceholder('Pairing ticket or device token').fill(ticket);
