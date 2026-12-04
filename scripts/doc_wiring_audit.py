@@ -30,12 +30,13 @@ PATHS and SYMBOLS are ratchets: the misses that already exist are recorded in
 scripts/doc_wiring_audit_baseline.json, and only a new miss fails. Re-record
 the baseline with --update-baseline after a sweep repairs entries.
 """
-import difflib
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+from check_repo_contracts import has_claude_import
 
 ROOT = Path(__file__).resolve().parent.parent
 BAD = []
@@ -54,14 +55,8 @@ SYMBOL_SOURCE_EXCLUDED = {
     "scripts/doc_wiring_audit.py",
 }
 
-ENTRY_DOCS = [
-    "AGENTS.md",
-    "CLAUDE.md",
-    "README.md",
-    "README_CN.md",
-    "CONTRIBUTING.md",
-    "docs/README.md",
-]
+PUBLIC_ENTRY_DOCS = ("README.md", "README_CN.md", "CONTRIBUTING.md", "docs/README.md")
+ENTRY_DOCS = ("AGENTS.md", "CLAUDE.md", *PUBLIC_ENTRY_DOCS)
 # `skills/` is a separate repository (the Aleph-skills submodule). Its copy of
 # the architecture skill is versioned there, so this guard does not police it.
 REFERENCE_DIR = "docs/reference"
@@ -92,12 +87,6 @@ CUT_PHRASES = [
 # Identifiers that look like a crate but are not one.
 CRATE_ALIASES = {    "aleph-shell-v1",
     "aleph",
-}
-
-# Sections of AGENTS.md / CLAUDE.md that are allowed to differ.
-SYNC_ALLOWED_DIFFS = {
-    "Agent skills (Claude Code plugin)",
-    "Skill routing",
 }
 
 CODE_RE = re.compile(r"`([^`\n]+)`")
@@ -171,19 +160,17 @@ def known_crates():
 
 
 def known_just_targets():
-    targets = set()
-    justfile = ROOT / "justfile"
-    if not justfile.is_file():
-        return targets
-    for line in justfile.read_text(encoding="utf-8").splitlines():
-        # A recipe may take parameters: "release version:" is still `just release`.
-        match = re.match(r"^([a-zA-Z0-9_-]+)(?:\s+[a-zA-Z0-9_$-]+)*\s*:", line)
-        if match:
-            targets.add(match.group(1))
-        alias = re.match(r"^alias\s+([a-zA-Z0-9_-]+)\s*:=", line)
-        if alias:
-            targets.add(alias.group(1))
-    return targets
+    try:
+        result = subprocess.run(
+            ["just", "--dump", "--dump-format", "json"],
+            cwd=ROOT, capture_output=True, encoding="utf-8", check=True,
+        )
+        parsed = json.loads(result.stdout)
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
+        detail = getattr(error, "stderr", None) or str(error)
+        bad("SETUP", f"cannot discover Just recipes: {detail.strip()}")
+        return None
+    return parsed["recipes"].keys() | parsed["aliases"].keys()
 
 
 def code_daemon_port():
@@ -435,66 +422,9 @@ def check_cut_phrases(rel, text):
             bad("STALE", f"{rel} still asserts {phrase!r} - {note}")
 
 
-def normalize_constitution(text):
-    """Strip the deltas the two constitution copies are allowed to have."""
-    lines = text.splitlines()
-    kept = []
-    skip = False
-    for line in lines:
-        title = re.match(r"^##\s+(.*)$", line)
-        if title:
-            name = title.group(1).strip()
-            skip = any(allowed in name for allowed in SYNC_ALLOWED_DIFFS)
-            if skip:
-                continue
-        if skip:
-            continue
-        if line.startswith("# ") and "Constitution" in line:
-            kept.append("# <constitution title>")
-            continue
-        if line.startswith("> **入口分工**"):
-            kept.append("> <entrance paragraph>")
-            continue
-        if line.strip() == "---" or re.match(r"^\*Last updated:.*\*$", line.strip()):
-            # Separators and the timestamp may sit in different places in the two
-            # copies; they carry no architectural claim.
-            continue
-        if not line.strip():
-            # Blank lines drift when a section is inserted; content is what matters.
-            continue
-        kept.append(line)
-    return "\n".join(kept)
-
-
-def sections(text):
-    """Split a markdown document into (title, body) sections."""
-    out = []
-    title = "(preamble)"
-    body = []
-    for line in text.splitlines():
-        match = re.match(r"^##\s+(.*)$", line)
-        if match:
-            out.append((title, "\n".join(body)))
-            title = match.group(1).strip()
-            body = []
-        else:
-            body.append(line)
-    out.append((title, "\n".join(body)))
-    return out
-
-
 def check_constitution_sync():
-    """AGENTS.md and CLAUDE.md must stay identical except their known deltas."""
-    agents = normalize_constitution(read("AGENTS.md"))
-    claude = normalize_constitution(read("CLAUDE.md"))
-    diff = list(
-        difflib.unified_diff(
-            agents.splitlines(), claude.splitlines(), "AGENTS.md", "CLAUDE.md", lineterm="", n=1
-        )
-    )
-    if diff:
-        detail = "\n".join(diff[:20])
-        bad("SYNC", f"AGENTS.md and CLAUDE.md drifted apart:\n{detail}")
+    if not has_claude_import(ROOT):
+        bad("SYNC", "Root CLAUDE.md must import AGENTS.md as its sole instruction source.")
 
 
 def check_reachability(docs):
@@ -550,10 +480,11 @@ def main():
         check_symbols(rel, text, symbol_backlog, symbols)
         check_unknown_roots(rel, text)
         check_crates(rel, text, crates)
-        check_just(rel, text, targets)
+        if targets is not None:
+            check_just(rel, text, targets)
         check_ports(rel, text, daemon_port)
         check_cut_phrases(rel, text)
-    for rel in ENTRY_DOCS:
+    for rel in PUBLIC_ENTRY_DOCS:
         path = ROOT / rel
         if path.is_file():
             check_desktop_host(rel, path.read_text(encoding="utf-8"))
@@ -563,7 +494,7 @@ def main():
     report = {
         "canonical_documents": len(docs),
         "known_crates": len(crates),
-        "known_just_targets": len(targets),
+        "known_just_targets": None if targets is None else len(targets),
         "daemon_port": daemon_port,
         "failures": BAD,
         "advisory": ADVISORY,

@@ -1,0 +1,23 @@
+name: Repository contracts
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  repository-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check_repo_contracts.py
+      - run: python3 scripts/test_agent_text_ablation.py
+      - name: Check the Harness line ratchet
+        run: |
+          CARGO_MANIFEST_DIR="$GITHUB_WORKSPACE" rustc --edition=2024 --test src/harness/tests/budget.rs -o "$RUNNER_TEMP/harness-budget"
+          "$RUNNER_TEMP/harness-budget" the_harness_line_budget_does_not_grow --exact

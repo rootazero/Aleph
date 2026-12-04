@@ -903,18 +903,14 @@ fn the_harness_line_budget_does_not_grow() {
         total += n;
     }
 
-    assert!(
-        total <= CEILING,
-        "src/harness/ grew to {total} budgeted lines, over the frozen ceiling of \
-         {CEILING}.\n\n\
-         Before raising CEILING, answer R10's three questions in the commit:\n  \
+    assert_eq!(
+        total, CEILING,
+        "src/harness/ has {total} budgeted lines and the frozen ceiling is {CEILING}.\n\n\
+         Lower CEILING to the measured total when removing lines. Before raising it, \
+         answer R10's three questions in the commit:\n  \
          1. Is this scaffolding or cognition? Cognition belongs in the prompt.\n  \
          2. Will a stronger model still need it? If not, delete it.\n  \
          3. How many real consumers does it have today? Zero means withdraw it.\n\n\
-         (CEILING is the redline itself — the honest ratcheted figure, not a floor \
-         to grow up to. Lower it when you delete; do not raise it without a written \
-         reason. Moving inline tests to src/harness/tests/ does NOT help: they were \
-         never counted.)\n\n\
          per file: {per_file:#?}"
     );
 }
