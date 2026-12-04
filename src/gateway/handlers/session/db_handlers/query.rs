@@ -105,7 +105,11 @@ pub async fn handle_list_db(
                 })
                 // Filter out internal sessions (heartbeat tasks, cron tasks, ephemeral)
                 // that should not appear in user-facing session lists
-                .filter(|m| m.session_type != "task" && m.session_type != "ephemeral")
+                .filter(|m| {
+                    m.session_type != "task"
+                        && m.session_type != "ephemeral"
+                        && (m.session_type != "subagent" || m.parent_session_key.is_none())
+                })
                 .map(|m| {
                     let identity_topic = m.identity_meta.as_ref().and_then(|im| {
                         im.custom

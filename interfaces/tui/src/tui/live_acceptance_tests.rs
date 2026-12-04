@@ -25,9 +25,9 @@ async fn subscribed_reply_reaches_screen_after_startup_and_reconnect() {
             client.close().await.expect("close old socket");
             client.reconnect(&config).await.expect("replace socket");
         }
-        subscribe_browser_live_topics(&client)
+        subscribe_tui_events(&client)
             .await
-            .expect("browser subscription");
+            .expect("TUI subscription");
         let marker = if reconnect {
             "TUI_RECONNECTED_OK"
         } else {
