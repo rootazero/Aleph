@@ -461,7 +461,9 @@ async function claims() {
       const r = await tui.attempt("chat.history", { session_key: node.child_session });
       lastReply = r;
       const msgs = r.result?.messages ?? [];
-      return msgs.some((m) => JSON.stringify(m).includes("QA-CHILD")) ? r : null;
+      const asked = msgs.some((m) => m.role === "user" && JSON.stringify(m).includes("QA-CHILD"));
+      const answered = msgs.some((m) => m.role === "assistant" && JSON.stringify(m).includes("Hi there, noted."));
+      return asked && answered ? r : null;
     }, 30_000);
     check(
       Boolean(child),
