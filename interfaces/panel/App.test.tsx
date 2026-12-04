@@ -3078,6 +3078,26 @@ test("Chat follows a rename but leaves a conversation deleted in another window"
   expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
 });
 
+test("Chat keeps the open transcript when an existence reply contains an invalid session key", async () => {
+  let sessions: { key?: string; label: string; message_count: number }[] = [
+    { key: "s-1", label: "Release notes", message_count: 3 },
+  ];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+  });
+  const app = await openChat(handlers);
+
+  sessions = [
+    { label: "Missing key", message_count: 0 },
+    { key: "s-2", label: "Valid session in the same reply", message_count: 1 },
+  ];
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("label:Open chat Valid session in the same reply");
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.shows("This conversation was deleted in another window.")).toBe(false);
+});
+
 test("Chat leaves a deleted conversation while its send is in flight and ignores the late acknowledgement", async () => {
   let acknowledge!: () => void;
   const held = new Promise<void>((resolve) => { acknowledge = resolve; });
