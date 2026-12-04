@@ -762,7 +762,7 @@ async fn dispatch_plugin(
             // raw to the daemon, which owns the marketplace-vs-git-url
             // classification (R4: the shell no longer decides).
             if source.starts_with("github:") || source.ends_with(".zip") {
-                plugins_cmd::install(server_url, config, &source, json).await
+                plugins_cmd::install_archive(server_url, config, &source, scope, json).await
             } else {
                 let (client, _events) = AlephClient::connect(server_url, config).await?;
                 let result: serde_json::Value = client

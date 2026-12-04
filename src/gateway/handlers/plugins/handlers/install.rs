@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::json;
 
-use aleph_protocol::plugins::{PluginRow, PluginRuntimeStatus};
+use aleph_protocol::plugins::{InstallFromZipParams, PluginRow, PluginRuntimeStatus};
 
 use super::super::access::current_plugin_access;
-use super::super::types::{plugin_row, InstallFromZipParams, InstallParams};
+use super::super::types::{plugin_row, InstallParams};
 use crate::extension::marketplace::installer::{
     new_install_staging, prepare_git_or_local, publish_install, InstallTarget,
 };

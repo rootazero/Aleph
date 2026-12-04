@@ -2,10 +2,13 @@
 """Check direct installs through the offline server command and Gateway RPC."""
 
 import asyncio
+import base64
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 from drive_command import Conn
 
@@ -28,8 +31,10 @@ def make_repository(root, name, manifest):
     return source.as_uri()
 
 
-async def run(url, root, server, installed):
+async def run(url, root, server, cli, installed):
     checks = Ledger()
+    archive = check_cli_scope(url, root, server, cli, installed, checks)
+    await check_project_zip_scope(url, archive, root, installed, checks)
     good = make_repository(root, "qa-install-repo", '{"name":"qa-installed-id","version":"1.0.0"}')
     bad = make_repository(root, "qa-malformed-repo", '{"name":')
     offline = subprocess.run([server, "plugins", "install", bad], capture_output=True, text=True, timeout=20)
@@ -64,6 +69,85 @@ async def run(url, root, server, installed):
         await check_marketplace_update(conn, checks, root, installed)
         checks.check("all temporary installs were cleaned up", not list(installed.glob(".aleph-install-*")))
     return checks.verdict()
+
+
+def check_cli_scope(url, root, server, cli, installed, checks):
+    for scope in ("project", "local", "invalid"):
+        name = f"qa-offline-{scope}"
+        source = make_repository(root, name, json.dumps({"name": name}))
+        response = subprocess.run([server, "plugin", "install", source, "--scope", scope],
+                                  capture_output=True, text=True, timeout=20)
+        checks.check(f"offline Git refuses scope {scope} before publication",
+                     response.returncode != 0 and not (installed / name).exists(), response.stderr.strip())
+
+    archive = root / "scope.zip"
+    name = "qa-archive-scope"
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr(f'{name}/.claude-plugin/plugin.json', json.dumps({"name": name, "version": "1.0.0"}))
+    mock_bin = root / "bin"
+    mock_bin.mkdir()
+    curl = mock_bin / "curl"
+    curl.write_text('''#!/bin/sh
+case "$2" in
+    -H) printf '%s\\n' '{"assets":[{"name":"fixture.zip","browser_download_url":"https://example.invalid/fixture.zip"}]}' ;;
+    -o) cp "$QA_ARCHIVE" "$3" ;;
+    *) exit 1 ;;
+esac
+''')
+    curl.chmod(0o700)
+    env = dict(os.environ, PATH=f'{mock_bin}{os.pathsep}{os.environ["PATH"]}', QA_ARCHIVE=str(archive))
+    user_destination = installed / name
+    for source in (str(archive), "github:fixture/release"):
+        for scope in ("project", "local"):
+            response = subprocess.run([cli, "--server", url, "plugin", "install", source, "--scope", scope],
+                                      env=env, capture_output=True, text=True, timeout=20)
+            checks.check(f"{Path(source).name} refuses {scope} without project authority",
+                         response.returncode != 0 and "project" in response.stderr.lower()
+                         and not user_destination.exists(), (response.stdout + response.stderr).strip())
+    response = subprocess.run([cli, "--server", url, "plugin", "install", archive],
+                              capture_output=True, text=True, timeout=20)
+    checks.check("ZIP with default user scope publishes to the user root",
+                 response.returncode == 0 and user_destination.is_dir(), (response.stdout + response.stderr).strip())
+    return archive
+
+
+async def check_project_zip_scope(url, archive, root, installed, checks):
+    workspace = root / "workspace"
+    workspace.mkdir()
+    async with ws_connect(url) as ws:
+        conn = Conn(ws)
+        await conn.call("connect", {"client_type": "panel"})
+        made = await conn.call("gateway.ticket.create", {"user_id": "u-owner"})
+        ticket = made.get("result", {}).get("ticket")
+        if not checks.check("Gateway issues a ticket bound to the fixture owner", bool(ticket)):
+            return
+
+    async with ws_connect(url) as ws:
+        conn = Conn(ws)
+        hello = await conn.call("connect", {
+            "client_type": "panel", "bootstrap_ticket": ticket,
+            "device_id": "plugin-install-qa", "device_name": "Plugin Install QA",
+        })
+        if not checks.check("Gateway verifies the fixture device", bool(hello.get("result", {}).get("device_token"))):
+            return
+        added = await conn.call("projects.add", {"path": str(workspace)})
+        project_id = added.get("result", {}).get("project", {}).get("id")
+        if not checks.check("Verified device registers the project root", bool(project_id), str(added)):
+            return
+        selected = await conn.call("panel.project.select", {"project_id": project_id})
+        if not checks.check("Verified device selects the registered project", "result" in selected, str(selected)):
+            return
+
+        user_manifest = installed / "qa-archive-scope" / ".claude-plugin/plugin.json"
+        with ZipFile(archive) as bundle:
+            original = bundle.read("qa-archive-scope/.claude-plugin/plugin.json")
+        data = base64.b64encode(archive.read_bytes()).decode()
+        response = await conn.call("plugins.installFromZip", {"data": data, "scope": "project"})
+        project_manifest = workspace / ".aleph/plugins/qa-archive-scope/.claude-plugin/plugin.json"
+        checks.check("identical ZIP publishes into the verified project without changing the user copy",
+                     "result" in response and project_manifest.is_file() and project_manifest.read_bytes() == original
+                     and user_manifest.is_file() and user_manifest.read_bytes() == original, str(response))
+        checks.check("project ZIP leaves the project-local root untouched", not (workspace / ".aleph/plugins.local").exists())
 
 
 async def check_marketplace_update(conn, checks, root, installed):
@@ -119,5 +203,5 @@ async def online_install(url, source):
 
 
 if __name__ == "__main__":
-    url, root, server, installed = sys.argv[1:]
-    sys.exit(asyncio.run(run(url, Path(root), Path(server), Path(installed))))
+    url, root, server, cli, installed = sys.argv[1:]
+    sys.exit(asyncio.run(run(url, Path(root), Path(server), Path(cli), Path(installed))))

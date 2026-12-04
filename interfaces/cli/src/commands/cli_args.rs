@@ -822,7 +822,7 @@ pub enum PluginAction {
     /// Install a plugin from source (URL, path, or zip)
     Install {
         source: String,
-        /// Installation scope: user or system
+        /// Installation scope: user, project, or local
         #[arg(long, default_value = "user")]
         scope: String,
     },

@@ -284,6 +284,9 @@ pub async fn handle_plugin_install(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::extension::marketplace::MarketplaceManager;
     use alephcore::extension::visibility::parse_scope;
+    use alephcore::extension::PluginScope;
+
+    let plugin_scope = parse_scope(scope)?;
 
     // If source looks like a plugin name (no /, ., or :), use marketplace install locally
     let is_plugin_name = !source.contains('/') && !source.contains('.') && !source.contains(':');
@@ -292,7 +295,6 @@ pub async fn handle_plugin_install(
         let marketplace_configs = load_marketplace_configs()?;
 
         let manager = MarketplaceManager::new(marketplace_configs, None);
-        let plugin_scope = parse_scope(scope)?;
 
         println!("Searching for plugin '{source}'...");
         match manager.install_to_scope(source, None, plugin_scope, None) {
@@ -307,7 +309,9 @@ pub async fn handle_plugin_install(
             }
         }
     } else {
-        // Direct URL install (legacy path)
+        if plugin_scope != PluginScope::User {
+            return Err("Offline direct installation supports user scope only. Use a Gateway with an authorized project to install into project or local scope.".into());
+        }
         handle_plugins_install(source).await?;
     }
     Ok(())
