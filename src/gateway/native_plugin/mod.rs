@@ -1,5 +1,7 @@
 //! Process and protocol adapters for approved native plugin hosts.
 
+mod dsh;
+pub(crate) mod dsh_agent;
 mod pi;
 mod process;
 
@@ -13,6 +15,7 @@ use tokio::time::Instant;
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
 
+pub(crate) use dsh::DshMount;
 pub(crate) use pi::PiMount;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);

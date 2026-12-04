@@ -125,34 +125,18 @@ impl PiMount {
             result = timeout_at(deadline, self.rpc.lock()) => result.context("Pi native host is busy")?,
         };
         self.process.require_ready()?;
-        let mut unfinished = CancelUnfinished {
-            process: &self.process,
-            armed: true,
-        };
+        let mut unfinished = super::process::CancelUnfinished::new(&self.process);
         let result = tokio::select! {
             _ = cancel.cancelled() => bail!("Pi native host retired"),
             result = timeout_at(deadline, invoke(&mut rpc, name, args)) => result.context("Pi command timed out")?,
         };
         match result {
             Ok(outcome) => {
-                unfinished.armed = false;
+                unfinished.complete();
                 self.process.require_ready()?;
                 outcome
             }
             Err(error) => Err(error),
-        }
-    }
-}
-
-struct CancelUnfinished<'a> {
-    process: &'a NativeProcess,
-    armed: bool,
-}
-
-impl Drop for CancelUnfinished<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.process.cancel();
         }
     }
 }

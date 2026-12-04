@@ -28,11 +28,22 @@ pub struct NativeHostsConfig {
     pub pi: Option<NativeHostConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsh: Option<NativeHostConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsh_model: Option<NativeDshModel>,
+}
+
+/// Operator-provided model settings for the dedicated DSH profile.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NativeDshModel {
+    pub base_url: String,
+    pub model: String,
+    pub api_key_env: String,
 }
 
 impl NativeHostsConfig {
     pub(crate) fn is_empty(&self) -> bool {
-        self.pi.is_none() && self.dsh.is_none()
+        self.pi.is_none() && self.dsh.is_none() && self.dsh_model.is_none()
     }
 
     pub(crate) fn for_declaration(
@@ -55,6 +66,7 @@ pub(crate) struct PreparedNativeLaunch {
     pub package: PreparedNativePackage,
     pub declaration: NativeDeclaration,
     pub host: NativeHostConfig,
+    pub dsh_model: Option<NativeDshModel>,
     pub approval: NativeApproval,
 }
 
@@ -87,6 +99,30 @@ impl PreparedNativeLaunch {
             executable: local_file(&host.executable)?,
             entrypoint: local_file(&host.entrypoint)?,
         };
+        let dsh_model = match declaration {
+            NativeDeclaration::Dsh { .. } => {
+                let config = hosts.dsh_model.clone().ok_or_else(|| {
+                    anyhow::anyhow!("The native DSH model is not configured by the operator")
+                })?;
+                let endpoint = url::Url::parse(&config.base_url)?;
+                anyhow::ensure!(
+                    matches!(endpoint.scheme(), "https" | "http")
+                        && endpoint.username().is_empty()
+                        && endpoint.password().is_none()
+                        && endpoint.fragment().is_none()
+                        && endpoint.query().is_none()
+                        && !config.model.is_empty()
+                        && !config.api_key_env.is_empty()
+                        && config
+                            .api_key_env
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                    "Invalid operator DSH model configuration"
+                );
+                Some(config)
+            }
+            NativeDeclaration::Pi { .. } => None,
+        };
         let package =
             PreparedNativePackage::prepare(&source, &declaration).map_err(anyhow::Error::msg)?;
         let snapshot = registry.parse_declarations(package.root())?;
@@ -97,7 +133,9 @@ impl PreparedNativeLaunch {
         );
 
         let mut digest = Sha256::new();
-        digest.update(b"Aleph native approval v1\0");
+        digest.update(b"Aleph native approval v2\0");
+        digest.update(env!("CARGO_PKG_VERSION").as_bytes());
+        digest.update(include_bytes!("../gateway/native_plugin/resolve.mjs"));
         digest.update(serde_json::to_vec(&(
             instance.selector(),
             &source,
@@ -105,6 +143,12 @@ impl PreparedNativeLaunch {
             &host,
             package.digest(),
         ))?);
+        if let Some(config) = &dsh_model {
+            digest.update(include_bytes!(
+                "../gateway/native_plugin/dsh_profile/guard.mjs"
+            ));
+            digest.update(serde_json::to_vec(config)?);
+        }
         for path in [&host.executable, &host.entrypoint] {
             let mut file = File::open(path)?;
             let mut artifact = Sha256::new();
@@ -118,6 +162,7 @@ impl PreparedNativeLaunch {
             package,
             declaration,
             host,
+            dsh_model,
             approval,
         })
     }
@@ -287,6 +332,10 @@ impl PreparedNativePackage {
 
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn retain(self) -> PathBuf {
+        self.state.keep()
     }
 
     pub(crate) fn entry(&self) -> &Path {
