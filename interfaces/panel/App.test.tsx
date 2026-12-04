@@ -891,6 +891,29 @@ test("Desktop routes community content to the paired browser Panel", async () =>
   expect(rpcCalls(app, "panel.module.get")).toBe(0);
 });
 
+test("Desktop opens Canvas HTML in the browser without reading the HTML asset", async () => {
+  const canvas = {
+    id: "cv-native", title: "HTML fixture", revision: 1, created_at_ms: 1, updated_at_ms: 1,
+    shapes: [{ type: "html", id: "fixture-frame", asset_id: "fixture-asset", z: "V", x: 16, y: 16, w: 230, h: 110 }],
+  };
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({
+      "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 1 }] }),
+      "canvas.get": () => ({ canvas, selection: [] }),
+    }),
+    "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
+  } } });
+  await app.press("label:Open Chat");
+  await app.waitFor("Open Canvas library");
+  await app.press("Open Canvas library");
+  await app.waitFor("label:Open canvas HTML fixture");
+  await app.press("label:Open canvas HTML fixture");
+  await app.waitFor("Open Canvas HTML in browser");
+  expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
+  expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
+  expect(app.count("label:Canvas HTML frame")).toBe(0);
+});
+
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
   let mode = "typewriter";
   let denied = false;
