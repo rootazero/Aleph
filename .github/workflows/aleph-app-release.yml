@@ -29,6 +29,8 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Verify the NSH Web package transform
+        run: python3 -m unittest discover -s scripts/tests -p test_patch_nsh_web_nonce.py
       - name: Build the shared NSH Web package
         shell: bash
         run: |
