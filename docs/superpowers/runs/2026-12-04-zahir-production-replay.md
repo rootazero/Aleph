@@ -77,6 +77,10 @@ The initial host OOM killed `rustc` at 11,303,060 KiB anonymous RSS. The success
 
 先前整机 OOM 在 `rustc` 匿名 RSS 达到 11,303,060 KiB 时结束了进程。成功重试对 `alephcore` 使用一个 Cargo job、各一个 Rust 前端与后端 job、128 个代码生成单元和编译器专用 jemalloc。临时 systemd 构建单元设置 `MemoryHigh=9G`、`MemoryMax=10G`、`MemorySwapMax=8G`。宿主机原有的 512 MiB swap 已满，重试期间临时启用私有 10 GiB swap 文件，构建完成后清理。内核日志及 `swapon --show` 分别证实无新增 OOM kill，以及临时 swap 已移除。
 
+The matched release builds used the same Rust 1.99.1 toolchain, lockfile, compiler limits, and `cargo build --release --locked --offline --config profile.release.package.alephcore.codegen-units=128 -p alephcore --bin aleph-server` command on both source trees. Default features were used. The build cgroup peaked at 9.10 GiB of accounted memory and 6.57 GiB swap, with zero OOM events and zero OOM kills. The baseline took 164m 04s from a cold release target. The candidate reused dependencies and took 77m 08s.
+
+两版 release 源码使用相同的 Rust 1.99.1 工具链、锁文件、编译限制和 `cargo build --release --locked --offline --config profile.release.package.alephcore.codegen-units=128 -p alephcore --bin aleph-server` 命令，采用默认 features。构建 cgroup 内存峰值为 9.10 GiB，swap 峰值为 6.57 GiB，OOM 和 OOM kill 均为零。基线冷构建耗时 164 分 04 秒，候选版复用依赖后耗时 77 分 08 秒。
+
 ## Candidate Gateway crash scenarios / 候选版 Gateway 崩溃场景
 
 Each stage used a fresh Gateway home, the real Gateway and CLI, a mock model provider, and actual process kill and restart. The recovery turn re-evaluates current Ask-tier permission. The fixture grants only `memory_runtime_status` explicitly and changes that grant to `deny` after the original Gateway dies in the denial case. Barrier markers count actual handler entry independently of committed SQLite rows. Both live-lease cases verify that a competing CLI resume reports busy before the Gateway is killed again. Each stage observes one durable answer and one resumed model turn across two restarts.
@@ -114,3 +118,27 @@ Each fixture ran one warm-up pair and five measured pairs with alternating A/B o
 Values are median [min, max] for five samples per build. All 72 fixture runs, including warm-up, passed with equal stored error contents, withholding flags and model request counts. The explicit-resume fixtures each persisted one withheld error and had one resumed model turn, zero replays, and zero receipt errors. Each `attribute` fixture persisted two withheld errors and resumed once on boot. In the reused-ID fixture, a stopped Gateway's second persisted dispatch was assigned the first dispatch's model call ID. The database check matched one answer to each original turn. In the competing fixture each run observed one winning CLI receipt, one busy receipt and one durable answer. Both fixtures exercised the repair path, and the crash stages above cover contention during an active replay claim.
 
 数据为每版五次采样的中位数 [最小值, 最大值]。计入预热的 72 次验收全部通过，持久错误内容、withheld 标记和模型请求次数一致。显式续跑场景每次持久化一个 withheld 错误，模型续跑一次，重放次数和回执错误数均为零。两组 `attribute` 场景均落盘两个 withheld 错误，启动时续跑一次。复用 ID 场景在 Gateway 停机时将第二条持久调用的模型 ID 改为第一条的 ID，逐轮次核对各有一条匹配的响应。竞争场景每轮观察到一次成功回执、一次 busy 回执和一条持久响应。这两个场景走修复路径，上面的崩溃场景覆盖活跃重放预留中的竞争。
+
+### Matched release builds / 同参数 release 构建
+
+The six fixtures ran again with the matched release binaries described above, after both build jobs and temporary swap had exited. The first release run showed that the two child subagents in `attribute` could each contact the mock before their Gateway was killed. The driver now identifies the child's opening user message and counts child requests separately from the parent's original dispatches and resumed turn. Both release builds recorded exactly two child requests in every `attribute` sample, including the reused-ID variant. All 72 release runs matched the persisted answers, parent model request counts, and applicable resume receipts. Every competing run returned one winner and one busy receipt.
+
+两版同参数 release 二进制完成构建并清理临时 swap 后，重新执行六组场景。首轮 release 验证发现，`attribute` 的两个子代理可分别在 Gateway 被强杀前访问模拟模型。驱动现在按子代理的首条用户消息独立计数，父会话只统计原始调用和恢复轮次。两版在每次 `attribute` 样本中均记录到两次子请求，复用 ID 的变体也相同。72 次 release 运行的持久响应、父会话模型请求及适用的续跑回执一致，每次竞争均得到一个胜出回执和一个 busy 回执。
+
+| Release fixture / 场景 | Action → last answer A / 基线 ms | Action → last answer B / 候选 ms | Boot → last answer A / 基线 ms | Boot → last answer B / 候选 ms |
+| --- | ---: | ---: | ---: | ---: |
+| `denied` | 36.784 [29.743, 56.231] | 33.772 [32.173, 48.064] | 757.440 [718.387, 767.087] | 750.162 [746.752, 753.709] |
+| `parked` | 35.199 [31.758, 40.205] | 34.138 [31.767, 39.834] | 744.286 [740.159, 762.343] | 739.417 [734.390, 770.304] |
+| `attribute` (two calls / 两条调用) | 247.840 [246.234, 281.686] | 244.342 [235.123, 268.279] | 247.840 [246.234, 281.686] | 244.342 [235.123, 268.279] |
+| `parked` + 100,000 historical events / 历史事件 | 1,147.425 [901.482, 1,404.007] | 1,134.151 [892.256, 1,328.711] | 2,100.679 [2,039.971, 2,491.884] | 2,084.125 [2,012.531, 2,158.245] |
+| `attribute` with one ID reused across turns / 跨轮次复用同一 ID | 248.055 [216.434, 267.936] | 241.794 [230.420, 275.628] | 248.055 [216.434, 267.936] | 241.794 [230.420, 275.628] |
+| `parked` with two competing CLI resumes / 两个 CLI 请求竞争 | 39.603 [35.253, 55.507] | 35.806 [34.982, 64.867] | 771.462 [759.749, 775.364] | 796.546 [707.165, 818.598] |
+
+Values are median [min, max] over five interleaved samples per build after one warm-up pair. The action-to-answer median fell in all six fixtures. Boot-to-answer medians fell in five and rose by 3.3% with competing resumes. The measured ranges overlap for every fixture. With 100,000 historical events, the isolated SQL lookup saves about 12 ms for one scoped read, while the full Gateway boot and repair still take about 2.1 s. The process measurements establish parity on the common repair path. The separate crash stages establish the candidate's production replay behavior.
+
+数值为每版预热一轮后五次交替采样的中位数 [最小值, 最大值]。从操作到落盘的中位数在六组中均下降。从启动到落盘的中位数五组下降，竞争场景上升 3.3%。每组的实测区间均重叠。10 万条历史事件时，单次局部 SQL 读取约节省 12 ms，完整 Gateway 启动与修复仍约需 2.1 s。端到端对照验证共同修复路径的结果一致性。候选版生产重放行为由上面的真实崩溃场景验证。
+
+| Release binary / 可执行文件 | SHA-256 |
+| --- | --- |
+| Baseline / 基线 | `113bccebf890dc1f18f4d4fbf3eb8ace69614824590c964f8cb1aeca25e0eeec` |
+| Candidate / 候选 | `625081f245e48ce316bf48f699e33385b00bbdd4f9f1d4046573b7ddc0d36f09` |
