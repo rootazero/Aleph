@@ -10,7 +10,7 @@
     "host": [
       "aleph.artifactSaveBinding",
       "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.initialRoute", "aleph.navigate", "aleph.fontScale",
-      "aleph.legacyBrowserPrefs", "aleph.appSurface", "aleph.canvasFrameOrigin",
+      "aleph.legacyBrowserPrefs", "aleph.appSurface", "aleph.canvasFrameOrigin", "aleph.windowTop",
       "aleph.viewer.begin", "aleph.viewer.request", "aleph.viewer.stream",
       "aleph.viewer.authenticated", "aleph.viewer.stop",
       "aleph.downloadArtifact",
