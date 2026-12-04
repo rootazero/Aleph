@@ -794,7 +794,7 @@ pub(crate) async fn run_agent<T>(
     .await
 }
 
-fn valid_event(
+pub(crate) fn valid_event(
     event: &HumanInputEvent,
     viewport: &aleph_protocol::browser_live::ViewportCssPx,
 ) -> bool {

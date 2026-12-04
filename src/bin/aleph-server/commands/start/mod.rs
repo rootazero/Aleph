@@ -1748,6 +1748,7 @@ async fn start_server_body(
             )
             .await;
     }
+    server.install_browser_workspace(browser_provider.clone());
     let agent_result = register_agent_handlers(
         &mut server,
         session_store.clone(),
