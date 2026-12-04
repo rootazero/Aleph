@@ -324,6 +324,7 @@ struct ComponentScanConfig {
     component_name: &'static str,
     /// Filename to look for inside subdirectories (e.g., "SKILL.md", "agent.md")
     dir_entry_file: &'static str,
+    allow_files: bool,
 }
 
 /// Generic component directory scanner.
@@ -344,17 +345,37 @@ where
     F: Fn(&Path, &str, &str) -> Result<CapabilityDeclaration>,
 {
     let dir = base.join(rel_path);
-    if !inputs::exists(&dir) || !inputs::is_dir(&dir) {
+    let single_file = config.allow_files
+        && dir.extension().is_some_and(|ext| ext == "md")
+        && inputs::is_file(&dir);
+    if !single_file && !inputs::is_dir(&dir) {
         return Ok(Vec::new());
     }
 
-    // Security: verify the resolved directory is inside the base path
+    // Resolve containment before opening either kind of component path.
     if !is_path_inside(base, &dir) {
         warn!(
-            "{} directory {:?} escapes plugin root {:?}, skipping",
+            "{} path {:?} escapes plugin root {:?}, skipping",
             config.component_name, dir, base
         );
         return Ok(Vec::new());
+    }
+
+    if single_file {
+        let name = dir
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("unknown");
+        return match parse_fn(&dir, name, plugin_id) {
+            Ok(capability) => Ok(vec![capability]),
+            Err(error) => {
+                warn!(
+                    "Failed to parse {} from {:?}: {}",
+                    config.component_name, dir, error
+                );
+                Ok(Vec::new())
+            }
+        };
     }
 
     let mut caps = Vec::new();
@@ -445,6 +466,7 @@ pub fn parse_skills_dir(
         &ComponentScanConfig {
             component_name: "Skills",
             dir_entry_file: "SKILL.md",
+            allow_files: false,
         },
         parse_single_skill,
     )
@@ -737,6 +759,7 @@ pub fn parse_commands_dir(
         &ComponentScanConfig {
             component_name: "Commands",
             dir_entry_file: "SKILL.md",
+            allow_files: true,
         },
         parse_single_command,
     )
@@ -774,6 +797,7 @@ pub fn parse_agents_dir(
         &ComponentScanConfig {
             component_name: "Agents",
             dir_entry_file: "agent.md",
+            allow_files: true,
         },
         parse_single_agent,
     )

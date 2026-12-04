@@ -24,6 +24,9 @@ def plant(root, mock):
     (root / PROJECTS[2]).mkdir()
     manifest = claude / ".claude-plugin/plugin.json"
     definition = json.loads(manifest.read_text())
+    definition["settings"] = {"agent": "qa-unprojected-manifest"}
+    definition["agents"] = "./agents/qa-vis-global-agent.md"
+    (claude / "settings.json").write_text(json.dumps({"agent": "qa-unprojected-file"}))
     hook_script = claude / "hooks/record-call.sh"
     hook_script.parent.mkdir()
     hook_script.write_text(
@@ -152,6 +155,18 @@ async def drive(url, root, phase):
                 row = (reply.get("result") or {}).get("plugin") or {}
                 log.check(f"local install returns exact selector for {plugin}",
                           row.get("selector") == f"g:{plugin}", str(reply))
+                diagnostics = row.get("import_diagnostics", [])
+                paths = {diagnostic.get("path") for diagnostic in diagnostics}
+                if plugin == "qa-vis":
+                    log.check("Claude package settings are reported as unsupported",
+                              {".claude-plugin/plugin.json", "settings.json"} <= paths
+                              and all("qa-unprojected-" not in str(item) for item in diagnostics),
+                              str(diagnostics))
+                    log.check("Claude manifest mounts its single-file Agent", row.get("agents_count") == 1,
+                              str(row.get("agents_count")))
+                else:
+                    log.check("Pi extension diagnostic identifies the package descriptor",
+                              "package.json" in paths, str(diagnostics))
         elif phase == "prime":
             outcome, details = await turn(rpc, "prime", "QA_COMP_PRIME")
             log.check("Claude tool turn primes the hook consent request", outcome == "stream.run_complete", str(details))

@@ -56,7 +56,7 @@ impl ManifestAdapter for PiAdapter {
         } else {
             &empty
         };
-        parse_pi(dir, &root, &manifest, package).map(Some)
+        parse_pi(dir, &root, package).map(Some)
     }
 
     fn format_name(&self) -> &str {
@@ -68,7 +68,8 @@ impl ManifestAdapter for PiAdapter {
     }
 }
 
-fn parse_pi(dir: &Path, root: &Path, manifest: &Path, package: &Value) -> Result<AdapterOutput> {
+fn parse_pi(dir: &Path, root: &Path, package: &Value) -> Result<AdapterOutput> {
+    let manifest = root.join("package.json");
     let raw_name = package
         .get("name")
         .and_then(Value::as_str)
@@ -97,7 +98,7 @@ fn parse_pi(dir: &Path, root: &Path, manifest: &Path, package: &Value) -> Result
         {
             diagnostic(
                 &mut diagnostics,
-                manifest,
+                &manifest,
                 format!("pi.{kind} requires a Pi host"),
             );
         }
@@ -109,7 +110,7 @@ fn parse_pi(dir: &Path, root: &Path, manifest: &Path, package: &Value) -> Result
     ] {
         let entries = config.and_then(|config| config.get(kind));
         let files = if explicit {
-            select_files(root, manifest, entries, kind, &mut diagnostics)?
+            select_files(root, &manifest, entries, kind, &mut diagnostics)?
         } else {
             let mut paths = BTreeSet::new();
             collect_files(
