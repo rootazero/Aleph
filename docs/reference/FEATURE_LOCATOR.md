@@ -1412,7 +1412,11 @@ Discovery, staged installation, settings validation and reload consume the same 
 
 `PluginInstanceKey` identifies a package in its canonical scope. Gateway receipts, management, and exact calls share its `selector`. Unqualified requests in an authorized workspace select the whole project package. Existing Capability leases fence WASM registrations and the MCP client lifecycle fences retired MCP registrations.
 
-[格式、策略与 selector / Formats, policy and selectors](PLUGIN_SYSTEM.md) · [生产入口验收 / Production-entry QA](../../qa/plugins/run.sh)
+Core 为有明确授权摘要的 Pi 与 DeepSeek Harness 包启动受监管的上游宿主。Pi 命令以作用域内的 Tool Capability 发布，DSH Cordis 工具经作用域内的 ACP Agent 执行。`src/extension/native.rs` 管理准备与摘要，`src/extension/native_runtime.rs` 管理批准实例的生命周期，`src/gateway/native_plugin/` 适配两种上游协议。`plugins.list` 的 `nativePreview`、`plugins.enable` 的 `nativeDigest` 和精确 `selector` 串起授权与调用。
+
+Core starts a managed upstream host for Pi and DeepSeek Harness packages with explicit digest approval. Pi commands publish a scoped Tool Capability. DSH Cordis tools run through a scoped ACP Agent. `src/extension/native.rs` prepares packages and approval digests, `src/extension/native_runtime.rs` owns each approved instance's lifecycle, and `src/gateway/native_plugin/` adapts the upstream protocols. Approval and invocation use `nativePreview` on `plugins.list`, `nativeDigest` on `plugins.enable`, and the exact `selector`.
+
+[格式、策略与 selector / Formats, policy and selectors](PLUGIN_SYSTEM.md) · [生产入口 QA / Production-entry QA](../../qa/plugins/run.sh) · [静态验收 / Static verification](../superpowers/runs/2026-12-04-plugin-static-ingestion-receipt.md) · [原生宿主验收 / Native host verification](../superpowers/runs/2026-12-04-plugin-native-host-receipt.md)
 
 #### Historical / 历史记录：插件接线与兼容性实施记录（2026-06 至 2026-08）
 

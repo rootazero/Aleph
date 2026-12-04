@@ -19,6 +19,33 @@ Static import reports unmapped Pi extensions and themes, Cordis runtime nodes, d
 
 格式适配器、正常入口验收和配对测量 / Format adapters, live verification, and paired measurements. [`src/extension/manifest/adapters/`](../../src/extension/manifest/adapters/) · [`qa/plugins/run.sh`](../../qa/plugins/run.sh) · [静态验收 / Static receipt](../superpowers/runs/2026-12-04-plugin-static-ingestion-receipt.md)
 
+## Pi 与 DeepSeek Harness 原生运行 / Native Pi and DeepSeek Harness execution
+
+| 宿主 / Host | `package.json` 中的 `alephNative` / Package declaration | 调用 / Invocation |
+|---|---|---|
+| Pi | `{"host":"pi","entry":"extension.mjs","commands":["example"]}` | Pi JSONL RPC。每个实例发布一个带允许命令列表的 Tool Capability，也可用 `plugins.callTool` 传精确 `selector`、命令 `handler` 和 `args: {"args":"..."}`。 / Pi JSONL RPC. Each instance publishes one Tool Capability with an approved command list. `plugins.callTool` accepts the exact `selector`, command `handler`, and `args: {"args":"..."}`. |
+| DeepSeek Harness | `{"host":"dsh","bundle":"lib/bundle.mjs","tools":["example"]}` | DSH ACP 会话中的 Agent Capability。`plugins.callAgent` 接收精确 `selector` 和 `prompt`，返回会话 ID、结束原因、文本及按 ACP tool-call ID 索引的工具终态。 / An Agent Capability backed by a DSH ACP session. `plugins.callAgent` accepts the exact `selector` and `prompt` and returns the session ID, stop reason, text, and terminal outcomes keyed by ACP tool-call ID. |
+
+`alephNative` 必须出现在匹配的 Pi 或 DSH 包中。准备可离线运行的包，附带所需依赖。入口与依赖都必须位于包内，快照接受普通文件和目录。管理员在 `$ALEPH_HOME/data/plugins.toml` 为 `[native_hosts.pi]` 或 `[native_hosts.dsh]` 填写 Node `executable` 与真实宿主 JavaScript `entrypoint` 的绝对路径。DSH 另需 `[native_hosts.dsh_model]` 的 `base_url`、`model` 及 `api_key_env`。Daemon 通过该环境变量向独立 DSH 进程提供所选模型凭证。
+
+`alephNative` belongs in a matching Pi or DSH package. Prepare an offline package with its dependencies. The snapshot accepts regular files and directories inside the package. In `$ALEPH_HOME/data/plugins.toml`, an operator configures `[native_hosts.pi]` or `[native_hosts.dsh]` with absolute paths to the Node `executable` and upstream JavaScript `entrypoint`. DSH also requires `base_url`, `model`, and `api_key_env` under `[native_hosts.dsh_model]`. The daemon passes the selected model credential from that environment variable to the dedicated DSH process.
+
+用 `aleph plugin info '<selector>' --native` 预览待授权内容和摘要，再用 `aleph plugin enable '<selector>' --native-digest '<digest>'` 授权。Core 将授权绑定到具体作用域、包位置、离线快照，以及实际启动的 Node 可执行文件和宿主 JavaScript 入口字节。修改包内容需要先禁用，再更新并授权新摘要。已批准的原生 Capability 在真实宿主就绪后发布。禁用、撤销信任和服务退出会关闭调用准入。若进程终止尚未确认，Core 会报告清理错误并保留监督任务继续回收。相同 ID 在不同项目中各自授权。
+
+Use `aleph plugin info '<selector>' --native` to inspect the proposed approval and digest, then `aleph plugin enable '<selector>' --native-digest '<digest>'` to approve it. Core binds approval to the exact scope, package location, offline snapshot, and the Node executable and upstream JavaScript entrypoint bytes used at launch. To update package contents, disable it, apply the update, and approve the new digest. Core publishes the native Capability after the upstream host is ready. Disable, trust revocation, and service shutdown close call admission. If process exit is unconfirmed, Core reports a cleanup error and retains the supervisor to continue cleanup. Packages with the same ID in different projects require separate approvals.
+
+Pi 校验注册命令的来源文件，按次串行执行已批准的命令。DSH profile 在首个 ACP 会话创建后核对 Cordis 工具身份，guard 在工具执行前校验该身份。两条链路都用 Provider generation 验证回执。启动时限 20 秒，JSONL 帧上限 256 KiB。Pi 调用时限 25 秒，参数上限 8 KiB。DSH 调用时限 60 秒，提示上限 16 KiB，每次最多接受 128 条更新且累计 64 KiB。Gateway 在准入或宿主错误时返回 RPC 错误，DSH 工具自身的完成和失败通过结构化终态返回。
+
+Pi verifies the command's registration source and serializes approved command calls. The DSH profile verifies Cordis tool identities after the first ACP session is created. Its guard checks identity before execution. Both bridges check the Provider generation before returning results. Startup is bounded to 20 seconds and JSONL frames to 256 KiB. Pi allows 25 seconds per call and 8 KiB of arguments. DSH allows 60 seconds per call, a 16 KiB prompt, and at most 128 updates totalling 64 KiB. The Gateway returns RPC errors for rejected calls or host failures. DSH tool completion and failure appear in structured terminal outcomes.
+
+Pi 将命令参数包装成 JSON 字符串，字段为 `alephCallId` 和 `args`。扩展可用 `ctx.ui.notify` 发出包含相同 `alephCallId` 和 `text` 的 JSON 字符串，随当前调用返回。 / Pi sends the command a JSON string containing `alephCallId` and `args`. The extension can return a notification through `ctx.ui.notify` with a JSON string containing the same `alephCallId` and a `text` field.
+
+宿主入口通过原有模块路径解析其依赖，管理员继续负责维护宿主依赖和 OS 运行库。原生代码在 daemon 所属 OS 用户权限下运行。该权限包括进程可读的文件与其环境变量，DSH 模型凭证对已批准的 DSH 代码可见。 / The host entrypoint resolves dependencies from its upstream module location. Operators manage host dependencies and OS runtime libraries. Native code runs with the daemon's OS user privileges, including access to files readable by the process and its environment. Approved DSH code can read the DSH model credential.
+
+以 `ALEPH_QA_NODE` 和 `ALEPH_QA_PI` 指定实际运行时，执行 `bash qa/plugins/run.sh native-approval`。以 `ALEPH_QA_NODE` 和 `ALEPH_QA_DSH` 指定运行时并提供 Bun，执行 `bash qa/plugins/run.sh native-dsh`。 / Run `bash qa/plugins/run.sh native-approval` with `ALEPH_QA_NODE` and `ALEPH_QA_PI` pointing to the actual runtime. Run `bash qa/plugins/run.sh native-dsh` with `ALEPH_QA_NODE`, `ALEPH_QA_DSH`, and Bun available.
+
+[原生宿主验收 / Native host verification](../superpowers/runs/2026-12-04-plugin-native-host-receipt.md)
+
 ## 安装与更新 / Installation and updates
 
 Git、本地目录和市场安装先在目标根下暂存，预检清单和包内容，然后发布。ZIP 使用相同的暂存和发布边界，整批校验后才开始发布。在线 CLI 的 ZIP 和 GitHub Release 安装携带 `--scope user|project|local`，Gateway 根据已验证的项目上下文解析目标。离线直装 Git 或本地目录仅支持 `user`，在复制或克隆前拒绝其他作用域。市场更新在提交前发现清单无效时保留原文件。磁盘发布成功后的挂载失败通过 `runtimeError` 返回。
