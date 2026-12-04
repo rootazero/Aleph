@@ -64,7 +64,9 @@ impl PiMount {
                 "--extension",
             ])
             .arg(&entry)
-            .env("ALEPH_NATIVE_PACKAGE", root);
+            .env("ALEPH_NATIVE_PACKAGE", root)
+            .env("ALEPH_NATIVE_HOST_ENTRY", &launch.host.entrypoint)
+            .env("ALEPH_NATIVE_HOST_SNAPSHOT", &launch.host.entry_snapshot);
         let deadline = startup_deadline();
         let (process, input, output) =
             NativeProcess::start(instance, launch_dir, launch.package, command, deadline).await?;

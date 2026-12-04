@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from drive_command import Conn
@@ -205,18 +206,19 @@ export default function (pi) {
     return verdict
 
 
-async def project_scope(conn, checks, root, package, launch_dir):
-    async def select(path):
-        path.mkdir()
-        result = await conn.call("projects.add", {"path": str(path)})
-        project_id = result.get("result", {}).get("project", {}).get("id")
-        if project_id:
-            result = await conn.call("panel.project.select", {"project_id": project_id})
-            if "result" in result:
-                return project_id
-        return None
+async def select_project(conn, path):
+    path.mkdir()
+    result = await conn.call("projects.add", {"path": str(path)})
+    project_id = result.get("result", {}).get("project", {}).get("id")
+    if project_id:
+        result = await conn.call("panel.project.select", {"project_id": project_id})
+        if "result" in result:
+            return project_id
+    return None
 
-    project_id = await select(root / "native-project")
+
+async def project_scope(conn, checks, root, package, launch_dir):
+    project_id = await select_project(conn, root / "native-project")
     if not checks.check("Core selects the authorized native project", bool(project_id)):
         return False
     source = root / "same-id-project-package"
@@ -239,7 +241,7 @@ async def project_scope(conn, checks, root, package, launch_dir):
                         and notifications[0].startswith("project:scoped:"), str(result)):
         return False
     pid = int(notifications[0].rsplit(":", 1)[1])
-    outside_id = await select(root / "unrelated-project")
+    outside_id = await select_project(conn, root / "unrelated-project")
     outside = await conn.call("plugins.callTool", call)
     checks.check("another project cannot invoke that same exact selector",
                  bool(outside_id) and "error" in outside, str(outside))
@@ -250,5 +252,66 @@ async def project_scope(conn, checks, root, package, launch_dir):
                         str(disabled))
 
 
+async def check_restart(url, root, installed):
+    checks = Ledger()
+    async with restart_owner(url, "pi") as conn:
+        call = {"selector": SELECTOR, "handler": NAME, "args": {"args": "restart"}}
+        target = installed / NAME / "dependency.mjs"
+        checks.check("updated Pi bytes remain on disk after restart",
+                     target.read_text() == "export const value = 'changed';\n")
+        reply = await conn.call("plugins.list", {"nativePreview": SELECTOR})
+        preview = reply.get("result", {}).get("nativePreview", {})
+        checks.check("restart after update requires a new Pi approval",
+                     preview.get("approved") is False
+                     and "error" in await conn.call("plugins.callTool", call)
+                     and not list((root / "native-tmp").glob("aleph-pi-*")), str(preview))
+        if preview.get("digest"):
+            approved = await conn.call("plugins.enable", {"selector": SELECTOR, "nativeDigest": preview["digest"]})
+            reply = await conn.call("plugins.callTool", call)
+            values = reply.get("result", {}).get("result", {}).get("notifications", [])
+            checks.check("new Pi approval runs the updated bytes after restart",
+                         "result" in approved and len(values) == 1
+                         and values[0].startswith("changed:restart:"), str(reply))
+            revoked = await conn.call("tools.invoke", {
+                "tool_name": "plugin_manage", "arguments": {"action": "untrust", "name": NAME},
+            })
+            blocked = await conn.call("plugins.list", {"nativePreview": SELECTOR})
+            pending = await conn.call("plugins.callTool", call)
+            trusted = await conn.call("tools.invoke", {
+                "tool_name": "plugin_manage", "arguments": {"action": "trust", "name": NAME},
+            })
+            after = await conn.call("plugins.list", {"nativePreview": SELECTOR})
+            state = {
+                "untrust_ok": revoked.get("result", {}).get("ok") is True,
+                "preview_blocked": "forbidden by the operator trust preference" in str(blocked.get("error")),
+                "grant_withdrawn": trusted.get("result", {}).get("ok") is True
+                and after.get("result", {}).get("nativePreview", {}).get("approved") is False,
+                "call_refused": "error" in pending,
+                "host_reaped": len(values) == 1 and not alive(int(values[0].rsplit(":", 1)[1])),
+                "state_removed": not list((root / "native-tmp").glob("aleph-pi-*")),
+            }
+            checks.check("untrust withdraws the grant and reaps the updated Pi host",
+                         all(state.values()), str(state))
+    return checks.verdict()
+
+
+@asynccontextmanager
+async def restart_owner(url, host):
+    async with ws_connect(url) as ws:
+        conn = Conn(ws)
+        await conn.call("connect", {"client_type": "panel"})
+        ticket = (await conn.call("gateway.ticket.create", {"user_id": "u-owner"}))["result"]["ticket"]
+    async with ws_connect(url) as ws:
+        conn = Conn(ws)
+        reply = await conn.call("connect", {
+            "client_type": "panel", "bootstrap_ticket": ticket,
+            "device_id": f"plugin-native-{host}-restart", "device_name": "Plugin Native Restart QA",
+        })
+        if not reply.get("result", {}).get("device_token"):
+            raise RuntimeError("Core did not authenticate the restart operator")
+        yield conn
+
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(run(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))))
+    driver = check_restart if len(sys.argv) == 5 and sys.argv[4] == "restart" else run
+    sys.exit(asyncio.run(driver(sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3]))))

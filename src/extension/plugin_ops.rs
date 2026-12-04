@@ -10,6 +10,14 @@ use super::plugin_target::{PluginAccess, PluginTarget, PluginTargetError};
 use super::visibility::{PluginInstanceKey, ScopeKey};
 use super::ExtensionManager;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PluginConfigCommitError {
+    #[error(transparent)]
+    Persistence(#[from] crate::error::AlephError),
+    #[error("Plugin preferences were saved and native call admission was withdrawn, but cleanup is unconfirmed: {0}")]
+    NativeCleanup(#[source] anyhow::Error),
+}
+
 impl ExtensionManager {
     /// Execute a plugin tool after an exact canonical dispatch admission.
     ///
@@ -920,22 +928,20 @@ impl ExtensionManager {
     ///
     /// Returns whether the stored value changed.
     ///
-    /// Deliberately does **not** unload a plugin that is already running when
-    /// trust is withdrawn. The trust policy is a *load* gate — it decides what
-    /// gets to start — and making `untrust` also tear down MCP servers and
-    /// background services would give one verb two jobs. The caller is told to
-    /// reload rather than the teardown happening implicitly, which is the same
-    /// contract `set_plugin_settings` already has.
-    ///
-    /// Withdrawing trust therefore does not stop code that is already running;
-    /// say so rather than letting a caller infer otherwise. `disable` is the
-    /// verb that stops a running plugin now.
+    /// Static and WASM trust is a future-load gate. Native hosts additionally
+    /// lose call admission immediately and must acknowledge process retirement.
     pub async fn set_plugin_trusted(&self, plugin_id: &str, trusted: bool) -> bool {
         let _guard = self.load_guard.lock().await;
         let Some(instance) = self.legacy_preference_instance(plugin_id).await else {
             return false;
         };
-        self.set_plugin_trusted_locked(&instance, trusted).await
+        match self.set_plugin_trusted_locked(&instance, trusted).await {
+            Ok(changed) => changed,
+            Err(error) => {
+                tracing::warn!(%plugin_id, %error, "failed to reconcile plugin trust");
+                false
+            }
+        }
     }
 
     pub(crate) async fn set_plugin_target_trusted(
@@ -946,38 +952,59 @@ impl ExtensionManager {
     ) -> Result<(PluginInstanceKey, bool), PluginTargetError> {
         let _guard = self.load_guard.lock().await;
         let instance = self.resolve_plugin_target(target, access).await?;
-        let changed = self.set_plugin_trusted_locked(&instance, trusted).await;
+        let changed = self
+            .set_plugin_trusted_locked(&instance, trusted)
+            .await
+            .map_err(|error| PluginTargetError::NativeApproval(error.to_string()))?;
         Ok((instance, changed))
     }
 
-    async fn set_plugin_trusted_locked(&self, instance: &PluginInstanceKey, trusted: bool) -> bool {
+    async fn set_plugin_trusted_locked(
+        &self,
+        instance: &PluginInstanceKey,
+        trusted: bool,
+    ) -> Result<bool, PluginConfigCommitError> {
         let mut candidate = self.plugins_config.read().await.clone();
         let changed = candidate.set_trusted_for(instance, trusted);
         if changed {
-            if let Err(e) = self.commit_plugins_config_locked(candidate).await {
-                tracing::warn!(plugin_id = %instance.plugin_id, error = %e, "failed to persist plugin trust preference");
-                return false;
-            }
+            self.commit_plugins_config_locked(candidate).await?;
+        } else if !trusted {
+            self.retire_native_locked(instance)
+                .await
+                .map_err(PluginConfigCommitError::NativeCleanup)?;
         }
-        changed
+        Ok(changed)
     }
 
     /// Turn owner-trust enforcement on or off, durably. Returns whether it
     /// changed.
     ///
-    /// Same load-gate semantics as [`Self::set_plugin_trusted`]: switching
-    /// enforcement on does not unload the plugins that would now be refused.
+    /// The enforcement policy gates future static loads and revokes native hosts.
     pub async fn set_trust_enforced(&self, enforce: bool) -> bool {
+        match self.try_set_trust_enforced(enforce).await {
+            Ok(changed) => changed,
+            Err(error) => {
+                tracing::warn!(%error, "failed to reconcile owner trust enforcement");
+                false
+            }
+        }
+    }
+
+    pub(crate) async fn try_set_trust_enforced(
+        &self,
+        enforce: bool,
+    ) -> Result<bool, PluginConfigCommitError> {
         let _guard = self.load_guard.lock().await;
         let mut candidate = self.plugins_config.read().await.clone();
         let changed = candidate.set_trust_enforced(enforce);
         if changed {
-            if let Err(e) = self.commit_plugins_config_locked(candidate).await {
-                tracing::warn!(error = %e, "failed to persist owner trust enforcement");
-                return false;
-            }
+            self.commit_plugins_config_locked(candidate).await?;
+        } else if enforce {
+            self.revoke_native_locked(&candidate, &candidate.owner_trust_policy())
+                .await
+                .map_err(PluginConfigCommitError::NativeCleanup)?;
         }
-        changed
+        Ok(changed)
     }
 
     /// The current trust posture, for display: whether enforcement is on and
@@ -1038,7 +1065,7 @@ impl ExtensionManager {
     pub(super) async fn commit_plugins_config_locked(
         &self,
         candidate: super::plugin_state::PluginsConfig,
-    ) -> crate::error::Result<()> {
+    ) -> Result<(), PluginConfigCommitError> {
         // The document could not be read at construction, so the in-memory
         // copy is a stand-in, not the operator's file. Saving it now would
         // overwrite the operator's trust decisions with the stand-in.
@@ -1046,14 +1073,15 @@ impl ExtensionManager {
             return Err(crate::error::AlephError::config(format!(
                 "plugins config could not be read ({reason}); repair {path} and restart before changing plugin preferences",
                 path = self.plugins_config_path.display()
-            )));
+            )).into());
         }
         candidate.save(&self.plugins_config_path).await?;
         let policy = candidate.owner_trust_policy();
         *self.plugins_config.write().await = candidate.clone();
-        self.revoke_native_locked(&candidate, &policy).await;
-        self.set_owner_trust_policy(policy);
-        Ok(())
+        self.set_owner_trust_policy(policy.clone());
+        self.revoke_native_locked(&candidate, &policy)
+            .await
+            .map_err(PluginConfigCommitError::NativeCleanup)
     }
 
     /// Serialized candidate save -> live publication -> runtime reconciliation.
@@ -1228,7 +1256,16 @@ impl ExtensionManager {
         // Save even an unchanged candidate: durable success is a fact, not an
         // inference from the in-memory value (the file could have been removed).
         if let Err(error) = self.commit_plugins_config_locked(candidate).await {
-            outcome.error_phase = Some(PluginControlPhase::Persistence);
+            match &error {
+                PluginConfigCommitError::Persistence(_) => {
+                    outcome.error_phase = Some(PluginControlPhase::Persistence);
+                }
+                PluginConfigCommitError::NativeCleanup(_) => {
+                    outcome.persisted = true;
+                    outcome.runtime_outcome = PluginRuntimeOutcome::Failed;
+                    outcome.error_phase = Some(PluginControlPhase::Reconcile);
+                }
+            }
             outcome.error = Some(error.to_string());
             drop(guard);
             return Err(PluginControlError {

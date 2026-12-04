@@ -23,6 +23,7 @@ pub(super) struct MountedNative {
     runtime: NativeRuntime,
 }
 
+#[derive(Clone)]
 enum NativeRuntime {
     Pi {
         host: Arc<PiMount>,
@@ -57,25 +58,19 @@ impl NativeRuntime {
             }
         }
     }
-}
 
-impl MountedNative {
-    fn cancel(&self) {
-        self.runtime.cancel();
-    }
-
-    async fn stop(self) -> Result<()> {
+    async fn stop(&self) -> Result<()> {
         self.cancel();
-        match &self.runtime {
-            NativeRuntime::Pi { host, .. } => host.stop().await,
-            NativeRuntime::Dsh { host, .. } => host.stop().await,
+        match self {
+            Self::Pi { host, .. } => host.stop().await,
+            Self::Dsh { host, .. } => host.stop().await,
         }
     }
 }
 
 impl Drop for MountedNative {
     fn drop(&mut self) {
-        self.cancel();
+        self.runtime.cancel();
     }
 }
 
@@ -149,7 +144,7 @@ impl ExtensionManager {
             },
         );
         if let Some(expired) = expired {
-            expired.stop().await?;
+            expired.runtime.stop().await?;
         }
         Ok(())
     }
@@ -261,49 +256,54 @@ impl ExtensionManager {
         &self,
         config: &super::plugin_state::PluginsConfig,
         policy: &super::plugin_trust::OwnerTrustPolicy,
-    ) {
-        let retired = {
-            let mut mounts = self.native_mounts.lock().unwrap();
-            let revoked: Vec<_> = mounts
-                .iter()
-                .filter_map(|(key, mount)| {
-                    (config.native_approval(key) != Some(&mount.approval)
-                        || !policy.allows_instance(key, mount.origin))
-                    .then(|| key.clone())
+    ) -> Result<()> {
+        let revoked = self
+            .native_mounts
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(key, mount)| {
+                (config.native_approval(key) != Some(&mount.approval)
+                    || !policy.allows_instance(key, mount.origin))
+                .then(|| {
+                    mount.runtime.cancel();
+                    key.clone()
                 })
-                .collect();
-            revoked
-                .into_iter()
-                .filter_map(|key| mounts.remove(&key))
-                .collect::<Vec<_>>()
-        };
-        for mount in &retired {
-            mount.cancel();
-        }
-        for result in futures::future::join_all(retired.into_iter().map(MountedNative::stop)).await
-        {
-            if let Err(error) = result {
-                tracing::error!(%error, "failed to stop a revoked native plugin");
-            }
-        }
+            })
+            .collect::<Vec<_>>();
+        self.retire_native_instances_locked(revoked).await
     }
 
     pub(super) async fn retire_native_locked(&self, instance: &PluginInstanceKey) -> Result<()> {
-        let mounted = self.native_mounts.lock().unwrap().remove(instance);
-        if let Some(mounted) = mounted {
-            mounted.stop().await?;
+        let runtime = self
+            .native_mounts
+            .lock()
+            .unwrap()
+            .get(instance)
+            .map(|mount| mount.runtime.clone());
+        if let Some(runtime) = runtime {
+            runtime.stop().await?;
+            self.native_mounts.lock().unwrap().remove(instance);
         }
         Ok(())
     }
 
-    pub(super) async fn retire_all_native_locked(&self) -> Result<()> {
-        let mounted = std::mem::take(&mut *self.native_mounts.lock().unwrap());
-        for owner in mounted.values() {
-            owner.cancel();
-        }
-        let results =
-            futures::future::join_all(mounted.into_values().map(MountedNative::stop)).await;
+    async fn retire_native_instances_locked(
+        &self,
+        instances: Vec<PluginInstanceKey>,
+    ) -> Result<()> {
+        let results = futures::future::join_all(
+            instances
+                .iter()
+                .map(|instance| self.retire_native_locked(instance)),
+        )
+        .await;
         results.into_iter().collect::<Result<Vec<_>>>().map(|_| ())
+    }
+
+    pub(super) async fn retire_all_native_locked(&self) -> Result<()> {
+        let instances = self.native_mounts.lock().unwrap().keys().cloned().collect();
+        self.retire_native_instances_locked(instances).await
     }
 
     pub async fn shutdown_native_plugins(&self) -> Result<()> {

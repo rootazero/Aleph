@@ -103,27 +103,33 @@ impl NativeProcess {
             }
             let _ = worker_provider.transition(ProviderState::Stopping);
             cancellation.cancel();
-            let result = process.stop(Instant::now() + STOP_TIMEOUT).await;
-            drop(process);
-            let result = match result {
-                Ok(()) => {
-                    drop(package);
-                    drop(launch_dir);
-                    let _ = worker_provider.transition(ProviderState::Stopped);
-                    Ok(())
+            if let Err(error) = process.stop(Instant::now() + STOP_TIMEOUT).await {
+                let snapshot = package.retain();
+                let state = launch_dir.keep();
+                settled_tx.send_replace(Some(Err(format!(
+                    "native host exit unconfirmed: {error}; state at {}, package at {}",
+                    state.display(),
+                    snapshot.display()
+                ))));
+                loop {
+                    tokio::time::sleep(EXIT_POLL).await;
+                    if process.stop(Instant::now() + STOP_TIMEOUT).await.is_ok() {
+                        break;
+                    }
                 }
-                Err(error) => {
-                    let _ = worker_provider.transition(ProviderState::Failed);
-                    let snapshot = package.retain();
-                    let state = launch_dir.keep();
-                    Err(format!(
-                        "native host exit unconfirmed: {error}; state at {}, package at {}",
-                        state.display(),
-                        snapshot.display()
-                    ))
+                for path in [&snapshot, &state] {
+                    if let Err(error) = std::fs::remove_dir_all(path) {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            tracing::warn!(%error, path = %path.display(), "failed to remove retired native host state");
+                        }
+                    }
                 }
-            };
-            settled_tx.send_replace(Some(result));
+            } else {
+                drop(package);
+                drop(launch_dir);
+            }
+            let _ = worker_provider.transition(ProviderState::Stopped);
+            settled_tx.send_replace(Some(Ok(())));
         });
         let start = async {
             timeout_at(deadline, started_rx)

@@ -172,8 +172,9 @@ impl AlephTool for PluginManageTool {
          list reports the selector, scope, kind (wasm/mcp/static), status/error and component counts. Use selector to address an exact instance. \
          context_status(name) reports mounted context descriptors/session grants; context_plugin confirms grant/revoke. \
          config_set REPLACES configuration: config_get first, merge, then reload. \
-         trust_status/trust/untrust/trust_enforce control LOAD gates for workspace/global/claude_cache; \
-         they do not stop running plugins (disable does). Only the operator may enable claude_cache; you may disable it. \
+         trust_status/trust/untrust/trust_enforce control load gates for workspace/global/claude_cache. \
+         Untrust revokes native host approval and retires its process. Use disable to stop other running plugins. \
+         Only the operator may enable claude_cache; you may disable it. \
          This tool cannot install or uninstall: use the operator or consent-gated hub_install_run. \
          marketplace_list reports catalogues/removability; marketplace_browse(query) reads cached offerings/installability. \
          marketplace_update refreshes one/all; marketplace_add(source) registers and fetches owner/repo, a GitHub URL or local directory; \
@@ -409,10 +410,6 @@ impl PluginManageTool {
                     .map_err(Self::target_error)?;
                 let name = &instance.plugin_id;
                 let (enforced, _) = manager.trust_status_visible_to(&access).await;
-                // Two things a caller must not infer: that untrusting stops a
-                // running plugin (it is a load gate — `disable` is the verb
-                // that stops one now), and that trusting matters at all while
-                // enforcement is off.
                 let summary = if trust {
                     let tail = if enforced {
                         " It may now load from a workspace or global directory."
@@ -423,9 +420,9 @@ impl PluginManageTool {
                     format!("Plugin '{name}' is now trusted.{tail}")
                 } else {
                     format!(
-                        "Plugin '{name}' is no longer trusted. It will be refused at the next \
-                         load; if it is running now, that does not stop it — use \
-                         action='disable' for that."
+                        "Plugin '{name}' is no longer trusted. Native call admission is \
+                         withdrawn. For other runtimes, use action='disable' to stop an \
+                         already running plugin."
                     )
                 };
                 Ok(PluginManageOutput {
@@ -447,14 +444,17 @@ impl PluginManageTool {
                          which plugins are already vouched for.",
                     )
                 })?;
-                let changed = manager.set_trust_enforced(enforce).await;
+                let changed = manager
+                    .try_set_trust_enforced(enforce)
+                    .await
+                    .map_err(|error| AlephError::config(error.to_string()))?;
                 let (_, trusted) = manager.trust_status_visible_to(&access).await;
                 let summary = if enforce {
                     format!(
                         "Owner trust enforcement is ON. {} plugin(s) are vouched for; \
                          everything else in a workspace or global plugin directory will be \
                          refused at the next load and listed with status 'blocked'. \
-                         Plugins running now are not stopped.",
+                         Native hosts denied by the policy are retired immediately.",
                         trusted.len()
                     )
                 } else {

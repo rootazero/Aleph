@@ -1,6 +1,10 @@
-use super::{check_active_update, NativeApproval, NativeDeclaration, PreparedNativePackage};
+use super::{
+    check_active_update, NativeApproval, NativeDeclaration, NativeHostConfig, PreparedNativeHost,
+    PreparedNativePackage,
+};
 use crate::extension::plugin_state::PluginsConfig;
 use crate::extension::visibility::{PluginInstanceKey, ScopeKey};
+use sha2::{Digest, Sha256};
 
 fn pi_package(source: &std::path::Path) -> NativeDeclaration {
     std::fs::write(source.join("extension.mjs"), "import './dependency.mjs';").unwrap();
@@ -9,6 +13,36 @@ fn pi_package(source: &std::path::Path) -> NativeDeclaration {
         entry: "extension.mjs".into(),
         commands: vec!["fixture".into()],
     }
+}
+
+#[test]
+fn prepared_host_uses_bytes_copied_before_operator_replacement() {
+    let original = tempfile::tempdir().unwrap();
+    let private = tempfile::tempdir().unwrap();
+    let executable = original.path().join("node");
+    let entrypoint = original.path().join("entry.mjs");
+    std::fs::write(&executable, b"reviewed executable").unwrap();
+    std::fs::write(&entrypoint, b"reviewed entrypoint").unwrap();
+    let host = PreparedNativeHost::copy(
+        NativeHostConfig {
+            executable: executable.clone(),
+            entrypoint: entrypoint.clone(),
+        },
+        private.path(),
+        &mut Sha256::new(),
+    )
+    .unwrap();
+    std::fs::write(executable, b"changed executable").unwrap();
+    std::fs::write(&entrypoint, b"changed entrypoint").unwrap();
+    assert_eq!(host.entrypoint, entrypoint);
+    assert_eq!(
+        std::fs::read(host.executable).unwrap(),
+        b"reviewed executable"
+    );
+    assert_eq!(
+        std::fs::read(host.entry_snapshot).unwrap(),
+        b"reviewed entrypoint"
+    );
 }
 
 #[test]
