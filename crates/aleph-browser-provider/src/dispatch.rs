@@ -8,13 +8,14 @@ use aleph_browser_provider_ipc::{
     QaObservation, QaRequest, Reply, Request, TransferId, TransferManifest,
 };
 use aleph_slot_api::browser::{
-    validate_browser_request, ActionTarget, BrowserCapabilities, BrowserContractError,
-    BrowserFeature, BrowserManagerContract, BrowserOperation, BrowserReply, BrowserRequest,
+    ActionTarget, BrowserCapabilities, BrowserContractError, BrowserFeature,
+    BrowserManagerContract, BrowserOperation, BrowserReply, BrowserRequest,
+    validate_browser_request,
 };
 use tokio::sync::{Mutex, RwLock};
 
 use crate::artifacts::{Artifacts, Stage};
-use crate::browser::backend::{get_active_tab, BrowserBackend};
+use crate::browser::backend::{BrowserBackend, get_active_tab};
 use crate::browser::cdp_backend::CdpBackend;
 use crate::browser::error::BrowserError;
 use crate::browser::manager::ProfileManager;
@@ -80,8 +81,12 @@ impl From<BrowserError> for DispatchError {
                 stage: "provider-containment",
                 ..
             } => (NotDispatched, FailureKind::Browser),
-            BrowserError::Timeout(_) => (OutcomeUnknown, FailureKind::Timeout),
-            BrowserError::ChromeMcpTransport(_) => (OutcomeUnknown, FailureKind::Transport),
+            BrowserError::Timeout(_) | BrowserError::EngineBusy { .. } => {
+                (OutcomeUnknown, FailureKind::Timeout)
+            }
+            BrowserError::ChromeMcpTransport(_) | BrowserError::CdpOutcomeUnknown { .. } => {
+                (OutcomeUnknown, FailureKind::Transport)
+            }
             _ => (Completed, FailureKind::Browser),
         };
         Self {
@@ -89,6 +94,63 @@ impl From<BrowserError> for DispatchError {
             error: Failure::from_browser(kind, &error),
             native: Some(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::browser::cdp_backend::map_cdp_err;
+    use aleph_cdp::{CdpError, CloseReason};
+    use aleph_slot_api::browser::Engine;
+    use std::time::Duration;
+
+    #[test]
+    fn dispatch_distinguishes_cdp_lost_replies_from_protocol_refusal() {
+        let method = "Input.dispatchMouseEvent";
+        let cases = [
+            (
+                CdpError::Timeout {
+                    method: method.into(),
+                    waited: Duration::from_secs(3),
+                },
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Timeout,
+            ),
+            (
+                CdpError::Disconnected(CloseReason::PeerClosed),
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Transport,
+            ),
+            (
+                CdpError::Transport("socket write failed".into()),
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Transport,
+            ),
+            (
+                CdpError::Decode("invalid reply".into()),
+                DispatchDisposition::OutcomeUnknown,
+                FailureKind::Transport,
+            ),
+            (
+                CdpError::Protocol {
+                    method: method.into(),
+                    code: -32601,
+                    message: "unsupported".into(),
+                    data: None,
+                },
+                DispatchDisposition::Completed,
+                FailureKind::Browser,
+            ),
+        ];
+        for (source, disposition, kind) in cases {
+            let failure = DispatchError::from(map_cdp_err(Engine::Obscura, method, source.clone()));
+            assert_eq!(failure.disposition, disposition, "{source}");
+            assert_eq!(failure.error.kind, kind, "{source}");
+        }
+        let missing = DispatchError::from(BrowserError::PlaywrightCliNotInstalled);
+        assert_eq!(missing.disposition, DispatchDisposition::NotDispatched);
+        assert_eq!(missing.error.kind, FailureKind::PlaywrightCliMissing);
     }
 }
 
@@ -439,7 +501,7 @@ impl Dispatch {
         backend: &CdpBackend,
         operation: &BrowserOperation,
     ) -> std::result::Result<(), BrowserError> {
-        use crate::browser::page_state::refs::{is_minted_shape, RefId};
+        use crate::browser::page_state::refs::{RefId, is_minted_shape};
 
         let (tab_id, target) = match operation {
             BrowserOperation::Click { tab_id, target }
