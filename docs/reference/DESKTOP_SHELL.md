@@ -12,6 +12,8 @@
 
 The Local shell checks `/ready` after the Gateway binds. Native Local uses Desktop IPC, native Remote uses the Gateway client, and Windows Local WebView2 uses Web v1 over literal loopback. The shared Panel revalidates the selected session and reloads authorized history after reconnecting. / Local 宿主在 Gateway 完成监听绑定后读取 `/ready`。原生 Local 走 Desktop IPC，原生 Remote 走 Gateway 客户端，Windows Local WebView2 走明文回环 Web v1。共享 Panel 在重连后复核所选会话授权并读取历史。[Gateway lifecycle and recovery](GATEWAY.md#serving-lifecycle--监听生命周期) · [Panel recovery](GATEWAY.md#panel-recovery--panel-恢复)
 
+原生 Local 的 Chat → Browser 通过 Desktop IPC 打开操作员浏览工作区，页面由 Browser Provider 中的 Obscura 或 Chromium 渲染，NSH 呈现画面与转发输入。 / Chat → Browser on native Local opens the operator workspace over Desktop IPC. Obscura or Chromium renders pages under Browser Provider ownership, and NSH presents frames and forwards input. [Browser Provider](BROWSER_PROVIDER.md#桌面浏览工作区--desktop-browser-workspace)
+
 ## 系统集成 / Native integration
 
 | 功能 / Feature | 入口与行为 / Entry point and behavior |

@@ -228,7 +228,15 @@ def exercise_native_shell(args, root, env, endpoint, origin):
 
         def click(text, name, exact=True):
             row = find(text, name, exact)
-            subprocess.run([helper, 'click', str(pid), str(row['x']), str(row['y'])], check=True, timeout=10)
+            command = [helper, 'click', str(pid), str(row['x']), str(row['y'])]
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            if result.returncode == 2:
+                # The helper found no visible window and sent no mouse events.
+                shell.bring_to_front(pid)
+                row = find(text, name, exact)
+                command[-2:] = [str(row['x']), str(row['y'])]
+                result = subprocess.run(command, capture_output=True, timeout=10)
+            result.check_returncode()
 
         def keys(command):
             subprocess.run(['osascript', '-e', 'tell application "System Events"', '-e',
@@ -264,41 +272,102 @@ def exercise_native_shell(args, root, env, endpoint, origin):
     shell.run('browser-workspace', ipc, settle=6, action=action)
 
 
+def exercise_gtk_shell(args, env, endpoint, origin):
+    from nsh_s3_chat.run_linux import activate, observe, one_window, xdotool
+    import pyatspi
+
+    shell_env = env | {
+        'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_PANEL_IPC': str(endpoint),
+        'ALEPH_SHELL_HOTKEY': 'disabled',
+    }
+    with (args.evidence / 'desktop-browser-workspace.log').open('w') as log:
+        shell = subprocess.Popen([str(args.shell.resolve())], env=shell_env,
+                                 stdout=log, stderr=subprocess.STDOUT)
+        try:
+            activate(shell.pid, 'Open Chat')
+            activate(shell.pid, 'Browser')
+            window = str(int(one_window(shell.pid), 16))
+            address = observe(shell.pid, lambda item: item.name == 'Browser address', 'address')
+            bounds = address.queryComponent().getExtents(pyatspi.SCREEN_COORDS)
+            xdotool('windowactivate', '--sync', window)
+            assert subprocess.check_output(['xdotool', 'getactivewindow'], text=True).strip() == window
+            xdotool('mousemove', str(bounds.x + bounds.width // 2),
+                    str(bounds.y + bounds.height // 2), 'click', '1')
+            xdotool('type', '--clearmodifiers', origin + '/')
+            activate(shell.pid, 'Go')
+            observe(shell.pid, lambda item: item.name == 'Obscura', 'Obscura tab')
+            observe(shell.pid, lambda item: item.name == 'Browser page', 'Obscura frame')
+            subprocess.run(['scrot', '-o', str(args.evidence / 'gtk-obscura.png')],
+                           timeout=10, check=True)
+            activate(shell.pid, 'Reopen in Chromium')
+            observe(shell.pid, lambda item: item.name == 'Chromium', 'Chromium tab')
+            observe(shell.pid, lambda item: item.name == 'Browser page', 'Chromium frame')
+            subprocess.run(['scrot', '-o', str(args.evidence / 'gtk-chromium.png')],
+                           timeout=10, check=True)
+            activate(shell.pid, 'Back to Chat')
+            observe(shell.pid, lambda item: item.name == 'Browser', 'returned to Chat')
+            subprocess.run(['wmctrl', '-ic', hex(int(window))], timeout=5, check=True)
+            try:
+                shell.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                remaining = subprocess.check_output(['wmctrl', '-lp'], text=True, timeout=5)
+                assert all(row.split()[0] != f'0x{int(window):08x}' for row in remaining.splitlines())
+            assert shell.poll() in (None, 0), f'Shell exited with status {shell.returncode}'
+            print('PASS native GTK browser workspace, two engines and Back to Chat', flush=True)
+        finally:
+            if shell.poll() is None:
+                shell.terminate()
+            try:
+                shell.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                shell.kill()
+                shell.wait()
+            print(f'Native GTK child exit: {shell.returncode}', flush=True)
+
+
+def stage_development_server(source, root):
+    # Provider startup trusts the bundle location and verifies its manifest.
+    server = root / 'aleph-server'
+    shutil.copy2(source, server)
+    provider = source.with_name('aleph-browser-provider')
+    repo = Path(__file__).resolve().parent.parent
+    revision = (repo / 'VERSION').read_text().strip()
+    protocol_source = (repo / 'crates/aleph-browser-provider-ipc/src/lib.rs').read_text()
+    protocol = protocol_source.split('pub const PROTOCOL_VERSION: u16 = ', 1)[1].split(';', 1)[0]
+    system = {'Darwin': 'macos', 'Linux': 'linux'}[platform.system()]
+    arch = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'x86_64': 'x86_64'}[platform.machine()]
+    subprocess.run(['bash', '-ec', '''
+source "$1"
+provider_sha=$(sha256_file "$3")
+stage_provider "$2" "$2" "$3" "$4" "$5" "$6" "$provider_sha" browser
+select_provider "$2" "$2" browser
+''', 'stage-browser', str(repo / 'scripts/install.sh'), str(root), str(provider),
+                    f'{system}-{arch}', revision, protocol], check=True, timeout=30)
+    return server
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('server', type=Path)
     parser.add_argument('obscura', type=Path)
     parser.add_argument('evidence', type=Path)
     parser.add_argument('--samples', type=int, default=5)
-    parser.add_argument('--shell', type=Path, help='Optional macOS native NSH shell binary')
+    parser.add_argument('--shell', type=Path, help='Optional native NSH shell binary on macOS or GTK')
+    parser.add_argument('--packaged', action='store_true', help='Run the intact release package instead of staging a development Provider')
     parser.add_argument('--winlist', type=Path, help='Compiled qa/nsh_s2_shell/winlist.swift')
     parser.add_argument('--native-view', type=Path, help='Compiled qa/nsh_s3_chat/native-view.swift')
     args = parser.parse_args()
     if args.samples < 1:
         parser.error('--samples requires a positive count')
-    if any((args.shell, args.winlist, args.native_view)) and not all((args.shell, args.winlist, args.native_view)):
+    if platform.system() == 'Darwin' and any((args.shell, args.winlist, args.native_view)) and not all((args.shell, args.winlist, args.native_view)):
         parser.error('macOS window QA requires --shell, --winlist and --native-view together')
     args.evidence.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='aleph-ws-', dir='/tmp') as temporary, \
          http.server.ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as fixture:
         root = Path(temporary).resolve()
-        # The real provider verifier trusts an operator-owned bundle, including its parents.
-        server_binary = root / 'aleph-server'
-        shutil.copy2(args.server.resolve(), server_binary)
-        source_provider = args.server.resolve().with_name('aleph-browser-provider')
-        repo = Path(__file__).resolve().parent.parent
-        revision = (repo / 'VERSION').read_text().strip()
-        protocol_source = (repo / 'crates/aleph-browser-provider-ipc/src/lib.rs').read_text()
-        protocol = protocol_source.split('pub const PROTOCOL_VERSION: u16 = ', 1)[1].split(';', 1)[0]
-        system = {'Darwin': 'macos', 'Linux': 'linux'}[platform.system()]
-        arch = {'arm64': 'aarch64', 'aarch64': 'aarch64', 'x86_64': 'x86_64'}[platform.machine()]
-        subprocess.run(['bash', '-ec', '''
-source "$1"
-provider_sha=$(sha256_file "$3")
-stage_provider "$2" "$2" "$3" "$4" "$5" "$6" "$provider_sha" browser
-select_provider "$2" "$2" browser
-''', 'stage-browser', str(repo / 'scripts/install.sh'), str(root), str(source_provider),
-                        f'{system}-{arch}', revision, protocol], check=True, timeout=30)
+        server_binary = args.server.resolve(strict=True)
+        if not args.packaged:
+            server_binary = stage_development_server(server_binary, root)
         endpoint = root / 'gw.sock'
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir(mode=0o700)
@@ -339,8 +408,11 @@ enabled = false
 [evolution]
 enabled = false
 ''', encoding='utf-8')
-        env = {'PATH': os.environ['PATH'], 'HOME': str(home), 'ALEPH_HOME': str(aleph),
-               'RUST_LOG': 'info', 'NO_PROXY': '127.0.0.1,localhost'}
+        env = os.environ | {
+            'HOME': str(home), 'ALEPH_HOME': str(aleph), 'XDG_CONFIG_HOME': str(home / 'config'),
+            'XDG_DATA_HOME': str(home / 'share'), 'XDG_CACHE_HOME': str(home / 'cache'),
+            'RUST_LOG': 'info', 'NO_PROXY': '127.0.0.1,localhost',
+        }
         thread = threading.Thread(target=fixture.serve_forever, daemon=True)
         thread.start()
         with (args.evidence / 'gateway.log').open('w') as log:
@@ -356,17 +428,37 @@ enabled = false
                     time.sleep(0.1)
                 with contextlib.closing(Desktop(endpoint)) as desktop:
                     exercise(desktop, origin, args.evidence, args.samples, server.pid)
-                if args.shell:
+                if args.shell and platform.system() == 'Darwin':
                     exercise_native_shell(args, root, env, endpoint, origin)
+                elif args.shell:
+                    exercise_gtk_shell(args, env, endpoint, origin)
             finally:
+                shutdown = time.monotonic()
                 if server.poll() is None:
                     server.terminate()
-                try:
-                    server.wait(timeout=15)
-                except subprocess.TimeoutExpired:
+                listener_closed = None
+                deadline = shutdown + (80 if args.packaged else 15)
+                while time.monotonic() < deadline:
+                    with socket.socket() as probe:
+                        probe.settimeout(0.1)
+                        if listener_closed is None and probe.connect_ex(('127.0.0.1', port)) != 0:
+                            listener_closed = round(time.monotonic() - shutdown, 3)
+                    if server.poll() is not None and listener_closed is not None:
+                        break
+                    time.sleep(0.05)
+                if server.poll() is None:
                     server.kill()
                     server.wait()
+                elapsed = round(time.monotonic() - shutdown, 3)
+                (args.evidence / 'shutdown.json').write_text(json.dumps({
+                    'listener_closed_seconds': listener_closed,
+                    'child_exit_seconds': elapsed,
+                    'child_exit': server.returncode,
+                }, indent=2) + '\n')
+                print(f'Gateway child exit: {server.returncode}', flush=True)
                 fixture.shutdown()
+            assert server.returncode == 0, f'Gateway did not shut down cleanly: {server.returncode}'
+            assert listener_closed is not None, 'Gateway listener stayed open after process exit'
 
 
 if __name__ == '__main__':
