@@ -173,6 +173,10 @@ impl LoopRegistry {
         self.store.list()
     }
 
+    fn list_runtime_rows(&self) -> Result<Vec<StoredLoop>> {
+        self.store.list_runtime()
+    }
+
     /// Kill switch: stop every loop that is still running or merely paused,
     /// across ALL sessions, under ONE lock guard. Returns the session keys
     /// actually stopped (already-stopped loops are left untouched and omitted),
