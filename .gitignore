@@ -167,6 +167,9 @@ playwright-report/
 agentstructure/
 archive/*
 !/archive/
+!/archive/historical-documents/
+/archive/historical-documents/*
+!/archive/historical-documents/*.md
 !/archive/removed-model-routing-moa/
 !/archive/removed-model-routing-moa/**
 !/archive/removed-terminal-agent-moa/
