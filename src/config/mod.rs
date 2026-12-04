@@ -33,7 +33,7 @@ pub mod ui_hints;
 mod validate;
 
 // Re-export main types
-pub use structs::{ChannelInstanceConfig, Config, PluginMarketplaceEntry};
+pub use structs::{ChannelInstanceConfig, CommandsConfig, Config, PluginMarketplaceEntry};
 
 // Re-export the capability-group intent types (stable group IDs, typed
 // members, group definitions).

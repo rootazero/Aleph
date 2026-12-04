@@ -862,6 +862,7 @@ async fn start_server_body(
     .await
     {
         Ok((handle, worker)) => {
+            handle.apply_server_activation(&loaded_app_config.mcp.server_enabled);
             startup_resources.install_mcp_manager(handle.clone(), worker);
             handle.install_secret_resolver(Arc::new(alephcore::secrets::VaultSecretResolver::new(
                 auth_bundle.auth_ctx.shared_token_mgr.clone(),
@@ -1350,6 +1351,7 @@ async fn start_server_body(
                 .with_terminal_capability_source(terminal_source.clone())
                 .with_browser_capability_source(browser_source.clone())
                 .with_mcp_provider(mcp_runtime.clone())
+                .with_mcp_manager(mcp_handle.clone())
                 .with_subagents(subagents.clone())
                 .with_sandbox_provider(sandbox_provider.clone())
                 .with_memory_runtime(memory_runtime.clone())
@@ -1432,6 +1434,7 @@ async fn start_server_body(
             let (persistence, persisted) =
                 alephcore::acp::manager::wire_persistence(&manager).await;
             startup_resources.install_acp(manager.clone(), persistence);
+            config_patcher.record_acp_mount();
 
             // Wire the gateway broadcast hook so panels subscribed to
             // `acp.sessions.changed` get live re-fetch signals on every
@@ -1780,6 +1783,9 @@ async fn start_server_body(
         browser_provider.clone(),
     )
     .await?;
+    if let Some(catalog) = &agent_result.tool_catalog {
+        config_patcher.bind_capability_settings_catalog(catalog);
+    }
     group_runtime.start_memory_at_boot().await?;
 
     // The ready catalog projects through the canonical Tool registry and its
@@ -2871,6 +2877,7 @@ async fn start_server_body(
                     card,
                 });
                 server.set_a2a_state(a2a_server_state);
+                config_patcher.record_a2a_mount();
 
                 let outbound = Arc::new(A2AProviderRuntime::new(std::env::current_exe()?));
                 alephcore::gateway::handlers::a2a_outbound::register(
@@ -3735,6 +3742,7 @@ async fn start_server_body(
         startup_resources,
     )
     .await;
+    config_patcher.bind_capability_settings_channels(&channel_registry);
     projection_host
         .mount_channels(channel_registry.clone())
         .await?;

@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
+import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
@@ -33,7 +34,7 @@ type Draft = {
   env: string;
 };
 
-export function GatewayAcp(props: { sdk: PanelSdk }) {
+export function GatewayAcp(props: { sdk: PanelSdk; capabilitySettings?: CapabilitySettingsModel | null }) {
   const configured = signal<boolean | null>(null);
   const harnesses = signal<Harness[] | null>(null);
   const draft = signal<Draft | null>(null);
@@ -147,7 +148,10 @@ export function GatewayAcp(props: { sdk: PanelSdk }) {
       <Text class="text-lg text-foreground">ACP harnesses</Text>
       <View class="flex-row flex-wrap gap-2">
         <Button disabled={busy()} onPress={() => { close(); void run(read); }}><Text>Refresh ACP settings</Text></Button>
-        <If when={configured() !== null}>
+        <If when={props.capabilitySettings}>
+          {() => props.capabilitySettings && <CapabilityActivation model={props.capabilitySettings} kinds={["acp"]} />}
+        </If>
+        <If when={configured() !== null && (!props.capabilitySettings || props.capabilitySettings.unsupported())}>
           <Checkbox checked={configured() === true} disabled={blocked()} onChange={({ checked }) => {
             void run(() => mutate("config.patch", { path: "acp", patch: { enabled: checked } }));
           }}><Text>Enable ACP</Text></Checkbox>

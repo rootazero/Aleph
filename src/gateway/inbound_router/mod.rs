@@ -918,6 +918,15 @@ impl InboundMessageRouter {
         msg: InboundMessage,
         captured: Option<InboundContext>,
     ) -> Result<(), RoutingError> {
+        if let Some(config) = &self.app_config {
+            if !config
+                .read()
+                .await
+                .channel_is_enabled(msg.channel_id.as_str())
+            {
+                return Ok(());
+            }
+        }
         // Public telecom isolation (contract §3, Task #14): a typed weak public
         // inbound (`MessageMeta::Sms`) branches FIRST — before the approval
         // callback sink, agent/route resolution, link access, session-key and
@@ -1321,6 +1330,14 @@ impl InboundMessageRouter {
                             let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
                             return Ok(());
                         }
+                    }
+                    if matches!(parsed.context, crate::command::CommandContext::Disabled) {
+                        let reply = OutboundMessage::text(
+                            msg.conversation_id.as_str(),
+                            format!("/{} is disabled.", parsed.command_name),
+                        );
+                        let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
+                        return Ok(());
                     }
                     if parsed.command_name == "groupchat" {
                         // Use ctx.message (post-STT): a voice /groupchat message
