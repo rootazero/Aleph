@@ -106,8 +106,31 @@ Apple M3 Max，macOS 27.2.1 arm64，Rust 1.99.1，NSH 0.8.0，Obscura 0.2.7，Go
 | `updater-ref/macos-chat.log` | `66b7321eccd5e93f3702b6eead18d73bfa344d6c5503c2c46c0137e31534b799` |
 | `updater-ref/macos-devices-exact.log` | `a26b1637a2864ace7152482d73976642abd717e73d77932b4772eb6c724dfc04` |
 
+### Debian 13 x86_64 发行包 / Debian 13 x86_64 package
+
+Ubuntu 24.04 amd64 构建镜像为 `sha256:bd3b1d444edb73ca9cd64dffff71a2c41337e9bda92826a4d0f3e0b02733b1f9`，基础镜像为 `sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b`。构建子进程退出码 `0`，归档 `Aleph-26.9.1-linux-x86_64.tar.gz` 的 SHA-256 为 `df29a6ede2e9ed155affa0c9477a18db67066e4b2eafdbc12a3b259e5a8f48f6`，本地和远端均核对一致。构建后复查本次临时 swap 已移除。 / The pinned Ubuntu amd64 build exited `0`. Local and remote archive hashes matched, and a follow-up check confirmed the fixture swap was removed.
+
+在保留 `zou` 实际 UID 的独立网络命名空间内，以 Xvfb、D-Bus、Openbox 和 AT-SPI 验证真实 GTK 窗口。在原生 Chat 内打开浏览工作区，展示 Obscura 和恢复后的 Chromium 页面并返回 Chat。真实 Core、Shell 和浏览验证子进程均以 `0` 退出，监听关闭用时 0.051 秒，Core 实际退出用时 0.151 秒。独立签名替换夹具完整安装候选、回退和恢复停机快照，真实 RPC 和 SQLite 3.53.2 验证对话与配对身份，三项子进程结果为 `0`。外层 Bash 监控在收集子结果后因运行期间脚本被更新退出 `2`，保留该退出码。 / The native GTK window exercised Chat, both engines and return to Chat inside an isolated network namespace that preserved the real `zou` UID. The Core, Shell and browser driver exited `0`. The separate signed replacement fixture verified complete application replacement, rollback, stopped snapshot recovery, conversations and pairing identity with real RPC and SQLite 3.53.2. All three replay children exited `0`. The Bash monitor retained exit `2` after its file was updated during execution.
+
+IBus 复测先建立独立 D-Bus 会话，再启动 Xvfb，向 D-Bus 激活环境同步显示和运行目录，通过私有 IBus socket 选择 `libpinyin`。夹具以普通回环 HTTP 启动打包 Local，待 Openbox 就绪后启动 Shell。按键 `zhongguo` 和选择 `1` 在实际 GTK 输入框中组合出「中国」，Enter 后 Core 恰好持久化一条。浏览器、IBus 和总体验收退出码均为 `0`。`debian-results/linux-validation-v4.log` 的 SHA-256 为 `4be5102b65376edf2f2f391f44f03ad9dda25e7e6a1ef9d9ce467a1101d05df5`。 / The passing IBus run created D-Bus before Xvfb, synchronized the display and runtime directory with D-Bus, and selected `libpinyin` on a private socket. The bundled Local fixture used plain loopback HTTP and waited for Openbox. Physical keys composed `中国` in GTK, and Enter persisted exactly one message in Core. The browser, IBus and aggregate drivers each exited `0`.
+
+| 发行包项目 / Release measurement | n | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Obscura 冷首帧 / Cold first frame | 1 | 124.4 | 124.4 |
+| Obscura 暖首帧 / Warm first frame | 8 | 107.4 | 164.7 |
+| Obscura 暖导航 / Warm navigation | 8 | 72.6 | 96.7 |
+| Chromium 暖导航 / Warm navigation | 8 | 136.6 | 230.4 |
+| Obscura 取帧 / Frame | 8 | 65.35 | 91.4 |
+| Chromium 取帧 / Frame | 8 | 66.0 | 84.1 |
+| Chromium 冷交接 / Cold handoff | 1 | 1272.0 | 1272.0 |
+| Chromium 暖交接 / Warm handoff | 7 | 277.9 | 333.5 |
+
+单引擎和双引擎样本分别为 2 与 14 个后代进程，RSS 合计 67,232 与 1,179,716 KiB。原始数据保存在本地 `debian-results/validation.djqo8yP1/browser/`，`metrics.json` SHA-256 为 `36b7a50bf046dc3a4a69fbd3d0961d3daf588997c851823abc55b1dde78b2961`，`shutdown.json` 为 `b7a658182c024f5e07377f8538a023799471c36a1305c0208cced77b043814f1`。 / The engine snapshots captured 2 and 14 descendants with 67,232 and 1,179,716 KiB summed RSS. The raw measurements and shutdown timings are stored at the stated hashes.
+
 ### Web TLS
 
-真实 Chromium 在 390 px 和 1100 px 都成功加载 WASM，原生 TLS 与受控 TLS 反代均在配对前失败。Gateway CSP 拦截 NSH 0.8.0 运行时创建的内联 import map，浏览器随后无法解析 `nsh` 模块。以原工作树现有 Web 产物作为对照，在相同 Gateway 的 1100 px 原生 TLS 路径复现了同样的错误。配对 Cookie、WebSocket、旧票据和设备接续结果因此仍未得到这次 Web 运行的验证。 / Real Chromium loaded the WASM at 390 px and 1100 px, but both native TLS and the controlled TLS proxy runs stopped before pairing. Gateway CSP blocked NSH 0.8.0's runtime-generated import map, leaving the browser unable to resolve `nsh`. The existing Web artifact from the original worktree reproduced the same failure against the same Gateway at 1100 px over native TLS. These runs could not exercise pairing cookies, authenticated WebSocket, expired tickets or device continuity.
+本机 Web 初测中，Chromium 加载 WASM 后，Gateway CSP 拦截 NSH 0.8.0 运行时创建的内联 import map，随后无法解析 `nsh`。原工作树产物在相同 Gateway 的 1100 px 原生 TLS 路径复现此故障。 / In the initial local Web run, Chromium loaded WASM before Gateway CSP blocked NSH 0.8.0's generated import map, leaving `nsh` unresolved. The original worktree artifact reproduced that failure at 1100 px over native TLS on the same Gateway.
+
+Debian 同源整包以仅安装到夹具 NSS 存储的 CA 验证主机名。真实 Chromium 在原生 TLS 和受信反代各 390 px、1100 px 四格完成会话协议测试，退出码均为 `0`。各格记录过期和已用票据 `401`、配对 `204`、旧凭据冲突 `409`、旧协议正常请求 `204`、匿名 WS 拒绝、新 WS 保持同一身份，以及同源 `Secure`、`HttpOnly`、`SameSite=Strict` Cookie。同一整包的独立 Web UI 四格均超时，首个断言位于旧凭据页面等待。原始日志分别保存在 `debian-results/tls.bDveLsiq/` 与 `debian-results/tls.8xxcrzoC/`。 / The exact Debian package passed the browser-level session protocol in four cells with hostname validation and a CA trusted only by the fixture NSS store. The cells covered native TLS and trusted proxy at 390 and 1100 px. They recorded expired and reused tickets, pairing, legacy credential handling, anonymous WebSocket rejection, identity continuity and the same-origin cookie attributes. The separate Web UI driver timed out in all four cells while waiting for the legacy credential page. The two log sets are retained separately.
 
 运行方式见 [QA 指南 / QA guide](../../../qa/README.md#native-desktop-browser-workspace--原生桌面浏览工作区)。 / See the QA guide for reproduction commands.
