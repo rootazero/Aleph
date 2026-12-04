@@ -150,6 +150,7 @@ dependencies = [
  "fs2",
  "futures",
  "idna",
+ "image",
  "libc",
  "once_cell",
  "percent-encoding",

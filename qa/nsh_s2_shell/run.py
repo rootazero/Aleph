@@ -48,14 +48,14 @@ def fixture_port():
 
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
-                 cron_enabled=False, preview_bookmarks=False):
+                 cron_enabled=False, preview_bookmarks=False, *, tls_enabled=True):
     web_path = '' if panel_web_dir is None else f'panel_web_dir = {json.dumps(str(panel_web_dir))}\n'
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
 {web_path}panel_web_preview_bookmarks = {str(preview_bookmarks).lower()}
 [gateway.tls]
-enabled = {'false' if reverse_proxy else 'true'}
+enabled = {str(tls_enabled and not reverse_proxy).lower()}
 [gateway.trusted_proxy]
 enabled = {'true' if reverse_proxy else 'false'}
 trusted_ips = ["127.0.0.1"]
@@ -359,20 +359,33 @@ class Gateway:
         self.child = None
         self.endpoint = None
 
-    def start(self, name=None):
+    def start(self, name=None, *, discover_desktop=False):
         self.endpoint = self.root / name if name else None
         argv = [str(self.server), '--bind', self.bind, '--port', str(self.port), '--bundled-content-only']
-        if self.endpoint is not None:
+        if discover_desktop:
+            if self.endpoint is not None:
+                raise ValueError('choose a fixed Desktop IPC socket or packaged discovery')
+            argv += ['--desktop-shutdown-stdin', '--desktop-ipc-auto']
+        elif self.endpoint is not None:
             argv += ['--desktop-ipc', str(self.endpoint)]
         argv.append('start')
         self.child = subprocess.Popen(
             argv, cwd=self.root, env=self.env, stdout=self.log, stderr=subprocess.STDOUT,
-            start_new_session=True,
+            stdin=subprocess.PIPE if discover_desktop else None, start_new_session=True,
         )
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline and self.child.poll() is None:
-            if (self.endpoint is None or self.endpoint.exists()) and self.https_ready():
-                return
+            if self.https_ready():
+                if discover_desktop and self.endpoint is None:
+                    status = subprocess.run([str(self.server), 'status', '--json'],
+                                            env=self.env, capture_output=True, timeout=5)
+                    if status.returncode == 0:
+                        endpoint = json.loads(status.stdout).get('desktop_ipc')
+                        if endpoint:
+                            self.endpoint = Path(endpoint['path'])
+                if (not discover_desktop and self.endpoint is None) or (
+                        self.endpoint is not None and self.endpoint.exists()):
+                    return
             time.sleep(0.2)
         raise RuntimeError('isolated Gateway did not mount required listeners')
 
@@ -385,6 +398,13 @@ class Gateway:
             return False
 
     def stop(self):
+        if self.child.stdin is not None and self.child.poll() is None:
+            try:
+                self.child.stdin.write(b'\n')
+                self.child.stdin.close()
+                return self.child.wait(timeout=90)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                pass
         return stop(self.child)
 
 

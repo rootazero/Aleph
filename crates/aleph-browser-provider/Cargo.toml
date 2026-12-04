@@ -23,6 +23,7 @@ dirs.workspace = true
 futures.workspace = true
 fs2 = "0.4"
 idna = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 libc = "0.2"
 once_cell.workspace = true
 percent-encoding = "2"

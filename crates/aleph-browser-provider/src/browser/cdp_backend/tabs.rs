@@ -16,7 +16,13 @@ pub(super) async fn open_tab(be: &CdpBackend, url: &str) -> Result<TabId, Browse
         .check_navigation(url)
         .await
         .map_err(|e| BrowserError::NavigationFailed(e.to_string()))?;
-    // The one verb that means "give me a browser".
+    let tab_id = create_tab(be).await?;
+    // Navigation checks redirects and quarantines a destination that fails policy.
+    super::navigate::navigate(be, &tab_id, url).await?;
+    Ok(tab_id)
+}
+
+pub(super) async fn create_tab(be: &CdpBackend) -> Result<TabId, BrowserError> {
     let handle = be.handle_launching().await?;
 
     // Created on `about:blank` and navigated afterwards, deliberately:
@@ -34,7 +40,12 @@ pub(super) async fn open_tab(be: &CdpBackend, url: &str) -> Result<TabId, Browse
     // and `url: "about:blank"`. Its twin `ensure_tab` is a pure LOOKUP and
     // would answer `TabNotFound` here — creating a tab is this verb's job, and
     // the split is what keeps a typo from looking like a working page.
-    handle.attach_tab(&target_id).await?;
+    if let Err(error) = handle.attach_tab(&target_id).await {
+        if let Err(close_error) = target::close_target(&handle.conn, &target_id).await {
+            tracing::warn!(%close_error, "Could not close target after attach failed");
+        }
+        return Err(error);
+    }
     // Identity first, URL later: the mapping tab↔targetId is known NOW, the
     // landed URL only after the navigate below records it. If the navigate
     // fails, the identity still stands — the tab exists, which is a fact.
@@ -44,11 +55,6 @@ pub(super) async fn open_tab(be: &CdpBackend, url: &str) -> Result<TabId, Browse
         tabs.active = Some(tab_id.clone());
     }
 
-    // The navigation carries the SSRF pre-check (again — it is cheap and the
-    // guard is the kind of thing that must not depend on a caller having run
-    // it) and the post-navigation audit, so a redirect onto a blocked origin
-    // quarantines this brand-new tab exactly as it would an old one.
-    super::navigate::navigate(be, &tab_id, url).await?;
     Ok(tab_id)
 }
 

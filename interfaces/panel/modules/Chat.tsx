@@ -12,6 +12,7 @@ import { Sessions, type SessionRow } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
+import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
@@ -591,8 +592,13 @@ export function Chat(props: {
   };
   sdk.commands.register({ id: "stop", label: "Stop reply", keywords: ["abort", "cancel"], run: () => void stop() });
 
+  const showBrowser = signal(false);
   return (
-    <View class="flex-1 flex-row">
+    <>
+      <If when={showBrowser() && sdk.connection().native_browser_workspace}>
+        <BrowserWorkspace sdk={sdk} close={() => showBrowser.set(false)} />
+      </If>
+    <View class={showBrowser() && sdk.connection().native_browser_workspace ? "hidden" : "flex-1 flex-row"}>
       <If when={horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <View class="w-60 border-r border-border">
           <Sessions sdk={sdk} workspace={{
@@ -615,6 +621,9 @@ export function Chat(props: {
           <View class="gap-1">
             <View class="flex-row flex-wrap items-center gap-2">
               <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
+              <If when={sdk.connection().native_browser_workspace}>
+                <Button onPress={() => showBrowser.set(true)}><Text>Browser</Text></Button>
+              </If>
               <If when={horizontalSizeClass() !== "compact"}>
                 <Button onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
               </If>
@@ -781,5 +790,6 @@ export function Chat(props: {
         </View>
       </View>
     </View>
+    </>
   );
 }

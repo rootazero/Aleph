@@ -241,39 +241,59 @@ impl ProfileManager {
                 profile_name.to_string(),
                 self.ssrf_guard.load_full(),
             ))),
-            BrowserDriver::Cdp => {
-                // ONE source for both halves of the backend's identity:
-                // `launch_request_for` writes `req.profile` AND
-                // `req.session_key` from the same `profile_name` this call
-                // receives (already principal-scoped — the tool layer resolves
-                // `principal_profile` before calling in), so the registry key,
-                // the sidecar name and the profile agree by construction
-                // rather than by coincidence (判据 §1). `CdpBackend::new`
-                // takes no second profile argument to disagree with it.
-                let (engine, req) = self.launch_request_for(profile_name)?;
-                Ok(Arc::new(super::cdp_backend::CdpBackend::new(
-                    self.engines.clone(),
-                    engine,
-                    req,
-                    // The LIVE guard, loaded per call: backends are built per
-                    // call precisely so a `browser.update` reaches the next
-                    // action without a restart.
-                    self.ssrf_guard.load_full(),
-                    self.cdp_command_timeout(),
-                    // The shared identity registry: the backend records every
-                    // tab↔targetId mapping it discovers into it, so the answer
-                    // to "is this tab still that tab" survives the per-call
-                    // backend itself.
-                    self.tab_registry.clone(),
-                    // The shared mock-route table: rules and interception
-                    // loops outlive the per-call backend.
-                    self.route_registry.clone(),
-                    // The shared recording registry: recordings outlive the
-                    // per-call backend that started them.
-                    self.recording_registry.clone(),
-                )))
-            }
+            BrowserDriver::Cdp => Ok(Arc::new(self.cdp_backend(profile_name)?)),
         }
+    }
+
+    fn cdp_backend(&self, profile: &str) -> Result<super::cdp_backend::CdpBackend, BrowserError> {
+        let (engine, request) = self.launch_request_for(profile)?;
+        Ok(super::cdp_backend::CdpBackend::new(
+            self.engines.clone(),
+            engine,
+            request,
+            self.ssrf_guard.load_full(),
+            self.cdp_command_timeout(),
+            self.tab_registry.clone(),
+            self.route_registry.clone(),
+            self.recording_registry.clone(),
+        ))
+    }
+
+    pub(crate) fn workspace_backend(
+        &self,
+        principal: &str,
+        engine: Engine,
+    ) -> Result<super::cdp_backend::CdpBackend, BrowserError> {
+        let (profile, owner) = Self::workspace_profile(principal, engine);
+        self.profiles
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(profile.clone())
+            .or_insert_with(|| ManagedProfile {
+                config: ProfileConfig {
+                    driver: BrowserDriver::Cdp,
+                    engine: Some(engine),
+                    headless: Some(true),
+                    // The workspace caps its logical tabs across both engines.
+                    max_tabs_per_profile: usize::MAX,
+                    ..ProfileConfig::default()
+                },
+                adopted_engine: None,
+                last_activity: std::time::Instant::now(),
+                materialized_for: Some(owner),
+            });
+        self.cdp_backend(&profile)
+    }
+
+    pub(crate) fn workspace_profile(principal: &str, engine: Engine) -> (String, String) {
+        use base64::prelude::{Engine as _, BASE64_URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        let owner = format!(
+            "desktop-{}",
+            BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(principal.as_bytes()))
+        );
+        let profile = aleph_slot_api::scope_id::scoped_agent_id(engine.as_str(), &owner);
+        (profile, owner)
     }
 
     /// The registry every CDP backend resolves its engine handle through.
@@ -985,7 +1005,7 @@ impl ProfileManager {
     /// stop re-probing". `idle_managed_profiles` instead judges through
     /// `playwright_cli_driver.chromium_alive`, which cannot answer for a Cdp
     /// profile at all — see [`Self::touch_tab`].
-    pub async fn reap_idle_tabs(&self) -> usize {
+    pub(crate) async fn reap_idle_tabs(&self, protected: impl Fn(&str, &str) -> bool) -> usize {
         // Candidates: profiles whose browser Aleph launched and that were used.
         let candidates: Vec<String> = {
             let profiles = self.profiles.read().unwrap_or_else(|e| e.into_inner());
@@ -1036,6 +1056,9 @@ impl ProfileManager {
                 Duration::from_secs(idle_secs),
             );
             for victim in victims {
+                if protected(&profile, &victim) {
+                    continue;
+                }
                 if let Err(e) = backend.close_tab(&victim).await {
                     tracing::warn!(profile = %profile, tab = %victim, error = %e, "reap_idle_tabs: failed to close tab");
                 } else {
@@ -2033,7 +2056,7 @@ mod tests {
         // Track a tab but no browser is running → list_tabs fails, profile is
         // cleared, nothing is closed.
         manager.touch_tab("default", "1");
-        assert_eq!(manager.reap_idle_tabs().await, 0);
+        assert_eq!(manager.reap_idle_tabs(|_, _| false).await, 0);
         assert!(!manager.has_tracked_tabs("default"));
     }
 
@@ -2078,7 +2101,7 @@ mod tests {
             // effect proving the profile was selected at all — a sweeper that
             // skipped it would leave the entry in place and still return 0, so
             // the return value alone cannot tell the two apart (判据 §4).
-            assert_eq!(manager.reap_idle_tabs().await, 0);
+            assert_eq!(manager.reap_idle_tabs(|_, _| false).await, 0);
             assert!(
                 !manager.has_tracked_tabs("p"),
                 "{driver:?}: the sweeper never looked at this profile, so its \
@@ -2129,7 +2152,7 @@ mod tests {
         // A tracked tab makes the profile a sweep candidate; both listed tabs
         // are fresh and under the cap, so nothing is closed.
         manager.touch_tab("default", "0");
-        assert_eq!(manager.reap_idle_tabs().await, 0, "no victims");
+        assert_eq!(manager.reap_idle_tabs(|_, _| false).await, 0, "no victims");
 
         let registry = manager.tab_registry();
         assert_eq!(
