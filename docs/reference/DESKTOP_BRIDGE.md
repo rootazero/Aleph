@@ -311,6 +311,14 @@ of model context on the way in.
 
 Native mutations use a bound helper call. Rust waits for a definitive reply or retires the issuing helper. When an AX message times out in the target application or transport cannot establish settlement, Core returns `action_outcome_unknown` and keeps that PID pending until it can confirm the original process has exited. Other PID scopes can proceed. / 原生动作绑定到发出请求的 helper 实例。Rust 等待有效回执，或回收该 helper。目标应用的 AX 消息超时或传输无法确认动作结算时，Core 返回 `action_outcome_unknown`，原 PID 在确认该进程退出前继续处于待定状态。其他 PID 仍可操作。
 
+### Agent desktop batches and observation / Agent 桌面批处理与观察
+
+The agent's `desktop` tool accepts `action: "batch"` and ordered `actions`. Each admitted step uses the same target validation, approval checks and platform dispatch as a standalone call. `data.results` contains one row per input. The tool returns `completed` for a successful step, `failed` for a reported failure, `delivery_unknown` when the existing native AX error leaves delivery uncertain, and `aborted` when Escape stops dispatch between steps. Steps after the stop are `not_started`. `data.delivered_count` counts successfully delivered writes. The step results retain their own observation and action-effect evidence.
+
+Agent 的 `desktop` 工具通过 `action: "batch"` 接收有序 `actions`。每一步沿用单独调用的目标校验、审批和平台调度。`data.results` 与输入逐项对应，状态为 `completed`、`failed`、`delivery_unknown`、`aborted` 或 `not_started`。`data.delivered_count` 只计成功交付的写操作。已执行步骤保留各自的观察与效果证据。
+
+On Linux, the AT-SPI role query uses the same traversal depth, node budget and document order as the cached tree walk. It filters cached roles before fetching the matching nodes' attributes. `total_searched` and `truncated` still describe the traversal. / Linux AT-SPI 角色查询沿用缓存树的深度、节点预算和文档顺序，在读取原生属性前先筛选角色。`total_searched` 和 `truncated` 仍反映遍历过程。 [Matched verification / 对照实测](../superpowers/runs/2026-12-04-computer-use-batch-and-linux-role-verification.md)
+
 ### Paired desktop CLI / 配对桌面 CLI
 
 `aleph desktop` (or `al desktop`) connects to Gateway using the OS keyring credential of a user-bound operator device. On the Gateway host, create a ticket with `aleph-server pair --user USER_ID` for an operator account. Redeem it on the CLI host with `aleph-tui --pair -s GATEWAY_URL`, then use the same URL with `aleph -s GATEWAY_URL desktop status`. The desktop commands include `session open`, `windows`, `snapshot`, `act`, `verify` and `screenshot`. A snapshot reference is scoped to its desktop session and app or window. `act` accepts one advertised native action or a value from `--value` or `--stdin`. With `--json`, each invocation emits one versioned result, and exit status distinguishes success (0), a command failure (1) and invalid input (2).
@@ -321,9 +329,9 @@ Gateway uses the mounted desktop capability and the existing Panel approval prom
 
 Gateway 调用已挂载的桌面 Capability。策略要求确认时，沿用 Panel 审批。各平台先完成原生预检，再向 Gateway 请求提交授权。Gateway 复核配对设备、会话、桌面策略和 Capability lease。macOS helper 在写入前通过同一条 Bridge 连接请求授权。关闭、到期或撤销先于授权时，回执为 `undelivered`。授权后，在原生平台返回证据前，交付状态为 `unknown`。原生平台确认写入前已拒绝时，回执结算为 `undelivered`。关闭会话时立即结算尚未获准的动作。
 
-One mutation may be outstanding per session. An identical `--request-id` and payload returns the stored receipt. Look up an interrupted request with `status --session ID --request-id ID`. Wait for pending settlement and inspect the original scope after an unknown outcome. A session expires after 30 minutes, and receipts remain available for five minutes after expiry or close. A Gateway restart invalidates both.
+One mutation may be outstanding per session. An identical `--request-id` and payload returns the stored receipt. Look up an interrupted request with `status --session ID --request-id ID`. Wait for pending settlement and inspect the original scope after an unknown outcome. A session expires 30 minutes after opening, and receipts remain available for five minutes after expiry or close. A Gateway restart invalidates both.
 
-每个会话同时允许一个待结算动作。相同请求 ID 与载荷返回原回执。请求中断后用 `status --session ID --request-id ID` 查询。动作待定时等候回执，结果未知时复查原目标。会话 30 分钟后过期，过期或关闭后回执保留五分钟。Gateway 重启后两者失效。
+每个会话同时允许一个待结算动作。相同请求 ID 与载荷返回原回执。请求中断后用 `status --session ID --request-id ID` 查询。动作待定时等候回执，结果未知时复查原目标。会话自打开起 30 分钟到期，过期或关闭后回执保留五分钟。Gateway 重启后两者失效。
 
 Display capture passes the selected display ID through `ScreenCapability`. Window capture requires the window ID and owner PID. Providers without owner-checked capture report `window_scope_unsupported`. PID-scoped `desktop_gui_locate` uses an exact or uniquely attributable window for OCR and reports ambiguous window IDs when a choice is required. OCR coordinates use the captured window's origin and backing scale. Exact-window verification uses the Windows UI Automation window tree. Providers without this observation return `window_scope_unsupported`.
 
