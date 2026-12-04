@@ -2305,18 +2305,16 @@ async fn wait_action_multi_returns_first_completion() {
     assert!(!tracker.is_consumed("a"));
 }
 
-/// Wiring proof — the foreground / aggregator / batch / background
-/// scopes all build the same shape against `SubagentTool::cancel_for_child_with`:
+/// Foreground and batch calls use the same guard to retire the per-call
+/// cancellation watcher when execution unwinds.
 ///
 /// ```ignore
 /// let token = self.cancel_for_child_with(harness);
 /// let _guard = CancelGuard::new(token.clone());
 /// ```
 ///
-/// Without the guard, `CancellationToken::drop` does NOT auto-cancel, so a
-/// panic in the body of `runtime.run(...).await` (foreground / aggregator —
-/// no `catch_unwind`) or after `catch_unwind` (batch / background) leaks the
-/// bridge watcher parked on `harness.cancelled() | token.cancelled()`.
+/// Leaving the token live on unwind leaves the watcher parked on either the
+/// harness cancellation or the child cancellation.
 ///
 /// This test exercises the EXACT shape against the real
 /// `cancel_for_child_with` API and asserts both halves of the contract:
@@ -3141,21 +3139,9 @@ async fn spawn_background_child(tool: &SubagentTool, cancel: CancellationToken) 
 }
 
 /// A cancelled background child must not be announced. `SubAgentCompleted`
-/// drives a whole fresh parent turn (`gateway::subagent_announce`) whose prompt
-/// tells the model to "take any follow-up actions the original task implies" —
-/// on the very session whose run was just stopped. Only the model-issued
-/// `subagent(cancel)` face suppressed that (via `mark_consumed`); every other
-/// producer of a cancelled child — the user's stop / `chat.abort` walk through
-/// `cancel_session`, the busy lane's Interrupt mode, plain run-token
-/// propagation — reached the settle site un-suppressed.
-///
-/// Two arms in one fixture on purpose: the completed child is the control, so
-/// "no announce" cannot pass merely because the broadcast path is inert here.
-///
-/// The suppressed child is stamped delivered on disk as well. A `Settled`
-/// record with no `announced_boot` is precisely what the boot reconcile hands
-/// back as an undelivered completion, so without the stamp the next restart
-/// announces exactly what this suppresses.
+/// would spend a fresh parent turn on the session the user just stopped.
+/// The control child completes after its launch call has been cancelled, and
+/// the cancelled child's durable delivery stamp prevents replay on restart.
 #[tokio::test]
 async fn a_cancelled_background_child_is_not_announced_and_is_stamped_on_disk() {
     use crate::event::AlephEvent;
@@ -3177,12 +3163,23 @@ async fn a_cancelled_background_child_is_not_announced_and_is_stamped_on_disk() 
     // it is the session the announce would be addressed to.
     .with_parent_session_id(format!("s-stop-{}", uuid::Uuid::new_v4()));
 
-    // Already fired when the tool spawns — the state run-token propagation
-    // leaves behind for a child of a run the user stopped.
-    let fired = CancellationToken::new();
-    fired.cancel();
-    let cancelled_rid = spawn_background_child(&tool, fired).await;
-    let completed_rid = spawn_background_child(&tool, CancellationToken::new()).await;
+    let session = format!("s-stop-{}", uuid::Uuid::new_v4());
+    let pending = SubagentTool::new(
+        Arc::new(PendingProvider),
+        crate::harness::chain_context::ChainContext::new(),
+        make_registry(),
+        tracker.clone(),
+        in_mem_session(),
+        Arc::new(NoopTestToolService),
+    )
+    .with_parent_session_id(session.clone());
+    let cancelled_rid = spawn_background_child(&pending, CancellationToken::new()).await;
+    assert!(tracker.cancel_in_scope(&cancelled_rid, Some(&session)));
+
+    let call = CancellationToken::new();
+    let call_interest = call.clone().drop_guard();
+    let completed_rid = spawn_background_child(&tool, call).await;
+    drop(call_interest);
 
     // Both children settle (bounded).
     for _ in 0..500 {
