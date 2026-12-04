@@ -13,6 +13,7 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use shared_ui_logic::transcript::DiffViewMode;
 use shared_ui_logic::transcript::{
     effective_open, fmt_duration_ms, group_tool_rows, step_headline, turn_summary_text,
     DetailLevel, Locale, Modality, RowBody, RowStatus, StepEntry, StepStatus, StepTool, ToolRow,
@@ -222,7 +223,8 @@ fn tool_fingerprint(row: &ToolRow) -> u64 {
                 change.path.hash(&mut h);
                 change.added.hash(&mut h);
                 change.removed.hash(&mut h);
-                change.hunks.len().hash(&mut h);
+                change.unavailable.hash(&mut h);
+                change.hunks.hash(&mut h);
             }
         }
     }
@@ -348,6 +350,7 @@ pub fn render_chat_area(frame: &mut Frame, state: &mut AppState, area: Rect) {
         scroll_offset,
         visible_height,
         state.detail,
+        state.diff_view_mode,
         &state.step_overrides,
         Some((&mut state.sticky_user, &state.session_key)),
     );
@@ -704,6 +707,7 @@ fn build_visible_lines_detail(
         scroll_offset,
         visible_height,
         detail,
+        DiffViewMode::Auto,
         step_overrides,
         None,
     );
@@ -730,6 +734,7 @@ fn build_visible_lines_anchored(
     scroll_offset: usize,
     visible_height: usize,
     detail: DetailLevel,
+    diff_mode: DiffViewMode,
     step_overrides: &HashSet<String>,
     anchor: Option<(&mut super::sticky_user::StickyUserState, &str)>,
 ) -> ViewportLines {
@@ -848,6 +853,9 @@ fn build_visible_lines_anchored(
                 cache.entries.remove(&idx);
             }
             let (kind, mut fingerprint) = message_kind_and_fingerprint(message);
+            if matches!(message, TranscriptEntry::Tool(_) | TranscriptEntry::Step(_)) {
+                fingerprint ^= (diff_mode as u64).rotate_left(17);
+            }
             if let TranscriptEntry::Step(step) = message {
                 fingerprint ^= u64::from(detail == DetailLevel::Full).rotate_left(3);
                 fingerprint ^= u64::from(step_overrides.contains(&step.id)).rotate_left(5);
@@ -871,6 +879,7 @@ fn build_visible_lines_anchored(
                         width,
                         modality,
                         detail,
+                        diff_mode,
                         step_overrides,
                         reveal.map(|(id, phase)| {
                             (
@@ -1105,6 +1114,7 @@ fn render_settled_message(
         width,
         modality,
         DetailLevel::Brief,
+        DiffViewMode::Auto,
         &HashSet::new(),
         None,
         out,
@@ -1126,6 +1136,7 @@ fn render_settled_message_detail(
     width: u16,
     modality: Modality,
     detail: DetailLevel,
+    diff_mode: DiffViewMode,
     step_overrides: &HashSet<String>,
     reveal: Option<RevealRows<'_>>,
     out: &mut Vec<Line<'static>>,
@@ -1152,7 +1163,7 @@ fn render_settled_message_detail(
             }
         }
         TranscriptEntry::Tool(row) => {
-            let rendered = render_tool_row(row, now_ms, width, modality);
+            let rendered = render_tool_row(row, now_ms, width, modality, diff_mode);
             out.extend(rendered.lines);
             return rendered
                 .toggles
@@ -1161,7 +1172,7 @@ fn render_settled_message_detail(
                 .collect();
         }
         TranscriptEntry::ToolGroup(group) => {
-            out.extend(render_tool_group(group, now_ms, width, modality));
+            out.extend(render_tool_group(group, now_ms, width, modality, diff_mode));
         }
         TranscriptEntry::Step(step) => {
             return render_step(
@@ -1170,6 +1181,7 @@ fn render_settled_message_detail(
                 width,
                 modality,
                 detail,
+                diff_mode,
                 step_overrides,
                 reveal,
                 out,
@@ -1197,6 +1209,7 @@ fn render_step(
     width: u16,
     modality: Modality,
     detail: DetailLevel,
+    diff_mode: DiffViewMode,
     overrides: &HashSet<String>,
     reveal: Option<RevealRows<'_>>,
     out: &mut Vec<Line<'static>>,
@@ -1267,7 +1280,8 @@ fn render_step(
         match tool {
             StepTool::Row(row) => {
                 let start = out.len();
-                let rendered = render_tool_row(&row, now_ms, width.saturating_sub(2), modality);
+                let rendered =
+                    render_tool_row(&row, now_ms, width.saturating_sub(2), modality, diff_mode);
                 for line in rendered.lines {
                     let line_style = line.style;
                     let mut spans = vec![Span::raw("  ")];
@@ -1287,6 +1301,7 @@ fn render_step(
                     now_ms,
                     width.saturating_sub(2),
                     modality,
+                    diff_mode,
                 ));
             }
         }
@@ -1443,6 +1458,7 @@ mod tests {
                 offset,
                 height,
                 DetailLevel::Brief,
+                DiffViewMode::Auto,
                 &HashSet::new(),
                 None,
             )
@@ -1593,6 +1609,7 @@ mod tests {
             80,
             KEY_MODALITY,
             DetailLevel::Brief,
+            DiffViewMode::Auto,
             &HashSet::new(),
             None,
             &mut lines,

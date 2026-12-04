@@ -16,15 +16,14 @@ async function openBookmark(context, ticket) {
     assets.push(new URL(request.url()).pathname);
     referrers.push(request.headers().referer ?? '');
   });
-  const exchange = page.waitForResponse(isExchange);
   const url = new URL('/?panel=legacy#/chat', fixture.origin);
   url.searchParams.set('bt', ticket);
-  try {
-    await page.goto(url.href);
-  } catch (error) {
-    if (!String(error).includes('net::ERR_ABORTED')) throw error;
-  }
-  const response = await exchange;
+  const [response] = await Promise.all([
+    page.waitForResponse(isExchange),
+    page.goto(url.href).catch((error) => {
+      if (!String(error).includes('net::ERR_ABORTED')) throw error;
+    }),
+  ]);
   assert.equal(response.request().headers().referer ?? '', '');
   await page.waitForURL(`${fixture.origin}/v1/panel/#/chat`);
   return { page, status: response.status(), assets, referrers };

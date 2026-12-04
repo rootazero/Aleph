@@ -215,6 +215,16 @@ def open_native_panel(helper, shell, name, root, env, endpoint, out, report, sid
         bundle = name if attempt == 'first' else f'{name}-retry'
         pid = launch_shell(helper, shell, bundle, root, env, endpoint)
         try:
+            landing = wait_for(helper, pid, out / f'{name}-landing.json', lambda labels: (
+                ('desktop-ipc' in labels and any(x in labels for x in sidebar))
+                or bool({'Chat tools and pages', '聊天工具与页面'} & labels)
+            ))
+            if controls := {'Chat tools and pages', '聊天工具与页面'} & landing:
+                native(helper, 'press', pid, next(iter(controls)))
+                menu = wait_for(helper, pid, out / f'{name}-more.json', lambda labels: (
+                    bool({'More: Overview', 'More: 概览'} & labels)
+                ))
+                native(helper, 'press', pid, next(iter({'More: Overview', 'More: 概览'} & menu)))
             overview = wait_for(helper, pid, evidence,
                                 lambda labels: 'desktop-ipc' in labels and any(x in labels for x in sidebar))
         except NoAccessibilityTree:
@@ -296,7 +306,8 @@ def verify_cold_delete(helper, a, b, key, out):
     wait_for(helper, a, out / 'a-sessions-deleted.json',
              lambda labels: 'No sessions yet' in labels)
     wait_for(helper, b, out / 'b-chat-deleted.json', lambda labels: (
-        {NOTICE, 'New conversation', 'No sessions yet'} <= labels and key not in labels
+        {NOTICE, 'No sessions yet'} <= labels and key not in labels
+        and bool({'Where shall we start?', '我们从哪里开始？'} & labels)
         and all(MESSAGE not in label and TITLE not in label for label in labels)
     ))
     return round((time.monotonic() - started) * 1000)
@@ -329,7 +340,7 @@ def verify_workbench(helper, pid, gateway, key, root, out, report):
     target = f'Open chat {long_title}'
     wait_for(helper, pid, out / 'narrow-sessions.json', lambda labels: {'Search conversations', target} <= labels)
     def in_chat(labels):
-        return {long_title, MESSAGE, 'Message Aleph'} <= labels
+        return {long_title, MESSAGE} <= labels and bool({'Message', '消息'} & labels)
 
     native(helper, 'arrow-from-text', pid, 'Search conversations', long_title)
     focused = json.loads(native(helper, 'list', pid))
@@ -347,12 +358,14 @@ def verify_workbench(helper, pid, gateway, key, root, out, report):
     else:
         focused = json.loads(native(helper, 'list', pid))
         write_json(out / 'composer-focus.json', focused)
-        if not any(row.get('role') == 'AXTextArea' and 'Message' in row['labels'] and row.get('focused')
-                   for row in focused):
+        if not any(row.get('role') == 'AXTextArea' and {'Message', '消息'}.intersection(row['labels'])
+                   and row.get('focused') for row in focused):
             report['keyboard_error'] = 'keyboard navigation did not focus the composer'
 
-    with desktop_rpc(gateway.endpoint) as call:
-        call('chat.send', {'session_key': key, 'message': 'Approve fixture write'})
+    chat = json.loads(native(helper, 'list', pid))
+    composer = next(label for row in chat if row.get('role') == 'AXTextArea'
+                    for label in row['labels'] if label in ('Message', '消息'))
+    native(helper, 'submit-text', pid, composer, 'Approve fixture write')
     wait_for(helper, pid, out / 'pending-approval.json', lambda labels: {'Waiting for approval', 'Allow once'} <= labels)
     require(not list(root.rglob(APPROVAL_FILE)), 'fixture effect happened before approval')
     native(helper, 'press', pid, 'Allow once')

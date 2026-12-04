@@ -10,14 +10,19 @@
 
 use std::path::PathBuf;
 
+use aleph_mcp_provider_ipc::ConnectionKey;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
 use crate::{
+    capability::{
+        descriptor::{CapabilityDescriptor, CapabilityId},
+        facade::{BackendLease, BackendSourceEvidence},
+    },
     extension::{plugin_target::PluginAccess, visibility::ScopeKey},
     gateway::mcp_provider::McpProviderRuntime,
     secrets::AsyncSecretResolver,
     sync_primitives::Arc,
 };
-
-use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::types::{McpManagerConfig, McpManagerEvent, McpServerInfo, McpServerStatusDetail};
 use super::{
@@ -109,31 +114,48 @@ impl McpManagerHandle {
             .expect("MCP secret resolver lock poisoned") = Some(resolver);
     }
 
-    pub(crate) fn resource_leases(
+    pub(crate) fn resource_descriptors(
         &self,
         access: &PluginAccess,
-    ) -> Vec<crate::capability::facade::BackendLease> {
-        use crate::capability::facade::{BackendLease, BackendSourceEvidence};
-        let provider = &self.provider;
-        let definitions = provider.definitions();
-        definitions
+        visible: impl Fn(&CapabilityDescriptor) -> bool,
+    ) -> Vec<CapabilityDescriptor> {
+        self.provider
+            .definitions()
             .iter()
-            .filter_map(|definition| definition.attempt())
-            .filter(|attempt| !attempt.cancelled.is_cancelled())
-            .filter_map(|attempt| attempt.live.get().map(|live| live.binding.clone()))
-            .filter(|binding| binding.allows(access))
-            .flat_map(|binding| {
-                binding.catalog.resources().into_iter().map(
-                    move |(descriptor, owner_generation)| BackendLease {
-                        owner: descriptor.owner.clone(),
-                        descriptor,
-                        owner_generation,
-                        source: BackendSourceEvidence::McpResource(binding.key().clone()),
-                        required_resources: Vec::new(),
-                    },
-                )
-            })
+            .filter_map(|definition| definition.live_binding(access))
+            .flat_map(|binding| binding.catalog.resources(&visible))
             .collect()
+    }
+
+    pub(crate) fn resource_lease(
+        &self,
+        access: &PluginAccess,
+        id: &CapabilityId,
+        key: Option<&ConnectionKey>,
+        visible: impl Fn(&CapabilityDescriptor) -> bool,
+    ) -> Option<BackendLease> {
+        let definitions = self.provider.definitions();
+        let lease_for = |binding: &McpBinding| {
+            let (descriptor, owner_generation) = binding.catalog.resource(id)?;
+            visible(&descriptor).then(|| BackendLease {
+                owner: descriptor.owner.clone(),
+                descriptor,
+                owner_generation,
+                source: BackendSourceEvidence::McpResource(binding.key().clone()),
+                required_resources: Vec::new(),
+            })
+        };
+        if let Some(key) = key {
+            let binding = definitions
+                .get(&key.server_id)?
+                .live_binding(access)
+                .filter(|binding| binding.key() == key)?;
+            return lease_for(binding);
+        }
+        let lease = definitions
+            .iter()
+            .find_map(|definition| lease_for(definition.live_binding(access)?));
+        lease
     }
 
     pub(crate) fn provider_runtime(&self) -> &McpProviderRuntime {

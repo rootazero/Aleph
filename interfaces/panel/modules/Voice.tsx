@@ -24,7 +24,7 @@ const ERROR_LABEL: Record<Extract<VoiceTurnStatus, { phase: "error" }>["reason"]
   connection: "Voice turn stopped: connection lost",
 };
 
-export function Voice(props: { sdk: PanelSdk }) {
+export function Voice(props: { sdk: PanelSdk; compact?: boolean }) {
   const availability = signal<"checking" | "unavailable" | VoiceCaptureTransport>("checking");
   const transport = () => {
     const state = availability();
@@ -89,8 +89,8 @@ export function Voice(props: { sdk: PanelSdk }) {
   };
 
   return (
-    <View class="flex-1 gap-4 p-6">
-      <Text class="text-xl font-semibold text-foreground">Voice</Text>
+    <View class={props.compact ? "gap-2" : "flex-1 gap-4 p-6"}>
+      <Text class={props.compact ? "text-sm font-semibold text-foreground" : "text-xl font-semibold text-foreground"}>Voice</Text>
       <If when={transport() === null}>
         <Text class="text-muted-foreground">
           {availability() === "checking" ? "Checking microphone and playback availability" : "Microphone and playback are not available in this host"}
@@ -108,7 +108,7 @@ export function Voice(props: { sdk: PanelSdk }) {
         <Text class="text-muted-foreground">Capture limit reached</Text>
       </If>
       <If when={canAct()}>
-        <View class="flex-row gap-2">
+        <View class="flex-row flex-wrap gap-2">
           <If when={inactive()}>
             <Button
               class="rounded-(--radius) bg-primary px-4 py-2"

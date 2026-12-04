@@ -51,13 +51,20 @@ pub enum LocalCommand {
     /// Clear the chat screen without replacing the server session.
     Clear,
     /// Close the current session with an optional topic and start a new epoch.
-    New { topic: Option<String> },
+    New {
+        topic: Option<String>,
+    },
     /// Explain /new without changing the session.
     NewHelp,
     /// Quit the application
     Quit,
     /// Set the device-local Step detail level (None prints usage).
-    Detail { name: Option<String> },
+    Detail {
+        name: Option<String>,
+    },
+    Diff {
+        mode: String,
+    },
     /// Toggle verbose/debug output
     Verbose,
     /// Show help text
@@ -65,13 +72,17 @@ pub enum LocalCommand {
     /// List recent persisted trace replays
     ReplayList,
     /// Load a persisted trace replay by task ID
-    ReplayShow { task_id: String },
+    ReplayShow {
+        task_id: String,
+    },
     /// Show session token usage + cost estimate
     Usage,
     /// Summarize this conversation's older turns and drop them from the live
     /// context. `instructions` is the optional trailing free text steering what
     /// the summary must preserve (codex / pi / kimi-cli `/compact [instructions]`).
-    Compress { instructions: String },
+    Compress {
+        instructions: String,
+    },
     /// Abort the currently active run, if any
     Stop,
     /// Truncate the last user+assistant turn from history
@@ -79,7 +90,9 @@ pub enum LocalCommand {
     /// Undo last turn and re-submit the previous user message
     Retry,
     /// Switch tool-progress display mode (None prints the current mode)
-    Tools { mode: Option<ToolProgressMode> },
+    Tools {
+        mode: Option<ToolProgressMode>,
+    },
     /// Set one of this conversation's persisted knobs (`None` value prints
     /// usage). The value `default` clears the override back to "follow global".
     ///
@@ -96,9 +109,13 @@ pub enum LocalCommand {
     Sessions,
     /// Browse providers and their models (opens the provider picker).
     /// `query` pre-filters both levels through the shared ranker.
-    Providers { query: String },
+    Providers {
+        query: String,
+    },
     /// Pick a usable chat model without admin access.
-    PickModel { query: String },
+    PickModel {
+        query: String,
+    },
     /// Browse this session's background sub-agents (opens the agents overlay;
     /// Enter opens one agent's run view).
     Agents,
@@ -111,21 +128,27 @@ pub enum LocalCommand {
     /// choices — the `/tools` convention, and the reason an unknown name is
     /// carried through as `Some` rather than silently becoming the default:
     /// the handler has to be able to say "there is no theme called that".
-    Theme { name: Option<String> },
+    Theme {
+        name: Option<String>,
+    },
     /// Open a Gateway-published browser resource in the viewer.
     ///
     /// `resource_id` is the exact (parser-trimmed, otherwise untouched) id the
     /// user typed; empty means "no argument" and the handler prints usage. The
     /// handler only honours ids present in the live `BrowserResourceCatalog` -
     /// this command never derives an id from a URL, tab, or profile.
-    Browser { resource_id: String },
+    Browser {
+        resource_id: String,
+    },
     /// Jump the chat viewport back to your most recent message — the
     /// mouseless form of the sticky bar's `[click to jump]` (spec §6.1).
     JumpUser,
     /// Reopen a dismissed pending question or approval.
     Requests,
     /// Inspect masked, paginated output for one tool call.
-    ToolOutput { tool_call_id: String },
+    ToolOutput {
+        tool_call_id: String,
+    },
 }
 
 /// A per-conversation knob reachable from a slash command.
@@ -212,6 +235,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
         "Start a new session (/new [closing topic]; --help for usage)",
     ),
     ("/detail", "Step detail level: brief|full"),
+    ("/diff", "Diff layout: auto|unified|split"),
     ("/verbose", "Toggle verbose/debug output"),
     (
         "/usage",
@@ -322,6 +346,9 @@ pub fn parse_input(input: &str) -> ParsedInput {
         "/detail" => ParsedInput::Local(LocalCommand::Detail {
             name: (!args.is_empty()).then(|| args.to_ascii_lowercase()),
         }),
+        "/diff" => ParsedInput::Local(LocalCommand::Diff {
+            mode: args.to_ascii_lowercase(),
+        }),
         "/verbose" => ParsedInput::Local(LocalCommand::Verbose),
         "/usage" => ParsedInput::Local(LocalCommand::Usage),
         "/compress" | "/compact" => ParsedInput::Local(LocalCommand::Compress {
@@ -421,6 +448,21 @@ pub fn local_commands() -> Vec<(&'static str, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diff_mode_is_a_local_command() {
+        for (input, mode) in [
+            ("/diff", ""),
+            ("/DIFF SPLIT", "split"),
+            ("/diff unified", "unified"),
+            ("/diff unknown", "unknown"),
+        ] {
+            assert_eq!(
+                parse_input(input),
+                ParsedInput::Local(LocalCommand::Diff { mode: mode.into() })
+            );
+        }
+    }
 
     #[test]
     fn parse_local_commands() {

@@ -1,15 +1,15 @@
 //! NSH bindings for the read-only Viewer session. The Web host owns browser I/O.
 
 use aleph_protocol::browser_live::{ConsumeFragmentNonceResponse, ExchangeViewerGrantResponse};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use nsh_core::{JsonValue, prelude::*};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use nsh_core::{prelude::*, JsonValue};
 use serde_json::json;
 use shared_ui_logic::browser_viewer::{
-    session::{AUTH_TIMEOUT_MS, CloseReason, SessionPhase, ViewerSession},
+    session::{CloseReason, SessionPhase, ViewerSession, AUTH_TIMEOUT_MS},
     transport::{
-        BINARY_MESSAGE_MAX_BYTES, REQUEST_TIMEOUT_MS, RESPONSE_MAX_BYTES, StepError, StepOutcome,
-        TEXT_MESSAGE_MAX_BYTES, TextAction, classify_status, classify_text, decode_response,
-        jpeg_data_url,
+        classify_status, classify_text, decode_response, jpeg_data_url, StepError, StepOutcome,
+        TextAction, BINARY_MESSAGE_MAX_BYTES, REQUEST_TIMEOUT_MS, RESPONSE_MAX_BYTES,
+        TEXT_MESSAGE_MAX_BYTES,
     },
 };
 
@@ -110,9 +110,10 @@ impl ViewerModel {
         if bytes.len() > BINARY_MESSAGE_MAX_BYTES || session.accept_binary_frame(&bytes).is_err() {
             return JsonValue::Null;
         }
-        session.frame().map_or(JsonValue::Null, |frame| {
-            json!({"src": jpeg_data_url(frame.jpeg())})
-        })
+        session.frame().map_or(
+            JsonValue::Null,
+            |frame| json!({"src": jpeg_data_url(frame.jpeg())}),
+        )
     }
 
     pub fn end(&mut self) -> JsonValue {

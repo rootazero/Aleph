@@ -57,15 +57,29 @@ impl ManagerFixture {
 
     /// Admit an already connected session without launching a provider binary.
     pub(crate) fn connect(&self, id: &str, timeout: Duration) -> BindingFixture {
-        let (attempt, new) = self
-            .handle
-            .provider
-            .definitions()
-            .begin(id, &PluginAccess::global(), true)
-            .expect("fixture definition admitted");
+        self.connect_with_access(id, timeout, &PluginAccess::global())
+    }
+
+    fn connect_with_access(
+        &self,
+        id: &str,
+        timeout: Duration,
+        access: &PluginAccess,
+    ) -> BindingFixture {
+        let (attempt, new, scope) = {
+            let mut definitions = self.handle.provider.definitions();
+            let scope = definitions
+                .get(id)
+                .expect("fixture definition exists")
+                .scope()
+                .clone();
+            let (attempt, new) = definitions
+                .begin(id, access, true)
+                .expect("fixture definition admitted");
+            (attempt, new, scope)
+        };
         assert!(new, "fixture definition already connected");
         let (session, outgoing) = ProviderSession::for_test();
-        let scope = ScopeKey::Global;
         let binding = McpBinding {
             catalog: Arc::new(BindingCatalog::new(
                 attempt.key(session.generation(), id),
@@ -268,4 +282,211 @@ async fn aggregate_instructions_orders_ready_bindings_and_ignores_stopped_server
         ]
     );
     assert!(manager.handle.get_status("absent").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn mounted_resource_leases_follow_scope_and_the_issuing_connection() {
+    use super::DefinitionOwner;
+    use crate::capability::{
+        descriptor::{CapabilityId, CapabilityKind},
+        facade::{BackendSourceEvidence, Reference, ResolveError, Scope, Zahir},
+        ownership::VisibilityScope,
+        zahir_facade::ZahirFacade,
+    };
+    use crate::mcp::types::McpResource;
+    use crate::tools::registry::ToolHandlerRegistry;
+
+    let server = "srv:scope";
+    let fixture = ManagerFixture::new([server_config(server), server_config("cold")]);
+    let facade = ZahirFacade::new(ToolHandlerRegistry::new(), fixture.ownership.clone());
+    facade.register_mcp_source(fixture.handle.clone()).unwrap();
+    let scope = Scope {
+        kind: Some(CapabilityKind::Resource),
+        namespace: Some("mcp.resource".into()),
+        ..Scope::default()
+    };
+    let reference = Reference {
+        id: CapabilityId {
+            namespace: "mcp.resource".into(),
+            name: format!("{server}:file:///a:b"),
+        },
+        visibility: VisibilityScope::default(),
+    };
+    let publish = |binding: &BindingFixture| {
+        let mut snapshot = binding.empty_snapshot(1);
+        snapshot.resources.push(McpResource {
+            uri: "file:///a:b".into(),
+            name: "resource".into(),
+            description: None,
+            mime_type: None,
+        });
+        binding.commit(snapshot);
+    };
+    assert!(facade.describe(scope.clone()).capabilities.is_empty());
+    assert!(matches!(
+        facade.resolve(reference.clone()),
+        Err(ResolveError::Unknown)
+    ));
+
+    let first = fixture.connect(server, Duration::from_secs(30));
+    publish(&first);
+    let lease = facade.resolve(reference.clone()).unwrap();
+    assert_eq!(
+        facade.describe(scope.clone()).capabilities,
+        [lease.descriptor.clone()]
+    );
+    facade.validate_lease(&lease).unwrap();
+    for visibility in [
+        VisibilityScope {
+            allowed_ids: Some(vec!["other".into()]),
+            ..VisibilityScope::default()
+        },
+        VisibilityScope {
+            allowed_kinds: Some(vec!["Tool".into()]),
+            ..VisibilityScope::default()
+        },
+    ] {
+        assert!(facade
+            .describe(Scope {
+                visibility: visibility.clone(),
+                ..scope.clone()
+            })
+            .capabilities
+            .is_empty());
+        assert!(matches!(
+            facade.resolve(Reference {
+                visibility,
+                ..reference.clone()
+            }),
+            Err(ResolveError::Unknown)
+        ));
+    }
+
+    let mut forged = lease.clone();
+    let BackendSourceEvidence::McpResource(key) = &mut forged.source else {
+        panic!("expected MCP resource evidence");
+    };
+    key.scope_token.push_str("-wrong");
+    assert!(matches!(
+        facade.validate_lease(&forged),
+        Err(ResolveError::StaleOwner)
+    ));
+    let mut forged = lease.clone();
+    forged.required_resources.push(lease.clone());
+    assert!(matches!(
+        facade.validate_lease(&forged),
+        Err(ResolveError::StaleOwner)
+    ));
+
+    first.retire();
+    assert!(facade.describe(scope.clone()).capabilities.is_empty());
+    assert!(matches!(
+        facade.validate_lease(&lease),
+        Err(ResolveError::StaleOwner)
+    ));
+    fixture
+        .handle
+        .provider
+        .definitions()
+        .insert(server_config(server), DefinitionOwner::Persisted)
+        .unwrap();
+    let replacement = fixture.connect(server, Duration::from_secs(30));
+    publish(&replacement);
+    let current = facade.resolve(reference).unwrap();
+    assert_ne!(current.source, lease.source);
+    facade.validate_lease(&current).unwrap();
+    assert!(matches!(
+        facade.validate_lease(&lease),
+        Err(ResolveError::StaleOwner)
+    ));
+}
+
+#[tokio::test]
+async fn resource_lookup_skips_hidden_candidates_and_enforces_project_access() {
+    use super::DefinitionOwner;
+    use crate::capability::descriptor::CapabilityId;
+    use crate::capability::facade::BackendSourceEvidence;
+    use crate::mcp::types::McpResource;
+    use std::cell::Cell;
+
+    let root = tempfile::tempdir().unwrap();
+    let fixture = ManagerFixture::new([server_config("srv:local")]);
+    fixture
+        .handle
+        .provider
+        .definitions()
+        .insert(
+            server_config("srv"),
+            DefinitionOwner::Transient {
+                scope: ScopeKey::project(root.path()),
+                token: uuid::Uuid::new_v4(),
+            },
+        )
+        .unwrap();
+    let global = fixture.connect("srv:local", Duration::from_secs(30));
+    let project =
+        fixture.connect_with_access("srv", Duration::from_secs(30), &PluginAccess::LocalOperator);
+    for (binding, uri) in [
+        (&global, "file:///shared"),
+        (&project, "local:file:///shared"),
+    ] {
+        let mut snapshot = binding.empty_snapshot(1);
+        snapshot.resources.push(McpResource {
+            uri: uri.into(),
+            name: "resource".into(),
+            description: None,
+            mime_type: None,
+        });
+        binding.commit(snapshot);
+    }
+    let id = CapabilityId {
+        namespace: "mcp.resource".into(),
+        name: "srv:local:file:///shared".into(),
+    };
+    let visited = Cell::new(0);
+    let found = fixture
+        .handle
+        .resource_lease(&PluginAccess::LocalOperator, &id, None, |_| {
+            visited.set(visited.get() + 1);
+            visited.get() == 2
+        })
+        .unwrap();
+    assert_eq!(found.descriptor.id, id);
+    assert_eq!(visited.get(), 2);
+    let access = PluginAccess::global();
+    let global_lease = fixture
+        .handle
+        .resource_lease(&access, &id, None, |_| true)
+        .unwrap();
+    assert_eq!(
+        global_lease.source,
+        BackendSourceEvidence::McpResource(global.binding.key().clone())
+    );
+    assert!(fixture
+        .handle
+        .resource_lease(&access, &id, Some(project.binding.key()), |_| true)
+        .is_none());
+    crate::projects::with_project_root(Some(root.path().to_owned()), async {
+        let lease = fixture
+            .handle
+            .resource_lease(
+                &PluginAccess::for_run(),
+                &id,
+                Some(project.binding.key()),
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(
+            lease.source,
+            BackendSourceEvidence::McpResource(project.binding.key().clone())
+        );
+    })
+    .await;
+}
+
+mod zahir_catalog_probe {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/qa/mcp_provider/zahir_catalog_probe.rs"
+    ));
 }
