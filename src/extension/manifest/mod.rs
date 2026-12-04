@@ -8,6 +8,8 @@
 
 pub mod adapter;
 pub mod adapters;
+#[cfg(test)]
+mod bench;
 pub mod cc_plugin_json;
 pub mod cc_plugin_toml;
 pub mod component_source;
