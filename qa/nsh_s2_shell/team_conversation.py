@@ -75,6 +75,8 @@ timeout_seconds = 20
                     ('team.nsh.juniper', 'Juniper team fixture', 'u-owner'),
                     ('team.nsh.private', 'Unshared team fixture', 'u-nsh-fixture-other'),
                 ])
+                db.execute("INSERT INTO team_members (team_id, agent_id, role, joined_at) "
+                           "VALUES ('team.nsh.cobalt', 'main', 'leader', 1)")
             subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], check=True, text=True,
                            input=json.dumps(browser), timeout=180)
         finally:

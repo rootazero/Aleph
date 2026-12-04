@@ -27,13 +27,17 @@ import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPre
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { isSettingsSection, Settings, type SettingsSection } from "./Settings";
-import { Sidebar } from "./Sidebar";
+import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
+import { workbenchPalette } from "./workbenchPalette";
+import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
+const CHAT = "aleph:chat";
+const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
 const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"]);
 
 type PhoneOverlay = "more" | "alerts";
@@ -86,6 +90,7 @@ export function Shell() {
   const prefsSaveFailed = signal(false);
   const paletteOpen = signal(false);
   const readerMode = signal(false);
+  const chatSidebarOpen = signal(true);
   // Commands the mounted module registered (already prefixed with its key).
   const moduleCommands = signal<CommandSpec[]>([]);
   // Every module command seen this session, kept after its module unmounts
@@ -180,7 +185,9 @@ export function Shell() {
     const navigated = batch(() => {
       view.set(made);
       notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
-      return route !== null && next !== null && !made.projectionError && applyWebRoute(route);
+      return (route !== null && next !== null && !made.projectionError && applyWebRoute(route))
+        || (NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")
+          && access.navigate(CHAT));
     });
     if (!navigated && made.stored !== stored) await Storage.setItem(key, made.stored);
   };
@@ -544,10 +551,28 @@ export function Shell() {
   // Nothing until preferences are read, so the first frame has the user's
   // colours and density.
   const sidebarWidth = signal(0);
+  const desktopWorkbench = () => NATIVE_DESKTOP && horizontalSizeClass() !== "compact" && connection().state === "connected";
+  const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
+  const showWorkbenchSidebar = () => desktopWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
+  const chatSidebarContent = signal<ChatSidebarContent | null>(null);
+  const desktopChatControls = {
+    chinese,
+    showSidebar: chatSidebarOpen,
+    toggleSidebar: () => chatSidebarOpen.update((open) => !open),
+    openAlerts: () => showPhoneOverlay("alerts"),
+    voiceAvailable: () => view()?.tabs.some((tab) => tab.key === "aleph:voice" && tab.status === "enabled" && tab.renderer === "tsx") ?? false,
+    setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content),
+  };
+  const currentSidebarLabel = () => {
+    if (settingsOpen()) return chinese() ? "设置" : "Settings";
+    const active = view()?.layout.active;
+    return active && active !== CHAT ? tabOf(active)?.label : undefined;
+  };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
-      const width = prefs() && !readerMode() ? sidebarWidth() : 0;
-      void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark" }).catch(() => {});
+      const width = prefs() && !readerMode() && (!desktopWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
+      const colors = desktopWorkbench() ? workbenchPalette()?.chrome : undefined;
+      void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark", colors }).catch(() => {});
     });
   }
   return (
@@ -559,7 +584,17 @@ export function Shell() {
           onLayout={({ bounds }) => takeFocus(bounds)}
           class="flex-1 flex-row bg-background"
         >
-          <If when={!readerMode()}>
+          <If when={showWorkbenchSidebar()}>
+            <ChatSidebar view={view} chinese={chinese} navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
+              chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
+              openHub={() => access.navigateSection("extensions")} openSettings={toggleSettings}
+              openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
+              onWidth={(width) => sidebarWidth.set(width)}>
+              <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
+                density={() => current().density} chinese={chinese} onOpen={openModule} />
+            </ChatSidebar>
+          </If>
+          <If when={!readerMode() && !desktopWorkbench()}>
             <Sidebar
               view={view}
               connection={connection}
@@ -589,7 +624,8 @@ export function Shell() {
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          appearance={() => prefs()?.appearance} route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
+                          appearance={() => prefs()?.appearance} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
+                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
                     </Each>
                   </View>
@@ -630,7 +666,8 @@ export function Shell() {
                 {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
-                  back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
+                  back={desktopWorkbench() ? undefined : () => showPhoneOverlay("more", true)}
+                  close={() => showPhoneOverlay(null)} />}
               </Each>
             )}
           </If>
@@ -651,6 +688,7 @@ function ModuleSlot(props: {
   appearance: () => Prefs["appearance"] | undefined;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
+  desktopChat?: Parameters<typeof Chat>[0]["desktop"];
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
@@ -670,7 +708,7 @@ function ModuleSlot(props: {
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
-      return <Chat sdk={sdk} setReaderMode={props.setReaderMode} canvasRoute={() => {
+      return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

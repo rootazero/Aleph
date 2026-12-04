@@ -171,6 +171,8 @@ archive/*
 !/archive/removed-model-routing-moa/**
 !/archive/removed-terminal-agent-moa/
 !/archive/removed-terminal-agent-moa/**
+!/archive/removed-tauri-shell/
+!/archive/removed-tauri-shell/**
 !docs/archive/
 _bmad/
 

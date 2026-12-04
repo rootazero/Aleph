@@ -5,7 +5,14 @@ type Status = { state: string; enabled: boolean; desired_revision: string | null
 type RpcCall = { method: string; params: unknown };
 
 async function openExtensions(handlers: Record<string, unknown>) {
-  const app = await open("../App.tsx", { platform: "macos", width: 1024, height: 768, host: { handlers } });
+  const app = await open("../App.tsx", {
+    platform: "macos", width: 1024, height: 768, host: { handlers },
+    storage: {
+      [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
+        version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" },
+      }),
+    },
+  });
   await app.waitFor("Gateway: healthy");
   await app.press("Open Extensions");
   await app.waitFor("Extensions");

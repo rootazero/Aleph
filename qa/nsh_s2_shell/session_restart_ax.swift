@@ -83,7 +83,7 @@ func keyStroke(_ key: CGKeyCode, flags: CGEventFlags = []) {
     }
 }
 
-func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
+func focusText(at point: CGPoint, in pid: pid_t) {
     waitForForeground(pid)
     let source = CGEventSource(stateID: .hidSystemState)
     for type in [CGEventType.leftMouseDown, .leftMouseUp] {
@@ -91,7 +91,10 @@ func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
             .post(tap: .cghidEventTap)
         usleep(80_000)
     }
+}
 
+func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
+    focusText(at: point, in: pid)
     let pasteboard = NSPasteboard.general
     let saved = (pasteboard.pasteboardItems ?? []).map { item in
         item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
@@ -135,9 +138,9 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "list", "press", "replace-text", "submit-text", "arrow-from-text", "size":
+case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size":
     let operation = args[0]
-    let count = operation == "list" ? 2 : operation == "press" ? 3 : 4
+    let count = operation == "list" ? 2 : ["press", "focus-text"].contains(operation) ? 3 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else {
         fail("NSH process \(pid) exited before the \(operation) action")
@@ -178,7 +181,12 @@ case "list", "press", "replace-text", "submit-text", "arrow-from-text", "size":
             if operation == "press" {
                 return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
             }
-            guard role == kAXTextFieldRole, let point = textFieldCenter(element) else { return false }
+            guard role == kAXTextFieldRole || role == kAXTextAreaRole,
+                  let point = textFieldCenter(element) else { return false }
+            if operation == "focus-text" {
+                focusText(at: point, in: pid)
+                return true
+            }
             replaceText(at: point, with: args[3], in: pid)
             if operation == "submit-text" { keyStroke(36) } // Return
             if operation == "arrow-from-text" { keyStroke(125) } // Down arrow
@@ -186,5 +194,5 @@ case "list", "press", "replace-text", "submit-text", "arrow-from-text", "size":
         }
     }
 default:
-    fail("Expected check, launch, list, press, replace-text, submit-text, arrow-from-text, or size")
+    fail("Expected check, launch, list, press, focus-text, replace-text, submit-text, arrow-from-text, or size")
 }
