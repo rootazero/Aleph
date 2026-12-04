@@ -128,6 +128,7 @@ pub(crate) async fn reload_with_sources(
     let mut reloaded = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut browser_receipt = None;
+    let mut webhook_activation_changes = Vec::new();
 
     // 1. Reload gateway config (aleph.toml)
     let gateway_config = match watcher.reload().await {
@@ -232,9 +233,12 @@ pub(crate) async fn reload_with_sources(
                     assignment(&config_guard, GroupMember::Terminal).is_some()
                         || assignment(&new_app_config, GroupMember::Terminal).is_some()
                 });
+                webhook_activation_changes =
+                    config_guard.webhook_activation_changes(&new_app_config);
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
                 let mcp = mcp.map(crate::gateway::mcp_provider::PendingProviderPolicy::submit);
                 if let Some(patcher) = &patcher {
+                    patcher.apply_mcp_server_activation(&config_guard);
                     patcher.accept_mtime(mtime.or_else(|| patcher.disk_mtime()));
                 }
                 let targets = crate::config::reload_impact::live_targets();
@@ -367,16 +371,26 @@ pub(crate) async fn reload_with_sources(
         }
     }
 
-    #[cfg(not(test))]
     if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config"))
     {
+        failed.extend(
+            channels
+                .stop_disabled_legacy_channels()
+                .await
+                .into_iter()
+                .map(|(id, error)| (format!("channel:{id}"), error)),
+        );
         let feishu_failures = channels.refresh_feishu_providers(None).await;
         failed.extend(
             feishu_failures
                 .into_iter()
                 .map(|(id, error)| (format!("feishu_provider:{id}"), error)),
         );
-        let webhook_failures = channels.refresh_webhook_providers().await;
+        let mut webhook_failures = channels
+            .reconcile_webhook_activation_changes(webhook_activation_changes)
+            .await;
+        #[cfg(not(test))]
+        webhook_failures.extend(channels.refresh_webhook_providers().await);
         if webhook_failures.is_empty() {
             reloaded.push("live:webhook_provider".into());
         }
@@ -798,6 +812,7 @@ pub async fn handle_patch_config(
         }
     }
 
+    let channel_patch = !dry_run && (path == "channels" || path.starts_with("channels."));
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
     let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
     let result = match patcher
@@ -814,17 +829,29 @@ pub async fn handle_patch_config(
         }
     };
 
-    let feishu_failures = if !dry_run && (path == "channels" || path.starts_with("channels.")) {
-        if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
+    let (feishu_failures, channel_failures) = if channel_patch {
+        if let Some(registry) = patcher
+            .settings_channels()
+            .or_else(crate::gateway::event_emitter::origin_fanout::channel_registry)
+        {
             let target = path
                 .strip_prefix("channels.")
                 .and_then(|path| path.split('.').next());
-            registry.refresh_feishu_providers(target).await
+            let mut channel_failures = registry.stop_disabled_legacy_channels().await;
+            channel_failures.extend(
+                registry
+                    .reconcile_webhook_activation_changes(result.webhook_activation_changes.clone())
+                    .await,
+            );
+            (
+                registry.refresh_feishu_providers(target).await,
+                channel_failures,
+            )
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     // Broadcast ConfigChanged event — but only when something actually changed.
@@ -870,6 +897,9 @@ pub async fn handle_patch_config(
                     .iter()
                     .map(|(id, error)| (id.as_str(), error))
                     .collect::<Vec<_>>());
+            }
+            if !channel_failures.is_empty() {
+                v["channel_reconcile_failures"] = json!(channel_failures);
             }
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`

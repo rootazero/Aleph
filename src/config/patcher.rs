@@ -127,6 +127,31 @@ pub struct PatchResult {
     /// sections that need a restart. A `Live` verdict requires runtime evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_applied: Vec<&'static str>,
+    #[serde(skip)]
+    pub(crate) webhook_activation_changes: Vec<String>,
+}
+
+pub(crate) enum ConditionalPatchError {
+    RevisionConflict,
+    Patch(AlephError),
+}
+
+impl From<AlephError> for ConditionalPatchError {
+    fn from(error: AlephError) -> Self {
+        Self::Patch(error)
+    }
+}
+
+type PatchPrecondition<'a> = Option<&'a (dyn Fn(&Config) -> bool + Sync)>;
+
+fn check_precondition(
+    config: &Config,
+    precondition: PatchPrecondition<'_>,
+) -> std::result::Result<(), ConditionalPatchError> {
+    if precondition.is_some_and(|check| !check(config)) {
+        return Err(ConditionalPatchError::RevisionConflict);
+    }
+    Ok(())
 }
 
 /// A single field-level change.
@@ -194,10 +219,15 @@ pub struct ConfigPatcher {
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
     mcp_provider: Option<McpProviderRuntime>,
+    mcp_manager: Option<crate::mcp::McpManagerHandle>,
     subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     group_runtime: Option<Arc<crate::capability::group::GroupRuntime>>,
+    a2a_mounted: std::sync::atomic::AtomicBool,
+    acp_mounted: std::sync::atomic::AtomicBool,
+    settings_channels: std::sync::OnceLock<std::sync::Weak<crate::gateway::ChannelRegistry>>,
+    settings_catalog: std::sync::OnceLock<std::sync::Weak<crate::tool_metadata::ToolCatalog>>,
 }
 
 impl ConfigPatcher {
@@ -213,10 +243,15 @@ impl ConfigPatcher {
             terminal_source: None,
             browser_source: None,
             mcp_provider: None,
+            mcp_manager: None,
             subagents: None,
             memory_runtime: None,
             sandbox_owner: None,
             group_runtime: None,
+            a2a_mounted: std::sync::atomic::AtomicBool::new(false),
+            acp_mounted: std::sync::atomic::AtomicBool::new(false),
+            settings_channels: std::sync::OnceLock::new(),
+            settings_catalog: std::sync::OnceLock::new(),
         }
     }
 
@@ -255,6 +290,24 @@ impl ConfigPatcher {
     }
 
     #[must_use]
+    pub fn with_mcp_manager(mut self, manager: Option<crate::mcp::McpManagerHandle>) -> Self {
+        self.mcp_manager = manager;
+        self
+    }
+
+    pub(crate) fn settings_mcp_manager(&self) -> Option<&crate::mcp::McpManagerHandle> {
+        self.mcp_manager.as_ref()
+    }
+
+    pub(crate) fn apply_mcp_server_activation(&self, config: &Config) -> bool {
+        if let Some(manager) = &self.mcp_manager {
+            manager.apply_server_activation(&config.mcp.server_enabled);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn with_mcp_provider(mut self, provider: McpProviderRuntime) -> Self {
         self.mcp_provider = Some(provider);
         self
@@ -486,6 +539,94 @@ impl ConfigPatcher {
         self.apply_with_channel_secrets(request, None).await
     }
 
+    pub(crate) async fn config_for_settings(&self) -> tokio::sync::RwLockReadGuard<'_, Config> {
+        self.config.read().await
+    }
+
+    pub(crate) fn terminal_source(
+        &self,
+    ) -> Option<&crate::capability::tool_adapters::TerminalCapabilitySource> {
+        self.terminal_source.as_deref()
+    }
+
+    /// Share the command catalog between slash discovery and Capability settings.
+    pub fn bind_capability_settings_catalog(
+        &self,
+        catalog: &Arc<crate::tool_metadata::ToolCatalog>,
+    ) {
+        catalog.bind_command_config(&self.config);
+        if let Some(manager) = &self.mcp_manager {
+            catalog.bind_command_mcp(manager.clone());
+        }
+        let initialized = self.settings_catalog.set(Arc::downgrade(catalog));
+        debug_assert!(
+            initialized.is_ok(),
+            "capability settings command catalog already bound"
+        );
+    }
+
+    pub(crate) fn settings_catalog(&self) -> Option<Arc<crate::tool_metadata::ToolCatalog>> {
+        self.settings_catalog.get()?.upgrade()
+    }
+
+    /// Bind settings reconciliation to the registry owned by Gateway startup.
+    pub fn bind_capability_settings_channels(
+        &self,
+        registry: &Arc<crate::gateway::ChannelRegistry>,
+    ) {
+        let initialized = self.settings_channels.set(Arc::downgrade(registry));
+        debug_assert!(
+            initialized.is_ok(),
+            "capability settings channel registry already bound"
+        );
+    }
+
+    pub(crate) fn settings_channels(&self) -> Option<Arc<crate::gateway::ChannelRegistry>> {
+        self.settings_channels.get()?.upgrade()
+    }
+
+    /// Record that Gateway installed its A2A routes during startup.
+    pub fn record_a2a_mount(&self) {
+        self.a2a_mounted
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Record that Gateway installed the ACP adapter manager during startup.
+    pub fn record_acp_mount(&self) {
+        self.acp_mounted
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn a2a_mounted(&self) -> bool {
+        self.a2a_mounted.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn acp_mounted(&self) -> bool {
+        self.acp_mounted.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn browser_setting_snapshot(
+        &self,
+    ) -> Option<crate::gateway::browser_provider::BrowserProviderSnapshot> {
+        self.browser_source.as_ref().map(|source| source.snapshot())
+    }
+
+    pub(crate) fn sandbox_setting_status(
+        &self,
+    ) -> Option<crate::sandbox::provider::SandboxProviderStatus> {
+        self.sandbox_owner.as_ref().map(|owner| owner.status())
+    }
+
+    pub(crate) fn memory_setting_status(&self) -> Option<crate::memory::runtime::MemoryStatus> {
+        self.memory_runtime.as_ref().map(|owner| owner.status())
+    }
+
+    pub(crate) fn subagents_setting_enabled(&self) -> Option<bool> {
+        self.subagents
+            .as_ref()
+            .map(|owner| owner.configured_admission())
+    }
+
     pub(crate) async fn apply_with_channel_secrets(
         &self,
         request: PatchRequest,
@@ -494,6 +635,32 @@ impl ConfigPatcher {
             &[crate::gateway::handlers::channel::ChannelSecret],
         )>,
     ) -> Result<PatchResult> {
+        match self.apply_guarded(request, secrets, None).await {
+            Ok(result) => Ok(result),
+            Err(ConditionalPatchError::Patch(error)) => Err(error),
+            Err(ConditionalPatchError::RevisionConflict) => {
+                unreachable!("an unconditional patch has no revision precondition")
+            }
+        }
+    }
+
+    pub(crate) async fn apply_if_current(
+        &self,
+        request: PatchRequest,
+        precondition: &(dyn Fn(&Config) -> bool + Sync),
+    ) -> std::result::Result<PatchResult, ConditionalPatchError> {
+        self.apply_guarded(request, None, Some(precondition)).await
+    }
+
+    async fn apply_guarded(
+        &self,
+        request: PatchRequest,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
+        precondition: PatchPrecondition<'_>,
+    ) -> std::result::Result<PatchResult, ConditionalPatchError> {
         let mut warnings: Vec<String> = Vec::new();
         let retry_terminal_intent = match request.path.as_str() {
             "policies.terminal.enabled" | "policies.terminal.provider_revision" => true,
@@ -516,7 +683,8 @@ impl ConfigPatcher {
             return Err(AlephError::invalid_config(format!(
                 "Invalid config path: '{}'",
                 request.path
-            )));
+            ))
+            .into());
         }
 
         // 1. Parse top-level section from the dot-path
@@ -530,6 +698,7 @@ impl ConfigPatcher {
         // 2. Read current config as JSON (read lock)
         let (config_json, current_desktop) = {
             let config = self.config.read().await;
+            check_precondition(&config, precondition)?;
             (config_to_json(&config)?, config.desktop.clone())
         };
 
@@ -578,6 +747,11 @@ impl ConfigPatcher {
         // Mirrors openclaw's `respondConfigPatchNoop`, which skips the file
         // write + restart when the merged config diffs to nothing.
         if diff.is_empty() && secrets.is_none() {
+            if precondition.is_some() {
+                let config = self.config.read().await;
+                self.check_conflict().await?;
+                check_precondition(&config, precondition)?;
+            }
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)
             } else {
@@ -593,6 +767,7 @@ impl ConfigPatcher {
             if retry_terminal_intent {
                 let apply = {
                     let cfg = self.config.write().await;
+                    check_precondition(&cfg, precondition)?;
                     if let Some(runtime) = &self.group_runtime {
                         runtime.preflight(&cfg, &cfg)?;
                     }
@@ -683,8 +858,22 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        let (terminal, browser, browser_targets, sandbox, mcp, expose_applied) = self
-            .commit_patch(&request, &top_section, retry_terminal_intent, secrets)
+        let (
+            terminal,
+            browser,
+            browser_targets,
+            sandbox,
+            mcp,
+            expose_applied,
+            webhook_activation_changes,
+        ) = self
+            .commit_patch(
+                &request,
+                &top_section,
+                retry_terminal_intent,
+                secrets,
+                precondition,
+            )
             .await?;
 
         let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
@@ -751,6 +940,7 @@ impl ConfigPatcher {
             health_check,
             warnings,
             live_applied,
+            webhook_activation_changes,
         };
         self.reconcile_graph_recompute(&request.path, &mut result)
             .await;
@@ -789,15 +979,21 @@ impl ConfigPatcher {
             &crate::gateway::security::SharedTokenManager,
             &[crate::gateway::handlers::channel::ChannelSecret],
         )>,
-    ) -> Result<(
-        Option<TerminalLiveApply>,
-        Option<BrowserProviderApply>,
-        Vec<&'static str>,
-        Option<SandboxLiveApply>,
-        Option<tokio::sync::oneshot::Receiver<ProviderReceipt>>,
-        bool,
-    )> {
+        precondition: PatchPrecondition<'_>,
+    ) -> std::result::Result<
+        (
+            Option<TerminalLiveApply>,
+            Option<BrowserProviderApply>,
+            Vec<&'static str>,
+            Option<SandboxLiveApply>,
+            Option<tokio::sync::oneshot::Receiver<ProviderReceipt>>,
+            bool,
+            Vec<String>,
+        ),
+        ConditionalPatchError,
+    > {
         let mut config = self.config.write().await;
+        check_precondition(&config, precondition)?;
 
         // Re-check mtime now that we hold the write lock. The earlier
         // check happened before acquiring the lock, leaving a window for
@@ -837,15 +1033,21 @@ impl ConfigPatcher {
         // state never diverges from what is on disk.
         if latest_json == re_patched && secrets.is_some() {
             Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
-            return Ok((None, None, browser_targets, None, None, false));
+            return Ok((None, None, browser_targets, None, None, false, Vec::new()));
         }
+        let webhook_activation_changes = if top_section == "channels" {
+            config.webhook_activation_changes(&final_config)
+        } else {
+            Vec::new()
+        };
         let previous = config.clone();
         *config = final_config;
         if let Err(e) = config.save_incremental_to_file(&self.config_path, &[top_section]) {
             *config = previous;
-            return Err(e);
+            return Err(e.into());
         }
         config.inherit_feishu_intent(&previous);
+        self.apply_mcp_server_activation(&config);
         discovery_authority::config_replaced(&previous, &config);
         let expose_applied = (dotted_prefix_matches(&request.path, MCP_EXPOSE_TARGET)
             || dotted_prefix_matches(MCP_EXPOSE_TARGET, &request.path))
@@ -866,6 +1068,7 @@ impl ConfigPatcher {
             sandbox,
             mcp,
             expose_applied,
+            webhook_activation_changes,
         ))
     }
 
@@ -1254,6 +1457,7 @@ impl ConfigPatcher {
                 return Err(e);
             }
             config.inherit_feishu_intent(&previous);
+            self.apply_mcp_server_activation(&config);
             discovery_authority::config_replaced(&previous, &config);
             let terminal_settings_changed =
                 previous.effective_terminal() != config.effective_terminal();
@@ -1576,6 +1780,7 @@ fn early_patch_result(
         health_check,
         warnings,
         live_applied: Vec::new(),
+        webhook_activation_changes: Vec::new(),
     }
 }
 

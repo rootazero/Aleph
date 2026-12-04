@@ -4,9 +4,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::capability::descriptor::CapabilityId;
+use crate::scope::ScopeAttribution;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
+use crate::session::replay::{RecoveryCut, ReplayCandidate, ReplayDispatch};
 use crate::session::store::SessionEventStore;
 use crate::session::{SessionError, SessionId};
+use crate::tools::descriptor::{ReplayContractFingerprint, ReplayPolicy};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolExecutionKey {
@@ -29,6 +32,23 @@ pub struct ToolExecutionAttempt {
     pub target: CapabilityId,
     pub input: ToolExecutionInputEvidence,
     pub owner_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<ReplayAttestation>,
+}
+
+/// Authority and implementation observed directly before original entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "version", rename_all = "snake_case")]
+pub enum ReplayAttestation {
+    V1 {
+        fingerprint: ReplayContractFingerprint,
+        owner_user_id: String,
+        scope_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_root: Option<String>,
+    },
+    #[serde(other)]
+    Unsupported,
 }
 
 /// Observed settlement of an attempt. Failure and cancellation carry no claim
@@ -129,6 +149,15 @@ pub(crate) fn call_key(event: &SessionEvent) -> Option<(TurnId, &str)> {
         | SessionEvent::ToolCallEffectiveInput {
             turn_id, call_id, ..
         }
+        | SessionEvent::ToolCallApproved {
+            turn_id, call_id, ..
+        }
+        | SessionEvent::ToolCallDenied {
+            turn_id, call_id, ..
+        }
+        | SessionEvent::ToolCallParked {
+            turn_id, call_id, ..
+        }
         | SessionEvent::ToolResult {
             turn_id, call_id, ..
         }
@@ -190,11 +219,14 @@ pub(crate) fn refused(reason: &str) -> SessionError {
 
 #[derive(Default)]
 pub(crate) struct ToolExecutionEvidence<'a> {
-    request: Option<EventSeq>,
+    request: Option<(EventSeq, &'a SessionEvent)>,
     tracked: bool,
+    tracked_root: Option<&'a ToolExecutionKey>,
     protocol: bool,
     conflicted: bool,
     legacy_effective_input: bool,
+    parked: bool,
+    denied: bool,
     delivered: bool,
     delivery_available: bool,
     attempt: Option<(&'a ToolExecutionAttempt, Option<ToolExecutionSettlement>)>,
@@ -218,7 +250,72 @@ impl<'a> ToolExecutionEvidence<'a> {
     }
 
     pub(crate) fn request(&self) -> Option<EventSeq> {
-        self.request
+        self.request.map(|(seq, _)| seq)
+    }
+
+    pub(crate) fn replay_candidate(
+        &self,
+        cut: RecoveryCut,
+        retired: bool,
+    ) -> Option<ReplayCandidate> {
+        if retired
+            || self.conflicted
+            || self.legacy_effective_input
+            || self.delivered
+            || self.parked
+            || self.denied
+        {
+            return None;
+        }
+        let key = self.tracked_root?;
+        let (
+            request_seq,
+            SessionEvent::ToolCallRequested {
+                name,
+                identity: Some(identity),
+                ..
+            },
+        ) = self.request?
+        else {
+            return None;
+        };
+        let (attempt, None) = self.attempt? else {
+            return None;
+        };
+        let ToolExecutionInputEvidence::PublicJson(input) = &attempt.input else {
+            return None;
+        };
+        let attestation @ ReplayAttestation::V1 {
+            fingerprint,
+            owner_user_id,
+            scope_id,
+            ..
+        } = attempt.replay.as_ref()?
+        else {
+            return None;
+        };
+        if identity.replay_policy != ReplayPolicy::Safe
+            || identity.replay_contract_fingerprint != Some(*fingerprint)
+            || attempt.target.namespace != crate::capability::backend::TOOL_NAMESPACE
+            || attempt.target.name != *name
+            || attempt.owner_generation.is_none()
+            || owner_user_id.is_empty()
+            || ScopeAttribution::from_persisted(Some(owner_user_id), Some(scope_id)).is_none()
+        {
+            return None;
+        }
+        Some(ReplayCandidate {
+            dispatch: ReplayDispatch {
+                request_seq,
+                key: key.clone(),
+            },
+            cut,
+            attempt_id: attempt.attempt_id,
+            tool_name: name.clone(),
+            input: input.clone(),
+            identity: *identity,
+            attestation: attestation.clone(),
+        })
     }
 
     pub(crate) fn delivered(&self) -> bool {
@@ -232,21 +329,29 @@ impl<'a> ToolExecutionEvidence<'a> {
     pub(crate) fn observe(&mut self, seq: EventSeq, event: &'a SessionEvent) {
         match event {
             SessionEvent::ToolCallRequested { .. } => {
-                if self.request.replace(seq).is_some() {
+                if self.request.replace((seq, event)).is_some() {
                     self.conflicted = true;
                 }
             }
-            SessionEvent::ToolExecutionTracked { key, parent, .. } => {
+            SessionEvent::ToolExecutionTracked {
+                key,
+                parent,
+                operation_owner_user_id,
+                ..
+            } => {
                 self.protocol = true;
                 if self.tracked
                     || self
-                        .request
+                        .request()
                         .is_none_or(|request| request.checked_add(1) != Some(seq))
                     || parent.as_ref() == Some(key)
                 {
                     self.conflicted = true;
                 }
                 self.tracked = true;
+                if parent.is_none() && operation_owner_user_id.is_none() {
+                    self.tracked_root = Some(key);
+                }
             }
             SessionEvent::ToolExecutionAdmitted { attempt, .. } => {
                 self.protocol = true;
@@ -273,6 +378,9 @@ impl<'a> ToolExecutionEvidence<'a> {
                 }
             }
             SessionEvent::ToolCallEffectiveInput { .. } => self.legacy_effective_input = true,
+            SessionEvent::ToolCallParked { .. } => self.parked = true,
+            SessionEvent::ToolCallApproved { .. } => self.parked = false,
+            SessionEvent::ToolCallDenied { .. } => self.denied = true,
             SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. } => {
                 self.delivered = true;
                 self.delivery_available |= !matches!(
@@ -398,6 +506,7 @@ mod tests {
                     serde_json::json!({"rewritten": true}),
                 ),
                 owner_generation: Some(9),
+                replay: None,
             },
             at: 2,
         }

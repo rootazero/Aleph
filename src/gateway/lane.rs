@@ -102,9 +102,11 @@ impl Lane {
             method if aleph_protocol::panel_voice::is_native_capture_method(method) => {
                 Some(Self::Query)
             }
-            "panel.capabilities.snapshot" | "graph.query" | "graph.node_detail" => {
-                Some(Self::Query)
-            }
+            "panel.capabilities.snapshot"
+            | "graph.query"
+            | "graph.node_detail"
+            | aleph_protocol::capability_settings::LIST_METHOD => Some(Self::Query),
+            aleph_protocol::capability_settings::SET_METHOD => Some(Self::Mutate),
             aleph_protocol::chat_transcript::CHAT_TRANSCRIPT_DETAILS_METHOD
             | "trace.tool_output"
             | "context.breakdown" => Some(Self::Query),

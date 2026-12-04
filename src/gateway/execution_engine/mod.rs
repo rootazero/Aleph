@@ -64,6 +64,7 @@ pub use concurrency::{AgentSlotUsage, ConcurrencySnapshot};
 pub use engine::{ContinuationDeps, ExecutionEngine};
 pub(crate) use execute::continuation_request;
 pub use run_loop::prepare_session_for_run;
+pub(crate) use run_loop::{request_scope, with_request_scope};
 #[cfg(test)]
 pub(crate) use run_trace_sinks::PersistenceProbe;
 pub(crate) use run_trace_sinks::{ChildTraceSinks, RunTraceSinks};

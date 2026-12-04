@@ -1820,6 +1820,42 @@ impl ScopedToolService {
                         crate::tools::service::ToolSource::Builtin
                     )
             });
+            let journal = journal.map(|journal| {
+                use crate::builtin_tools::runtime_control::MemoryRuntimeStatusTool;
+                if !MemoryRuntimeStatusTool::owns_replay_contract(&entry.descriptor, &input)
+                    || crate::identity::current_actor().is_some()
+                    || self
+                        .hook_executor
+                        .as_ref()
+                        .is_some_and(|executor| executor.governs_tool_execution())
+                    || self
+                        .capability_policy
+                        .as_ref()
+                        .is_some_and(|policy| policy.is_configured(&backend_lease.descriptor.id))
+                {
+                    return journal;
+                }
+                let Some(scope) = crate::scope::current_scope() else {
+                    return journal;
+                };
+                if crate::scope::current_room_author()
+                    .is_some_and(|author| author != scope.owner_user_id)
+                {
+                    return journal;
+                }
+                let Some(fingerprint) = entry.descriptor.replay_contract_fingerprint() else {
+                    return journal;
+                };
+                journal.with_replay_attestation(
+                    crate::session::tool_execution::ReplayAttestation::V1 {
+                        fingerprint,
+                        owner_user_id: scope.owner_user_id,
+                        scope_id: scope.scope.render(),
+                        project_root: crate::projects::current_project_root()
+                            .map(|root| root.to_string_lossy().into_owned()),
+                    },
+                )
+            });
             // The canonical owner carries the admitted invocation's turn and
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
@@ -3276,11 +3312,8 @@ impl ScopedToolService {
     /// HTML error page or a giant stack trace would otherwise ride into the
     /// model's context verbatim on every subsequent turn.
     ///
-    /// `pub(super)` for one caller: the panic containment in
-    /// `execute_with_cancel` synthesizes its `Execution` error ABOVE this
-    /// pipeline, so without reaching back in, a panic body would be the one
-    /// error text the model sees unbounded and unfenced.
-    pub(super) fn sanitize_tool_error(name: &str, err: ToolError) -> ToolError {
+    /// The dispatch and durable replay paths sanitize errors before delivery.
+    pub(crate) fn sanitize_tool_error(name: &str, err: ToolError) -> ToolError {
         use crate::security::content_sanitizer::{wrap_external_content, ContentSource};
         // Preserve the original variant so callers can keep matching on
         // `Timeout` / `Transport` / `Execution`; only the `cause` /

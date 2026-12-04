@@ -1,0 +1,73 @@
+# Zahir Production Replay Implementation Plan / Zahir 生产重放实施计划
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal / 目标** — Recover one authorized `memory_runtime_status` dispatch through the production Gateway and commit at most one tool answer per request. / 通过生产 Gateway 重放一次获授权的 `memory_runtime_status` 派发，每条请求最多提交一条工具响应。
+
+**Architecture / 架构** — SQLite owns the recovery cut, attempt reservation, and answer. The existing scoped Tool path owns admission, current authority, and response delivery. ResumeCoordinator coordinates those contracts. / SQLite 持有恢复快照、尝试预留及响应。现有 scoped Tool 路径负责准入、当前授权和响应交付。恢复协调器串联这两份契约。
+
+**Tech stack / 技术栈** — Rust, Tokio, serde, rusqlite, existing Gateway QA and mock provider. / Rust、Tokio、serde、rusqlite、现有 Gateway QA 与 mock provider。
+
+**Spec / 设计** — [Zahir production replay](../specs/2026-12-04-zahir-production-replay-design.md).
+
+## Global constraints / 全局约束
+
+- Work in `refactor/zahir-durable-runtime`, based on `39e863d5e9b93aa3d844f7329fbc28a6a4183851`. / 在该基线的隔离分支工作。
+- The pilot accepts only `{}` and uses `memory_runtime_status`. Preserve the replay policies of the neighboring runtime controls. / 试点仅为接受 `{}` 的 `memory_runtime_status`。保留相邻运行控制工具的重放策略。
+- Keep strict initial recovery decode and existing legacy marker semantics. / 保留恢复初读的严格解码和旧 marker 语义。
+- A reserved attempt is spent across process death, including death before handler entry. An active claim defers turn close and model continuation. / 预留后崩溃消耗额度，包括进入 handler 前崩溃。有效 claim 推迟轮次关闭及模型续跑。
+- Reuse the existing SQLite cursor, typed execution evidence, Zahir owner validation and scoped Tool gates. Keep code in the existing Core layers. / 复用 SQLite cursor、类型化执行证据、Zahir owner 校验和 scoped Tool 守卫。沿用现有 Core 分层。
+- Use English code comments and bilingual documentation. / 代码注释使用英文，文档使用中英双语。
+
+## Review focus / 审阅重点
+
+- An old active cursor must block conflicting recovery without assigning its spent budget to a later request. The populated database migration test covers both effects. / 旧活动 cursor 必须阻止冲突恢复，并保留后续请求的独立额度。含数据的迁移测试同时覆盖两者。
+- A legacy store without an atomic cut must continue repair and never mint a replay candidate. The cut compatibility test covers the default trait path. / 缺少原子快照的旧存储应继续修复，且无法派生重放候选。快照兼容测试覆盖默认 trait 路径。
+- Retirement or expiry between handler return and commit must fence the result. Race tests exercise both with two SQLite connections. / handler 返回后发生退休或过期须拦截结果。竞态测试用两个 SQLite 连接覆盖两者。
+- Boot recovery must obtain a verified personal/project scope independent of ambient callers. The scoped-entry tests exercise stale metadata and owner exchange, including changes after reservation. / 启动恢复需从可信来源获取个人或项目作用域。入口测试覆盖元数据过时和 owner 替换，包括预留后的变化。
+- Authorization loss can expose error text just as it can expose status data. Delivery tests exercise both, and close tests cover both manual abandonment and normal continuation during an active claim. / 授权丢失时，错误文本和状态数据都可能泄露。交付测试覆盖两种返回，关闭测试覆盖有效 claim 下的手动弃置及正常续跑。
+
+## Task 1 — Persist exact admission evidence and take one recovery cut / 持久化准确准入并读取同一恢复快照
+
+**Files / 文件** — `src/session/tool_execution.rs` owns the typed attestation and evidence fold. `src/session/events.rs` retains the typed event. `src/session/store.rs` reads the cut. `src/session/reduction.rs` associates the evidence with the interrupted dispatch. Extend existing tests in those files and the working standalone recovery target indicated by the baseline run. / 各文件分别负责凭据与归约、类型化事件、快照和中断派发归属。扩充既有单测及基线可运行的独立恢复用例。
+
+**Interfaces / 接口** — Add `ToolExecutionAttempt.replay: Option<ReplayAttestation>` with `#[serde(default, skip_serializing_if = "Option::is_none")]`. Use a versioned `ReplayAttestation::V1` to hold the stable replay contract fingerprint and verified scope reference, reusing existing scope wire encoding. Add `ReplayDispatch { request_seq: EventSeq, key: ToolExecutionKey }`, `RecoveryCut { head: EventSeq, retirement_generation: RetireGeneration }`, and optional `RecoveryEvents::cut` on the existing `load_recovery_events(&self, session_id: &SessionId) -> Result<RecoveryEvents, SessionError>`. Place the shared dispatch/cut types in `src/session/replay.rs`, with the pure predicate next to typed evidence. `ReplayCandidate` binds the dispatch, exact admission ID and input, and V1 attestation to the observed cut. / 复用现有作用域编码，候选携带派发、准入 ID、输入、凭据和所见快照。
+
+- [ ] Add `replay_evidence_requires_one_unsettled_attested_root_admission` and `legacy_recovery_snapshot_has_no_replay_cut`. Assert `legacy_attempt.replay.is_none()` and `legacy_snapshot.cut.is_none()`. An eligible candidate carries the original admission ID and exactly the post-guardrail `PublicJson({})`. Assert no candidate for `Withheld`, an unsupported version, an absent or duplicate admission, a denied, parked, child, isolated, retired, settled or earlier-run dispatch. Assert two requests with the same call ID in different turns have distinct request sequences. / 先加测试，核对旧数据、准确公开入参、派发归属与各类不具资格的记录。
+- [ ] Run `cargo check --locked --offline -p alephcore --tests` for type diagnostics and targeted tests on a memory-safe target. Record the failure that each new test detects. / 先记录新增用例抓到的失败。
+- [ ] Extend the typed fold and SQLite read transaction. Read the head and retirement generation with the active events and retired tool-execution keys. Preserve denial, park and contradiction handling from `reduce_recovery_run`. Make an unsupported attestation version decode as ineligible while retaining strict error handling for corrupt execution events. Keep ordinary admissions without attestation at this step. / 扩展归约与同事务快照，普通准入本步仍不产生凭据。
+- [ ] Run the new cases and the existing four-dispatch-outcome and decoder regressions. Commit `refactor(session): derive replay candidates from typed recovery evidence`. / 验证后提交。
+
+## Task 2 — Make claim, response and repair agree on one dispatch / 统一同一派发的预留、响应与修复
+
+**Files / 文件** — `src/session/store.rs`, `src/session/replay.rs`, `src/session/boundary_repair.rs`, `src/session/in_process.rs`, `src/gateway/resume_coordinator.rs`. / 同步 SQLite、修复和关闭路径。
+
+**Interfaces / 接口** — `claim_replay_call(&self, session_id: &SessionId, candidate: &ReplayCandidate) -> Result<ReplayClaimResult, SessionError>` returns `Claimed(ReplayClaim)` bound to the validated session, dispatch and token. The claim is non-cloneable and constructed by the store. `commit_replay_outcome(&self, claim: &ReplayClaim, event: &SessionEvent, created_at_ms: i64) -> Result<ReplayOutcomeResult, SessionError>` and `release_replay_claim(&self, claim: &ReplayClaim) -> Result<ReplayReleaseResult, SessionError>` address that claim only. `append_tool_execution_repair` returns `RepairWrite` with `Appended(EventSeq)`, `AlreadyAnswered`, and `Deferred` variants. Surface `RepairReport::deferred` to each caller that might close a run or continue the model. / claim 仅由存储生成。修复明确报告已写、已有响应或需推迟，关闭和续跑入口消费该结果。
+
+- [ ] Add SQLite regressions `migrates_populated_replay_cursors_without_reusing_spent_attempts`, `replay_repair_and_expiry_commit_one_answer`, and `replay_claim_fences_head_retirement_and_mismatched_answer`. Assert attempt count at most one, a live claim defers repairs, invalidation/expiry permits one repair, and stale tokens or mismatched turn/call/tool yield zero writes. Verify reopened database state. Use a deterministic time input in tests. / 先加迁移、竞态、迟到写入与重开数据库用例。
+- [ ] Run tests and capture failing assertions against the old cursor scope and repair path. / 记录旧游标与修复路径的失败。
+- [ ] Migrate the existing table in one schema transaction to `(session_id, request_seq)`, with `request_seq = 0` reserved for unknown old cursors. Preserve old row state, tokens, attempts and expiry. Use request sequence plus turn/call attribution for new claims. Active ambiguous rows defer conflicting writes. A spent ambiguous row cannot mint another attempt for an old request. / 保留旧行并迁移到派发键。活动且归属未知的旧行推迟冲突写入，已花费的旧行不得为旧请求创造新额度。
+- [ ] Within the existing immediate write transaction, verify the exact original request and admission against the observed cut with the shared typed evidence fold. Use the existing durable-transaction wrapper. Reuse exact dispatch lookup for response and tracked repair. Check expiry and retirement in both. Close the claim with the response or repair atomically. Keep strict initial decode and preserve legacy repair classification and append compatibility. In all repair-to-close callers, honor deferral before closing or continuing. On an uncertain transaction result, read the authoritative state before any retry. / 在现有写事务中校验精确派发并原子地关闭 claim 与响应。修复或关闭路径识别推迟，存储结果不确定时先重读。
+- [ ] Move the coordinator and adapters onto the typed storage interfaces in the same commit. Keep production repair active and leave pilot admission disabled until Task 3. / 同一提交内迁移协调器与适配器。生产修复继续有效，试点在任务 3 接通。
+- [ ] Run the migration, expiry, concurrent repair and legacy-boundary cases. Confirm cross-turn ID reuse succeeds and same-turn duplicate evidence refuses. Commit `fix(session): fence replay and repair by original dispatch`. / 验证后提交。
+
+## Task 3 — Mount scoped replay for the audited Tool / 挂载审计过的 scoped Tool 重放
+
+**Files / 文件** — `src/builtin_tools/runtime_control.rs`, `src/tools/handlers/builtin.rs`, `src/tools/execution_journal.rs`, `src/tools/dispatch_verdict.rs`, `src/tools/scoped/dispatch.rs`, `src/orchestrator/harness_bridge/replay_adapter.rs`, `src/session/replay.rs`, `src/gateway/resume_coordinator.rs`, and the existing startup mount in `src/bin/aleph-server/commands/start/mod.rs`. / 复用正式内置路由、Journal、scoped dispatch、恢复适配器与启动挂载。
+
+**Interfaces / 接口** — Scope `ReplayPreparer::prepare` to the captured `ReplayCandidate` and the coordinator's verified resume authority. `ReplayPermit::invoke` consumes the permit and takes `&mut ReplayClaim`. Entry spends the matching claim's in-process invocation authority once, leaving the claim available to commit or release. Return a typed refusal or a delivery-checked Tool event. Reuse `ToolHandlerRegistry::capture_entry`, the canonical `ToolCallIdentity` fingerprint, and the scoped entry and delivery gates. / prepare 使用候选及可信的恢复授权。执行消耗 permit，并一次性用掉匹配 claim 的进程内入口权限。claim 仍可用于提交或释放。
+
+- [ ] Add `memory_status_replay_is_published_as_safe_and_does_not_start_memory`, `replay_validates_current_authority_at_entry_and_delivery`, and `resume_considers_later_eligible_dispatch_after_refusal`. Assert actual registered descriptor is stable across startup, status receives `{}`, Off stays Off, start/stop stay ineligible, changes before claim reserve zero attempts, and entry rejects invalid claim/scope, replaced owner, cold handler or different schema/contract. Assert both successful and failed payloads use delivery policy, later eligible calls replay, and a live claim blocks the next model request. / 先加生产注册、授权、交付、调用顺序和继续运行的测试。
+- [ ] Run targeted tests and capture failing assertions or missing entry wiring. / 记录失败形状。
+- [ ] Publish one stable `ImplementationContract` on the canonical built-in descriptor for `memory_runtime_status`. Issue V1 attestation at scoped handler admission only when proof of public `{}` after guardrails and exact verified authority is available. Leave tool-operation and child invocations ineligible. / 只在正式 scoped 准入同时拥有公开输入和可信授权时签发凭据。
+- [ ] Restore current actor/project through existing verified Gateway authority. Compare stable fingerprint across restarts and validate the captured owner generation in the current process at entry and delivery. Route through the existing scoped entry and delivery policy, including delivery-unavailable when current authority has been lost after entry. Remove the raw-token invoker and unconditional missing-input request. Iterate candidates in dispatch order, reread on a stale observation or uncertain commit, and defer progression while a competing claim still holds. / 复用当前授权、已有入口与交付守卫，清除裸 token 和恒缺入参路径，并按请求顺序处理候选。
+- [ ] Run the production registration, adapter and resume cases, plus Task 1 and Task 2 recovery regressions and `cargo check --locked --offline -p alephcore`. Commit `feat(capability): recover audited memory status through scoped replay`. / 回归通过后提交。
+
+## Task 4 — Prove process recovery and measure common operations / 实测生产进程恢复与共同操作
+
+**Files / 文件** — Extend `qa/resume_boundary/run.sh` and its mock/driver, and add a bilingual receipt in `docs/superpowers/runs/`. Update `docs/reference/FEATURE_LOCATOR.md` (module map, crash resume, production capability status) and the related portions of `docs/reference/TOOL_SYSTEM.md`. Amend `docs/reference/DEVELOPMENT.md` where the new process QA changes existing guidance. / 延伸现有进程 QA 与证据记录，按实际行为更新定位与工具参考，按实际 QA 入口校对开发指南。
+
+- [ ] Drive the real Gateway with isolated runtime state and a mock provider. Use test-only controlled barriers at original admission, after claim before entry, and after entry before outcome. Kill at each barrier and reopen the database after restart. Assert original and replay handler entry, reservation and response counts separately, that the response is delivered to the model only when resolved, and that a second restart never reinvokes. Cover controller races, revocation, identity changes and withholding with behavioral assertions. Run the existing `denied`, `parked`, and `attribute` QA cases as compatibility checks. / 使用真实 Gateway、测试屏障和独立数据库，逐一核对崩溃、竞态、授权及旧路径。
+- [ ] Pin both commits, the fixture, compiler and production flags. Run at least five interleaved A/B samples after warm-up. Use short/long sessions, several dangling calls, reused IDs and competing recovery. Record medians and ranges, outcome and refusal counts, SQL plans, queries and decoded rows, measured row visits where available, and restart-to-durable-response latency. Compare common operations with equal outputs. Record pilot activation separately. Report production code counts for the same named paths on both commits and keep QA/docs counts separate. / 对固定条件交错采样，记录相同输出的共同操作、独立的新增能力和生产代码净变化。
+- [ ] Reconcile the affected references to observed production behavior. Cite the evidence receipt, including constraints or unavailable measurements, and confirm guidance in `FEATURE_LOCATOR.md` matches the mounted path and remains accurate for older and unsafe tools. / 用实测收据校准定位和参考文档。
+- [ ] Run focused tests and QA, `git diff --check`, and review the whole branch against the approved design. Use an independent GPT Sol or Kimi Pro reviewer as authorized for integration, with particular attention to the cross-process transaction and authorization boundaries. Resolve findings before committing evidence and references. / 验证并处理独立集成审阅发现后提交证据与参考文档。
