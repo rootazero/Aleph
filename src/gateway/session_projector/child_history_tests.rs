@@ -235,9 +235,10 @@ async fn boot_recovers_old_markerless_children_and_orphan_transcripts_on_both_ba
             append(&log, &parent, 1, spawn(&child, None)).await;
             if orphan {
                 if backend == "sqlite" {
-                    // Historic installs may contain messages without a sessions
-                    // row. A separate legacy connection reproduces that state.
+                    // Legacy data can predate foreign-key enforcement. Keep
+                    // enforcement enabled on the production store connection.
                     let conn = rusqlite::Connection::open(temp.path().join("sessions.db")).unwrap();
+                    conn.pragma_update(None, "foreign_keys", false).unwrap();
                     for (seq, role, text) in [
                         (1, "user", "QA-CHILD task"),
                         (2, "assistant", "QA-CHILD answer"),
