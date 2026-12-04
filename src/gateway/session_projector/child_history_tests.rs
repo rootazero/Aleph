@@ -532,3 +532,78 @@ async fn legacy_subagent_history_recovers_without_adding_internal_sidebar_rows()
         assert!(store.get_metadata(&forged).await.unwrap().is_none());
     }
 }
+
+#[tokio::test]
+async fn indexed_relations_match_nested_serde_defaults_past_colliding_pages() {
+    for raw_parent in [
+        json!({"type":"main", "agent_id":"legacy-defaults"}),
+        json!({"type":"direct_message", "agent_id":"legacy-defaults", "channel":"telegram", "peer_id":"alice"}),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        for (_, store) in stores(&temp) {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            migrate_add_session_events(&conn).unwrap();
+            let raw_parent =
+                json!({"type":"subagent", "parent_key":raw_parent, "subagent_id":"nested-parent"});
+            let parent: SessionId = serde_json::from_value(raw_parent.clone()).unwrap();
+            let raw_child =
+                json!({"type":"subagent", "parent_key":raw_parent, "subagent_id":"shared-suffix"});
+            let child: SessionId = serde_json::from_value(raw_child.clone()).unwrap();
+            let other = SessionId::subagent(SessionId::main("other-defaults"), "shared-suffix");
+            for seq in 1..=263i64 {
+                let mut raw = serde_json::to_value(spawn(&other, None)).unwrap();
+                if matches!(seq, 261 | 263) {
+                    raw["child_id"] = raw_child.clone();
+                }
+                conn.execute(
+                    "INSERT INTO session_events (session_id, seq, event_type, payload_json, created_at, retired_at)
+                     VALUES (?1, ?2, 'subagent_spawned', ?3, ?4, ?4)",
+                    rusqlite::params![serde_json::to_string(&parent).unwrap(), seq, raw.to_string(), AT],
+                ).unwrap();
+            }
+            let log = Arc::new(SqliteEventStore::new(conn));
+            let first = log
+                .load_subagent_relations(Some(&child), 0, 1)
+                .await
+                .unwrap();
+            assert_eq!(first.len(), 1);
+            assert_eq!(first[0].cursor, 261);
+            assert_eq!(first[0].child, child);
+            let next = log
+                .load_subagent_relations(Some(&child), first[0].cursor, 1)
+                .await
+                .unwrap();
+            assert_eq!(next.len(), 1);
+            assert_eq!(next[0].cursor, 263);
+            assert_eq!(next[0].child, child);
+            assert!(log
+                .load_subagent_relations(Some(&child), next[0].cursor, 1)
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                log.load_subagent_relations(Some(&child), 0, 2)
+                    .await
+                    .unwrap()
+                    .len(),
+                2
+            );
+            assert!(log
+                .load_subagent_relations(Some(&child), 0, 0)
+                .await
+                .unwrap()
+                .is_empty());
+            with_scope(
+                Some(ScopeAttribution::personal("u-alice")),
+                store.get_or_create(&parent),
+            )
+            .await
+            .unwrap();
+            append(&log, &child, 1, user()).await;
+            append(&log, &child, 2, assistant()).await;
+            let projector = MessageProjector::with_event_store(store.clone(), None, Some(log));
+            assert!(!projector.request_repair(&child).await.errored);
+            assert_history(&store, &child).await;
+        }
+    }
+}
