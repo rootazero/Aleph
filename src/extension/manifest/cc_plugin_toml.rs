@@ -494,6 +494,7 @@ impl ManifestAdapter for ClaudeCodeTomlAdapter {
             },
             permissions: manifest.permissions.clone(),
             runtime_manifest: Some(manifest),
+            native: None,
             diagnostics: component_source::unprojected_settings(
                 plugin_dir,
                 CC_PLUGIN_TOML,

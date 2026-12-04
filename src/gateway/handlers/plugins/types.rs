@@ -10,9 +10,9 @@ use aleph_protocol::plugins::{MarketplacePluginRow, PluginRow, PluginRuntimeStat
 // on every invocation it ever had.
 pub use aleph_protocol::plugins::PluginCallToolParams as CallToolParams;
 pub use aleph_protocol::plugins::PluginInstallParams as InstallParams;
-pub use aleph_protocol::plugins::PluginNameParams as ToggleParams;
 pub use aleph_protocol::plugins::PluginNameParams as UninstallParams;
 pub use aleph_protocol::plugins::PluginReloadParams as ReloadPluginParams;
+pub use aleph_protocol::plugins::PluginToggleParams as ToggleParams;
 
 use crate::extension::PluginInfo;
 

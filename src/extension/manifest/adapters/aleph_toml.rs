@@ -102,6 +102,7 @@ impl ManifestAdapter for AlephTomlAdapter {
             },
             permissions: manifest.permissions.clone(),
             runtime_manifest: Some(manifest),
+            native: None,
             diagnostics: Vec::new(),
         })
     }

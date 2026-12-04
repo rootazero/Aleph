@@ -273,6 +273,7 @@ impl ManifestAdapter for CursorAdapter {
             },
             permissions: vec![],
             runtime_manifest,
+            native: None,
             diagnostics: Vec::new(),
         })
     }

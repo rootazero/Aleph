@@ -1065,7 +1065,7 @@ impl ExtensionManager {
     ) -> Result<PluginControlOutcome, PluginControlError> {
         let guard = self.load_guard.lock().await;
         let instance = self.legacy_preference_instance(plugin_id).await;
-        self.set_plugin_enabled_locked(plugin_id, instance.as_ref(), enabled, guard)
+        self.set_plugin_enabled_locked(plugin_id, instance.as_ref(), enabled, None, guard)
             .await
     }
 
@@ -1075,6 +1075,24 @@ impl ExtensionManager {
         access: &PluginAccess,
         enabled: bool,
         allow_claude_cache: bool,
+    ) -> Result<Result<PluginControlOutcome, PluginControlError>, PluginTargetError> {
+        self.set_plugin_target_enabled_with_native(
+            target,
+            access,
+            enabled,
+            allow_claude_cache,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn set_plugin_target_enabled_with_native(
+        &self,
+        target: &PluginTarget,
+        access: &PluginAccess,
+        enabled: bool,
+        allow_claude_cache: bool,
+        native_digest: Option<&str>,
     ) -> Result<Result<PluginControlOutcome, PluginControlError>, PluginTargetError> {
         let guard = self.load_guard.lock().await;
         let instance = self.resolve_plugin_target(target, access).await?;
@@ -1095,9 +1113,78 @@ impl ExtensionManager {
                 | super::PluginOrigin::Bundled => {}
             }
         }
+        let native_approval = if let Some(digest) = native_digest {
+            if !enabled {
+                return Err(PluginTargetError::NativeApproval(
+                    "Native approval requires an enable request".into(),
+                ));
+            }
+            let launch = self.prepare_native_launch(&instance).await?;
+            if launch.approval.digest != digest {
+                return Err(PluginTargetError::NativeApproval(
+                    "Native package changed. Review its current approval digest".into(),
+                ));
+            }
+            Some(launch.approval)
+        } else {
+            None
+        };
         Ok(self
-            .set_plugin_enabled_locked(&instance.plugin_id, Some(&instance), enabled, guard)
+            .set_plugin_enabled_locked(
+                &instance.plugin_id,
+                Some(&instance),
+                enabled,
+                native_approval,
+                guard,
+            )
             .await)
+    }
+
+    pub(crate) async fn native_preview(
+        &self,
+        target: &PluginTarget,
+        access: &PluginAccess,
+    ) -> Result<serde_json::Value, PluginTargetError> {
+        let _guard = self.load_guard.lock().await;
+        let instance = self.resolve_plugin_target(target, access).await?;
+        let launch = self.prepare_native_launch(&instance).await?;
+        let approved =
+            self.plugins_config.read().await.native_approval(&instance) == Some(&launch.approval);
+        Ok(serde_json::json!({
+            "selector": instance.selector(),
+            "declaration": launch.declaration,
+            "digest": launch.approval.digest,
+            "approved": approved,
+        }))
+    }
+
+    pub(super) async fn prepare_native_launch(
+        &self,
+        instance: &PluginInstanceKey,
+    ) -> Result<super::native::PreparedNativeLaunch, PluginTargetError> {
+        let root = self
+            .plugin_registry
+            .read()
+            .await
+            .get_plugin_instance(instance)
+            .ok_or(PluginTargetError::NotFound)?
+            .root_dir
+            .clone();
+        let config = self.plugins_config.read().await;
+        if config.entry(instance).and_then(|entry| entry.trusted) == Some(false) {
+            return Err(PluginTargetError::NativeApproval(
+                "Native approval was forbidden by the operator trust preference".into(),
+            ));
+        }
+        let hosts = config.native_hosts.clone();
+        drop(config);
+        let instance = instance.clone();
+        tokio::task::spawn_blocking(move || {
+            super::native::PreparedNativeLaunch::prepare(&instance, &root, &hosts)
+        })
+        .await
+        .map_err(|error| PluginTargetError::NativeApproval(error.to_string()))?
+        .map_err(|error| PluginTargetError::NativeApproval(error.to_string()))
     }
 
     async fn set_plugin_enabled_locked(
@@ -1105,12 +1192,17 @@ impl ExtensionManager {
         plugin_id: &str,
         instance: Option<&PluginInstanceKey>,
         enabled: bool,
+        native_approval: Option<super::native::NativeApproval>,
         guard: tokio::sync::MutexGuard<'_, ()>,
     ) -> Result<PluginControlOutcome, PluginControlError> {
         use super::plugin_state::{PluginControlPhase, PluginRuntimeOutcome};
         let mut candidate = self.plugins_config.read().await.clone();
-        let preference_changed =
-            instance.is_some_and(|instance| candidate.set_enabled_for(instance, enabled));
+        let preference_changed = instance.is_some_and(|instance| {
+            let enabled_changed = candidate.set_enabled_for(instance, enabled);
+            let native_changed = native_approval
+                .is_some_and(|approval| candidate.set_native_approval(instance, approval));
+            enabled_changed || native_changed
+        });
         let mut outcome = PluginControlOutcome {
             selector: instance.map(PluginInstanceKey::selector),
             plugin_id: plugin_id.to_owned(),

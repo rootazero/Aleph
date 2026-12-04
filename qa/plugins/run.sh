@@ -5,6 +5,7 @@
 #                                  # union, plugin-root expansion, durable config
 #   ./qa/plugins/run.sh install    # Git install validates before publishing
 #                                  # through both the offline CLI and Gateway
+#   ./qa/plugins/run.sh native-approval # approve an exact prepared Pi package
 #   ./qa/plugins/run.sh scaffold   # `aleph plugin init` output really installs
 #   ./qa/plugins/run.sh browse     # marketplace contents are listable, and a
 #                                  # name found that way actually installs
@@ -233,6 +234,25 @@ assert_real_mode() {
 RC=0
 
 case "$SCENARIO" in
+native-approval)
+  say "configure operator-selected Pi runtime"
+  : "${ALEPH_QA_NODE:?Set an absolute path to Node}"
+  : "${ALEPH_QA_PI:?Set an absolute path to the Pi JavaScript entrypoint}"
+  mkdir -p "$ALEPH_HOME/data"
+  python3 - "$ALEPH_QA_NODE" "$ALEPH_QA_PI" "$ALEPH_HOME/data/plugins.toml" <<'PY' || exit 1
+import json
+import sys
+from pathlib import Path
+
+node, pi, config = map(Path, sys.argv[1:])
+node, pi = (path.resolve(strict=True) for path in (node, pi))
+config.write_text(f"[native_hosts.pi]\nexecutable = {json.dumps(str(node))}\nentrypoint = {json.dumps(str(pi))}\n")
+config.chmod(0o600)
+PY
+  start_server || exit 1
+  python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
+  ;;
+
 install)
   say "start server"
   start_server || exit 1
@@ -874,7 +894,7 @@ PY
   fi
   ;;
 *)
-  echo "unknown scenario '$SCENARIO' (manifest | install | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
+  echo "unknown scenario '$SCENARIO' (manifest | install | native-approval | scaffold | trust | browse | marketplaces | scope | visibility | command | exit2 | subagent | dsh | composition | cc-cache)" >&2; exit 2;;
 esac
 
 say "server warnings about plugins"

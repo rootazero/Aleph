@@ -838,9 +838,19 @@ pub enum PluginAction {
     /// always kept (the uninstall response says where it is).
     Uninstall { name: String },
     /// Enable a disabled plugin
-    Enable { name: String },
+    Enable {
+        name: String,
+        /// Approve the reviewed native digest. Use the exact instance selector as NAME.
+        #[arg(long)]
+        native_digest: Option<String>,
+    },
     /// Disable a plugin
-    Disable { name: String },
+    Disable {
+        name: String,
+        /// Interpret NAME as an exact instance selector.
+        #[arg(long)]
+        selector: bool,
+    },
     /// Update an installed plugin to its latest marketplace version
     Update {
         /// Plugin name to update
@@ -855,6 +865,9 @@ pub enum PluginAction {
     Info {
         /// Plugin name or ID
         name: String,
+        /// Review native approval inputs. Use the exact instance selector as NAME.
+        #[arg(long)]
+        native: bool,
     },
     /// Call a plugin tool
     Call {

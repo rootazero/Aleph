@@ -383,7 +383,7 @@ impl MarketplaceManager {
                 let plugin_path = result.installable_path()?;
                 let install_dir =
                     crate::extension::visibility::scope_install_dir(scope, project_dir)?;
-                let (prepared, (plugin_id, warnings)) = installer::prepare_install(
+                let (prepared, (output, warnings)) = installer::prepare_install(
                     plugin_path,
                     &install_dir,
                     plugin_name,
@@ -398,7 +398,7 @@ impl MarketplaceManager {
                 )?;
                 Ok(PreparedMarketplaceInstall {
                     prepared,
-                    plugin_id,
+                    plugin_id: output.plugin_id,
                     warnings,
                     scope,
                     project_dir: project_dir.map(Path::to_path_buf),
@@ -460,7 +460,7 @@ impl MarketplaceManager {
         scope: crate::extension::types::PluginScope,
         project_dir: Option<&Path>,
         force: bool,
-        expected_plugin_id: Option<&str>,
+        live_target: Option<(&str, bool)>,
     ) -> Result<UpdateOutcome, String> {
         let install_dir = crate::extension::visibility::scope_install_dir(scope, project_dir)?;
         let installed_path = install_dir.join(plugin_name);
@@ -500,10 +500,15 @@ impl MarketplaceManager {
                     .parse_dir_fresh(&installed_path)
                     .ok();
                 let incumbent_id = incumbent.as_ref().map(|output| output.plugin_id.as_str());
+                let expected_plugin_id = live_target.map(|(id, _)| id);
                 if expected_plugin_id.is_some() && expected_plugin_id != incumbent_id {
                     return Err("Installed plugin identity changed before update".to_owned());
                 }
-                let installed_version = incumbent.and_then(|output| output.version);
+                let incumbent_native = incumbent.as_ref().and_then(|output| output.native.as_ref());
+                if live_target.is_none() && incumbent_native.is_some() {
+                    return Err("Update a native package through the running Gateway".into());
+                }
+                let installed_version = incumbent.as_ref().and_then(|output| output.version.clone());
                 let candidate_version = result.plugin.version.clone();
 
                 if !force
@@ -520,16 +525,24 @@ impl MarketplaceManager {
                     &install_dir,
                     plugin_name,
                     |candidate| {
-                        let (candidate_id, warnings) = validate_staged_plugin(
+                        let (output, warnings) = validate_staged_plugin(
                             candidate,
                             plugin_name,
                             result.plugin.sha256.as_deref(),
                             "updated",
                         )?;
-                        if expected_plugin_id.is_some_and(|expected| candidate_id != expected) {
+                        if expected_plugin_id.is_some_and(|expected| output.plugin_id != expected) {
                             return Err(
                                 "The update changes the installed plugin's identity".to_owned()
                             );
+                        }
+                        if live_target.is_none() && output.native.is_some() {
+                            return Err("Update a native package through the running Gateway".into());
+                        }
+                        if live_target.is_some_and(|(_, approved)| approved) {
+                            super::native::check_active_update(
+                                &installed_path, incumbent_native, candidate, output.native.as_ref(),
+                            )?;
                         }
                         crate::extension::visibility::scope_install_dir(scope, project_dir)?;
                         Ok(warnings)
@@ -668,7 +681,7 @@ fn validate_staged_plugin(
     plugin_name: &str,
     expected_hash: Option<&str>,
     action: &str,
-) -> Result<(String, Vec<String>), String> {
+) -> Result<(super::manifest::adapter::AdapterOutput, Vec<String>), String> {
     installer::verify_plugin_integrity(candidate, expected_hash)?;
     let output = crate::extension::manifest::adapter::AdapterRegistry::defaults()
         .parse_dir_fresh(candidate)
@@ -687,7 +700,7 @@ fn validate_staged_plugin(
     for warning in &validation.warnings {
         tracing::warn!(plugin = plugin_name, "{}", warning);
     }
-    Ok((output.plugin_id, validation.warnings))
+    Ok((output, validation.warnings))
 }
 
 impl super::ExtensionManager {
@@ -750,6 +763,12 @@ impl super::ExtensionManager {
             super::visibility::ScopeKey::Project(root) => Some(root.clone()),
         };
         let id = instance.plugin_id.clone();
+        let native_approved = self
+            .plugins_config
+            .read()
+            .await
+            .native_approval(&instance)
+            .is_some();
         let result = crate::skill::run_blocking_fs("update marketplace plugin", move || {
             let name = path
                 .file_name()
@@ -775,7 +794,7 @@ impl super::ExtensionManager {
                 scope,
                 project.as_deref(),
                 request.force,
-                Some(&id),
+                Some((&id, native_approved)),
             )
         })
         .await

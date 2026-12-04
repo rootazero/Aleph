@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::extension::capability::{CapabilityDeclaration, CapabilitySource, SourceFormat};
 use crate::extension::manifest::adapter::{AdapterOutput, ImportDiagnostic, ManifestAdapter};
 use crate::extension::manifest::{inputs, parsers, sanitize_plugin_id, validate_plugin_id};
+use crate::extension::native::NativeDeclaration;
 use crate::extension::types::{PluginOrigin, SkillType};
 
 use super::foreign::{checked_path, relative_path};
@@ -169,7 +170,8 @@ fn parse_pi(dir: &Path, root: &Path, package: &Value) -> Result<AdapterOutput> {
             }
         }
     }
-    if capabilities.is_empty() {
+    let native = NativeDeclaration::from_package(package, SourceFormat::Pi)?;
+    if capabilities.is_empty() && native.is_none() {
         let reason = diagnostics
             .first()
             .map(|item| item.message.as_str())
@@ -199,6 +201,7 @@ fn parse_pi(dir: &Path, root: &Path, package: &Value) -> Result<AdapterOutput> {
         },
         permissions: Vec::new(),
         runtime_manifest: None,
+        native,
         diagnostics,
     })
 }

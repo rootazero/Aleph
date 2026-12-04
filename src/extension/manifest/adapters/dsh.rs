@@ -21,6 +21,8 @@ use crate::yaml::{Mapping, Value};
 
 const MCP_CLIENT: &str = "@deepseek-ai/dsh-mcp-client";
 
+use crate::extension::native::NativeDeclaration;
+
 pub struct DshAdapter;
 
 impl ManifestAdapter for DshAdapter {
@@ -232,7 +234,8 @@ fn parse_bundle(root: &Path, package: &Json, patch: &Path) -> Result<AdapterOutp
             Err(error) => diagnose(&mut diagnostics, &path, "SKILL.md", &error.to_string()),
         }
     }
-    if capabilities.is_empty() {
+    let native = NativeDeclaration::from_package(package, SourceFormat::DeepSeekHarness)?;
+    if capabilities.is_empty() && native.is_none() {
         let reason = diagnostics
             .first()
             .map_or("no literal MCP client or skill", |item| {
@@ -278,6 +281,7 @@ fn parse_bundle(root: &Path, package: &Json, patch: &Path) -> Result<AdapterOutp
         },
         permissions: Vec::new(),
         runtime_manifest: Some(manifest),
+        native,
         diagnostics,
     })
 }

@@ -123,6 +123,7 @@ impl ManifestAdapter for AutoDiscoverAdapter {
             },
             permissions: vec![],
             runtime_manifest: super::super::auto_discover_manifest(dir).ok(),
+            native: None,
             diagnostics: Vec::new(),
         })
     }
