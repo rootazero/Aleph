@@ -230,18 +230,28 @@ def run_sample(root, stage, label, sample, binary, wrapper, gateway_port, mock_p
     expected_count = 2 if stage == "attribute" else 1
     if len(observed) != expected_count or len(answers) != expected_count:
         raise RuntimeError(f"{root} expected {expected_count} answers, recorded {len(answers)}, observed {len(observed)} commits")
-    model_requests = [json.loads(line) for line in (root / "requests.jsonl").read_text().splitlines()]
-    tool_turns = sum(bool(request["body"].get("tools")) for request in model_requests)
-    if tool_turns != expected_count + 1:
-        raise RuntimeError(f"{root} expected {expected_count + 1} tool-surfaced model requests, observed {tool_turns}")
+    model_requests = [json.loads(line)["body"] for line in (root / "requests.jsonl").read_text().splitlines()]
+    tool_requests = [body for body in model_requests if body.get("tools")]
+    # Child requests may reach the mock before each Gateway kill. The parent
+    # can quote the task later, so identify the child by its opening message.
+    first_messages = [body["messages"][0] for body in tool_requests if body.get("messages")]
+    child_turns = sum(
+        message.get("role") == "user" and message.get("content") == "qa-child-slow: wait for the operator"
+        for message in first_messages
+    )
+    tool_turns = len(tool_requests) - child_turns
+    if tool_turns != expected_count + 1 or child_turns > (2 if stage == "attribute" else 0):
+        raise RuntimeError(f"{root} expected {expected_count + 1} parent tool requests, "
+                           f"observed {tool_turns} parent and {child_turns} child requests")
     receipt_path = root / "receipt.json"
     receipt = json.loads(receipt_path.read_text()) if receipt_path.is_file() else None
-    signature = {"answers": answers, "tool_surfaced_model_requests": tool_turns,
+    signature = {"answers": answers, "parent_tool_surfaced_model_requests": tool_turns,
                  "resume_receipt": None if receipt is None else {key: receipt.get(key, 0) for key in RECEIPT_FIELDS}}
     timings = {"action_to_first_ms": round((observed[0] - started_ns) / 1_000_000, 3),
                "action_to_last_ms": round((observed[-1] - started_ns) / 1_000_000, 3),
                "boot_to_last_ms": round((observed[-1] - boot_ns) / 1_000_000, 3)}
-    result = dict(stage=stage, label=label, sample=sample, signature=signature, **timings)
+    result = dict(stage=stage, label=label, sample=sample, signature=signature,
+                  child_tool_surfaced_model_requests=child_turns, **timings)
     if competing:
         receipts = json.loads((root / "competing-receipts.json").read_text())
         result["competing_busy"] = sum(receipt.get("busy", 0) for receipt in receipts)
