@@ -1050,7 +1050,8 @@ impl ExtensionManager {
         }
         candidate.save(&self.plugins_config_path).await?;
         let policy = candidate.owner_trust_policy();
-        *self.plugins_config.write().await = candidate;
+        *self.plugins_config.write().await = candidate.clone();
+        self.revoke_native_locked(&candidate, &policy).await;
         self.set_owner_trust_policy(policy);
         Ok(())
     }

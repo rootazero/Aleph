@@ -236,6 +236,8 @@ RC=0
 case "$SCENARIO" in
 native-approval)
   say "configure operator-selected Pi runtime"
+  printf '%s\n' '[{"name":"native_pi_qa-native-approval","input":{"command":"qa-native-approval","args":"capability"}},null]' > "$QA_ROOT/native-pi-tools.json"
+  start_mock /etc/hostname scripted "$QA_ROOT/native-pi-tools.json" "$QA_ROOT/native-pi-model.jsonl" || exit 1
   : "${ALEPH_QA_NODE:?Set an absolute path to Node}"
   : "${ALEPH_QA_PI:?Set an absolute path to the Pi JavaScript entrypoint}"
   mkdir -p "$ALEPH_HOME/data"
@@ -249,6 +251,8 @@ node, pi = (path.resolve(strict=True) for path in (node, pi))
 config.write_text(f"[native_hosts.pi]\nexecutable = {json.dumps(str(node))}\nentrypoint = {json.dumps(str(pi))}\n")
 config.chmod(0o600)
 PY
+  mkdir -p "$QA_ROOT/native-tmp"
+  export TMPDIR="$QA_ROOT/native-tmp"
   start_server || exit 1
   python3 "$HERE/drive_native.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$QA_ROOT" "$INSTALLED" || RC=$?
   ;;
