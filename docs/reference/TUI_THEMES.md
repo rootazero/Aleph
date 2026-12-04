@@ -16,6 +16,8 @@ Legacy names `dark`, `light`, and `terminal` remain accepted. `dark` maps to Amb
 
 `/theme` belongs to the interface where it is entered, not the Gateway command catalog. TUI uses the five palettes and JSON files described here; Panel (wide and phone layouts) uses its existing System / Light / Dark modes and browser-local preference. Selecting a theme in one interface does not change another interface. Pending questions, queued messages and force-insert actions must not turn an appearance command into a conversation message, answer or run cancellation. / `/theme` 归输入它的界面所有，不属于 Gateway 命令目录。TUI 使用本文的五套配色与 JSON 文件；Panel 的宽屏和手机布局使用已有的跟随系统 / 浅色 / 深色模式及浏览器本地偏好。一个界面选主题不会修改另一个界面。待回答问题、排队消息和强制插入操作均不得把外观命令变成对话消息、问题答案或运行取消。
 
+NSH Panel 原生与 Web 通过客户端自己的偏好载入系统、浅色或深色主题及字体缩放。终端配色来自 `/theme`，字体由终端宿主控制。两端复用 [SemanticColor](../../shared/ui_logic/src/transcript/theme_tokens.rs) 的差异与活动角色，增删与状态也有符号或文字提示。 / Native and Web NSH Panel load appearance and font scale through their client preferences. The TUI uses `/theme` and the terminal controls the font. Both surfaces share semantic transcript colors, with marks or text for change types and statuses.
+
 ## Install a community theme / 安装社区主题
 
 Copy a UTF-8 JSON file into `<ALEPH_HOME>/themes/<name>.json`, then run `/theme <name>`. `ALEPH_HOME` defaults to the normal Aleph home directory (usually `~/.aleph`). No server restart or code execution is needed. / 将 UTF-8 JSON 文件复制到上述目录并执行切换命令；未设置时使用默认 Aleph 主目录（通常为 `~/.aleph`），无需重启服务或运行代码。
