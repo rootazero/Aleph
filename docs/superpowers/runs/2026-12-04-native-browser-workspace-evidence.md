@@ -127,6 +127,27 @@ IBus 复测先建立独立 D-Bus 会话，再启动 Xvfb，向 D-Bus 激活环�
 
 单引擎和双引擎样本分别为 2 与 14 个后代进程，RSS 合计 67,232 与 1,179,716 KiB。原始数据保存在本地 `debian-results/validation.djqo8yP1/browser/`，`metrics.json` SHA-256 为 `36b7a50bf046dc3a4a69fbd3d0961d3daf588997c851823abc55b1dde78b2961`，`shutdown.json` 为 `b7a658182c024f5e07377f8538a023799471c36a1305c0208cced77b043814f1`。 / The engine snapshots captured 2 and 14 descendants with 67,232 and 1,179,716 KiB summed RSS. The raw measurements and shutdown timings are stored at the stated hashes.
 
+### Windows x64 MSVC 发行包 / Windows x64 MSVC package
+
+`Windows-test` 使用 Visual Studio x64 开发环境及 `x86_64-pc-windows-msvc` Rust 1.99.1 构建。`windows-build.exit` 记录 `BUILD_EXIT=0`，`zou` 的 `Interactive` / `Limited` 构建任务结果为 `0`。外层 `Start-Process` 的子进程退出码文件为空，保留该文件和构建脚本自身的结果。ZIP 发行资产 `Aleph-26.9.1-windows-x86_64.zip` 的本地、远端 SHA-256 均为 `8a5e388e701f6dde175e403748db516e54f6ac4a9a7aee37433a5cfa28b20e4e`。产物还包含 Inno Setup 源文件 `Aleph.iss`。 / The Visual Studio x64 development environment built with Rust 1.99.1 targeting `x86_64-pc-windows-msvc`. The build script and the interactive Limited task reported success. The outer worker's exit-code file was empty and is retained alongside the build script's own result. The release ZIP matched at both ends. The output also contains the Inno Setup source file `Aleph.iss`.
+
+在本机对 ZIP 生成隔离开发签名清单，`Windows-test` 使用 `nsh-updater` 0.8.0 验证签名，完整替换和回退安装目录。通过真实 RPC 和 Core 锁定的 SQLite 3.53.2，验证升级前对话、候选续写、回退后可读、重新装入候选、恢复停机快照以及原配对设备继续可用。替换和两项数据回放均以 `0` 退出。 / A locally generated development signing manifest authenticated the ZIP. `nsh-updater` 0.8.0 replaced and restored the full installation. Real RPC and Core-pinned SQLite 3.53.2 verified conversation and paired identity across upgrade, rollback, candidate reinstall and stopped snapshot recovery. The updater and both data replays exited `0`.
+
+原生交互任务在 `quser` 确认的 Console Session 1 内运行，检查 `zou`、非提权和前台窗口拥有者，再发送实际按键。经 GUI 兑换一次性票据后打开 Remote Chat，确认浏览工作区入口隐藏。Microsoft Pinyin 的实际预编辑为 `ni`，空格提交「你」，发送后由 SQLite 3.53.2 读取且仅出现一次。通过原生 Win32 Save As 先取消，再保存，验证对话框的拥有者、原始字节及目录无临时文件。Core 驱动和计划任务退出码均为 `0`，监听关闭与 Core 退出均在 0.516 秒内观察到。关闭窗口成功，随后夹具清理仍在后台驻留的 Shell，记录进程退出值 `-1`。 / The native interaction ran in the active, unelevated `zou` console session with foreground ownership checks before input. After redeeming a one-use ticket in the GUI, Remote Chat kept the workspace entry hidden. Microsoft Pinyin produced a real `ni` preedit and committed `你` on Space. The pinned SQLite build found exactly one sent event. The owned Win32 Save As dialog was canceled and then used to save the original bytes, leaving only the expected file. The Core driver and scheduled task exited `0`. Listener closure and Core exit were both observed at 0.516 seconds. The window closed and fixture cleanup stopped the resident Shell, whose process exit was recorded as `-1`.
+
+初轮扩展检查曾发现 Sessions 搜索框按 ArrowDown 后仍持有焦点。该键盘导航检查独立于本次 Pinyin 和 Save As 验收，首轮日志保留。数据库复测使用 `mode=ro` 读取仍存在的 WAL。Windows 原生浏览工作区依赖可用的 Native Local 路径。 / An extended first run found that the Sessions search field retained focus on ArrowDown. Its log preserves the separate keyboard-navigation finding. The database rerun used `mode=ro` so it could read the existing WAL. The Windows native browser workspace depends on a working Native Local path.
+
+| Windows 实机证据 / Evidence | SHA-256 |
+| --- | --- |
+| `windows-build-result.log` | `2cb2395ca4ed3d5f9cb6ada2db36e4c693647ea05544d54440d017744e56fee2` |
+| `windows-results/native-report.json` | `77cffd8d2f0b54718ce2958a557d958c063c8a8738dd9d956560bb698cc919d3` |
+| `windows-results/core-report.json` | `61b1caa88355adda47aa56c3d942ff87590bc52337c127c12ecaaef69de4bf66` |
+| `windows-results/native-chat.png` | `814cef9a3732f1a666a09cfbb48c910bd6647b19587566cf7eaac44c4177ef71` |
+| `windows-results/receipt.exit` | `62298264ecd73f658ebbfeb36edc768b8c81fd84c51658139109e16506f3defb` |
+| `windows-release-replacement.log` | `f981b6e3a5d5debf242506004aa2631cd9691047602fcc1286823ec0b4f650bd` |
+
+保留在同一隔离目录的 Windows 重跑入口为 `python3 rerun-windows-native.py windows-native-replay`。它校验上传的 UI 和 Core 夹具摘要后通过固定 SSH 主机启动交互计划任务。签名替换入口为 `bash sign-pve-archive.sh windows`，随后 `python3 windows-package-run.py "$PWD"`。PVE 夹具布局与重建步骤见[原 PVE 构建与实机回执](2026-11-30-nsh-s6-pve-source-receipt.md)和[三平台整包回执](2026-12-01-nsh-s6-final-package-receipt.md)。 / The same private fixture retains the native replay and archive signing commands. Native replay verifies the uploaded UI and Core drivers and starts the Limited interactive task over pinned SSH. The original PVE receipts describe the fixture layout and reconstruction.
+
 ### Web TLS
 
 本机 Web 初测中，Chromium 加载 WASM 后，Gateway CSP 拦截 NSH 0.8.0 运行时创建的内联 import map，随后无法解析 `nsh`。原工作树产物在相同 Gateway 的 1100 px 原生 TLS 路径复现此故障。 / In the initial local Web run, Chromium loaded WASM before Gateway CSP blocked NSH 0.8.0's generated import map, leaving `nsh` unresolved. The original worktree artifact reproduced that failure at 1100 px over native TLS on the same Gateway.
