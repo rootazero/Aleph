@@ -1,8 +1,7 @@
 // The Panel shell: a fixed two-column frame (menu on the left, the mounted
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
-// rules live in Rust (`aleph/panel`, shared with the Leptos Panel); this file
-// only wires them.
+// rules live in the Rust `aleph/panel` module.
 import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";

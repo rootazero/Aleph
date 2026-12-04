@@ -4,8 +4,8 @@
 //!
 //! - `aleph.rpc` `{ method, params, voice_binding? }` -> `{ result }` | `{ error: { code, message } }`
 //!   Voice RPCs carry a host-only binding to the current authenticated link.
-//! - `aleph.pair` accepts the original Tauri Panel's ticket, device token, or
-//!   legacy shared token. The Panel persists long-lived tokens in NSH Storage.
+//! - `aleph.pair` accepts a bootstrap ticket, device token, or legacy shared
+//!   token. The Panel persists long-lived tokens in NSH Storage.
 //! - `aleph.connect` reconnects with a Panel-supplied token; Local Desktop IPC
 //!   needs no token because the operating system authenticates the same user.
 //! - `aleph.connection` -> the current connection state
@@ -16,9 +16,8 @@
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
 //!
-//! Local uses Desktop IPC when supported. Remote uses the original Tauri
-//! Panel's token authorization through the Gateway WebSocket, without an OS
-//! keychain dependency.
+//! Local uses Desktop IPC when supported. Remote authorizes a token over the
+//! Gateway WebSocket and uses NSH Storage for persistence.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
