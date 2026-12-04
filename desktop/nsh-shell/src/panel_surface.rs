@@ -95,7 +95,7 @@ pub(crate) fn registered() -> bool {
     LOCAL_SOCKET.get().is_some()
 }
 
-#[cfg(all(feature = "embedded-core", unix))]
+#[cfg(all(feature = "embedded-core", any(unix, windows)))]
 pub(crate) fn uses_bundled_gateway() -> bool {
     matches!(LOCAL_SOCKET.get(), Some(None))
 }
