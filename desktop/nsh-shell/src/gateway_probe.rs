@@ -1,9 +1,6 @@
-//! Is an Aleph Gateway answering at a target, and, when it is not, the
-//! sentence that says so. Ported from the Tauri shell's probe, with one
-//! change: a remote HTTPS server must present a certificate this system
-//! trusts. The probe does not accept a self-signed certificate, and a
-//! server that fails that check gets its own message, so the user is not
-//! told it is down.
+//! Checks whether an Aleph Gateway answers at a target. A remote HTTPS
+//! server must present a certificate this system trusts. The probe reports
+//! certificate validation failures separately from connection failures.
 //!
 //! The probe asks `GET /ready` rather than connecting over TCP alone: a CDN
 //! edge, a load balancer or a port-forward to nothing completes the TCP

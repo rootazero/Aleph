@@ -12,8 +12,8 @@
 # Output in <dir>: `aleph-update.json`, the manifest the app's `updater.url`
 # names, and `latest.json.sig`, its signature (nsh-updater always looks for
 # the signature beside the manifest under that name). `nsh update-manifest`
-# calls the manifest `latest.json`; it is renamed so the Tauri app's
-# `latest.json` feed, which the new app does not continue, finds nothing.
+# calls the manifest `latest.json`; the rename keeps the retired desktop
+# updater feed separate from the NSH feed.
 # Publish both files with the archives as assets of one GitHub Release.
 set -euo pipefail
 

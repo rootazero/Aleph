@@ -543,6 +543,7 @@ def receipt(args):
         'nebula_fixture': args.nebula,
         'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
+        'web_assets': 'embedded' if args.embedded_web else 'directory',
     }
     preview_behavior = args.preview_bookmarks and args.gateway_behavior
     preview_settings = args.preview_bookmarks and any((
@@ -562,7 +563,8 @@ def receipt(args):
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(aleph, port, args.web,
+        web_override = None if args.embedded_web else args.web
+        write_config(aleph, port, web_override,
                      memory_enabled=(args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory or args.memory_raw
                      or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
@@ -1013,7 +1015,7 @@ verified = true'''), encoding='utf-8')
                     web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 if args.legacy_credentials:
-                    print('PASS web: legacy ticket and shared token, stored credentials and same-origin NSH pairing', flush=True)
+                    print('PASS web: legacy ticket exchange, replay rejection, shared token removal and same-origin pairing', flush=True)
                 elif preview_behavior:
                     print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
                 elif preview_settings:
@@ -1207,6 +1209,8 @@ def main():
     parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
+    parser.add_argument('--embedded-web', action='store_true',
+                        help='serve the Core-embedded Web assets and use --web for the reference digest only')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
     parser.add_argument('--native-view', type=Path, help='compiled qa/nsh_s3_chat/native-view.swift for native Nebula checks')
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')

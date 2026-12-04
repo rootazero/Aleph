@@ -1,9 +1,8 @@
 //! Token authorization for the existing Remote Gateway endpoint.
 //!
-//! This mirrors the original Tauri Panel: pairing tickets and device tokens
-//! use their prefixed protocol fields; every other secret is the legacy shared
-//! Gateway token. The Panel owns persistence in NSH Storage, not the OS
-//! keychain, so the same flow works on every desktop platform.
+//! Pairing tickets and device tokens use their prefixed protocol fields. The
+//! legacy shared Gateway token uses the generic token field. The Panel owns
+//! persistence in NSH Storage on every desktop platform.
 
 use std::time::Duration;
 

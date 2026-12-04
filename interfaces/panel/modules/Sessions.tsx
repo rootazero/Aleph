@@ -230,12 +230,12 @@ export function Sessions(props: {
       </View>
       <Input value={query()} onChange={({ value }) => { pendingFocus = null; query.set(value); }}
         submitBehavior="submit"
-        captureKeys={platform.os === "macos" ? undefined : ["arrowdown"]}
+        captureKeys={platform.os === "web" ? ["arrowdown"] : undefined}
         onKeyDown={({ key }) => {
-          if (platform.os !== "macos" && key.toLowerCase() === "arrowdown") moveFocus(null, key);
+          if (platform.os === "web" && key.toLowerCase() === "arrowdown") moveFocus(null, key);
         }}
         onKeyPress={({ key }) => {
-          if (platform.os === "macos" && key === "ArrowDown") moveFocus(null, key);
+          if (platform.os !== "web" && key === "ArrowDown") moveFocus(null, key);
         }}
         onSubmit={() => {
           const match = showTeams() ? undefined : displayedSessions()?.[0];
