@@ -53,10 +53,17 @@ pub async fn handle_call_tool(request: JsonRpcRequest) -> JsonRpcResponse {
             );
         }
     };
-    match manager
-        .call_plugin_tool_at(&instance.runtime_key(), &params.handler, params.args)
+    let result = match manager
+        .invoke_native_plugin_command(&instance, &access, &params.handler, params.args.clone())
         .await
     {
+        Some(result) => result,
+        None => manager
+            .call_plugin_tool_at(&instance.runtime_key(), &params.handler, params.args)
+            .await
+            .map_err(Into::into),
+    };
+    match result {
         Ok(result) => JsonRpcResponse::success(request.id, json!({ "result": result })),
         Err(e) => {
             JsonRpcResponse::error(request.id, INTERNAL_ERROR, format!("Tool call failed: {e}"))

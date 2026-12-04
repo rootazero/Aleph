@@ -47,6 +47,7 @@ pub mod mdns_broadcaster;
 pub mod memory_monitor;
 pub mod middleware;
 pub mod model_override;
+pub(crate) mod native_plugin;
 pub mod origin_policy;
 pub(crate) mod panel_project_context;
 pub mod process_announce;

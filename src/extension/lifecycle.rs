@@ -132,6 +132,8 @@ pub enum UnmountError {
         "plugin '{0}' runtime owner retains activation/VM effects; stop/join recovery is not proven (P3)"
     )]
     RuntimeOwnerResidual(String),
+    #[error("native plugin '{id}' failed to stop: {reason}")]
+    NativeStop { id: String, reason: String },
 }
 
 /// One discovered directory, as the load walk names it
@@ -240,7 +242,18 @@ impl ExtensionManager {
                     outcome.error = Some(error.to_string());
                 }
             }
+            if matches!(
+                outcome.runtime_outcome,
+                PluginRuntimeOutcome::Mounted | PluginRuntimeOutcome::NoChange
+            ) {
+                if let Err(error) = self.reconcile_native_locked(instance, false).await {
+                    outcome.runtime_outcome = PluginRuntimeOutcome::Failed;
+                    outcome.error_phase = Some(PluginControlPhase::Reconcile);
+                    outcome.error = Some(error.to_string());
+                }
+            }
         } else {
+            let native_error = self.retire_native_locked(instance).await.err();
             match self.unmount_inner(&instance).await {
                 Ok(report) => {
                     outcome.cleanup_report = cleanup_steps(&report);
@@ -280,7 +293,10 @@ impl ExtensionManager {
                         outcome.runtime_outcome = if changed { PluginRuntimeOutcome::Unmounted } else { PluginRuntimeOutcome::NoChange };
                     }
                 }
-                Err(error @ UnmountError::RuntimeOwnerResidual(_)) => {
+                Err(
+                    error @ (UnmountError::RuntimeOwnerResidual(_)
+                    | UnmountError::NativeStop { .. }),
+                ) => {
                     outcome.runtime_outcome = PluginRuntimeOutcome::Failed;
                     outcome.error_phase = Some(PluginControlPhase::Cleanup);
                     outcome.error = Some(error.to_string());
@@ -288,6 +304,11 @@ impl ExtensionManager {
                 Err(UnmountError::NotFound(_)) => {
                     outcome.runtime_outcome = PluginRuntimeOutcome::NotDiscovered
                 }
+            }
+            if let Some(error) = native_error {
+                outcome.runtime_outcome = PluginRuntimeOutcome::Failed;
+                outcome.error_phase = Some(PluginControlPhase::Cleanup);
+                outcome.error = Some(error.to_string());
             }
         }
     }
@@ -320,6 +341,12 @@ impl ExtensionManager {
             .unambiguous_plugin_instance(id)
             .await
             .ok_or_else(|| UnmountError::NotFound(id.to_owned()))?;
+        self.retire_native_locked(&instance)
+            .await
+            .map_err(|error| UnmountError::NativeStop {
+                id: id.to_owned(),
+                reason: error.to_string(),
+            })?;
         let result = self.unmount_inner(&instance).await;
         self.views().after_transition().await;
         self.sync_runtime_snapshots().await;
@@ -416,6 +443,7 @@ impl ExtensionManager {
                 "Install directory leaves its project"
             );
         }
+        self.retire_native_locked(instance).await?;
         match self.unmount_inner(instance).await {
             Ok(report) => {
                 self.publish_runtime_transition_views().await;
@@ -507,10 +535,25 @@ impl ExtensionManager {
                 });
             }
         };
+        if prepared.is_some() {
+            self.reconcile_native_locked(instance, true)
+                .await
+                .map_err(|error| MountError::ReloadRefused {
+                    id: id.to_owned(),
+                    reason: error.to_string(),
+                })?;
+        } else if let Err(error) = self.retire_native_locked(instance).await {
+            return Err(MountError::Parse {
+                id: id.to_owned(),
+                reason: error.to_string(),
+            });
+        }
         match self.unmount_inner(instance).await {
             Ok(_) | Err(UnmountError::NotMounted(_)) => {}
             Err(UnmountError::NotFound(_)) => return Err(MountError::NotFound(id.to_string())),
-            Err(error @ UnmountError::RuntimeOwnerResidual(_)) => {
+            Err(
+                error @ (UnmountError::RuntimeOwnerResidual(_) | UnmountError::NativeStop { .. }),
+            ) => {
                 return Err(MountError::Parse {
                     id: id.to_owned(),
                     reason: error.to_string(),
@@ -886,7 +929,13 @@ impl ExtensionManager {
                             .unwrap_or_else(|e| e.into_inner())
                             .contains_key(&instance) => {}
                 Ok(()) => match self.mount_parsed(output, record, manifest).await {
-                    Ok(_) => mounted.push(plugin_id),
+                    Ok(_) => {
+                        mounted.push(plugin_id.clone());
+                        if let Err(error) = self.reconcile_native_locked(&instance, false).await {
+                            tracing::warn!(selector = %instance.selector(), %error, "native plugin startup failed");
+                            summary.errors.push(format!("{plugin_id}: {error}"));
+                        }
+                    }
                     Err(e) => {
                         summary.errors.push(format!("{plugin_id}: {e}"));
                         failed.push((plugin_id, e));
@@ -1789,6 +1838,9 @@ impl ExtensionManager {
 
     /// Dispose every scope without writing rows — discovery rebuilds them.
     async fn unmount_all(&self) -> ExtensionResult<()> {
+        self.retire_all_native_locked()
+            .await
+            .map_err(|error| super::error::ExtensionError::Runtime(error.to_string()))?;
         let owners: Vec<_> = self
             .runtime_owners
             .lock()
