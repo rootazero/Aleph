@@ -909,6 +909,7 @@ mod tests {
 
     fn spawned(request_id: &str) -> SessionEventRecord {
         rec(SessionEvent::SubagentSpawned {
+            attribution: None,
             turn_id: uuid::Uuid::nil(),
             child_id: child(request_id),
             flow: "researcher".to_string(),
@@ -1014,6 +1015,7 @@ mod tests {
         };
         let events = vec![
             rec(SessionEvent::SubagentSpawned {
+                attribution: None,
                 turn_id: uuid::Uuid::nil(),
                 child_id: anon.clone(),
                 flow: "researcher".to_string(),
@@ -1310,6 +1312,7 @@ mod tests {
         let tool = counting_tool(
             counter.clone(),
             vec![rec(SessionEvent::SubagentSpawned {
+                attribution: None,
                 turn_id: TurnId::new_v4(),
                 child_id: bg_child("agent-a", "req-1"),
                 flow: "explore".into(),
@@ -1338,6 +1341,7 @@ mod tests {
             counter.clone(),
             /* parent */
             vec![rec(SessionEvent::SubagentSpawned {
+                attribution: None,
                 turn_id: TurnId::new_v4(),
                 child_id: bg_child("agent-a", "req-1"),
                 flow: "explore".into(),
@@ -1425,6 +1429,7 @@ mod tests {
             .emit_event(
                 &parent,
                 SessionEvent::SubagentSpawned {
+                    attribution: None,
                     turn_id: TurnId::new_v4(),
                     child_id: child_id.clone(),
                     flow: "explore".into(),
