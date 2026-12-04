@@ -346,6 +346,284 @@ fn special_shadowing_respects_the_requested_scope() {
     );
 }
 
+#[test]
+fn execution_attempt_round_trips_replay_attestation() {
+    let mut wire = json!({
+        "attempt_id": "00000000-0000-0000-0000-000000000001",
+        "target": {"namespace": TOOL_NAMESPACE, "name": "memory_runtime_status"},
+        "input": {"public_json": {}},
+        "owner_generation": 7
+    });
+    let old: ToolExecutionAttempt = serde_json::from_value(wire.clone()).unwrap();
+    assert!(old.replay.is_none());
+    assert_eq!(serde_json::to_value(old).unwrap(), wire);
+
+    wire["replay"] = json!({
+        "version": "v1",
+        "fingerprint": format!("v1:{}", "a".repeat(64)),
+        "owner_user_id": "member",
+        "scope_id": "personal:member"
+    });
+    let attested: ToolExecutionAttempt = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(attested).unwrap(), wire);
+    wire["replay"]["version"] = json!("v2");
+    let future: ToolExecutionAttempt = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        future.replay,
+        Some(alephcore::session::tool_execution::ReplayAttestation::Unsupported)
+    );
+}
+
+#[tokio::test]
+async fn replay_evidence_requires_one_unsettled_attested_root_admission() {
+    use alephcore::session::events::{Durability, ParkReason, Retire};
+    use alephcore::session::replay::RecoveryCut;
+    use alephcore::session::store::ReplayClaimResult;
+    use alephcore::session::tool_execution::ReplayAttestation;
+    use alephcore::tools::descriptor::{ReplayContractFingerprint, ReplayPolicy, ToolCallIdentity};
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let store = SqliteEventStore::new(conn);
+    let session = SessionId::ephemeral("replay-evidence");
+    let fingerprint = ReplayContractFingerprint::parse(&format!("v1:{}", "a".repeat(64))).unwrap();
+    store
+        .append_batch(
+            &session,
+            1,
+            &[(
+                SessionEvent::RunStarted {
+                    run_id: "crashed".into(),
+                    at: 1,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance: Default::default(),
+                },
+                1,
+            )],
+            None,
+            Durability::Barrier,
+        )
+        .await
+        .unwrap();
+
+    let keys = [Uuid::from_u128(1), Uuid::from_u128(2)].map(|turn_id| ToolExecutionKey {
+        turn_id,
+        call_id: "reused".into(),
+    });
+    for (key, request_seq, attempt_id) in [(&keys[0], 2, 10), (&keys[1], 5, 20)] {
+        store
+            .append_batch(
+                &session,
+                request_seq,
+                &[
+                    (
+                        SessionEvent::ToolCallRequested {
+                            turn_id: key.turn_id,
+                            call_id: key.call_id.clone(),
+                            name: "memory_runtime_status".into(),
+                            input: json!({"before_guardrails": true}),
+                            identity: Some(ToolCallIdentity {
+                                schema_version: 1,
+                                revision: 7,
+                                replay_policy: ReplayPolicy::Safe,
+                                replay_contract_fingerprint: Some(fingerprint),
+                            }),
+                            at: 2,
+                        },
+                        2,
+                    ),
+                    (
+                        SessionEvent::ToolExecutionTracked {
+                            key: key.clone(),
+                            parent: None,
+                            operation_owner_user_id: None,
+                            at: 2,
+                        },
+                        2,
+                    ),
+                ],
+                None,
+                Durability::Barrier,
+            )
+            .await
+            .unwrap();
+        store
+            .append_tool_execution(
+                &session,
+                &SessionEvent::ToolExecutionAdmitted {
+                    key: key.clone(),
+                    attempt: ToolExecutionAttempt {
+                        attempt_id: Uuid::from_u128(attempt_id),
+                        target: tool_id("memory_runtime_status"),
+                        input: ToolExecutionInputEvidence::PublicJson(json!({})),
+                        owner_generation: Some(9),
+                        replay: Some(ReplayAttestation::V1 {
+                            fingerprint,
+                            owner_user_id: "member".into(),
+                            scope_id: "personal:member".into(),
+                            project_root: None,
+                        }),
+                    },
+                    at: 2,
+                },
+                2,
+            )
+            .await
+            .unwrap();
+    }
+    let mut snapshot = store.load_recovery_events(&session).await.unwrap();
+    assert_eq!(
+        snapshot.cut,
+        Some(RecoveryCut {
+            head: 7,
+            retirement_generation: 0
+        })
+    );
+    let reduced = reduce_recovery_run(&snapshot).unwrap();
+    assert_eq!(reduced.replay_candidates.len(), 2);
+    for (candidate, request_seq, attempt_id, key) in [
+        (&reduced.replay_candidates[0], 2, 10, &keys[0]),
+        (&reduced.replay_candidates[1], 5, 20, &keys[1]),
+    ] {
+        assert_eq!(candidate.dispatch.request_seq, request_seq);
+        assert_eq!(&candidate.dispatch.key, key);
+        assert_eq!(candidate.attempt_id, Uuid::from_u128(attempt_id));
+        assert_eq!(candidate.input, json!({}));
+    }
+
+    let first_admission = snapshot.events[3].clone();
+    let original_events = snapshot.events.clone();
+    for case in [
+        "unadmitted",
+        "duplicate",
+        "withheld",
+        "unsupported",
+        "isolated",
+        "child",
+        "parked",
+        "denied",
+        "settled",
+        "earlier_run",
+    ] {
+        snapshot.events.clone_from(&original_events);
+        let extra = match case {
+            "unadmitted" => {
+                snapshot.events.remove(3);
+                None
+            }
+            "duplicate" => Some(first_admission.event.clone()),
+            "withheld" | "unsupported" => {
+                let SessionEvent::ToolExecutionAdmitted { attempt, .. } =
+                    &mut snapshot.events[3].event
+                else {
+                    panic!("expected admission")
+                };
+                if case == "withheld" {
+                    attempt.input = ToolExecutionInputEvidence::Withheld;
+                } else {
+                    attempt.replay = Some(ReplayAttestation::Unsupported);
+                }
+                None
+            }
+            "isolated" | "child" => {
+                let SessionEvent::ToolExecutionTracked {
+                    parent,
+                    operation_owner_user_id,
+                    ..
+                } = &mut snapshot.events[2].event
+                else {
+                    panic!("expected tracking")
+                };
+                if case == "child" {
+                    *parent = Some(keys[1].clone());
+                } else {
+                    *operation_owner_user_id = Some("member".into());
+                }
+                None
+            }
+            "parked" => Some(SessionEvent::ToolCallParked {
+                turn_id: keys[0].turn_id,
+                call_id: keys[0].call_id.clone(),
+                reason: ParkReason::Approval,
+            }),
+            "denied" => Some(SessionEvent::ToolCallDenied {
+                turn_id: keys[0].turn_id,
+                call_id: keys[0].call_id.clone(),
+                reason: "denied".into(),
+                at: 3,
+            }),
+            "settled" => Some(SessionEvent::ToolExecutionSettled {
+                key: keys[0].clone(),
+                attempt_id: Uuid::from_u128(10),
+                settlement: ToolExecutionSettlement::Succeeded,
+                at: 3,
+            }),
+            "earlier_run" => Some(SessionEvent::RunStarted {
+                run_id: "later".into(),
+                at: 3,
+                project_root: None,
+                envelope: None,
+                telecom_provenance: Default::default(),
+            }),
+            _ => unreachable!(),
+        };
+        if let Some(event) = extra {
+            let mut record = original_events[6].clone();
+            record.seq = 8;
+            record.created_at_ms = 3;
+            record.event = event;
+            snapshot.events.push(record);
+            snapshot.cut = Some(RecoveryCut {
+                head: 8,
+                retirement_generation: 0,
+            });
+        } else {
+            snapshot.cut = Some(RecoveryCut {
+                head: 7,
+                retirement_generation: 0,
+            });
+        }
+        let result = reduce_recovery_run(&snapshot).unwrap();
+        assert!(
+            result
+                .replay_candidates
+                .iter()
+                .all(|candidate| candidate.dispatch.request_seq != 2),
+            "{case}"
+        );
+    }
+    let (first, second) = tokio::join!(
+        store.claim_replay_call(&session, &reduced.replay_candidates[0]),
+        store.claim_replay_call(&session, &reduced.replay_candidates[1]),
+    );
+    let (ReplayClaimResult::Claimed(first), ReplayClaimResult::Claimed(second)) =
+        (first.unwrap(), second.unwrap())
+    else {
+        panic!("calls in separate turns must retain independent replay budgets");
+    };
+    assert!(store.validates_replay_claim(&first).await.unwrap());
+    assert!(store.validates_replay_claim(&second).await.unwrap());
+    store
+        .append_batch(&session, 8, &[], Some(Retire::From(4)), Durability::Barrier)
+        .await
+        .unwrap();
+    assert!(!store.validates_replay_claim(&first).await.unwrap());
+    assert!(!store.validates_replay_claim(&second).await.unwrap());
+    let retired = store.load_recovery_events(&session).await.unwrap();
+    assert_eq!(
+        retired.cut,
+        Some(RecoveryCut {
+            head: 7,
+            retirement_generation: 1
+        })
+    );
+    assert!(reduce_recovery_run(&retired)
+        .unwrap()
+        .replay_candidates
+        .is_empty());
+}
+
 #[tokio::test]
 async fn sqlite_recovery_preserves_four_dispatch_outcomes() {
     use ToolExecutionState::{Legacy, Settled, Unadmitted, Unknown};
@@ -400,6 +678,7 @@ async fn sqlite_recovery_preserves_four_dispatch_outcomes() {
                                 json!({"rewritten": true}),
                             ),
                             owner_generation: Some(0),
+                            replay: None,
                         },
                         at: 2,
                     },

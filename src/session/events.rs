@@ -1102,6 +1102,7 @@ pub(crate) mod fixtures {
                         },
                         input: crate::session::ToolExecutionInputEvidence::Withheld,
                         owner_generation: None,
+                        replay: None,
                     },
                     at: 1,
                 },
