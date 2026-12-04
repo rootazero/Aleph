@@ -2852,6 +2852,19 @@ pub(crate) fn key(surface: &Rc<Surface>, event: &KeyEvent) -> bool {
         {
             forward(&input)
         }
+        // Report plain Down for a single-line field, while leaving any IME
+        // candidate navigation to RichEdit.
+        _ if vk == VK_DOWN.0
+            && !multiline
+            && !m.shift
+            && !m.ctrl
+            && !m.alt
+            && !m.meta
+            && input.composing.get().is_none() =>
+        {
+            key_press(surface, &view, "ArrowDown");
+            false
+        }
         _ if vk == VK_BACK.0 || vk == VK_DELETE.0 => {
             if !editable {
                 return true;

@@ -27,6 +27,7 @@ MESSAGE = 'Persisted chat message before restart'
 NOTICE = 'This conversation was deleted in another window.'
 BACKENDS = ('file', 'sqlite')
 SCENARIOS = ('rename', 'subagents-rename', 'cold-delete')
+WORKBENCH = 'workbench'
 SUBAGENT_PROMPT = 'Start the native rename fixture subagent'
 SUBAGENT_TASK = 'Native rename fixture child'
 SUBAGENT_CALL = 'toolu_native_rename_subagent'
@@ -251,7 +252,16 @@ def verify_rename(helper, a, b, key, out):
     ))
     elapsed_ms = round((time.monotonic() - started) * 1000)
     native(helper, 'press', b, f'Open chat {RENAMED_TITLE}')
-    wait_for(helper, b, out / 'b-renamed-chat.json', lambda labels: key in labels and MESSAGE in labels)
+    wait_for(helper, b, out / 'b-renamed-chat.json', lambda labels: {RENAMED_TITLE, MESSAGE} <= labels)
+    # Leave B in Chat while A changes the same conversation again.
+    native(helper, 'press', a, f'Rename {RENAMED_TITLE}')
+    wait_for(helper, a, out / 'a-reopened-rename-form.json', lambda labels: 'Conversation title' in labels)
+    native(helper, 'replace-text', a, RENAMED_TITLE, TITLE)
+    wait_for(helper, a, out / 'a-restored-title-edited.json', lambda labels: TITLE in labels)
+    native(helper, 'press', a, 'Save conversation title')
+    wait_for(helper, b, out / 'b-chat-title-updated.json', lambda labels: (
+        TITLE in labels and MESSAGE in labels and RENAMED_TITLE not in labels
+    ))
     return elapsed_ms
 
 
@@ -270,14 +280,14 @@ def verify_subagents_rename(helper, a, b, key, out):
              lambda labels: f'Open chat {RENAMED_TITLE}' in labels)
     native(helper, 'press', b, f'Open chat {RENAMED_TITLE}')
     wait_for(helper, b, out / 'b-subagents-linked-chat.json',
-             lambda labels: {key, MESSAGE, SUBAGENT_PROMPT} <= labels)
+             lambda labels: {RENAMED_TITLE, MESSAGE, SUBAGENT_PROMPT} <= labels)
     return elapsed_ms
 
 
 def verify_cold_delete(helper, a, b, key, out):
     native(helper, 'press', b, f'Open chat {TITLE}')
     wait_for(helper, b, out / 'b-chat-before.json',
-             lambda labels: key in labels and MESSAGE in labels)
+             lambda labels: {TITLE, MESSAGE} <= labels)
     native(helper, 'press', a, f'Delete {TITLE}')
     wait_for(helper, a, out / 'a-delete-confirmation.json',
              lambda labels: 'Delete conversation' in labels)
@@ -292,23 +302,95 @@ def verify_cold_delete(helper, a, b, key, out):
     return round((time.monotonic() - started) * 1000)
 
 
-def verify_windows(helper, shell, root, env, endpoint, key, out, report):
+def verify_workbench(helper, pid, gateway, key, root, out, report):
+    from fixture_provider import APPROVAL_CONTENT, APPROVAL_FILE
+
+    # This row must be outside the initial viewport before following the link.
+    native(helper, 'press', pid, 'Open subagents')
+    group = f'Show {TITLE} in Sessions'
+    wait_for(helper, pid, out / 'subagents.json', lambda labels: group in labels)
+    native(helper, 'press', pid, group)
+    target = f'Open chat {TITLE}'
+    wait_for(helper, pid, out / 'linked-row.json', lambda labels: target in labels)
+    linked = json.loads((out / 'linked-row.json').read_text())
+    require(any(target in row['labels'] and row.get('selected') for row in linked),
+            'linked row is visible but is not marked selected')
+    native(helper, 'press', pid, target)
+    wait_for(helper, pid, out / 'linked-chat.json', lambda labels: {TITLE, MESSAGE} <= labels)
+
+    width, height = map(float, native(helper, 'size', pid, 560, 700).split())
+    report['window_points'] = {'width': width, 'height': height}
+    wait_for(helper, pid, out / 'narrow-chat.json', lambda labels: 'Back to sessions' in labels)
+    long_title = f'{TITLE} — reviewing unresolved handoffs from the native workbench and both backends'
+    with desktop_rpc(gateway.endpoint) as call:
+        call('sessions.set_topic', {'session_key': key, 'topic': long_title})
+    wait_for(helper, pid, out / 'narrow-long-title.json', lambda labels: {long_title, 'Back to sessions'} <= labels)
+    native(helper, 'press', pid, 'Back to sessions')
+    target = f'Open chat {long_title}'
+    wait_for(helper, pid, out / 'narrow-sessions.json', lambda labels: {'Search conversations', target} <= labels)
+    def in_chat(labels):
+        return {long_title, MESSAGE, 'Message Aleph'} <= labels
+
+    native(helper, 'arrow-from-text', pid, 'Search conversations', long_title)
+    focused = json.loads(native(helper, 'list', pid))
+    write_json(out / 'keyboard-row.json', focused)
+    if not any(target in row['labels'] and row.get('focused') for row in focused):
+        report['arrow_error'] = 'Down arrow did not move keyboard focus to the matching conversation'
+    native(helper, 'submit-text', pid, 'Search conversations', long_title)
+    try:
+        wait_for(helper, pid, out / 'keyboard-chat.json', in_chat, timeout=5)
+    except RuntimeError as failure:
+        report['keyboard_error'] = str(failure)
+        # Keep collecting independent approval and reconnect evidence.
+        native(helper, 'press', pid, target)
+        wait_for(helper, pid, out / 'ax-open-chat.json', in_chat)
+    else:
+        focused = json.loads(native(helper, 'list', pid))
+        write_json(out / 'composer-focus.json', focused)
+        if not any(row.get('role') == 'AXTextArea' and 'Message' in row['labels'] and row.get('focused')
+                   for row in focused):
+            report['keyboard_error'] = 'keyboard navigation did not focus the composer'
+
+    with desktop_rpc(gateway.endpoint) as call:
+        call('chat.send', {'session_key': key, 'message': 'Approve fixture write'})
+    wait_for(helper, pid, out / 'pending-approval.json', lambda labels: {'Waiting for approval', 'Allow once'} <= labels)
+    require(not list(root.rglob(APPROVAL_FILE)), 'fixture effect happened before approval')
+    native(helper, 'press', pid, 'Allow once')
+    wait_for(helper, pid, out / 'approved.json', lambda labels: (
+        'Allow once' not in labels and 'Waiting for approval' not in labels
+    ))
+    deadline = time.monotonic() + 15
+    while not (files := list(root.rglob(APPROVAL_FILE))) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    require(len(files) == 1 and files[0].read_text() == APPROVAL_CONTENT,
+            'approved effect did not reach the isolated workspace')
+    gateway.stop()
+    wait_for(helper, pid, out / 'disconnected.json', lambda labels: {'Disconnected from Aleph', 'Reconnect'} <= labels)
+    require('arrow_error' not in report, report.get('arrow_error'))
+    require('keyboard_error' not in report, report.get('keyboard_error'))
+
+
+def verify_windows(helper, shell, root, env, endpoint, key, out, report, gateway):
     with ExitStack() as cleanup:
         pids = {}
         report['windows'] = pids
         scenario = report['scenario']
         sidebar = ('Open Sessions', '打开会话')
-        for name in ('a', 'b'):
+        names = ('a',) if scenario == WORKBENCH else ('a', 'b')
+        for name in names:
             pid, overview = open_native_panel(helper, shell, name, root, env, endpoint, out, report, sidebar)
             cleanup.callback(stop_shell, pid)
             require(pid not in pids.values(), 'expected two distinct native NSH processes')
             pids[name] = pid
-            if name == 'b' and scenario == 'subagents-rename':
+            if scenario == WORKBENCH or (name == 'b' and scenario == 'subagents-rename'):
                 continue
             native(helper, 'press', pid, next(x for x in sidebar if x in overview))
             wait_for(helper, pid, out / f'{name}-sessions-before.json',
                      lambda labels: f'Open chat {TITLE}' in labels)
 
+        if scenario == WORKBENCH:
+            verify_workbench(helper, pids['a'], gateway, key, root, out, report)
+            return
         a, b = pids['a'], pids['b']
         if scenario == 'rename':
             report['rename_ms'] = verify_rename(helper, a, b, key, out)
@@ -337,23 +419,41 @@ def run_case(args, helper, scenario, backend):
             env = {'PATH': os.environ['PATH'], 'LANG': 'en_US.UTF-8', 'HOME': str(home),
                    'ALEPH_HOME': str(aleph), 'TMPDIR': str(root)}
             server = args.server
-            if scenario == 'subagents-rename':
+            if scenario in ('subagents-rename', WORKBENCH):
                 server = stage_subagent_fixture(server, args.subagents_provider, root, aleph, out, cleanup)
+            if scenario == WORKBENCH:
+                config_path = aleph / 'config.toml'
+                with config_path.open('a', encoding='utf-8') as config:
+                    config.write('\n[policies]\nexec_tier = "ask"\n'
+                                 '\n[gateway.rate_limit.rpc_heavy]\nmax_requests = 80\n'
+                                 '\n[gateway.rate_limit.rpc_write]\nmax_requests = 80\n')
+                overrides = Path(__file__).resolve().parent.parent / 'plan_handoff' / 'add_overrides.py'
+                subprocess.run([sys.executable, overrides, config_path, 'subagent=allow'], check=True)
             with (out / 'gateway.log').open('w', encoding='utf-8') as log:
                 gateway = Gateway(server, root, env, port, log)
                 try:
                     gateway.start('seed.sock')
                     report['seed_gateway_pid'] = gateway.child.pid
-                    key = seed_session(gateway.endpoint, mode='work' if scenario == 'subagents-rename' else 'chat')
+                    key = seed_session(gateway.endpoint, mode='work' if scenario in ('subagents-rename', WORKBENCH) else 'chat')
                     report['session_key'] = key
                     gateway.stop()
                     gateway.start('restart.sock')
                     report['restarted_gateway_pid'] = gateway.child.pid
                     require(report['seed_gateway_pid'] != gateway.child.pid,
                             'expected a new Gateway process after restart')
-                    if scenario == 'subagents-rename':
+                    if scenario in ('subagents-rename', WORKBENCH):
                         report['subagent'] = start_subagent(gateway.endpoint, key)
-                    verify_windows(helper, args.shell, root, env, gateway.endpoint, key, out, report)
+                    if scenario == WORKBENCH:
+                        with desktop_rpc(gateway.endpoint) as call:
+                            for index in range(32):
+                                title = f'Fixture conversation {index:02} with a long title to exercise the narrow session list'
+                                other_key = call('chat.send', {'message': title, 'mode': 'chat'})['session_key']
+                                call('sessions.set_topic', {'session_key': other_key, 'topic': title})
+                            rows = call('sessions.list', {})['sessions']
+                            report['session_count'] = len(rows)
+                            report['target_index'] = next(i for i, row in enumerate(rows) if row['key'] == key)
+                            require(report['target_index'] >= 24, 'handoff target must be near the end of the list')
+                    verify_windows(helper, args.shell, root, env, gateway.endpoint, key, out, report, gateway)
                     report['status'] = 'PASS'
                 finally:
                     if gateway.child is not None:
@@ -374,7 +474,8 @@ def main():
     parser.add_argument('--shell', type=Path, required=True, help='path to aleph-nsh-shell built with tsx-panel')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     parser.add_argument('--backend', choices=BACKENDS, help='run one backend (default: both)')
-    parser.add_argument('--scenario', choices=SCENARIOS, help='run one scenario (default: all)')
+    parser.add_argument('--scenario', choices=(*SCENARIOS, WORKBENCH),
+                        help='run one scenario (default: the three cross-window cases)')
     parser.add_argument('--subagents-provider', type=Path,
                         help='companion executable (default: next to aleph-server)')
     args = parser.parse_args()
@@ -385,7 +486,7 @@ def main():
         if not path.is_file() or not os.access(path, os.X_OK):
             parser.error(f'--{name} is not an executable: {path}')
         setattr(args, name, path)
-    if args.scenario in (None, 'subagents-rename'):
+    if args.scenario in (None, 'subagents-rename', WORKBENCH):
         companion = args.subagents_provider or args.server.with_name('aleph-subagents-provider')
         args.subagents_provider = companion.resolve()
         if not companion.is_file() or not os.access(companion, os.X_OK):

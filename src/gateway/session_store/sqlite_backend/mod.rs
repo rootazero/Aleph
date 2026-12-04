@@ -56,6 +56,92 @@ impl SessionStore for SessionManager {
         None
     }
 
+    async fn ensure_child_session(
+        &self,
+        relation: &crate::session::store::SubagentRelation,
+    ) -> Result<SessionMetadata, SessionStoreError> {
+        let key = relation.child.to_key_string();
+        let parent_key = relation.parent.to_key_string();
+        let db_error = |e: rusqlite::Error| SessionStoreError::DatabaseError(e.to_string());
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| SessionStoreError::DatabaseError(e.to_string()))?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let parent = tx
+            .query_row(
+                &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE key = ?1"),
+                params![parent_key],
+                map_session_metadata,
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or_else(|| SessionStoreError::NotFound(parent_key.clone()))?;
+        let mut expected = super::child::child_metadata(&parent, relation)?;
+        let existing = tx
+            .query_row(
+                &format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE key = ?1"),
+                params![key],
+                map_session_metadata,
+            )
+            .optional()
+            .map_err(db_error)?;
+        if let Some(existing) = existing {
+            super::child::validate_existing(&existing, &expected)?;
+            return Ok(existing);
+        }
+        // Orphan message rows predate this metadata. Restore their display
+        // summary under the same transaction as the authenticated identity.
+        let rows = {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT role, content, timestamp FROM messages WHERE session_key = ?1
+                 ORDER BY {}, id",
+                    crate::session::projection::TRANSCRIPT_ANCHOR_SQL
+                ))
+                .map_err(db_error)?;
+            let rows = stmt
+                .query_map(params![key], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                })
+                .map_err(db_error)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?
+        };
+        super::child::restore_summary(
+            &mut expected,
+            rows.iter()
+                .map(|(role, content, at)| (role.as_str(), content.as_str(), *at)),
+        );
+        tx.execute(
+            "INSERT INTO sessions (key, agent_id, session_type, created_at, last_active_at,
+                state, parent_session_key, owner_user_id, scope_id, message_count,
+                derived_title, last_message_preview)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'created', ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                expected.key,
+                expected.agent_id,
+                expected.session_type,
+                expected.created_at,
+                expected.last_active_at,
+                expected.parent_session_key,
+                expected.owner_user_id,
+                expected.scope_id,
+                expected.message_count,
+                expected.derived_title,
+                expected.last_message_preview
+            ],
+        )
+        .map_err(db_error)?;
+        tx.commit().map_err(db_error)?;
+        Ok(expected)
+    }
+
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError> {
         self.get_or_create(key).await.map_err(map_err)
     }

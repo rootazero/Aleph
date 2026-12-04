@@ -16,6 +16,9 @@ use crate::sync_primitives::Arc;
 pub(crate) mod meta;
 #[cfg(target_os = "linux")]
 mod shell_session;
+mod transcript_index;
+#[cfg(test)]
+mod transcript_index_tests;
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use shell_session::{ShellSessionGuard, ShellSessionIdentity};
@@ -194,6 +197,9 @@ pub struct FileSessionStore {
     /// Per-session-key locks for `metadata.json`. Everything that writes goes
     /// through these — see the [`meta`] module doc for why.
     metadata_locks: meta::MetaLocks,
+    transcript_indexes: transcript_index::TranscriptIndexes,
+    #[cfg(test)]
+    transcript_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl FileSessionStore {
@@ -218,6 +224,9 @@ impl FileSessionStore {
             raw_memory_writer: None,
             memory_runtime: None,
             metadata_locks: meta::MetaLocks::new(),
+            transcript_indexes: transcript_index::TranscriptIndexes::default(),
+            #[cfg(test)]
+            transcript_reads: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -492,6 +501,7 @@ impl FileSessionStore {
         key: &str,
         msg: &MessageRecord,
     ) -> Result<(), SessionStoreError> {
+        self.transcript_indexes.invalidate(key);
         let dir = self.session_dir(key);
         tokio::fs::create_dir_all(&dir).await.map_err(|e| {
             SessionStoreError::DatabaseError(format!("Failed to create session dir: {e}"))
@@ -525,6 +535,9 @@ impl FileSessionStore {
         key: &str,
         limit: Option<usize>,
     ) -> Result<Vec<MessageRecord>, SessionStoreError> {
+        #[cfg(test)]
+        self.transcript_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = self.transcript_path(key);
         if !path.exists() {
             return Ok(Vec::new());
@@ -575,7 +588,13 @@ impl FileSessionStore {
         key_str: &str,
         messages: &[MessageRecord],
     ) -> Result<(), SessionStoreError> {
-        write_transcript_atomic(&self.transcript_path(key_str), messages).await
+        self.transcript_indexes.invalidate(key_str);
+        write_transcript_atomic(&self.transcript_path(key_str), messages).await?;
+        self.transcript_indexes.insert(
+            key_str,
+            transcript_index::TranscriptIndex::from_rows(key_str, messages),
+        );
+        Ok(())
     }
 }
 
@@ -691,6 +710,33 @@ impl SessionStore for FileSessionStore {
 
     fn transcript_file(&self, key: &SessionKey) -> Option<PathBuf> {
         transcript_path_under(&self.config.base_dir, &key.to_key_string())
+    }
+
+    async fn ensure_child_session(
+        &self,
+        relation: &crate::session::store::SubagentRelation,
+    ) -> Result<SessionMetadata, SessionStoreError> {
+        let parent = self
+            .read_metadata(&relation.parent.to_key_string())
+            .await?
+            .ok_or_else(|| SessionStoreError::NotFound(relation.parent.to_key_string()))?;
+        let mut expected = super::child::child_metadata(&parent, relation)?;
+        let key = relation.child.to_key_string();
+        let mut guard = self.lock_metadata(&key).await?;
+        if let Some(existing) = guard.existing_mut() {
+            super::child::validate_existing(existing, &expected)?;
+            return Ok(existing.clone());
+        }
+        let rows = self.read_transcript(&key, None).await?;
+        super::child::restore_summary(
+            &mut expected,
+            rows.iter()
+                .map(|r| (r.role.as_str(), r.content.as_str(), r.timestamp)),
+        );
+        guard.insert(expected);
+        let meta = guard.commit().await?;
+        self.emit_session_changed(&key, "create", Some(&meta));
+        Ok(meta)
     }
 
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError> {
@@ -834,6 +880,7 @@ impl SessionStore for FileSessionStore {
     async fn delete_session(&self, key: &SessionKey) -> Result<DeleteResult, SessionStoreError> {
         let key_str = key.to_key_string();
         let mut permit = self.metadata_locks.acquire(&key_str).await;
+        self.transcript_indexes.invalidate(&key_str);
         let dir = self.session_dir(&key_str);
         if !dir.exists() {
             return Ok(DeleteResult { deleted: false });
@@ -928,6 +975,7 @@ impl SessionStore for FileSessionStore {
         // and could leave a meta count out of sync with the on-disk file.
         // (Twin of the truncate / delete / restore TOCTOU; same fix.)
         let mut guard = self.lock_metadata(&key_str).await?;
+        self.transcript_indexes.invalidate(&key_str);
         let transcript = self.transcript_path(&key_str);
         let deleted = transcript.exists();
         if deleted {
@@ -985,9 +1033,35 @@ impl SessionStore for FileSessionStore {
             .unwrap_or_else(chrono::Utc::now);
         msg.timestamp = at.timestamp_millis();
         let mut guard = self.lock_metadata(&key_str).await?;
-        self.append_transcript(&key_str, &msg).await?;
+        let source_seq = crate::session::projection::parse_source_seq(&msg.id, &key_str);
+        let mut index = if source_seq.is_some() {
+            Some(match self.transcript_indexes.take(&key_str) {
+                Some(index) => index,
+                None => transcript_index::TranscriptIndex::from_rows(
+                    &key_str,
+                    &self.read_transcript(&key_str, None).await?,
+                ),
+            })
+        } else {
+            None
+        };
+        let duplicate =
+            source_seq.is_some_and(|seq| index.as_ref().is_some_and(|index| index.contains(seq)));
+        if !duplicate {
+            self.append_transcript(&key_str, &msg).await?;
+            if let (Some(index), Some(seq)) = (&mut index, source_seq) {
+                index.append(seq);
+            }
+        }
+        let message_count = index.as_ref().map(|index| index.message_count());
+        if let Some(index) = index {
+            self.transcript_indexes.insert(&key_str, index);
+        }
         if let Some(meta) = guard.existing_mut() {
-            meta.message_count += 1;
+            if duplicate && message_count == Some(meta.message_count) {
+                return Ok(());
+            }
+            meta.message_count = message_count.unwrap_or(meta.message_count + 1);
             // SECONDS, via the boundary — never `msg.timestamp` raw. This field
             // is written in seconds by its five other writers and read as
             // seconds by all three `sessions.list` renderers
@@ -1014,7 +1088,11 @@ impl SessionStore for FileSessionStore {
             // this field while letting the poisoned stamp through to the
             // transcript; the row is fixed at the boundary now, so there is
             // nothing left for it to protect against.
-            meta.last_active_at = at.timestamp();
+            meta.last_active_at = if duplicate {
+                meta.last_active_at.max(at.timestamp())
+            } else {
+                at.timestamp()
+            };
             // On a live session the token/model columns are accumulated by the
             // run's bill only (the projector, once per run when its
             // `AssistantRunMeta` lands, via `stamp_and_bill_in_range`'s fold
@@ -1578,6 +1656,8 @@ impl SessionStore for FileSessionStore {
                 && meta.last_active_at < expiry_threshold
                 && meta.created_at < expiry_threshold
             {
+                let _permit = self.metadata_locks.acquire(&meta.key).await;
+                self.transcript_indexes.invalidate(&meta.key);
                 let dir = self.session_dir(&meta.key);
                 if tokio::fs::remove_dir_all(&dir).await.is_ok() {
                     deleted += 1;
@@ -1618,6 +1698,8 @@ impl SessionStore for FileSessionStore {
             // `.archive/` would just relocate the bloat. The run's summary row
             // in `cron_job_runs` is reaped on the same horizon, keeping audit
             // state and transcripts consistent.
+            let _permit = self.metadata_locks.acquire(&meta.key).await;
+            self.transcript_indexes.invalidate(&meta.key);
             let dir = self.session_dir(&meta.key);
             if tokio::fs::remove_dir_all(&dir).await.is_ok() {
                 deleted += 1;

@@ -105,6 +105,21 @@ impl ChatModel {
         self.state.reset(session);
     }
 
+    /// Starts a request for the selected conversation’s child tree.
+    pub fn begin_child_snapshot(&mut self) -> u32 {
+        self.state.begin_child_snapshot()
+    }
+
+    /// Reconciles an authorized child snapshot with live events.
+    pub fn merge_child_snapshot(&mut self, request: u32, result: JsonValue) -> JsonValue {
+        self.state.merge_child_snapshot(request, result)
+    }
+
+    /// Projects a child lifecycle event scoped to the selected conversation.
+    pub fn accept_child_event(&mut self, event: JsonValue) -> JsonValue {
+        self.state.accept_child_event(event)
+    }
+
     /// Adds the optimistic user row and opens the early-event buffer.
     pub fn begin_send(&mut self, text: String, now_ms: u64) -> JsonValue {
         self.state.begin_send(text, now_ms)
@@ -225,7 +240,7 @@ impl ChatModel {
                         let spans: Vec<_> = line.spans.iter().map(|span| {
                             json!({"text": span.text, "emphasis": span.emphasis})
                         }).collect();
-                        json!({"old": line.old_no, "new": line.new_no, "tag": line.tag, "spans": spans})
+                        json!({"number": line.line_number(), "tag": line.tag, "spans": spans})
                     }).collect();
                     json!({"path": change.path, "label": label, "unavailable": null, "lines": lines, "hidden": body.hidden_rows})
                 }
@@ -301,9 +316,8 @@ struct ShellModule {
     order: i32,
 }
 
-/// Tabs this renderer implements in TSX (`interfaces/panel/modules/`). Every
-/// other tab in a snapshot targets the DOM module ABI of the Leptos Panel and
-/// is shown as unavailable here.
+/// Tabs implemented by the TSX shell. Community tabs come from validated
+/// capability declarations and render in the browser Panel.
 const SHELL_MODULES: [ShellModule; 4] = [
     ShellModule {
         tab_id: "overview",

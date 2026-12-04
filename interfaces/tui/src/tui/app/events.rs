@@ -623,6 +623,10 @@ impl AppState {
                 Action::None
             }
 
+            // The picker fetches sessions.list each time it opens. Run and
+            // history events update the transcript through their own paths.
+            StreamEvent::SessionUpdated { .. } => Action::None,
+
             // A room peer's message became a transcript row. Session-keyed and
             // run-less by design: the run that produced it is somebody else's,
             // which is exactly why this screen cannot already see the message.

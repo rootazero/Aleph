@@ -17,6 +17,77 @@ fn history(active: Option<&str>, messages: Value) -> Value {
     json!({"session_key":"s-1", "active_run":active, "messages":messages})
 }
 
+fn scratchpad(run: &str, seq: u64, completion: u64, title: &str, success: bool) -> Value {
+    let result = if success {
+        json!({"Success": {"output": {"snapshot": {"objective": title}}}})
+    } else {
+        json!({"Error": {"error": title, "retryable": false}})
+    };
+    json!({"topic":"stream.agent_trace", "nowMs":1, "data":{
+        "run_id":run, "seq":seq,
+        "event":{"kind":"tool_call_completed", "iteration":0,
+            "call":{"tool_id":"plan-1", "tool_name":"scratchpad", "input":null,
+                "duration_ms":1, "scratchpad_completion_seq":completion}, "result":result}}})
+}
+
+#[test]
+fn scratchpad_plan_follows_admitted_run_and_completion_order() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    model.begin_send("plan".into(), 1);
+    model.accept(scratchpad("foreign", 100, 100, "foreign", true));
+    model.accept(scratchpad("own", 2, 2, "live", true));
+    let reply = model.resolve_send("s-1".into(), Some("own".into()), 2);
+    assert_eq!(reply["plan"]["objective"], "live");
+    for frame in [
+        scratchpad("own", 1, 1, "old frame", true),
+        scratchpad("own", 3, 1, "old completion", true),
+        scratchpad("own", 4, 2, "duplicate", true),
+        scratchpad("own", 5, 3, "failed", false),
+        scratchpad("foreign", 6, 4, "foreign", true),
+    ] {
+        assert!(model.accept(frame).get("plan").is_none());
+    }
+    let mut terminal = end("own", 7);
+    terminal["data"]["summary"]["plan"] = json!({"objective":"settled"});
+    assert_eq!(model.accept(terminal)["plan"]["objective"], "settled");
+    let tail = model.replace_history(history(None, json!([])), Value::Null);
+    assert_eq!(tail["plan"]["objective"], "settled");
+}
+
+#[test]
+fn late_history_cannot_replace_a_live_plan() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let mut tail = history(Some("own"), json!([]));
+    tail["plan"] = json!({"objective":"history"});
+    assert_eq!(
+        model.replace_history(tail.clone(), Value::Null)["plan"]["objective"],
+        "history"
+    );
+    assert_eq!(
+        model.accept(scratchpad("own", 1, 1, "live", true))["plan"]["objective"],
+        "live"
+    );
+    tail["plan_status_stale"] = json!(true);
+    assert_eq!(
+        model.replace_history(tail.clone(), Value::Null)["plan"]["objective"],
+        "live"
+    );
+    tail["plan"] = Value::Null;
+    assert_eq!(
+        model.replace_history(tail.clone(), Value::Null)["plan"]["objective"],
+        "live"
+    );
+    tail["plan_status_stale"] = json!(false);
+    assert!(model.replace_history(tail, Value::Null)["plan"].is_null());
+    model.accept(scratchpad("own", 2, 2, "new", true));
+    model.reset("s-2".into());
+    let mut other = history(None, json!([]));
+    other["session_key"] = json!("s-2");
+    assert!(model.replace_history(other, Value::Null)["plan"].is_null());
+}
+
 fn paged_history(
     active: Option<&str>,
     messages: Value,

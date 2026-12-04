@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum SessionStoreError {
+    #[error("Conflicting child session identity: {0}")]
+    ChildIdentityConflict(String),
     #[error("Database error: {0}")]
     DatabaseError(String),
     #[error("Session not found: {0}")]
