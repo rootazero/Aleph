@@ -1,0 +1,235 @@
+import { cleanup, Image, signal, Text, View, type Modifiers } from "nsh";
+import { Button, Input } from "nsh/base";
+import type { PanelSdk } from "../../shell/sdk";
+
+type Tab = { id: string; generation: number; engine: string; url: string; warning?: string | null };
+type Frame = { document_epoch: number; viewport: { width: number; height: number }; jpeg_base64_chunks: string[] };
+type Reply =
+  | { type: "tabs"; tabs: Tab[] }
+  | { type: "tab"; tab: Tab }
+  | { type: "frame"; tab: Tab; frame: Frame }
+  | { type: "closed" };
+
+const METHOD = "browser.workspace";
+const FRAME_INTERVAL = 500;
+
+function modifierBits(modifiers: Modifiers) {
+  return (modifiers.alt ? 1 : 0) | (modifiers.control ? 2 : 0) |
+    (modifiers.platform ? 4 : 0) | (modifiers.shift ? 8 : 0);
+}
+
+export function BrowserWorkspace(props: { sdk: PanelSdk; close: () => void }) {
+  const tabs = signal<Tab[]>([]);
+  const selected = signal<string | null>(null);
+  const active = () => tabs().find(tab => tab.id === selected());
+  const frame = signal<Frame | null>(null);
+  const address = signal("");
+  const problem = signal("");
+  const busy = signal(false);
+  const box = signal({ width: 0, height: 0 });
+  let disposed = false;
+  let pendingInput = 0;
+  let inputTail = Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let selection = 0;
+
+  cleanup(() => {
+    disposed = true;
+    if (timer !== undefined) clearTimeout(timer);
+  });
+
+  const rpc = (params: Record<string, unknown>) => props.sdk.invokeOnConnection(METHOD, params) as Promise<Reply>;
+  const command = (tab: Tab, action: string, args: Record<string, unknown> = {}) =>
+    rpc({ action: "tab", tab: tab.id, generation: tab.generation, command: { action, ...args } });
+  const showError = (error: unknown) => problem.set(error instanceof Error ? error.message : String(error));
+
+  function select(tab?: Tab) {
+    selection++;
+    selected.set(tab?.id ?? null);
+    address.set(tab?.url ?? "");
+    frame.set(null);
+    problem.set("");
+  }
+
+  function publish(reply: Reply) {
+    if (reply.type !== "tab" && reply.type !== "frame") return;
+    const tab = reply.tab;
+    const displayed = active();
+    if (tab.id === selected() && displayed && address() === displayed.url) address.set(tab.url);
+    tabs.set(tabs().some(item => item.id === tab.id)
+      ? tabs().map(item => item.id === tab.id ? tab : item)
+      : [...tabs(), tab]);
+    if (tab.id === selected() && reply.type === "frame") frame.set(reply.frame);
+    problem.set(tab.warning ?? "");
+  }
+
+  async function reconcile(epoch: number) {
+    const reply = await rpc({ action: "list" });
+    if (disposed || epoch !== selection || reply.type !== "tabs") return;
+    const previous = active();
+    tabs.set(reply.tabs);
+    const current = active();
+    if (previous?.id !== current?.id || previous?.generation !== current?.generation) {
+      select(current ?? reply.tabs[0]);
+    }
+  }
+
+  async function refreshFrame() {
+    const epoch = selection;
+    try {
+      const tab = active();
+      if (tab && !busy() && pendingInput === 0) {
+        const reply = await command(tab, "frame");
+        if (!disposed && epoch === selection && !busy()) publish(reply);
+      }
+    } catch (error) {
+      if (!disposed && epoch === selection && !busy()) {
+        showError(error);
+        await reconcile(epoch).catch(() => {});
+      }
+    } finally {
+      if (!disposed) timer = setTimeout(() => void refreshFrame(), FRAME_INTERVAL);
+    }
+  }
+
+  async function run(action: () => Promise<void>) {
+    if (busy()) return;
+    const epoch = ++selection;
+    busy.set(true);
+    problem.set("");
+    try {
+      await action();
+    } catch (error) {
+      if (!disposed) {
+        showError(error);
+        await reconcile(epoch).catch(() => {});
+      }
+    } finally {
+      if (!disposed) busy.set(false);
+    }
+  }
+
+  async function list() {
+    const reply = await rpc({ action: "list" });
+    if (disposed || reply.type !== "tabs") return;
+    tabs.set(reply.tabs);
+    select(reply.tabs.find(tab => tab.id === selected()) ?? reply.tabs[0]);
+  }
+
+  function navigate(value: string) {
+    const url = value.trim();
+    if (!url) return;
+    const tab = active();
+    void run(async () => {
+      const reply = tab ? await command(tab, "navigate", { url }) : await rpc({ action: "open", url });
+      if (disposed || reply.type !== "tab") return;
+      select(reply.tab);
+      publish(reply);
+    });
+  }
+
+  function tabAction(action: "reload" | "recover_chromium" | "close") {
+    const tab = active();
+    if (!tab) return;
+    void run(async () => {
+      const reply = await command(tab, action);
+      if (disposed) return;
+      if (reply.type === "closed") {
+        const remaining = tabs().filter(item => item.id !== tab.id);
+        tabs.set(remaining);
+        select(remaining[0]);
+      } else {
+        if (reply.type === "frame" || reply.type === "tab") select(reply.tab);
+        publish(reply);
+      }
+    });
+  }
+
+  function sendInput(...events: Record<string, unknown>[]) {
+    const tab = active();
+    const painted = frame();
+    if (!tab || !painted || busy() || pendingInput >= 12) return;
+    const epoch = selection;
+    pendingInput++;
+    inputTail = inputTail.then(async () => {
+      if (disposed || epoch !== selection || active()?.generation !== tab.generation) return;
+      for (const event of events) {
+        await command(tab, "input", { document_epoch: painted.document_epoch, event });
+      }
+    }).catch(error => {
+      if (!disposed && epoch === selection) showError(error);
+    }).finally(() => { pendingInput--; });
+  }
+
+  function pagePoint(position: { x: number; y: number }) {
+    const current = frame();
+    if (!current) return null;
+    const viewport = current.viewport;
+    const { width, height } = box();
+    const scale = Math.min(width / viewport.width, height / viewport.height);
+    if (scale <= 0) return null;
+    const x = (position.x - (width - viewport.width * scale) / 2) / scale;
+    const y = (position.y - (height - viewport.height * scale) / 2) / scale;
+    if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return null;
+    return { x_css_px: x, y_css_px: y };
+  }
+
+  void run(list);
+  void refreshFrame();
+
+  return (
+    <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Button onPress={props.close}><Text>Back to Chat</Text></Button>
+        <Button disabled={busy()} onPress={() => select()}><Text>New tab</Text></Button>
+        <Each of={tabs()} key={(tab) => tab.id}>{(tab) => (
+          <Button disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())}>
+            <Text>{tab().url || "Blank tab"}</Text>
+          </Button>
+        )}</Each>
+      </View>
+      <View class="flex-row items-center gap-2">
+        <Input class="flex-1" accessibilityLabel="Browser address" placeholder="https://example.com"
+          value={address()} onChange={({ value }) => address.set(value)}
+          onSubmit={({ text }) => navigate(text)} submitBehavior="submit" disabled={busy()} />
+        <Button onPress={() => navigate(address())} disabled={busy() || !address().trim()}><Text>Go</Text></Button>
+        <Button onPress={() => tabAction("reload")} disabled={busy() || !active()}><Text>Reload</Text></Button>
+        <Button onPress={() => tabAction("close")} disabled={busy() || !active()}><Text>Close tab</Text></Button>
+      </View>
+      <View class="flex-row items-center gap-2">
+        <If when={active()}>{(tab) => <Text>{tab().engine === "chromium" ? "Chromium" : "Obscura"}</Text>}</If>
+        <If when={active()?.engine === "obscura"}>
+          <Button disabled={busy()} onPress={() => tabAction("recover_chromium")}><Text>Reopen in Chromium</Text></Button>
+        </If>
+        <If when={problem()}><Text accessibilityLiveRegion="polite">{problem()}</Text></If>
+        <If when={busy()}><Text>Loading…</Text></If>
+      </View>
+      <View class="flex-1 min-h-0 overflow-hidden bg-muted" focusable captureKeys="all"
+        onLayout={({ bounds }) => box.set(bounds.size)}
+        onPress={(event) => {
+          const point = pagePoint(event.position);
+          if (point && event.clickCount > 0) {
+            const details = { ...point, button: "left", modifiers: modifierBits(event.modifiers), click_count: Math.min(2, event.clickCount) };
+            sendInput({ action: "pointer_down", ...details }, { action: "pointer_up", ...details });
+          }
+        }}
+        onWheel={(event) => {
+          const point = pagePoint(event.position);
+          const unit = event.deltaMode === "lines" ? 16 : 1;
+          if (point) sendInput({ action: "wheel", ...point, modifiers: modifierBits(event.modifiers), delta_x: event.delta.x * unit, delta_y: event.delta.y * unit });
+        }}
+        onKeyDown={(event) => {
+          const modifiers = modifierBits(event.modifiers);
+          const text = [...event.key].length === 1 && (modifiers & 7) === 0 ? event.key : undefined;
+          sendInput({ action: "key_down", key: event.key, code: event.code, modifiers, text });
+        }}
+        onKeyUp={(event) => sendInput({ action: "key_up", key: event.key, code: event.code, modifiers: modifierBits(event.modifiers) })}>
+        <If when={frame()}>{(painted) =>
+          <Image class="flex-1 w-full" style={{ objectFit: "contain" }}
+            accessibilityLabel="Browser page" testID="desktop-browser-frame"
+            src={`data:image/jpeg;base64,${painted().jpeg_base64_chunks.join("")}`} />
+        }</If>
+      </View>
+    </View>
+  );
+}
