@@ -129,6 +129,7 @@ async def check_pi(conn):
     L.check("Pi skill reader cannot read the excluded skill", "QA_PI_EXCLUDED_SKILL" not in excluded)
 
     async def send(label, expected):
+        started = time.perf_counter_ns()
         sent = await conn.call("chat.send", {
             "message": f'/{command} "a b" c',
             "session_key": f"agent:main:qa-pi-{label}",
@@ -137,18 +138,28 @@ async def check_pi(conn):
             L.check(f"Pi {label} chat.send accepted", False, json.dumps(sent.get("error"))[:200])
             return
         outcome, params = await conn.terminal(sent["result"].get("run_id"))
+        elapsed = time.perf_counter_ns() - started
+        reached_model = any(expected in text for text in user_texts())
         L.check(f"Pi {label} run completed", outcome == "stream.run_complete", str(params)[:200])
-        L.check(f"Pi {label} body reached the model", any(expected in text for text in user_texts()))
+        L.check(f"Pi {label} body reached the model", reached_model)
+        if reached_model and outcome == "stream.run_complete":
+            L.log(f"plugin_ingestion_timing {label}_invocation_ns={elapsed}")
+
+    async def reload(label):
+        started = time.perf_counter_ns()
+        result = await conn.call("plugin.reload", {"selector": "g:qa-pi"})
+        elapsed = time.perf_counter_ns() - started
+        L.check(f"{label} Pi package reloaded", "result" in result, str(result.get("error")))
+        if "result" in result:
+            L.log(f"plugin_ingestion_timing {label}_reload_ns={elapsed}")
 
     L.check("Pi prompt is listed", command in json.dumps(await conn.call("commands.list", {})))
     await send("original", "QA_PI_FIRST=a b; ALL=a b c; SLICE=c; DEFAULT=missing")
     PI_PROMPT.write_text("---\ndescription: Updated review\n---\nQA_PI_UPDATED=$1\n")
-    reloaded = await conn.call("plugin.reload", {"selector": "g:qa-pi"})
-    L.check("edited Pi package reloaded", "result" in reloaded, str(reloaded.get("error")))
+    await reload("edited")
     await send("updated", "QA_PI_UPDATED=a b")
     PI_PROMPT.rename(PI_PROMPT.with_name("remaining.md"))
-    reloaded = await conn.call("plugin.reload", {"selector": "g:qa-pi"})
-    L.check("renamed Pi prompt package reloaded", "result" in reloaded, str(reloaded.get("error")))
+    await reload("renamed")
     for _ in range(40):
         listing = json.dumps(await conn.call("commands.list", {}))
         if command not in listing and "qa-pi:remaining" in listing:

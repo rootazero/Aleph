@@ -9,15 +9,21 @@ One `ExtensionManager` owns native Aleph plugins, Claude Code plugins, and porta
 | 来源 / Source | 导入范围 / Imported contributions |
 | --- | --- |
 | Aleph | 原生 TOML，以及现有 WASM、MCP 和静态贡献。 / Native TOML with existing WASM, MCP and static contributions. |
-| Claude Code | `.claude-plugin/plugin.json` 或 `.claude-plugin/plugin.toml` 中支持的 skills、commands、agents、hooks 和 MCP；Claude Code 缓存来源保留操作者启用门禁。 / Supported skills, commands, agents, hooks and MCP from both manifest variants. Claude Code cache installs retain the operator activation gate. |
+| Claude Code | `.claude-plugin/plugin.json`、`.claude-plugin/plugin.toml` 和约定目录。支持 Skills、Markdown 命令和 Agent（含显式单文件路径）、Hook 和 MCP。Claude Code 缓存来源须由操作者启用。 / Both manifest variants and conventional directories. Supports skills, Markdown commands and agents including explicit file paths, hooks and MCP. Claude Code cache installs require operator activation. |
 | Pi | `package.json` 的 `pi.skills`、`pi.prompts` 和约定目录。按所选文件发布，支持路径、glob 和排除项；显式空数组可关闭一类静态资源。Prompt 使用 Pi 的位置、默认值与参数切片语法。 / Publish only the selected Markdown files, honoring resource paths, globs, exclusions, and explicit empty lists. Prompts use Pi argument substitution. |
 | DeepSeek Harness | `package.json` 的 `dsh.bundle.patch` 指向包内 YAML。支持字面量 `insert` 中 `@deepseek-ai/dsh-mcp-client` 的 `stdio` 与 `streamable-http` 配置，以及约定的 `skills/**/SKILL.md`。 / A package-local patch can contribute supported literal stdio and Streamable HTTP MCP servers and conventional skills. |
 
-Pi 扩展代码及主题、Cordis 运行时节点及动态 YAML 标签由对应宿主处理。Aleph 跳过这些声明并在所属插件行的 `import_diagnostics` 返回位置和原因。导入读取包内文件；连接和子进程由启用后的 MCP 生命周期管理，沿用现有信任、网络和就绪策略。
+静态导入在插件行的 `import_diagnostics` 标出未映射的 Pi 扩展和主题、Cordis 运行时节点、动态 YAML 标签，以及 Claude Code 的包设置。诊断使用包内相对位置。Claude Code `settings.json` 仅检查是否存在。启用 MCP 后，连接和子进程遵循既有信任、网络和就绪策略。
 
-Pi extension code and themes, Cordis runtime nodes, and dynamic YAML tags require their ecosystem hosts. Aleph skips these contributions and reports their locations and reasons on the owning row in `import_diagnostics`. Import reads package files. MCP activation uses the existing trust, network, and readiness policies when starting processes or connecting.
+Static import reports unmapped Pi extensions and themes, Cordis runtime nodes, dynamic YAML tags, and Claude Code package settings in the plugin row's `import_diagnostics`. Locations are relative to the package. For Claude Code `settings.json`, import checks file presence. After MCP activation, the existing lifecycle applies trust, network, and readiness policies to connections and children.
 
-格式适配器和正常入口验收见 [`src/extension/manifest/adapters/`](../../src/extension/manifest/adapters/) 和 [`qa/plugins/run.sh`](../../qa/plugins/run.sh)。
+格式适配器、正常入口验收和配对测量 / Format adapters, live verification, and paired measurements. [`src/extension/manifest/adapters/`](../../src/extension/manifest/adapters/) · [`qa/plugins/run.sh`](../../qa/plugins/run.sh) · [静态验收 / Static receipt](../superpowers/runs/2026-12-04-plugin-static-ingestion-receipt.md)
+
+## 安装与更新 / Installation and updates
+
+Git、本地目录和市场安装先在目标根下暂存，预检清单和包内容，然后发布。ZIP 使用相同的暂存和发布边界，整批校验后才开始发布。在线 CLI 的 ZIP 和 GitHub Release 安装携带 `--scope user|project|local`，Gateway 根据已验证的项目上下文解析目标。离线直装 Git 或本地目录仅支持 `user`，在复制或克隆前拒绝其他作用域。市场更新在提交前发现清单无效时保留原文件。磁盘发布成功后的挂载失败通过 `runtimeError` 返回。
+
+Git, local directory, and marketplace installs stage under the destination root, validate the manifest and package, then publish. ZIP stages and validates the full batch before publication begins. Online CLI installs from ZIP and GitHub releases carry `--scope user|project|local`. Gateway resolves the destination using verified project context. Offline direct installs support `user` and reject other scopes before copying or cloning. Marketplace updates preserve the installed files when pre-publication validation fails. Mount failures after disk publication are reported in `runtimeError`.
 
 ## Provider lifecycle foundation / Provider 生命周期基础（2026-10-21）
 
@@ -90,6 +96,10 @@ Fold ownership is recorded atomically with the existing compaction events. Legac
 
 `AdapterRegistry::with_defaults` orders format markers by priority. Claude Code and native Aleph manifests take precedence over package import. Codex, Cursor, DSH, and Pi keep their own format markers. Conventional discovery runs last. An ordinary npm manifest can be a scan candidate and produces a plugin row only when an adapter matches it.
 
+扫描器使用同一注册表的候选标记。Pi 与 DSH 在单次解析中共享 `package.json` 的读取与解码。规范化缓存复核已访问的文件、目录、缺失路径及解析过的路径目标。显式重载重新解析包并更新缓存。
+
+The scanner uses candidate markers from the same registry. Pi and DSH share the read and decode of `package.json` within a parse. The normalized cache revalidates observed files, directories, missing paths, and resolved path targets. Explicit reload parses the package again and refreshes the cache.
+
 ### plugin.toml 超集 Schema
 
 ```toml
@@ -101,7 +111,7 @@ repository = "https://github.com/..."
 license = "MIT"
 keywords = ["keyword1"]
 
-# 组件路径（补充默认位置，不替代）
+# 组件路径（显式配置选用给定路径）
 commands = "./commands/"
 agents = "./agents/"
 skills = "./skills/"
