@@ -1,0 +1,71 @@
+# Zahir scoped replay evidence / Zahir 按权限域重放证据
+
+Baseline `39e863d5e9b93aa3d844f7329fbc28a6a4183851`. Candidate branch `refactor/zahir-durable-runtime`. [Approved design / 已批准设计](../specs/2026-12-04-zahir-production-replay-design.md)
+
+## Architecture mapping / 架构映射
+
+| Reference / 参考实现 | Gap at baseline / 基线缺口 | Candidate change / 候选变更 |
+| --- | --- | --- |
+| Pi Durable at `8d91521bf`, `packages/durable/src/harness/tool.ts` | Pre-handler execution evidence existed in Aleph, but recovery never passed the exact effective input to the adapter. / Aleph 已在执行前记录准入，恢复时未将实际生效入参交给 adapter。 | Derive a candidate only from an exact, unsettled and attested admission. Recheck the exact evidence within the reservation transaction. / 仅从准确、未结算且附带凭据的准入派生候选，在预留事务中重新校验证据。 |
+| Pi P2 and Chord at `8d91521bf`, `apps/p2/src/hosts/worker.ts` and `packages/chord/src/store/apply-batch.ts` | The canonical registry was ready before resume, but no audited builtin actually opted in. / 恢复前 canonical registry 已就绪，但没有受审计的内置 Tool 实际启用重放。 | Publish one compatible status tool through the current registry. Read the session head and retirement generation with the events in one SQLite transaction. / 经现有注册表发布一个符合契约的状态工具，会话事件、日志头和退休代次在同一 SQLite 事务读取。 |
+| DeepSeek Harness at `841f76d3c5`, `packages/preset/agent-preset-registry/src/index.ts`. Cordis TS at `6b5d9a2`, `packages/core/src/fiber.ts`. Cordis Rust at `9722d68`, `crates/cordis-core/src/fiber/mod.rs`. | A captured handler could be entered with a bare claim-token string. Legacy cursors identified calls by ID alone. / 捕获的 handler 可凭裸 claim token 调用，旧 cursor 仅按 call ID 标识调用。 | Bind entry to a store-created claim, request sequence, session, current registry capture, and current Zahir owner lease. Recheck both sources at the delivery boundary. / 将入口绑定到存储创建的 claim、请求序号、会话、当前注册条目和 Zahir owner lease，并在交付边界复核后两项。 |
+
+## SQLite query measurement / SQLite 查询测量
+
+The probe extracted the exact `read_execution_rows` SQL from both source trees. Python drove SQLite 3.54.1 using one in-memory database at each size. The existing `(session_id, turn_id)` index was available and the probe did not run `ANALYZE`. Each database contained the specified count of unrelated historical rows plus three rows in the requested turn. Two warm-up pairs preceded twelve alternating A/B pairs. Each query returned the same three ordered tuples with zero errors. The SQLite progress handler measured virtual-machine instructions separately from wall time.
+
+探针从两版源码提取 `read_execution_rows` 的 SQL。每个规模使用一个 SQLite 3.54.1 内存库，由 Python 驱动，已有 `(session_id, turn_id)` 索引，未运行 `ANALYZE`。每个库包含表中的无关历史行数，以及目标轮次的三条记录。先预热两对，再交替测量十二对 A/B。每次查询返回相同的三条有序记录，错误数为零。SQLite progress handler 单独统计虚拟机指令。
+
+| Historical rows / 历史行 | Baseline SQLite VM instructions / 基线指令 | Candidate SQLite VM instructions / 候选指令 | Baseline median [min, max] µs / 基线耗时 | Candidate median [min, max] µs / 候选耗时 | Median ratio / 中位数比 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 5,099 | 129 | 119.007 [116.214, 202.536] | 32.126 [30.730, 90.792] | 3.70× |
+| 10,000 | 50,099 | 129 | 1,187.419 [975.804, 1,404.900] | 33.803 [30.730, 142.194] | 35.13× |
+| 100,000 | 500,099 | 129 | 12,664.639 [11,583.377, 15,011.681] | 47.491 [33.802, 67.605] | 266.67× |
+
+The baseline query plan chose the primary key to deliver rows in sequence order, scanning the session and filtering candidate turns. The candidate constrains the index lookup by session and turn and sorts the matching rows. The fixture covers a three-row turn without gate markers. Wall times include the Python driver. [Store query](../../../src/session/store.rs)
+
+基线为获得序号顺序选择主键，遍历会话并过滤轮次。候选版通过会话和轮次约束索引查找，再为匹配行排序。测试使用无 gate marker 的三行轮次。耗时含 Python 驱动。 [存储查询](../../../src/session/store.rs)
+
+An independent Rust probe repeated the same SQL comparison with `cargo run --release`, Rust 1.99.1, `rusqlite 0.40.2` and its bundled SQLite 3.53.2, and `serde_json 1.0.154`. It timed cached lookup, row extraction and JSON decoding. Each pair matched every decoded row. The four-turn case reuses one call ID across distinct turns and runs four lookups per sample. Both versions report zero `SQLITE_STMTSTATUS_FULLSCAN_STEP` because both walk an index. The query plan and SQLite VM instruction counts distinguish the broad and scoped index walks. The probe measures the query and JSON decode outside a running Gateway.
+
+独立 Rust 探针使用 `cargo run --release`、Rust 1.99.1、`rusqlite 0.40.2` 自带的 SQLite 3.53.2 和 `serde_json 1.0.154` 重测同两段 SQL，计入缓存语句查找、取行和 JSON 解码。每对测量逐行比对解码结果。四轮次用例在四个轮次复用同一调用 ID，每次样本查询四回。两版都使用索引，因此 `SQLITE_STMTSTATUS_FULLSCAN_STEP` 都为零。查询计划和 SQLite 虚拟机指令数能区分会话级与轮次级索引遍历。该探针在独立进程内测量查询与 JSON 解码。
+
+Both probes use one session. Historical rows are assistant messages distributed across unrelated turns, with six rows per turn in the Rust probe. Each queried turn carries one request, one tracking event and one admission. The SQLite timing fixture uses the baseline table and indexes. The query performs row filtering and JSON decoding outside of Aleph's domain reducer.
+
+两种探针均使用一个会话。历史记录是分散在无关轮次的助手消息，Rust 探针每轮次放六条。每个查询轮次有一条请求、一条追踪事件和一条准入。使用基线表结构和索引。查询的行筛选和 JSON 解码在 Aleph 领域 reducer 之外执行。
+
+| Historical rows / 历史行 | Queried turns / 查询轮次 | Equal decoded rows / 相同解码行 | SQLite VM instructions / 指令 基线→候选 | Baseline median [min, max] µs / 基线耗时 | Candidate median [min, max] µs / 候选耗时 | Median ratio / 中位数比 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1 | 3 | 5,103→133 | 118.451 [108.953, 176.280] | 29.054 [26.540, 38.832] | 4.08× |
+| 10,000 | 1 | 3 | 50,103→133 | 1,154.758 [907.938, 1,273.069] | 29.892 [27.378, 55.594] | 38.63× |
+| 100,000 | 1 | 3 | 500,103→133 | 11,971.797 [10,930.461, 14,517.237] | 45.536 [29.892, 84.368] | 262.91× |
+| 100,000 | 4 | 12 | 2,000,592→535 | 49,850.728 [47,204.097, 56,736.881] | 80.455 [63.414, 117.051] | 619.61× |
+
+The latest run boundary lookup was measured separately against the same history sizes. The partial index on live `RunStarted` and `RunFinished` rows reduced the lookup from 8,034 to 33 SQLite VM instructions at 1,000 historical rows and from 800,034 to 33 at 100,000. Both variants returned the same boundary. Creating the partial index during migration requires an initial scan of existing session events.
+
+最新运行边界查询单独按同样的历史规模测量。针对未退休 `RunStarted` 和 `RunFinished` 行的部分索引，在 1,000 条历史记录时将 SQLite 虚拟机指令数从 8,034 降至 33，在 100,000 条时从 800,034 降至 33。两版返回同一边界。迁移创建部分索引时需先扫描已有会话事件。
+
+The ordinary tool-response write also checks whether recovery reserved the dispatch. A join formulation made SQLite start with session events and took 1,400,055 VM instructions over 100,000 history rows with no cursor. The correlated lookup checks the cursor index first and uses 51 instructions with no matching cursor, 40 with an active or answered cursor, and 39 with a cursor whose request was retired. Both formulations returned the same decision in each case.
+
+普通工具响应落盘时也检查恢复是否已预留该派发。最初的 join 写法让 SQLite 从会话事件开始查找，无 cursor 时扫描十万条历史记录耗用 1,400,055 条指令。关联子查询先查 cursor 索引，无匹配时耗用 51 条指令，有活跃或已回答 cursor 时耗用 40 条，cursor 对应的请求已退休时耗用 39 条。四类输入下两种写法的判定相同。
+
+## Code size / 代码量
+
+Across the 26 changed Rust files under `src/`, physical lines went from 41,417 to 41,675 (+258, +0.62%). Excluding Rust items gated by `test` or `test-helpers`, including the separately gated process fixture module, the count went from 24,262 to 24,703 (+441, +1.82%). In `src/session/store.rs`, that same production count went from 3,087 to 2,976 (−111, −3.60%). Counts include comments and blank lines. Test-gated source across those files went from 17,155 to 16,972 lines. The store removed the full-session replay scan, token-only cursor methods, and duplicate event indexing. The overall count includes current authorization checks, compatibility migration, and the other production wiring.
+
+`src/` 下 26 个有变更的 Rust 文件，物理行数由 41,417 增至 41,675（+258，+0.62%）。按 Rust 语法排除 `test`、`test-helpers` 控制的条目及受此门控的独立进程测试模块后，生产代码从 24,262 增至 24,703 行（+441，+1.82%）。`src/session/store.rs` 同口径从 3,087 降至 2,976 行（−111，−3.60%）。计数包含注释和空行。上述文件中受测试条件控制的源码由 17,155 降至 16,972 行。存储层移除了重放时的全会话扫描、仅凭 token 操作的 cursor 方法及重复的事件索引写入。整体计数还包含当前授权复核、兼容迁移及其他生产连线。
+
+## Verification / 验证
+
+| Surface / 范围 | Observed result / 观察结果 |
+| --- | --- |
+| Frozen baseline example at `39e863d5e` / 冻结基线示例 | 6 passed against the pristine Core library, using the corresponding example sources and a direct `rustc --test` link. / 用对应版本的示例源码与原始 Core 库，经 `rustc --test` 直接链接执行，6 项通过。 |
+| Baseline full Core test executable / 基线 Core 全量测试二进制 | The kernel OOM killer stopped `rustc` before the executable was produced. / 测试二进制生成前，内核 OOM killer 结束了 `rustc`。 |
+| Exact baseline Gateway link / 精确基线 Gateway 链接 | Built the `39e863d5e` CLI sources against the pristine Core library with equivalent dev flags. The binary reports `aleph-server 26.9.1`. / 使用等效 dev 参数，将 `39e863d5e` CLI 源码与原始 Core 库链接，二进制报告 `aleph-server 26.9.1`。 |
+| Candidate production and fixture type check / 候选版生产与验收构建类型检查 | `cargo check --locked --offline -p alephcore --lib --example zahir_projection_probe --bin aleph-server --features test-helpers` exited zero. / 命令退出码为零。 |
+| Candidate scoped Rust runtime / 候选版局部 Rust 运行验证 | 77 tests passed: two admission probes, four SQLite store tests, 15 repair boundary tests, and 56 reduction tests. A standalone test binary compiled the candidate production session modules and linked unchanged dependencies from the baseline build. Cases covered wire compatibility, reusing a call ID across turns, exact admission, populated migration, two-connection contention, expiry, late writes, retirement, reopen, and release followed by repair. / 共通过 77 项，包括 2 项准入、4 项 SQLite 存储、15 项修复边界和 56 项归约测试。独立测试二进制编译了候选版生产会话模块，链接基线构建的未改动依赖。覆盖序列化兼容、跨轮次复用 call ID、准确准入、存量迁移、双连接竞争、租约过期、迟到响应、退休、重开库与释放后修复。 |
+| Replay attestation wire regression / 重放凭据序列化回归 | Failed against the original wire representation and passed against the production types with the optional attestation. The fixture also checks that an unsupported version decodes without granting replay. / 原序列化结构触发失败，新结构通过。测试也验证未知版本可解码且不授予重放资格。 |
+| Cursor schema migration / Cursor 迁移 | Executed the original table and candidate migration SQL against a populated SQLite fixture. The old token, lease, generation, and sequence fence survived. Two turns sharing a call ID could reserve different sequences, and a duplicate sequence was rejected. / 用有存量数据的 SQLite fixture 执行原表结构与候选迁移 SQL，保留旧 token、租约、代次和序号边界，允许不同轮次复用 call ID，并拒绝重复序号。 |
+| Archived Gateway fixture smoke / 已归档 Gateway 验收脚本冒烟 | `denied`, `parked`, and `attribute` passed 5, 12, and 29 assertions with the archived `5076fa9d3` binary. / 用归档的 `5076fa9d3` 二进制执行 `denied`、`parked` 和 `attribute`，分别通过 5、12 和 29 条断言。 |
+| Exact baseline Gateway fixtures / 精确基线 Gateway 场景 | `denied` and `parked` passed on both sides of a same-binary timing calibration with matching withheld responses and resume counters. `attribute` passed 29 assertions after staging the Gateway and the real subagents companion under a private trusted directory. / `denied` 与 `parked` 在同一精确基线二进制的两组计时校验中均通过，withheld 响应与续跑计数相同。将 Gateway 和真实 subagents companion 放入私有可信目录后，`attribute` 通过 29 条断言。 |
+| Candidate Gateway crash tests and end-to-end A/B / 候选版 Gateway 崩溃验收与端到端 A/B | The host OOM killer stopped the executable build, including the serial backend and allocator retry, before the candidate binary was produced. That leaves the six new process scenarios and matched baseline/candidate Gateway measurements pending. / 整机 OOM killer 在候选二进制生成前终止了可执行构建，包括串行后端和分配器重试。六个新增进程场景及精确基线与候选 Gateway 对照测量仍待验证。 |
