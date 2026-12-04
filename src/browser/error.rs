@@ -307,7 +307,9 @@ mod tests {
             // moved mid-dispatch. No engine field: the verdict is about the
             // page, and the recovery is the same on both engines.
             BrowserError::EffectNotDelivered { .. } => RecoverySignal::VerbOnly,
-            BrowserError::Cdp { .. } => RecoverySignal::EngineOnly,
+            BrowserError::Cdp { .. } | BrowserError::CdpOutcomeUnknown { .. } => {
+                RecoverySignal::EngineOnly
+            }
             // Names `browser_record{action:"status"}` — the listing of what
             // IS recording. No engine field: the answer is the same on both.
             BrowserError::NoActiveRecording(_) => RecoverySignal::VerbOnly,
