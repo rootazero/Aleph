@@ -44,10 +44,14 @@ L3 的完整契约见 [`docs/reference/EVIDENCE_LAYER.md`](reference/EVIDENCE_LA
 | `docs/audits/` | 11 | 线缆审计、admission 审计 |
 | `docs/designs/` · `docs/specs/` | 5 · 2 | 设计稿与规格 |
 | `docs/archive/` | 3 | 已归档的早期设计 |
+| [`archive/historical-documents/`](../archive/historical-documents/) | 14 | 历史任务报告、复审记录与外部提示词样本 / Historical task reports, reviews, and an external prompt sample |
 | `docs/testing/` | 2 | 阶段测试报告 |
 | `docs/agents/` | 4 | Agent 运行守则（自成一体的操作约定） |
 
 L3 文件名通常带日期（`2026-10-15-rightpane-stage1-slot-spec.md`），**日期即快照时点**。
+
+- 桌面 Phase 2 连接层实施提示 / Desktop Phase 2 connection-layer implementation prompt. [PHASE2_PROMPT.md](superpowers/plans/PHASE2_PROMPT.md)
+- Markdown 投影基准交付记录 / Markdown projection benchmark completion report. [TASK_17_COMPLETION.md](reports/TASK_17_COMPLETION.md)
 
 ## 保持文档可用的三条动作
 
