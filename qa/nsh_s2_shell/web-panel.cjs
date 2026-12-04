@@ -2228,67 +2228,66 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
 }
 
 async function verifyLegacyCredentials(browser, fixture, step, width) {
-  for (const { query, secret, kind, storageKey } of [
-    { query: 'bt', secret: fixture.legacy_credentials.ticket, kind: 'ticket', storageKey: 'aleph_device_token' },
-    { query: 'token', secret: fixture.legacy_credentials.token, kind: 'shared', storageKey: 'aleph_gateway_token' },
-  ]) {
-    const context = await browser.newContext({ viewport: { width, height: 844 } });
-    try {
-      async function verifyPage(visit, expectCredential) {
-        const page = await context.newPage();
-        try {
-          const admitted = new Promise((resolve) => {
-            page.on('websocket', (socket) => {
-              if (new URL(socket.url()).pathname !== '/ws') return;
-              const pending = new Set();
-              socket.on('framesent', ({ payload }) => {
-                const frame = JSON.parse(payload.toString());
-                if (frame.method === 'connect') {
-                  const credentialKey = expectCredential ? (kind === 'ticket' ? 'bootstrap_ticket' : 'token')
-                    : (kind === 'ticket' ? 'device_token' : 'token');
-                  assert.equal(typeof frame.params?.[credentialKey], 'string');
-                  pending.add(frame.id);
-                }
-              });
-              socket.on('framereceived', ({ payload }) => {
-                const frame = JSON.parse(payload.toString());
-                if (pending.delete(frame.id)) resolve(frame.result?.authorized === true);
-              });
-            });
-          });
-          let response;
-          try {
-            response = await page.goto(visit.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
-          } catch {
-            throw new Error(`Legacy ${kind} navigation failed`);
-          }
-          assert.equal(response.status(), 200);
-          assert.equal(response.request().redirectedFrom(), null);
-          await page.waitForFunction((key) => localStorage.getItem(key) !== null && !location.search, storageKey,
-            { timeout: 30000 });
-          assert.equal(new URL(page.url()).pathname, visit.pathname);
-          let timeout;
-          try {
-            const expired = new Promise((resolve) => { timeout = setTimeout(resolve, 20000); });
-            assert.equal(await Promise.race([admitted, expired]), true,
-              `Legacy ${kind} ${expectCredential ? 'first visit' : 'return visit'} was not admitted`);
-          } finally {
-            clearTimeout(timeout);
-          }
-        } finally {
-          await page.close();
-        }
+  const cookieName = '__Host-aleph-v1';
+  const contextOptions = { locale: 'en-US', viewport: { width, height: 844 } };
+  const overview = `${PANEL_PATH}#/dashboard/overview`;
+  const ticketEntry = new URL('/dashboard/overview', fixture.origin);
+  ticketEntry.searchParams.set('bt', fixture.legacy_credentials.ticket);
+  const tokenEntry = new URL('/dashboard/logs', fixture.origin);
+  tokenEntry.searchParams.set('token', fixture.legacy_credentials.token);
+
+  async function open(page, entry, destination, expectedExchange) {
+    const sessionRequests = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/v1/session') {
+        sessionRequests.push(request);
       }
-      const credentialEntry = new URL(kind === 'ticket' ? '/' : '/dashboard/logs', fixture.origin);
-      credentialEntry.searchParams.set(query, secret);
-      await verifyPage(credentialEntry, true);
-      await verifyPage(new URL('/dashboard/overview', fixture.origin), false);
-      step('legacy_url_credential', {
-        kind, width, path: credentialEntry.pathname, scrubbed: true, returnAuthorized: true,
-      });
-    } finally {
-      await context.close();
+    });
+    const navigation = page.waitForURL(`${fixture.origin}${destination}`, { timeout: 30000 });
+    const exchange = expectedExchange === null ? null : page.waitForResponse((response) =>
+      response.request().method() === 'POST' && response.url() === `${fixture.origin}/v1/session`);
+    const [, response] = await Promise.all([
+      navigation, exchange, page.goto(entry.href, { waitUntil: 'commit', timeout: 30000 }),
+    ]);
+    if (response) {
+      assert.equal(response.status(), expectedExchange);
+      assert.deepEqual(response.request().postDataJSON(), { legacy_bootstrap_ticket: fixture.legacy_credentials.ticket });
+      assert.equal(await response.request().headerValue('origin'), fixture.origin);
     }
+    assert.equal(sessionRequests.length, expectedExchange === null ? 0 : 1);
+    assert.equal(new URL(page.url()).search, '');
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter((key) =>
+      key === 'aleph_gateway_token' || key === 'aleph_device_token')), []);
+  }
+
+  const paired = await browser.newContext(contextOptions);
+  const fresh = await browser.newContext(contextOptions);
+  try {
+    const page = await paired.newPage();
+    await open(page, ticketEntry, overview, 204);
+    await page.getByText('Gateway: healthy').waitFor({ timeout: 30000 });
+    const cookie = (await paired.cookies(fixture.origin)).find(({ name }) => name === cookieName);
+    assert.ok(cookie?.httpOnly && cookie.secure && cookie.sameSite === 'Strict' && cookie.path === '/');
+    await page.close();
+
+    const resumed = await paired.newPage();
+    await open(resumed, ticketEntry, overview, 409);
+    await resumed.getByText('Gateway: healthy').waitFor({ timeout: 30000 });
+    assert.equal((await paired.cookies(fixture.origin)).find(({ name }) => name === cookieName)?.value, cookie.value);
+
+    const replay = await fresh.newPage();
+    await open(replay, ticketEntry, overview, 401);
+    await replay.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
+    await replay.close();
+
+    const token = await fresh.newPage();
+    await open(token, tokenEntry, LOG_BOOKMARK, null);
+    await token.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
+    assert.ok(!(await fresh.cookies(fixture.origin)).some(({ name }) => name === cookieName));
+    step('legacy_url_credential', { width, scrubbed: true, secureHttpOnlyCookie: true,
+      returnAuthorized: true, ticketReplayRejected: true, sharedTokenScrubbed: true });
+  } finally {
+    await Promise.all([paired.close(), fresh.close()]);
   }
 }
 
@@ -2307,7 +2306,8 @@ async function run(fixturePath) {
   const shot = (name) => path.join(fixture.out, `web-${name}.png`);
   try {
     const width = fixture.viewport_width ?? (fixture.gateway_logs ? 390 : 1100);
-    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 720 } });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: width === 390 ? 844 : 720 } });
+    context.setDefaultTimeout(15000);
     const page = await context.newPage();
     const dashboardFrames = fixture.dashboard ? {
       system: recordRpcFrames(page, 'system.'),
@@ -2428,6 +2428,7 @@ async function run(fixturePath) {
       }
       assert.ok(legacyCoexistenceHello.at(-1)?.response.result?.subject, 'Web v1 socket did not identify the paired subject');
       step('legacy_coexists_with_v1_pairing', { width, sameOrigin: true, secureHttpOnlyCookie: true, subjectVerified: true });
+      report.ok = true;
       return;
     }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });

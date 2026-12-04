@@ -269,13 +269,10 @@ impl SystemCapability for WindowsSystem {
             /// Constant script: reads every caller value from the environment,
             /// so nothing the caller controls is parsed as PowerShell.
             ///
-            /// The app id decides which name and icon the toast carries. The
-            /// desktop shell registers `ai.aleph.desktop` (its Tauri bundle
-            /// identifier) and the Panel-only build registers `ai.aleph.panel`;
-            /// when one of those is installed the toast looks like it came from
-            /// Aleph. The bare `Aleph` fallback still posts — Windows 10 1607
-            /// and later accept an unregistered app id and create the settings
-            /// entry on the fly — it just shows without the app's identity.
+            /// The registered app ID determines the toast name and icon.
+            /// Prefer the desktop app ID `ai.aleph.desktop`, then the legacy
+            /// Panel-only registration `ai.aleph.panel`. Windows 10 1607 and
+            /// later accept the unregistered `Aleph` fallback with a generic icon.
             const TOAST_SCRIPT: &str = r"
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime

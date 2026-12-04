@@ -676,8 +676,14 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
     std::fs::write(package.path().join("index.html"), "fixture panel").unwrap();
     gateway.config.panel_web_root = false;
     let disabled = build_router(&gateway, true);
-    assert_eq!(get_panel(disabled.clone(), "/").await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(get_panel(disabled, "/v1/panel/").await.status(), StatusCode::OK);
+    assert_eq!(
+        get_panel(disabled.clone(), "/").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        get_panel(disabled, "/v1/panel/").await.status(),
+        StatusCode::OK
+    );
 
     gateway.config.panel_web_root = true;
     let app = build_router(&gateway, true);
@@ -749,7 +755,10 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/more/", "/v1/panel/#/more"),
         ("/more/alerts", "/v1/panel/#/more/alerts"),
         ("/more/alerts/", "/v1/panel/#/more/alerts"),
-        ("/panel/community.fixture/notes", "/v1/panel/#/panel/community.fixture/notes"),
+        (
+            "/panel/community.fixture/notes",
+            "/v1/panel/#/panel/community.fixture/notes",
+        ),
         ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
         ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
@@ -785,14 +794,32 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/settings/security", "/v1/panel/#/settings/security"),
         ("/settings/security/", "/v1/panel/#/settings/security"),
         ("/settings/channels", "/v1/panel/#/settings/channels"),
-        ("/settings/channels/telegram", "/v1/panel/#/settings/channels/telegram"),
-        ("/settings/channels/voice_call/", "/v1/panel/#/settings/channels/voice_call"),
+        (
+            "/settings/channels/telegram",
+            "/v1/panel/#/settings/channels/telegram",
+        ),
+        (
+            "/settings/channels/voice_call/",
+            "/v1/panel/#/settings/channels/voice_call",
+        ),
         ("/settings/policies", "/v1/panel/#/settings/policies"),
         ("/settings/policies/", "/v1/panel/#/settings/policies"),
-        ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
-        ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
-        ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
-        ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
+        (
+            "/settings/generation-providers",
+            "/v1/panel/#/settings/generation-providers",
+        ),
+        (
+            "/settings/generation-providers/",
+            "/v1/panel/#/settings/generation-providers",
+        ),
+        (
+            "/settings/reranking-providers",
+            "/v1/panel/#/settings/reranking-providers",
+        ),
+        (
+            "/settings/reranking-providers/",
+            "/v1/panel/#/settings/reranking-providers",
+        ),
         ("/settings/search", "/v1/panel/#/settings/search"),
         ("/settings/search/", "/v1/panel/#/settings/search"),
         ("/settings/appearance", "/v1/panel/#/settings/appearance"),
@@ -832,7 +859,9 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
             assert_eq!(handoff.headers()[header::REFERRER_POLICY], "no-referrer");
             assert_eq!(handoff.headers()[header::CACHE_CONTROL], "no-store");
             assert!(!handoff.headers().contains_key(header::LOCATION), "{url}");
-            let body = axum::body::to_bytes(handoff.into_body(), 4096).await.unwrap();
+            let body = axum::body::to_bytes(handoff.into_body(), 4096)
+                .await
+                .unwrap();
             let body = std::str::from_utf8(&body).unwrap();
             assert!(body.contains(destination), "{url}");
             assert!(body.contains("/v1/panel-entry.js"), "{url}");
@@ -849,7 +878,9 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
 
 #[test]
 fn full_panel_module_chunk_fits_web_response() {
-    use aleph_protocol::panel::{PanelModuleChunk, PANEL_MODULE_CHUNK_BYTES, PANEL_MODULE_MAX_BYTES};
+    use aleph_protocol::panel::{
+        PanelModuleChunk, PANEL_MODULE_CHUNK_BYTES, PANEL_MODULE_MAX_BYTES,
+    };
     use axum::extract::ws::Message;
     use base64::{engine::general_purpose::STANDARD, Engine};
 
@@ -866,7 +897,9 @@ fn full_panel_module_chunk_fits_web_response() {
     let Message::Binary(bytes) = super::response_message(&response).unwrap() else {
         panic!("expected a binary frame");
     };
-    let (payload, _) = super::split_frame(&bytes, super::MAX_MESSAGE).unwrap().unwrap();
+    let (payload, _) = super::split_frame(&bytes, super::MAX_MESSAGE)
+        .unwrap()
+        .unwrap();
     let decoded: serde_json::Value = serde_json::from_str(payload).unwrap();
     assert_eq!(decoded["result"]["next_offset"], PANEL_MODULE_CHUNK_BYTES);
 }
@@ -874,7 +907,11 @@ fn full_panel_module_chunk_fits_web_response() {
 #[tokio::test]
 async fn panel_route_serves_index_with_csp() {
     let root = tempfile::tempdir().unwrap();
-    std::fs::write(root.path().join("index.html"), "<!doctype html>panel").unwrap();
+    let document = format!(
+        "<!doctype html><script type=\"module\" nonce=\"{}\" src=\"nsh.js\"></script>",
+        super::NSH_IMPORT_MAP_NONCE
+    );
+    std::fs::write(root.path().join("index.html"), document).unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
     let app = gateway.network_router(
@@ -883,22 +920,39 @@ async fn panel_route_serves_index_with_csp() {
         true,
         gateway.addr,
     );
-    for path in ["/v1/panel/", "/v1/panel/index.html"] {
+    let mut nonces = std::collections::HashSet::new();
+    for path in [
+        "/v1/panel/",
+        "/v1/panel/index.html",
+        "/v1/panel/viewer.html",
+    ] {
         let response = get_panel(app.clone(), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap();
-        let script = csp
+        let (script, nonce) = csp
             .strip_prefix("script-src 'self' 'wasm-unsafe-eval' 'sha256-")
-            .and_then(|value| value.strip_suffix("' blob:; img-src 'self' blob: data:; connect-src 'self'"))
-            .expect("Panel CSP includes the community bridge hash");
+            .and_then(|value| {
+                value.strip_suffix("' blob:; img-src 'self' blob: data:; connect-src 'self'")
+            })
+            .and_then(|value| value.split_once("' 'nonce-"))
+            .expect("Panel CSP includes the community bridge hash and the import map nonce");
         assert_eq!(script.len(), 44);
+        assert!(nonces.insert(nonce.to_owned()), "repeated nonce for {path}");
         assert!(!csp.contains("'unsafe-inline'"));
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
         assert_eq!(
             response.headers()[header::X_CONTENT_TYPE_OPTIONS],
             "nosniff"
         );
+        let nonce = format!("nonce=\"{nonce}\"");
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains(&nonce));
+        assert!(!html.contains(super::NSH_IMPORT_MAP_NONCE));
     }
 }
 

@@ -1,9 +1,8 @@
 //! Token authorization for the existing Remote Gateway endpoint.
 //!
-//! This mirrors the original Tauri Panel: pairing tickets and device tokens
-//! use their prefixed protocol fields; every other secret is the legacy shared
-//! Gateway token. The Panel owns persistence in NSH Storage, not the OS
-//! keychain, so the same flow works on every desktop platform.
+//! Pairing tickets and device tokens use their prefixed protocol fields. The
+//! legacy shared Gateway token uses the generic token field. The Panel owns
+//! persistence in NSH Storage on every desktop platform.
 
 use std::time::Duration;
 
@@ -195,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn original_tauri_credential_shapes_are_preserved() {
+    fn remote_pairing_accepts_bootstrap_device_and_shared_credentials() {
         let ticket = Pairing {
             bootstrap_ticket: Some("aleph-bt-ticket".into()),
             device_token: None,

@@ -1,4 +1,4 @@
-// The original Tauri Panel token wall, backed by NSH Storage on Desktop.
+// Desktop Remote pairing credentials, backed by NSH Storage.
 // Local Desktop IPC never calls these functions: the OS authenticates it.
 import { host, Storage } from "nsh";
 
@@ -19,8 +19,7 @@ export function classifyCredential(secret: string): CredentialKind {
 export async function pairingParams(secret: string): Promise<PairParams> {
   const kind = classifyCredential(secret);
   if (kind === "bootstrap_ticket") return { bootstrap_ticket: secret };
-  // The original Tauri flow sends only the token. Core resolves its device
-  // identity; no user-facing or client-asserted Device ID is required.
+  // Core resolves the device identity from the token.
   if (kind === "device_token") return { device_token: secret };
   return { token: secret };
 }

@@ -32,14 +32,6 @@
         "*"
       ]
     },
-    "webview": {
-      "hosts": [
-        "*"
-      ],
-      "media": [
-        "microphone"
-      ]
-    },
     "notifications": true,
     "openUrl": {
       "schemes": [

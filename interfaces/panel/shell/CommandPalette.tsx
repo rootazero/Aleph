@@ -1,6 +1,5 @@
 // The command palette: a search box over every command the shell knows,
-// ranked by `PanelModel.rankCommands` (the same scoring as the Leptos
-// palette). Running a command closes the palette first.
+// ranked by `PanelModel.rankCommands`. Running a command closes the palette first.
 import { cleanup, computed, keymap, Overlay, Scroll, type ScrollRef, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
