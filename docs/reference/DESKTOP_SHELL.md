@@ -45,7 +45,7 @@ Web 构建需要 Python 3。打包器为 NSH 0.8.0 加入 nonce 传递，Gateway
 
 Terminal、Viewer 和社区 DOM 使用各自的 NSH 呈现入口。旧 `/ws` 客户端、Desktop IPC 和 Viewer 传输分别按各自契约接入。 / Terminal, Viewer and community DOM have NSH rendering entries. Legacy `/ws` clients, Desktop IPC and the Viewer transport follow their respective wire contracts. [入口台账 / Entry ledger](../superpowers/plans/2026-11-28-nsh-panel-production-entry-ledger.md#s6-入口处置--s6-entry-disposition) · [退役归档 / Retirement archive](../../archive/removed-leptos-panel/README.md)
 
-下列条目记录各迁移切片的早期门槛和实现。 / The milestone entries below record the original acceptance scope and implementation.
+下列条目记录各迁移切片当时的验收范围和实现。桌面与 Web 的现役 Panel 共用 `interfaces/panel` 中的 NSH 源码。Tauri、Leptos 及原 Leptos/WASM 前端已经退役。NSH Web 发行包中的 WebAssembly 文件由 NSH 运行时使用。 / The entries below record the acceptance scope and implementation of each migration milestone. Desktop and Web now share the NSH sources in `interfaces/panel`. Tauri, Leptos, and the original Leptos/WASM frontend are retired. The NSH runtime uses the WebAssembly assets in its Web package.
 
 NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留回补，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph carries the fix for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux backport](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows backport](../../vendor/nsh-platform-windows/ALEPH.md)
 
