@@ -10,23 +10,30 @@ use std::collections::HashMap;
 use std::fs::{self, ReadDir};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::manifest_cache::FileStamp;
 
+type JsonInput = Rc<Result<serde_json::Value, serde_json::Error>>;
+
 #[derive(Debug, PartialEq, Eq)]
 struct PathStamp {
-    entry: Result<FileStamp, ErrorKind>,
-    target: Option<Result<FileStamp, ErrorKind>>,
+    entry: Result<(FileStamp, fs::FileType), ErrorKind>,
+    target: Option<Result<(FileStamp, fs::FileType), ErrorKind>>,
 }
 
 impl PathStamp {
     fn read(path: &Path) -> Self {
+        #[cfg(test)]
+        super::bench::count(|counts| counts.metadata += 1);
         match fs::symlink_metadata(path) {
             Ok(meta) => Self {
-                entry: Ok(FileStamp::from_metadata(&meta)),
+                entry: Ok((FileStamp::from_metadata(&meta), meta.file_type())),
                 target: meta.is_symlink().then(|| {
+                    #[cfg(test)]
+                    super::bench::count(|counts| counts.metadata += 1);
                     fs::metadata(path)
-                        .map(|meta| FileStamp::from_metadata(&meta))
+                        .map(|meta| (FileStamp::from_metadata(&meta), meta.file_type()))
                         .map_err(|error| error.kind())
                 }),
             },
@@ -35,6 +42,15 @@ impl PathStamp {
                 target: None,
             },
         }
+    }
+
+    fn file_type(&self, follow: bool) -> Option<fs::FileType> {
+        let stamp = if follow {
+            self.target.as_ref().unwrap_or(&self.entry)
+        } else {
+            &self.entry
+        };
+        stamp.as_ref().ok().map(|(_, kind)| *kind)
     }
 }
 
@@ -54,6 +70,8 @@ impl SourceObservations {
             );
         }
         for (path, before) in &self.canonical {
+            #[cfg(test)]
+            super::bench::count(|counts| counts.canonicalizations += 1);
             anyhow::ensure!(
                 fs::canonicalize(path).map_err(|error| error.kind()) == *before,
                 "Plugin path changed while reading {}",
@@ -64,13 +82,19 @@ impl SourceObservations {
     }
 }
 
+#[derive(Default)]
+struct Capture {
+    observations: SourceObservations,
+    json: HashMap<PathBuf, JsonInput>,
+}
+
 thread_local! {
-    static OBSERVATIONS: RefCell<Option<SourceObservations>> = const { RefCell::new(None) };
+    static OBSERVATIONS: RefCell<Option<Capture>> = const { RefCell::new(None) };
 }
 
 pub(super) fn capture<T>(read: impl FnOnce() -> T) -> (T, SourceObservations) {
-    let outer = OBSERVATIONS.with(|cell| cell.replace(Some(SourceObservations::default())));
-    struct Restore(Option<SourceObservations>);
+    let outer = OBSERVATIONS.with(|cell| cell.replace(Some(Capture::default())));
+    struct Restore(Option<Capture>);
     impl Drop for Restore {
         fn drop(&mut self) {
             OBSERVATIONS.with(|cell| cell.replace(self.0.take()));
@@ -80,27 +104,37 @@ pub(super) fn capture<T>(read: impl FnOnce() -> T) -> (T, SourceObservations) {
     let result = read();
     let observed = OBSERVATIONS.with(|cell| cell.take().expect("package observation is active"));
     drop(guard);
-    (result, observed)
+    (result, observed.observations)
+}
+
+fn with_stamp<T>(path: &Path, read: impl FnOnce(&PathStamp) -> T) -> Option<T> {
+    OBSERVATIONS.with_borrow_mut(|active| {
+        let paths = &mut active.as_mut()?.observations.paths;
+        if let Some(stamp) = paths.get(path) {
+            return Some(read(stamp));
+        }
+        let stamp = PathStamp::read(path);
+        let result = read(&stamp);
+        paths.insert(path.to_owned(), stamp);
+        Some(result)
+    })
 }
 
 fn observe(path: &Path) {
-    OBSERVATIONS.with_borrow_mut(|active| {
-        if let Some(active) = active.as_mut() {
-            if !active.paths.contains_key(path) {
-                active.paths.insert(path.to_owned(), PathStamp::read(path));
-            }
-        }
-    });
+    with_stamp(path, |_| ());
 }
 
 pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.canonicalizations += 1);
     let result = fs::canonicalize(path);
     OBSERVATIONS.with_borrow_mut(|active| {
         if let Some(active) = active.as_mut() {
-            if !active.canonical.contains_key(path) {
-                active.canonical.insert(
+            let canonical = &mut active.observations.canonical;
+            if !canonical.contains_key(path) {
+                canonical.insert(
                     path.to_owned(),
                     result.as_ref().cloned().map_err(|error| error.kind()),
                 );
@@ -110,33 +144,64 @@ pub(crate) fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     result
 }
 
+fn file_type(path: &Path, follow: bool) -> Option<fs::FileType> {
+    with_stamp(path, |stamp| stamp.file_type(follow)).unwrap_or_else(|| {
+        #[cfg(test)]
+        super::bench::count(|counts| counts.metadata += 1);
+        let metadata = if follow {
+            fs::metadata(path)
+        } else {
+            fs::symlink_metadata(path)
+        };
+        metadata.ok().map(|meta| meta.file_type())
+    })
+}
+
 pub(crate) fn is_file(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    observe(path);
-    path.is_file()
+    file_type(path.as_ref(), true).is_some_and(|kind| kind.is_file())
 }
 
 pub(super) fn is_dir(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    observe(path);
-    path.is_dir()
+    file_type(path.as_ref(), true).is_some_and(|kind| kind.is_dir())
+}
+
+pub(super) fn is_dir_no_follow(path: impl AsRef<Path>) -> bool {
+    file_type(path.as_ref(), false).is_some_and(|kind| kind.is_dir())
 }
 
 pub(super) fn exists(path: impl AsRef<Path>) -> bool {
-    let path = path.as_ref();
-    observe(path);
-    path.exists()
+    file_type(path.as_ref(), true).is_some()
+}
+
+pub(super) fn read_json(path: &Path) -> io::Result<JsonInput> {
+    if let Some(parsed) =
+        OBSERVATIONS.with_borrow(|active| active.as_ref()?.json.get(path).cloned())
+    {
+        return Ok(parsed);
+    }
+    let source = read_to_string(path)?;
+    let parsed = Rc::new(serde_json::from_str(&source));
+    OBSERVATIONS.with_borrow_mut(|active| {
+        if let Some(active) = active {
+            active.json.insert(path.to_owned(), Rc::clone(&parsed));
+        }
+    });
+    Ok(parsed)
 }
 
 pub(super) fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.content_reads += 1);
     fs::read_to_string(path)
 }
 
 pub(super) fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     let path = path.as_ref();
     observe(path);
+    #[cfg(test)]
+    super::bench::count(|counts| counts.directory_reads += 1);
     fs::read_dir(path)
 }
 

@@ -44,6 +44,8 @@ p.add_argument("--max-pending-steering", default="1")
 # started on the wrong port rather than like a config error.
 p.add_argument("--max-iterations", default=None)
 p.add_argument("--wake-fallback-secs", default="600")
+p.add_argument("--enable-mcp-provider", action="store_true")
+p.add_argument("--enable-skills-provider", action="store_true")
 p.add_argument(
     "--channel-busy-mode",
     choices=["steer", "interrupt", "queue"],
@@ -114,9 +116,12 @@ for section, key, value in extra + [
     ("evolution", "enabled", "false"),
     ("memory", "enabled", "false"),
     # Skills moved under `[skills.provider]`; `[skills]` rejects unknown keys.
-    ("skills.provider", "enabled", "false"),
+    ("skills.provider", "enabled", "true" if args.enable_skills_provider else "false"),
 ]:
     src = set_key(src, section, key, value)
+
+if args.enable_mcp_provider:
+    src = set_key(src, "mcp_provider", "enabled", "true")
 
 src += f"""
 [providers.qa-mock]

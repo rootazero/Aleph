@@ -22,11 +22,14 @@ export type Appearance = {
   pixelCompanion: "on" | "off";
 };
 
+export type DiffViewMode = "auto" | "unified" | "split";
+
 export type Binding = { key: string } | "cleared";
 
 // The shape `PanelModel.prefs` returns (`src/lib.rs`).
 export type Prefs = {
   appearance: Appearance;
+  diffViewMode: DiffViewMode;
   keybindings: Record<string, Binding>;
   stored: string;
   repair: "corrupt" | "unknown_version" | null;

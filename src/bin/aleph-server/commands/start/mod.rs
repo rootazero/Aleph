@@ -4319,6 +4319,9 @@ async fn start_server_body(
         }
 
         if let Some(em) = extension_manager {
+            if let Err(error) = em.shutdown_native_plugins().await {
+                tracing::error!(%error, "Native plugin shutdown failed");
+            }
             let stopped = em.stop_all_services().await;
             if stopped > 0 {
                 tracing::info!(count = stopped, "plugin services stopped at shutdown");

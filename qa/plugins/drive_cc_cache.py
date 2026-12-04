@@ -131,6 +131,11 @@ def has_echo(cat):
     return any(n.endswith(ECHO_SUFFIX) for n in cat)
 
 
+async def start_mcp(rpc):
+    reply = await rpc.call("mcp_config.provider_start", {})
+    L.check("MCP provider accepted discovery demand", "result" in reply, str(reply.get("error", ""))[:200])
+
+
 async def poll_echo(rpc, label, seconds=30):
     """The MCP half is asynchronous: the tool bridge registers the tool when
     the handshake completes."""
@@ -205,8 +210,9 @@ async def first(rpc):
     res = await rpc.call("plugins.enable", {"name": PLUGIN})
     L.check("plugins.enable accepted", (res.get("result") or {}).get("ok") is True,
             json.dumps(res.get("error") or res.get("result"))[:200])
-    # The daemon can accept enable before the MCP handshake completes. Wait
-    # for the actual runtime effects, including the command and child process.
+    # The daemon can accept enable before the MCP handshake completes. Demand
+    # the provider, then wait for the runtime effects and owned child process.
+    await start_mcp(rpc)
     deadline = time.monotonic() + 30
     while True:
         r, _ = await row(rpc)
@@ -236,6 +242,7 @@ async def second(rpc):
     L.check("mcp_servers_count is still 1 after boot", n == 1, str(n))
     cmds = json.dumps(await rpc.call("commands.list", {}))
     L.check("the cached plugin's command is registered after boot", SLASH in cmds, f"payload {len(cmds)}B")
+    await start_mcp(rpc)
     await poll_echo(rpc, "the MCP server mounts again at boot")
 
     L.log("\n--- R2-I2 (accepted compat cost, P4.14 DEVIATION row; candidate plugin-resource face) ---")

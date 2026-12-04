@@ -284,7 +284,7 @@ mod tests {
             | BrowserError::ProfileNotFound(_) => RecoverySignal::NotApplicable,
 
             BrowserError::EngineUnavailable { .. } => RecoverySignal::VerbAndEngine,
-            BrowserError::EngineBusy { .. } => RecoverySignal::VerbAndEngine,
+            BrowserError::EngineBusy { .. } => RecoverySignal::EngineOnly,
             // Names `browser_tabs{action:"list"}` — the fresh listing whose
             // ids replace every stale one the model holds. No engine field:
             // the answer and the recovery are the same on both engines.
@@ -340,7 +340,7 @@ mod tests {
     /// | Variant                        | Verb | Engine | Reason |
     /// |---------------------------------|:---:|:---:|---|
     /// | `EngineUnavailable`              | yes | yes | covered by the `engine_unavailable*` tests above, not this one |
-    /// | `EngineBusy`                     | yes | yes | — |
+    /// | `EngineBusy`                     | **no** | yes | the operation may have completed; check the page state before retrying |
     /// | `UnsupportedByEngine` (`Some`)   | yes | yes | — |
     /// | `UnsupportedByEngine` (`None`)   | **no** | **no** | nothing supports the verb — no engine to route on, and offering `switch_engine` would send the model on a round trip back to where it started |
     /// | `EngineFailure`                  | yes | yes | — |
@@ -374,15 +374,6 @@ mod tests {
         use crate::tools::AlephTool;
 
         let cases: Vec<(BrowserError, &str, RecoverySignal)> = vec![
-            (
-                BrowserError::EngineBusy {
-                    engine: Engine::Obscura,
-                    method: "Page.navigate".into(),
-                    waited_secs: 30,
-                },
-                BrowserSessionTool::NAME,
-                RecoverySignal::VerbAndEngine,
-            ),
             (
                 BrowserError::UnsupportedByEngine {
                     engine: Engine::Obscura,
@@ -444,18 +435,20 @@ mod tests {
             assert!(text.contains(verb), "no recovery verb in: {text}");
         }
 
-        // The busy text carries the two numbers a reader needs to decide
-        // whether to wait or to switch, and the method that stalled.
+        // An ambiguous timeout identifies the affected call and tells the
+        // reader to inspect the page state before retrying.
         let busy_err = BrowserError::EngineBusy {
             engine: Engine::Obscura,
             method: "Page.navigate".into(),
             waited_secs: 30,
         };
-        assert_eq!(spec_7_1_signal(&busy_err), RecoverySignal::VerbAndEngine);
+        assert_eq!(spec_7_1_signal(&busy_err), RecoverySignal::EngineOnly);
         let busy = busy_err.to_string();
         assert!(busy.contains("obscura"), "{busy}");
         assert!(busy.contains("Page.navigate"), "{busy}");
-        assert!(busy.contains("30"), "{busy}");
+        assert!(busy.contains("30s"), "{busy}");
+        assert!(busy.contains("Check the current page state"), "{busy}");
+        assert!(!busy.contains(BrowserSessionTool::NAME), "{busy}");
 
         // The unsupported text names the engine that DOES support the verb —
         // "not supported" alone leaves the model with nowhere to go. It ALSO

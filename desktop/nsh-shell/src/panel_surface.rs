@@ -6,7 +6,16 @@ use std::rc::Weak;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use nsh_core::prelude::{native, AnyElement, IntoElement, Styled};
+use nsh_base::theme;
+use nsh_core::color::rgb;
+use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
+use nsh_core::element::desktop::WindowRef;
+use nsh_core::prelude::{
+    native, px, view, AdaptiveColor, AnyElement, Interactive, IntoElement, ParentElement, Signal,
+    Styled,
+};
+use nsh_engine::HostChannel;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::panel_host;
@@ -26,6 +35,7 @@ use windows as platform;
 
 const SURFACE: &str = "aleph/panel-surface";
 const TARGET_PROP: &str = "gateway";
+const WINDOW_TOP: &str = "windowTop";
 
 const PANEL_APP_ID: &str = "com.aleph.panel";
 const BUNDLE: &str = include_str!(concat!(
@@ -100,9 +110,92 @@ pub(crate) fn uses_bundled_gateway() -> bool {
     matches!(LOCAL_SOCKET.get(), Some(None))
 }
 
-pub(crate) fn render(gateway: Option<String>) -> AnyElement {
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WindowTop {
+    sidebar_width: f32,
+    dark: bool,
+    colors: Option<WindowTopColors>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+struct WindowTopColors {
+    background: u32,
+    sidebar: u32,
+    divider: u32,
+}
+
+pub(crate) fn title_bar() -> TitleBarOptions {
+    let mut options = TitleBarOptions::default();
+    options.style = TitleBarStyle::Hidden;
+    options.height = Some(nsh_core::geometry::Points(34.0));
+    options
+}
+
+pub(crate) fn window_top(window: WindowRef, top: Signal<Option<WindowTop>>) -> AnyElement {
+    let color = move |fallback: AdaptiveColor, custom: fn(WindowTopColors) -> u32| match top.get() {
+        Some(top) if top.dark => fallback.dark.into(),
+        Some(top) => top.colors.map_or_else(
+            || fallback.light.into(),
+            |colors| rgb(custom(colors)).into(),
+        ),
+        None => fallback,
+    };
+    view()
+        .h(move || px(window.title_bar().top.0))
+        .flex_shrink_0()
+        .window_drag(true)
+        .bg(move || color(theme().background, |colors| colors.background))
+        .child(
+            view()
+                .w(move || px(top.get().map_or(0.0, |top| top.sidebar_width)))
+                .h_full()
+                .bg(move || color(theme().sidebar, |colors| colors.sidebar))
+                .border_r(move || {
+                    px(if top.get().is_some_and(|top| top.sidebar_width > 0.0) {
+                        1.0
+                    } else {
+                        0.0
+                    })
+                })
+                .border_r_color(move || color(theme().sidebar_border, |colors| colors.divider)),
+        )
+        .into_element()
+}
+
+fn bind_window_top(channel: &HostChannel, emit: impl Fn(Value) + Send + Sync + 'static) {
+    channel.handle("aleph.windowTop", move |call| {
+        let Ok(top) = serde_json::from_value::<WindowTop>(call.data().clone()) else {
+            return call.reject("Invalid Panel window top");
+        };
+        if !top.sidebar_width.is_finite() || top.sidebar_width < 0.0 {
+            return call.reject("Invalid Panel sidebar width");
+        }
+        if top.colors.is_some_and(|colors| {
+            [colors.background, colors.sidebar, colors.divider]
+                .into_iter()
+                .any(|color| color > 0xffffff)
+        }) {
+            return call.reject("Invalid Panel window colors");
+        }
+        emit(call.data().clone());
+        call.resolve(Value::Null);
+    });
+}
+
+pub(crate) fn render(gateway: Option<String>, top: Signal<Option<WindowTop>>) -> AnyElement {
+    nsh_core::prelude::cleanup(move || {
+        top.try_set(None);
+    });
     native(SURFACE)
         .prop(TARGET_PROP, Value::String(gateway.unwrap_or_default()))
+        .on_native_event(move |event: &nsh_core::element::NativeEvent| {
+            if event.name.as_ref() == WINDOW_TOP {
+                if let Ok(chrome) = serde_json::from_value(event.data.clone()) {
+                    top.try_set(Some(chrome));
+                }
+            }
+        })
         .flex_1()
         .into_element()
 }

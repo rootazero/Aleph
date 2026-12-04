@@ -13,15 +13,21 @@ use crate::extension::manifest::parsers;
 use crate::extension::registry::SkillRegistration;
 use crate::extension::types::PluginOrigin;
 
+const CODEX_PLUGIN_JSON: &str = ".codex-plugin/plugin.json";
+
 pub struct CodexAdapter;
 
 impl ManifestAdapter for CodexAdapter {
+    fn has_candidate_marker(&self, dir: &Path) -> bool {
+        inputs::is_file(dir.join(CODEX_PLUGIN_JSON))
+    }
+
     fn detect(&self, dir: &Path) -> bool {
-        inputs::exists(dir.join(".codex-plugin/plugin.json"))
+        inputs::exists(dir.join(CODEX_PLUGIN_JSON))
     }
 
     fn parse(&self, dir: &Path) -> Result<AdapterOutput> {
-        let manifest_path = dir.join(".codex-plugin/plugin.json");
+        let manifest_path = dir.join(CODEX_PLUGIN_JSON);
         let content = inputs::read_to_string(&manifest_path)?;
         let json: serde_json::Value = serde_json::from_str(&content)?;
 
@@ -146,6 +152,7 @@ impl ManifestAdapter for CodexAdapter {
             },
             permissions: vec![],
             runtime_manifest,
+            native: None,
             diagnostics: Vec::new(),
         })
     }

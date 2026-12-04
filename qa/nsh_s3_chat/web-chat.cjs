@@ -128,7 +128,8 @@ async function run(fixturePath) {
     const desktopMarker = fixture.desktop_marker;
     assert.match(desktopMarker, /^[a-z]+$/);
     const row = await openSession(page);
-    const desktopRow = page.getByText(new RegExp(`${desktopMarker}$`)).first();
+    const viewport = page.getByTestId('chat-transcript');
+    const desktopRow = viewport.getByText(new RegExp(`${desktopMarker}$`)).first();
     await desktopRow.waitFor({ timeout: 15000 });
     const desktopMessage = await desktopRow.innerText();
     const historyRequests = (from = 0) => frames.slice(from)
@@ -138,7 +139,7 @@ async function run(fixturePath) {
     assert.ok(originalKey, 'initial Chat read had no selected session key');
     const reply = () => page.getByText(fixture.reply).first();
     await reply().waitFor({ timeout: 15000 });
-    const copies = await page.getByText(desktopMessage, { exact: true }).count();
+    const copies = await viewport.getByText(desktopMessage, { exact: true }).count();
     assert.equal(copies, 1, `the desktop message reached Core ${copies} times`);
     await page.screenshot({ path: shot('history') });
     step('cross_surface_history', { row, desktop_message_copies: copies });
@@ -147,7 +148,6 @@ async function run(fixturePath) {
       assert.equal(await oldest.count(), 0, 'oldest marker already appears in the tail');
       const pager = page.getByText('Load older messages', { exact: true });
       await pager.waitFor();
-      const viewport = page.getByTestId('chat-transcript');
       const tail = await rowInViewport(desktopRow, viewport);
       assert.ok(tail, 'desktop row is not rendered at the tail');
       await page.mouse.move(tail.x + tail.width / 2, tail.y + tail.height / 2);
@@ -228,10 +228,17 @@ async function run(fixturePath) {
       await page.screenshot({ path: shot('rich-context') });
       await page.getByText('Close Context', { exact: true }).click();
       await page.setViewportSize({ width: 1100, height: 480 });
-      await page.mouse.move(450, 220);
+      const transcript = await viewport.boundingBox();
+      assert.ok(transcript && transcript.width > 0 && transcript.height > 0, 'no visible transcript after resize');
+      await page.mouse.move(transcript.x + transcript.width / 2, transcript.y + transcript.height / 2);
       await page.mouse.wheel(0, -2000);
       const jump = page.getByText('Jump to bottom', { exact: true });
-      await jump.waitFor({ timeout: 10000 });
+      try {
+        await jump.waitFor({ timeout: 10000 });
+      } catch (error) {
+        await page.screenshot({ path: shot('rich-scroll-failure') });
+        throw error;
+      }
       await jump.click();
       await jump.waitFor({ state: 'hidden', timeout: 10000 });
       await page.setViewportSize({ width: 1100, height: 760 });
@@ -298,7 +305,7 @@ async function run(fixturePath) {
     assert.ok(topics['stream.run_accepted'] >= 1, `no run_accepted: ${JSON.stringify(topics)}`);
     // Only the narrowed v1 topics reach the browser.
     const allowed = new Set(['stream.run_accepted', 'stream.response_chunk', 'stream.run_complete',
-      'stream.run_error', 'stream.chat_tool', 'connection.warning']);
+      'stream.run_error', 'stream.chat_tool', 'stream.session_updated', 'connection.warning']);
     const stray = Object.keys(topics).filter((topic) => !allowed.has(topic));
     assert.deepEqual(stray, []);
     await page.screenshot({ path: shot('streamed') });

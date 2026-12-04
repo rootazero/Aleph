@@ -26,10 +26,14 @@ export function createDraftAttachments(active: () => boolean) {
   const isCurrent = () => !disposed && active();
   cleanup(() => { disposed = true; });
 
-  function clear() {
+  function replace(next: DraftFile[]) {
     ++generation;
-    files.set([]);
+    files.set(next);
     error.set(null);
+  }
+
+  function clear() {
+    replace([]);
   }
 
   async function choose() {
@@ -64,7 +68,7 @@ export function createDraftAttachments(active: () => boolean) {
   }
 
   return {
-    files, error, picking, clear, choose, active: isCurrent,
+    files, error, picking, clear, replace, choose, active: isCurrent,
     available: () => files().length < MAX_ATTACHMENT_COUNT &&
       files().reduce((total, { file }) => total + file.size, 0) < MAX_ATTACHMENT_BYTES,
     remove: (id: number) => {

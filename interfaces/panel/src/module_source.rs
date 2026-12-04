@@ -20,7 +20,10 @@ pub(super) fn verify(chunks: &[String], integrity: &str) -> bool {
             return false;
         };
         size += bytes.len();
-        if bytes.is_empty() || bytes.len() > PANEL_MODULE_CHUNK_BYTES || size > PANEL_MODULE_MAX_BYTES {
+        if bytes.is_empty()
+            || bytes.len() > PANEL_MODULE_CHUNK_BYTES
+            || size > PANEL_MODULE_MAX_BYTES
+        {
             return false;
         }
         sha.update(bytes);

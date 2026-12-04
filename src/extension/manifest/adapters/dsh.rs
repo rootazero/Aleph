@@ -21,9 +21,15 @@ use crate::yaml::{Mapping, Value};
 
 const MCP_CLIENT: &str = "@deepseek-ai/dsh-mcp-client";
 
+use crate::extension::native::NativeDeclaration;
+
 pub struct DshAdapter;
 
 impl ManifestAdapter for DshAdapter {
+    fn has_candidate_marker(&self, dir: &Path) -> bool {
+        inputs::is_file(dir.join("package.json"))
+    }
+
     fn detect(&self, dir: &Path) -> bool {
         inputs::read_to_string(dir.join("package.json"))
             .ok()
@@ -43,9 +49,9 @@ impl ManifestAdapter for DshAdapter {
         }
         let root = inputs::canonicalize(dir)?;
         super::foreign::checked_path(&root, &manifest)?;
-        let source = inputs::read_to_string(&manifest)
+        let source = inputs::read_json(&manifest)
             .with_context(|| format!("reading {}", manifest.display()))?;
-        let Ok(package) = serde_json::from_str::<Json>(&source) else {
+        let Ok(package) = source.as_ref() else {
             return Ok(None);
         };
         let Some(patch) = package.pointer("/dsh/bundle/patch") else {
@@ -58,7 +64,7 @@ impl ManifestAdapter for DshAdapter {
         let patch = super::foreign::relative_path(patch)?;
         let patch = super::foreign::checked_path(&root, &root.join(patch))?
             .context("dsh.bundle.patch does not exist")?;
-        parse_bundle(&root, &package, &patch).map(Some)
+        parse_bundle(&root, package, &patch).map(Some)
     }
 
     fn format_name(&self) -> &str {
@@ -228,7 +234,8 @@ fn parse_bundle(root: &Path, package: &Json, patch: &Path) -> Result<AdapterOutp
             Err(error) => diagnose(&mut diagnostics, &path, "SKILL.md", &error.to_string()),
         }
     }
-    if capabilities.is_empty() {
+    let native = NativeDeclaration::from_package(package, SourceFormat::DeepSeekHarness)?;
+    if capabilities.is_empty() && native.is_none() {
         let reason = diagnostics
             .first()
             .map_or("no literal MCP client or skill", |item| {
@@ -274,6 +281,7 @@ fn parse_bundle(root: &Path, package: &Json, patch: &Path) -> Result<AdapterOutp
         },
         permissions: Vec::new(),
         runtime_manifest: Some(manifest),
+        native,
         diagnostics,
     })
 }

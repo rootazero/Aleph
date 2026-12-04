@@ -7,15 +7,17 @@ const primary = "rounded bg-primary px-3 py-2 focus-visible:bg-primary/80 disabl
 const optionClass = "flex-1 flex-row items-center gap-2 rounded px-2 py-2 hover:bg-muted focus-visible:bg-muted";
 
 function Choice(props: {
-  option: QuestionOption; multiple: boolean; checked: boolean; blocked: boolean; choose: (checked: boolean) => void;
+  option: QuestionOption; multiple: boolean; checked: boolean; blocked: boolean; wide: boolean;
+  choose: (checked: boolean) => void;
 }) {
   const open = signal(false);
   const label = () => <View class="flex-1 gap-0.5">
     <Text class="text-foreground">{props.option.label}</Text>
     <If when={props.option.description}><Text class="text-muted-foreground">{props.option.description}</Text></If>
   </View>;
-  return <View class="gap-1">
-    <View class="flex-row items-start gap-2 rounded border border-input">
+  const sideBySide = () => props.wide && open() && !!props.option.preview;
+  return <View class={sideBySide() ? "flex-row items-start gap-2" : "gap-1"}>
+    <View class={`flex-row items-start gap-2 rounded border border-input ${sideBySide() ? "min-w-0 flex-1" : ""}`}>
       <If when={props.multiple} else={
         <Radio checked={props.checked} disabled={props.blocked} accessibilityLabel={props.option.label}
           onChange={({ checked }) => props.choose(checked)} class={`group ${optionClass}`}>
@@ -40,7 +42,7 @@ function Choice(props: {
       </If>
     </View>
     <If when={open() && props.option.preview}>
-      <View class="gap-2 rounded border border-input bg-muted/40 p-3">
+      <View class={`gap-2 rounded border border-input bg-muted/40 p-3 ${sideBySide() ? "min-w-0 flex-1" : ""}`}>
         <TextView markdown={props.option.preview ?? ""} options={{ html: false, mdx: false }} links="report" selectable
           renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || "Image"}</Text>} />
       </View>
@@ -48,7 +50,7 @@ function Choice(props: {
   </View>;
 }
 
-function QuestionEditor(props: { state: Clarification; question: Question }) {
+function QuestionEditor(props: { state: Clarification; question: Question; wide: boolean }) {
   const { state } = props;
   const current = state.answer;
   const textMode = () => !props.question.options.length || current()?.kind === "text";
@@ -67,7 +69,7 @@ function QuestionEditor(props: { state: Clarification; question: Question }) {
     state.setAnswer({ kind: "choices", indices: next });
   };
   const options = () => <Each of={props.question.options} key="index">
-    {(option, index) => <Choice option={option()} multiple={!!props.question.multi_select} blocked={state.blocked()}
+    {(option, index) => <Choice option={option()} multiple={!!props.question.multi_select} blocked={state.blocked()} wide={props.wide}
       checked={indices().includes(index())} choose={(checked) => choose(index(), checked)} />}
   </Each>;
   return <View class="gap-2">
@@ -93,8 +95,10 @@ function QuestionEditor(props: { state: Clarification; question: Question }) {
   </View>;
 }
 
-export function Questionnaire(props: { state: Clarification }) {
+export function Questionnaire(props: { state: Clarification; fontFactor: () => number }) {
   const { state } = props;
+  const width = signal(0);
+  const wide = () => width() >= 760 * props.fontFactor();
   const choiceSummary = (question: Question, indices: number[]) => indices.map((index) => question.options[index]?.label).join(", ");
   const displayed = () => {
     const request = state.pending();
@@ -102,7 +106,8 @@ export function Questionnaire(props: { state: Clarification }) {
     return request && question ? [{ key: `${request.request_id}:${state.cursor()}`, question }] : [];
   };
   return <If when={state.pending() || state.message()}>
-    <View class="shrink-0 gap-2 rounded-(--radius) border border-input bg-background p-3">
+    <View class="shrink-0 gap-2 rounded-(--radius) border border-input bg-background p-3"
+      onLayout={({ bounds }) => width.set(bounds.size.width)}>
       <If when={state.message()}>
         <Text class="text-destructive">{state.message()}</Text>
         <If when={!state.ready()}>
@@ -114,7 +119,7 @@ export function Questionnaire(props: { state: Clarification }) {
           `Question ${state.cursor() + 1} of ${state.pending()?.questions.length}` : "Review your answers"}</Text>
         <Scroll class="max-h-64" contentClass="gap-2">
           <Each of={displayed()} key={(entry) => entry.key}>
-            {(entry) => <QuestionEditor state={state} question={entry().question} />}
+            {(entry) => <QuestionEditor state={state} question={entry().question} wide={wide()} />}
           </Each>
           <If when={!state.question()}>
             <Each of={state.review()} key={(entry) => entry.question.id}>

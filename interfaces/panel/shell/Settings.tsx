@@ -27,7 +27,9 @@ import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
-import { type Binding, DENSITY_CLASSES, type Prefs } from "./prefs";
+import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
+
+const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
 import type { PanelView } from "./view";
 
 /** One command's row on the Shortcuts list. */
@@ -120,6 +122,7 @@ export function Settings(props: {
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
   onAppearance: (axis: string, value: string) => void;
+  onDiffViewMode: (mode: DiffViewMode) => void;
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
   onHidden: (key: string, hidden: boolean) => void;
@@ -275,6 +278,23 @@ export function Settings(props: {
               </View>
             )}
           </Each>
+          <View class={gap()}>
+            <Text class="text-muted-foreground">Chat diff layout</Text>
+            <View class={`flex-row flex-wrap ${gap()}`}>
+              <Each of={DIFF_VIEW_MODES} key={(mode) => mode}>
+                {(mode) => {
+                  const chosen = () => props.prefs().diffViewMode === mode();
+                  return <Button accessibilityLabel={`Chat diff layout ${mode()}`}
+                    class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
+                    onPress={() => props.onDiffViewMode(mode())}>
+                    <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
+                      {`${mode()[0].toUpperCase()}${mode().slice(1)}${chosen() ? " ✓" : ""}`}
+                    </Text>
+                  </Button>;
+                }}
+              </Each>
+            </View>
+          </View>
         </If>
 
         <If when={props.section() === "all"}>

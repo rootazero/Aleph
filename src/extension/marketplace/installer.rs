@@ -1,7 +1,10 @@
 //! Plugin installer — copy a plugin from the marketplace cache into the
 //! installed-plugins directory.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use crate::extension::manifest::adapter::AdapterOutput;
+use crate::extension::validation::validate_install_candidate;
 
 // =============================================================================
 // Public API
@@ -37,7 +40,7 @@ pub(super) fn install_checked<T>(
     Ok((prepared.publish()?, verified))
 }
 
-pub(super) struct PreparedInstall {
+pub(crate) struct PreparedInstall {
     _staging: tempfile::TempDir,
     install_dir: PathBuf,
     candidate: PathBuf,
@@ -45,10 +48,114 @@ pub(super) struct PreparedInstall {
 }
 
 impl PreparedInstall {
-    pub(super) fn publish(self) -> Result<PathBuf, String> {
+    pub(crate) fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    pub(crate) fn publish(self) -> Result<PathBuf, String> {
         publish_install(&self.install_dir, &self.candidate, &self.destination)?;
         Ok(self.destination)
     }
+}
+
+pub(crate) struct InstallTarget {
+    root: PathBuf,
+    destination: PathBuf,
+}
+
+impl InstallTarget {
+    fn new(root: &Path, name: &str) -> Result<Self, String> {
+        let destination = root.join(name);
+        crate::extension::ensure_plugin_destination_is_safe(root, &destination)?;
+        if destination.exists() {
+            return Err(format!(
+                "Plugin already installed at: {}",
+                destination.display()
+            ));
+        }
+        Ok(Self {
+            root: root.to_path_buf(),
+            destination,
+        })
+    }
+
+    pub(crate) fn from_git_or_local(source: &str, root: &Path) -> Result<Self, String> {
+        let name = if Path::new(source).is_dir() {
+            Path::new(source).file_name().and_then(|name| name.to_str())
+        } else {
+            source
+                .split(['?', '#'])
+                .next()
+                .and_then(|url| url.trim_end_matches('/').rsplit('/').next())
+        }
+        .unwrap_or_default()
+        .trim_end_matches(".git");
+        let mut components = Path::new(name).components();
+        if name.contains('\\')
+            || !matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            )
+        {
+            return Err(format!(
+                "Cannot derive a safe plugin directory name from source: {source}"
+            ));
+        }
+        Self::new(root, name)
+    }
+
+    fn prepare<T>(
+        self,
+        populate: impl FnOnce(&Path) -> Result<(), String>,
+        check: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<(PreparedInstall, T), String> {
+        let staging = new_install_staging(&self.root)?;
+        let candidate = staging.path().join(
+            self.destination
+                .file_name()
+                .expect("validated install target"),
+        );
+        populate(&candidate)?;
+        let verified = check(&candidate)?;
+        Ok((
+            PreparedInstall {
+                _staging: staging,
+                install_dir: self.root,
+                candidate,
+                destination: self.destination,
+            },
+            verified,
+        ))
+    }
+}
+
+pub(crate) fn prepare_git_or_local(
+    source: &str,
+    target: InstallTarget,
+) -> Result<(PreparedInstall, AdapterOutput), String> {
+    target.prepare(
+        |candidate| {
+            let local = Path::new(source);
+            if local.is_dir() && git2::Repository::open(local).is_err() {
+                return copy_dir_recursive(local, candidate);
+            }
+            git2::Repository::clone(source, candidate)
+                .map(|_| ())
+                .map_err(|error| format!("Failed to clone repository: {error}"))
+        },
+        validate_install_candidate,
+    )
+}
+
+/// Validate and install a Git repository or local directory on disk.
+/// The caller chooses the authorized install root and handles any runtime refresh.
+pub fn install_plugin_from_git_or_local(
+    source: &str,
+    install_root: &Path,
+) -> Result<(PathBuf, AdapterOutput), String> {
+    let target = InstallTarget::from_git_or_local(source, install_root)?;
+    let (prepared, plugin) = prepare_git_or_local(source, target)?;
+    Ok((prepared.publish()?, plugin))
 }
 
 pub(super) fn prepare_install<T>(
@@ -71,33 +178,10 @@ pub(super) fn prepare_install<T>(
         ));
     }
 
-    let dest = install_dir.join(plugin_name);
-
-    // 2. Validate destination does not already exist.
-    if dest.exists() {
-        return Err(format!(
-            "Plugin '{plugin_name}' is already installed at '{}'. Uninstall it first.",
-            dest.display()
-        ));
-    }
-
-    // 3. Stage into a temp dir, then atomically rename into place. A direct
-    //    recursive copy that fails partway (disk full, permission error, or a
-    //    concurrent install) would leave a half-populated directory at `dest`
-    //    that both looks installed and blocks reinstall.
-    let staging = new_install_staging(install_dir)?;
-    let candidate = staging.path().join(plugin_name);
-    copy_dir_recursive(source_path, &candidate)?;
-    let verified = check(&candidate)?;
-    Ok((
-        PreparedInstall {
-            _staging: staging,
-            install_dir: install_dir.to_path_buf(),
-            candidate,
-            destination: dest,
-        },
-        verified,
-    ))
+    InstallTarget::new(install_dir, plugin_name)?.prepare(
+        |candidate| copy_dir_recursive(source_path, candidate),
+        check,
+    )
 }
 
 /// Update an already-installed plugin in place by atomically swapping in a fresh
@@ -129,7 +213,7 @@ pub fn update_plugin_from_cache(
     update_checked(source_path, install_dir, plugin_name, |_| Ok(())).map(|(path, ())| path)
 }
 
-pub(super) fn update_checked<T>(
+pub(in crate::extension) fn update_checked<T>(
     source_path: &Path,
     install_dir: &Path,
     plugin_name: &str,
@@ -379,6 +463,62 @@ mod tests {
         fs::create_dir_all(&git).unwrap();
         fs::write(git.join("config"), "[core]").unwrap();
         plugin
+    }
+
+    #[test]
+    fn invalid_candidate_keeps_install_destination_untouched() {
+        let source = TempDir::new().unwrap();
+        let install_root = TempDir::new().unwrap();
+        let metadata = source.path().join(".claude-plugin");
+        fs::create_dir(&metadata).unwrap();
+        fs::write(metadata.join("plugin.json"), "{").unwrap();
+
+        let error =
+            install_plugin_from_git_or_local(source.path().to_str().unwrap(), install_root.path())
+                .unwrap_err();
+        assert!(error.contains("Failed to parse manifest"), "{error}");
+        assert!(fs::read_dir(install_root.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn concurrent_prepared_installs_have_one_winner() {
+        let source = TempDir::new().unwrap();
+        let install_root = TempDir::new().unwrap();
+        let metadata = source.path().join(".claude-plugin");
+        fs::create_dir(&metadata).unwrap();
+        let manifest = metadata.join("plugin.json");
+        let source_path = source.path().to_str().unwrap();
+        let prepare = |name: &str| {
+            let bytes = format!(r#"{{"name":"{name}"}}"#);
+            fs::write(&manifest, &bytes).unwrap();
+            let target =
+                InstallTarget::from_git_or_local(source_path, install_root.path()).unwrap();
+            let (prepared, output) = prepare_git_or_local(source_path, target).unwrap();
+            assert_eq!(output.plugin_id, name);
+            (prepared, bytes)
+        };
+        let (first, first_bytes) = prepare("first");
+        let (second, second_bytes) = prepare("second");
+        let destination = first.destination().to_path_buf();
+        let barrier = std::sync::Barrier::new(2);
+        let winner_bytes = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                first.publish()
+            });
+            barrier.wait();
+            let second = second.publish();
+            match (first.join().unwrap(), second) {
+                (Ok(_), Err(_)) => first_bytes,
+                (Err(_), Ok(_)) => second_bytes,
+                result => panic!("expected one successful publish: {result:?}"),
+            }
+        });
+        assert_eq!(
+            fs::read_to_string(destination.join(".claude-plugin/plugin.json")).unwrap(),
+            winner_bytes
+        );
+        assert_eq!(fs::read_dir(install_root.path()).unwrap().count(), 1);
     }
 
     #[test]

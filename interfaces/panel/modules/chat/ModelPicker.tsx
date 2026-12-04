@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
+import { ComposerPopover, composerActionClass } from "./ComposerPopover";
 
 export type ChatModelChoice = {
   provider: string;
@@ -14,11 +15,14 @@ export function ModelPicker(props: {
   selected: ChatModelChoice | null;
   select: (choice: ChatModelChoice | null) => void;
   disabled: boolean;
+  compact?: boolean;
+  chinese?: boolean;
 }) {
   const opened = signal(false);
   const choices = signal<ChatModelChoice[] | null>(null);
   const failed = signal(false);
   let generation = 0;
+  const useAgent = () => props.chinese ? "使用代理模型" : "Use Agent model";
   cleanup(() => { generation += 1; });
 
   async function open() {
@@ -49,24 +53,30 @@ export function ModelPicker(props: {
   }
 
   return (
-    <View class="gap-1">
-      <If when={opened()} else={
-        <Button accessibilityLabel="Choose chat model" disabled={props.disabled} onPress={() => void open()}
-          class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-          <Text>{props.selected ? `${props.selected.provider_label} · ${props.selected.model_label}` : "Use Agent model"}</Text>
+    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
+      placement={props.compact ? "top" : "bottom"} trigger={
+        <Button accessibilityLabel={props.chinese ? "选择对话模型" : "Choose chat model"} disabled={props.disabled}
+          class={props.compact ? composerActionClass : "self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"}>
+          <Text class={props.compact ? "text-xs text-foreground" : undefined}>
+            {props.selected ? `${props.selected.provider_label} · ${props.selected.model_label}` : useAgent()}
+          </Text>
         </Button>
       }>
-        <View class="gap-1 rounded-md border border-border p-2">
+        <View class="gap-1">
           <View class="flex-row flex-wrap gap-2">
-            <Button onPress={() => pick(null)} disabled={props.disabled}><Text>Use Agent model</Text></Button>
-            <Button onPress={close}><Text>Close model picker</Text></Button>
+            <Button onPress={() => pick(null)} disabled={props.disabled}><Text>{useAgent()}</Text></Button>
+            <Button onPress={close}><Text>{props.chinese ? "关闭模型选择" : "Close model picker"}</Text></Button>
           </View>
           <If when={failed()}>
-            <Text>Chat models are unavailable.</Text>
-            <Button onPress={() => void open()} disabled={props.disabled}><Text>Retry chat models</Text></Button>
+            <Text>{props.chinese ? "模型暂不可用。" : "Chat models are unavailable."}</Text>
+            <Button onPress={() => void open()} disabled={props.disabled}><Text>{props.chinese ? "重试读取模型" : "Retry chat models"}</Text></Button>
           </If>
-          <If when={!failed() && choices() === null}><Text>Loading chat models…</Text></If>
-          <If when={choices()?.length === 0}><Text>No model choices are available.</Text></If>
+          <If when={!failed() && choices() === null}>
+            <Text>{props.chinese ? "正在读取模型…" : "Loading chat models…"}</Text>
+          </If>
+          <If when={choices()?.length === 0}>
+            <Text>{props.chinese ? "没有可用模型。" : "No model choices are available."}</Text>
+          </If>
           <If when={(choices()?.length ?? 0) > 0}>
             <Scroll class="max-h-48" scrollbar>
               <Each of={choices() ?? []} key={(choice) => JSON.stringify([choice.provider, choice.model])}>
@@ -80,7 +90,6 @@ export function ModelPicker(props: {
             </Scroll>
           </If>
         </View>
-      </If>
-    </View>
+    </ComposerPopover>
   );
 }

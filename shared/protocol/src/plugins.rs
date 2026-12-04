@@ -284,6 +284,16 @@ pub struct PluginNameParams {
     pub selector: Option<String>,
 }
 
+/// Parameters for `plugins.enable` and `plugins.disable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginToggleParams {
+    #[serde(flatten)]
+    pub target: PluginNameParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_digest: Option<String>,
+}
+
 /// Parameters for `plugin.reload`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -298,6 +308,15 @@ pub struct PluginReloadParams {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInstallParams {
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// Parameters for `plugins.installFromZip`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallFromZipParams {
+    /// Base64-encoded archive contents.
+    pub data: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
 }

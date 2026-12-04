@@ -244,6 +244,15 @@ impl Definition {
         self.attempt.clone()
     }
 
+    pub(super) fn live_binding(&self, access: &PluginAccess) -> Option<&McpBinding> {
+        let attempt = self
+            .attempt
+            .as_ref()
+            .filter(|attempt| !attempt.cancelled.is_cancelled())?;
+        let binding = &attempt.live.get()?.binding;
+        binding.allows(access).then_some(binding)
+    }
+
     pub(super) fn eligible(&self, access: &PluginAccess) -> bool {
         !self.stopped && self.config.auto_start && access.allows(self.owner.scope())
     }

@@ -116,6 +116,22 @@ fn pi_escape_rejects_candidate_even_with_a_valid_skill() {
 }
 
 #[test]
+fn extension_only_pi_package_explains_why_static_import_cannot_mount_it() {
+    let dir = TempDir::new().unwrap();
+    write(
+        dir.path(),
+        &[(
+            "package.json",
+            r#"{"name":"pi-native-only","pi":{"extensions":["entry.js"]}}"#,
+        )],
+    );
+    let error = PiAdapter.parse(dir.path()).unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("pi.extensions requires a Pi host"));
+}
+
+#[test]
 fn ordinary_npm_package_is_not_a_pi_plugin() {
     let dir = TempDir::new().unwrap();
     write(

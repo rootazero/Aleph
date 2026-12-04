@@ -3,12 +3,12 @@ use std::path::{Path, PathBuf};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde_json::json;
 
-use aleph_protocol::plugins::{PluginRow, PluginRuntimeStatus};
+use aleph_protocol::plugins::{InstallFromZipParams, PluginRow, PluginRuntimeStatus};
 
 use super::super::access::current_plugin_access;
-use super::super::types::{plugin_row, InstallFromZipParams, InstallParams};
+use super::super::types::{plugin_row, InstallParams};
 use crate::extension::marketplace::installer::{
-    copy_dir_recursive, new_install_staging, publish_install,
+    new_install_staging, prepare_git_or_local, publish_install, InstallTarget,
 };
 use crate::extension::plugin_target::PluginTarget;
 use crate::extension::validation::validate_install_candidate;
@@ -56,76 +56,20 @@ pub async fn handle_install(request: JsonRpcRequest) -> JsonRpcResponse {
         Err(error) => return error.with_id(request.id),
     };
 
-    // Use git2 to clone
-    let repo_name = params
-        .url
-        .split('/')
-        .next_back()
-        .unwrap_or("plugin")
-        .trim_end_matches(".git");
-    // The repo name becomes a directory under plugins_dir (and is
-    // remove_dir_all'd on validation failure) — reject anything that is not
-    // a single normal path component (e.g. "", "..", absolute paths).
-    {
-        use std::path::Component;
-        let mut comps = std::path::Path::new(repo_name).components();
-        if !matches!(
-            (comps.next(), comps.next()),
-            (Some(Component::Normal(_)), None)
-        ) {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!(
-                    "Cannot derive a safe plugin directory name from URL: {}",
-                    params.url
-                ),
-            );
-        }
-    }
-    let dest_path = plugins_dir.join(repo_name);
-
-    if let Err(reason) =
-        crate::extension::ensure_plugin_destination_is_safe(&plugins_dir, &dest_path)
-    {
-        return JsonRpcResponse::error(request.id, INVALID_PARAMS, reason);
-    }
-
-    if dest_path.exists() {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            format!("Plugin already exists at: {}", dest_path.display()),
-        );
-    }
-
-    // The clone reaches the network and the manifest scan reads the
-    // filesystem — both block, so they run off the async runtime's threads.
-    // Every failure below was an `INTERNAL_ERROR` already, so the error
-    // channel is unchanged.
+    let target = match InstallTarget::from_git_or_local(&params.url, &plugins_dir) {
+        Ok(target) => target,
+        Err(reason) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, reason),
+    };
     let url = params.url;
-    let dest = dest_path.clone();
     let plugins = plugins_dir.clone();
     let stage_scope = scope.clone();
     let installed = crate::skill::run_blocking_fs("plugins.install", move || {
         check_project_install_root(&stage_scope, &plugins)?;
-        let staging = new_install_staging(&plugins)?;
-        let candidate = staging
-            .path()
-            .join(dest.file_name().expect("validated plugin name"));
-        let local = Path::new(&url);
-        if local.is_dir() && git2::Repository::open(local).is_err() {
-            copy_dir_recursive(local, &candidate)?;
-        } else {
-            git2::Repository::clone(&url, &candidate)
-                .map_err(|e| format!("Failed to clone repository: {e}"))?;
-        }
-        let output = validate_install_candidate(&candidate)?;
-        Ok::<_, String>((staging, candidate, output))
+        prepare_git_or_local(&url, target)
     })
     .await;
 
-    let (staging, candidate, output) = match installed {
+    let (prepared, output) = match installed {
         Some(Ok(prepared)) => prepared,
         Some(Err(reason)) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, reason),
         None => {
@@ -136,13 +80,12 @@ pub async fn handle_install(request: JsonRpcRequest) -> JsonRpcResponse {
     let instance = PluginInstanceKey::new(scope.clone(), output.plugin_id.clone());
     let selector = instance.selector();
     let import_diagnostics = output.import_diagnostics();
-    let installed_path = dest_path.clone();
+    let dest_path = prepared.destination().to_path_buf();
     let commit_scope = scope.clone();
     let result = manager
         .publish_plugin_install(std::slice::from_ref(&instance), move || {
-            let _staging = staging;
             check_project_install_root(&commit_scope, &plugins_dir)?;
-            publish_install(&plugins_dir, &candidate, &installed_path)
+            prepared.publish()
         })
         .await;
     if let Err(error) = result {

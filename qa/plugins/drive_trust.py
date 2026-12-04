@@ -85,12 +85,13 @@ async def phase_baseline(rpc):
     ok, res = await rpc.invoke("plugin_manage", {"action": "trust_enforce", "enforce": True})
     L.check("trust_enforce accepted", ok, json.dumps(res)[:220])
 
-    # A LOAD gate must not silently tear down running plugins; that is
-    # `disable`'s job. The summary has to say so, because a caller who assumes
-    # otherwise tells an operator the plugin has been stopped when it has not.
-    L.check("the reply says enforcement does not stop running plugins",
-            ok and "not stopped" in json.dumps(res).lower(),
+    L.check("the reply describes the future load gate",
+            ok and "refused at the next load" in res.get("summary", ""),
             json.dumps(res.get("summary", ""))[:220])
+    still_running = await statuses(rpc)
+    for name in PLANTED:
+        L.check(f"[{name}] remains loaded after enforcement changes",
+                still_running.get(name) == "loaded", f"status={still_running.get(name)!r}")
 
     ok, res = await rpc.invoke("plugin_manage", {"action": "trust", "name": "qa-inline"})
     L.check("trust accepted for qa-inline", ok, json.dumps(res)[:220])

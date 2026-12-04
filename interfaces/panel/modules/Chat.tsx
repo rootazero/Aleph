@@ -1,10 +1,16 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, platform, signal, type InputRef, type Signal, Text, untracked, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, platform, signal, type InputRef, type Signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
+import type { DiffViewMode } from "../shell/prefs";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
+import { ChatAgentPicker } from "./chat/ChatAgentPicker";
+import { ChatCommands } from "./chat/ChatCommands";
+import { ChatHero } from "./chat/ChatHero";
+import type { ChatSidebarContent } from "../shell/ChatSidebar";
+import { workbenchPalette } from "../shell/workbenchPalette";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
@@ -18,11 +24,15 @@ import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
+import { ChatSessionOptions } from "./chat/ChatSessionOptions";
+import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
+import { ComposerProjects } from "./chat/ComposerProjects";
+import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { createDraftAttachments } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
-import type { Change } from "./chat/Diff";
+import type { Change, DiffSource } from "./chat/Diff";
 import type { Diagram } from "./chat/MessageBody";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -34,7 +44,7 @@ type History = {
   session_key: string;
   messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
-  session?: { think_level?: string | null };
+  session?: { think_level?: string | null; mode?: string | null; exec_tier?: string | null; memory_mode?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -53,12 +63,15 @@ export type ToolRow = {
   status: "pending" | "running" | "ok" | "error";
   duration_ms: number | null;
   has_diff: boolean;
-  groupable: boolean;
   presentation_omitted: boolean;
 };
 export type ChatRow = TextRow | ToolRow;
 type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
+type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
 type Patch = RunState & {
+  visibleSplices: VisibleSplice[];
+  groupUpsert: Record<string, string[]>;
+  groupRemove: string[];
   upsert: ChatRow[];
   remove: string[];
   appendOrder: string[];
@@ -80,7 +93,14 @@ const NO_SCROLLBACK: Scrollback = {
   scrollbackSupported: false, nextBefore: null, scrollbackReset: false,
   needsLatest: false, continuationUnavailable: false,
 };
-type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[]; plan: Plan | null };
+type Snapshot = RunState & Scrollback & {
+  rows: ChatRow[];
+  visibleOrder: string[];
+  groups: Record<string, string[]>;
+  limited: boolean;
+  unconfirmedRuns: string[];
+  plan: Plan | null;
+};
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
@@ -88,6 +108,16 @@ export function Chat(props: {
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   showPixelCompanion: () => boolean;
+  desktop?: {
+    chinese: () => boolean;
+    showSidebar: () => boolean;
+    toggleSidebar: () => void;
+    openAlerts: () => void;
+    voiceAvailable: () => boolean;
+    setSidebarContent: (content: ChatSidebarContent | null) => void;
+  };
+  diffViewMode: () => DiffViewMode;
+  fontFactor: () => number;
 }) {
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
@@ -114,6 +144,13 @@ export function Chat(props: {
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
+  const diff: DiffSource = {
+    splitAt: (width) => {
+      const mode = props.diffViewMode();
+      return mode !== "unified" && width / props.fontFactor() >= (mode === "auto" ? 800 : 480);
+    },
+    read: (key, expanded, split) => model.diffView(key, expanded, split) as Change[],
+  };
   const intent = sdk.intent();
   const team = signal<TeamConversation | null>(typeof intent?.team_id === "string" && typeof intent.team_name === "string"
     ? { id: intent.team_id, name: intent.team_name } : null);
@@ -128,7 +165,31 @@ export function Chat(props: {
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
+  const visibleKeys = signal<string[]>([]);
+  const groups = new Map<string, string[]>();
+  const groupAnchors = new Map<string, string>();
   const groupRevision = signal(0);
+  const group = (key: string) => { groupRevision(); return groups.get(key); };
+  const groupAnchor = (key: string) => groupAnchors.get(key) ?? key;
+  const updateGroups = (removed: string[], upsert: Record<string, string[]>) => {
+    const updates = Object.entries(upsert);
+    if (removed.length === 0 && updates.length === 0) return;
+    for (const key of [...removed, ...updates.map(([key]) => key)]) {
+      for (const member of groups.get(key) ?? []) groupAnchors.delete(member);
+      groups.delete(key);
+    }
+    for (const [key, members] of updates) {
+      groups.set(key, members);
+      for (const member of members) groupAnchors.set(member, key);
+    }
+    groupRevision.update((revision) => revision + 1);
+  };
+  const resetGroups = () => {
+    groups.clear();
+    groupAnchors.clear();
+    visibleKeys.set([]);
+    groupRevision.update((revision) => revision + 1);
+  };
   const liveArrivals = signal(0);
   const followRequest = signal(0);
   const rows = new Map<string, Signal<ChatRow>>();
@@ -161,10 +222,20 @@ export function Chat(props: {
   const limited = signal(false);
   const notice = signal<string | null>(null);
   const draft = signal("");
+  const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
+  const desktopDrafts = new Map<string | null, {
+    text: string; files: ReturnType<typeof attachments.files>; mode: string | null; tier: string | null; memory: string | null;
+  }>();
+  const focusSessions = signal<{ search: boolean } | null>(null);
+  const newChatAgent = signal<string | null>(null);
+  const defaultChatAgent = signal<string | null>(null);
   const selectedModel = signal<ChatModelChoice | null>(null);
   const reasoning = signal<string | null>(null);
-  const savingReasoning = signal(false);
+  const sessionMode = signal<string | null>(null);
+  const sessionTier = signal<string | null>(null);
+  const sessionMemory = signal<string | null>(null);
+  const savingSessionOption = signal(false);
   let hasSessionRecord = false;
   const sending = signal(false);
   let composing = false;
@@ -191,13 +262,8 @@ export function Chat(props: {
 
   const upsert = (row: ChatRow) => {
     const current = rows.get(row.key);
-    if (current) {
-      const previous = untracked(current);
-      current.set(row);
-      if ((previous.kind === "tool" && previous.groupable) !== (row.kind === "tool" && row.groupable)) {
-        groupRevision.update((revision) => revision + 1);
-      }
-    } else rows.set(row.key, signal(row));
+    if (current) current.set(row);
+    else rows.set(row.key, signal(row));
   };
   const runState = (state: RunState) => {
     activeRun.set(state.activeRun);
@@ -207,7 +273,7 @@ export function Chat(props: {
     canResume.set(state.canResume);
   };
   const replace = (snapshot: Snapshot) => {
-    const { rows: committed, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
+    const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
     const next = committed.map((row) => {
       upsert(row);
       return row.key;
@@ -217,6 +283,8 @@ export function Chat(props: {
     batch(() => {
       scrolling.set(state);
       keys.set(next);
+      updateGroups([...groups.keys()], snapshotGroups);
+      visibleKeys.set(visibleOrder);
       runState(state);
       plan.set(snapshotPlan ?? null);
       limited.set(detailLimited);
@@ -265,12 +333,16 @@ export function Chat(props: {
     batch(() => {
       clearActivity();
       reasoning.set(null);
+      sessionMode.set(null);
+      sessionTier.set(null);
+      sessionMemory.set(null);
       occupancy.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
       resetWindowRequests();
       rows.clear();
       keys.set([]);
+      resetGroups();
       scrolling.set(NO_SCROLLBACK);
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
@@ -351,6 +423,9 @@ export function Chat(props: {
       if (history.session && typeof history.session === "object") {
         hasSessionRecord = true;
         reasoning.set(history.session.think_level ?? null);
+        sessionMode.set(history.session.mode ?? null);
+        sessionTier.set(history.session.exec_tier ?? null);
+        sessionMemory.set(history.session.memory_mode ?? null);
       }
       batch(() => {
         if (liveRevision === revision) {
@@ -439,6 +514,22 @@ export function Chat(props: {
         return next;
       });
     }
+    updateGroups(patch.groupRemove, patch.groupUpsert);
+    if (patch.visibleSplices.length > 0) {
+      visibleKeys.update((prior) => {
+        let next = prior.slice();
+        for (const splice of patch.visibleSplices) {
+          if (splice.remove.length > 0) {
+            const removed = new Set(splice.remove);
+            next = next.filter((key) => !removed.has(key));
+          }
+          const at = splice.before === undefined ? -1 : next.indexOf(splice.before);
+          if (at === -1) next.push(...splice.insert);
+          else next.splice(at, 0, ...splice.insert);
+        }
+        return next;
+      });
+    }
     runState(patch);
     if (patch.plan !== undefined) {
       ++planRevision;
@@ -508,14 +599,26 @@ export function Chat(props: {
   });
   void load();
 
-  const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
+  const canChangeConversation = () => !composing && !sending() && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
     { name = null, preparedHistory }: { name?: string | null; preparedHistory?: History } = {},
   ) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
     ++childNavigation;
-    attachments.clear();
+    const previous = sessionKey();
+    if (props.desktop && previous !== key) {
+      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier() || sessionMemory())))) {
+        desktopDrafts.set(previous, {
+          text: draft(), files: attachments.files(), mode: sessionMode(), tier: sessionTier(), memory: sessionMemory(),
+        });
+      } else {
+        desktopDrafts.delete(previous);
+      }
+    }
+    const restored = desktopDrafts.get(key);
+    desktopDrafts.delete(key);
+    attachments.replace(restored?.files ?? []);
     companionComplete.set(false);
     composing = false;
     showFiles.set(false);
@@ -538,6 +641,7 @@ export function Chat(props: {
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
+      resetGroups();
       loading.set(key !== null);
       historyReady.set(key === null);
       waitingForAdmission.set(key !== null);
@@ -546,9 +650,12 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
-      draft.set("");
+      draft.set(restored?.text ?? "");
       selectedModel.set(null);
       reasoning.set(null);
+      sessionMode.set(restored?.mode ?? null);
+      sessionTier.set(restored?.tier ?? null);
+      sessionMemory.set(restored?.memory ?? null);
       showContext.set(false);
       thoughtTarget.set(null);
       setFullscreen(null);
@@ -604,24 +711,25 @@ export function Chat(props: {
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
 
-  const selectReasoning = async (level: string | null) => {
-    if (sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering()) return false;
+  const selectSessionOption = async (field: "think_level" | "session_mode" | "exec_tier" | "memory_mode", value: string | null) => {
+    if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering()) return false;
+    const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier, memory_mode: sessionMemory }[field];
     const key = sessionKey();
     if (!key || !hasSessionRecord) {
-      reasoning.set(level);
+      option.set(value);
       return true;
     }
-    savingReasoning.set(true);
+    savingSessionOption.set(true);
     notice.set(null);
     try {
       const result = await sdk.invoke("sessions.patch", {
-        session_key: key, metadata: { think_level: level },
+        session_key: key, metadata: { [field]: value },
       }) as { updated?: boolean; session_key?: string } | null;
       if (!sdk.active() || key !== sessionKey()) return false;
       if (result?.updated !== true || result.session_key !== key) throw new Error();
       await load();
       if (!sdk.active() || key !== sessionKey()) return false;
-      if (historyFailed() || reasoning() !== level) throw new Error();
+      if (historyFailed() || option() !== value) throw new Error();
       return true;
     } catch (failure) {
       if (sdk.active() && key === sessionKey()) {
@@ -630,15 +738,16 @@ export function Chat(props: {
           denyHistory(key);
           historyFailed.set(true);
         }
-        notice.set("Could not confirm the conversation’s reasoning depth.");
+        const label = { think_level: "reasoning depth", session_mode: "mode", exec_tier: "execution permissions", memory_mode: "memory setting" }[field];
+        notice.set(`Could not confirm the conversation’s ${label}.`);
       }
       return false;
     } finally {
-      savingReasoning.set(false);
+      savingSessionOption.set(false);
     }
   };
 
-  const canSend = () => sdk.active() && !composing && !sending() && !savingReasoning() && !attachments.picking() &&
+  const canSend = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
     !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown();
 
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
@@ -651,11 +760,17 @@ export function Chat(props: {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
+    else if (newChatAgent()) params.agent_id = newChatAgent();
     const room = roomProjectId();
     if (room) params.project_id = room;
     const selected = selectedModel();
     if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
-    if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
+    if (!hasSessionRecord) {
+      if (reasoning() !== null) params.thinking = reasoning();
+      if (sessionMode() !== null) params.mode = sessionMode();
+      if (sessionTier() !== null) params.exec_tier = sessionTier();
+      if (sessionMemory() !== null) params.memory = sessionMemory();
+    }
     ++childNavigation;
     sending.set(true);
     haltLabel.set(null);
@@ -744,22 +859,119 @@ export function Chat(props: {
     return Math.max(0, Math.min(16, 16 * measure.used / measure.window));
   };
 
+  const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
+  const showCommands = () => desktop() && !fullscreen() && !showFiles() && !sending()
+    && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
+  const chinese = () => props.desktop?.chinese() ?? false;
+  const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
+    teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
+    focusRequest={focusSessions} onFocusHandled={() => focusSessions.set(null)} workspace={{
+    selected: sessionKey,
+    disabled: () => !canChangeConversation(),
+    select: (key, name) => {
+      if (key === sessionKey() || switchConversation(key, false, { name })) {
+        team.set(null);
+        showBrowser.set(false);
+      }
+    },
+    deleted: (key) => {
+      desktopDrafts.delete(key);
+      if (key === sessionKey() && switchConversation(null, true)) notice.set("Conversation deleted.");
+    },
+    openTeam: (selected) => { showBrowser.set(false); showCanvas.set(false); thoughtTarget.set(null); team.set(selected); },
+  }} />;
+  const startConversation = () => {
+    if (!canChangeConversation()) return;
+    if (sessionKey() ? switchConversation(null) : true) {
+      team.set(null);
+      showBrowser.set(false);
+      showCanvas.set(false);
+      focusComposer();
+    }
+  };
+  const voiceOpen = signal(false);
+  effect(() => {
+    if (!desktop() || fullscreen() || showFiles() || showBrowser() || canvasOpen() || thoughtTarget() || team()) {
+      voiceOpen.set(false);
+    }
+  });
+  const composersBlocked = () => sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending();
+  const pickModel = () => <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+    disabled={composersBlocked()} compact={desktop()} chinese={desktop() && chinese()} />;
+  const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={desktop()} chinese={desktop() && chinese()}
+    select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
+  const attach = () => <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+    accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}
+    class={desktop() ? "size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted" : undefined}>
+    <Text class={desktop() ? "text-sm text-muted-foreground" : undefined}>{desktop() ? "📎" : "Attach files"}</Text>
+  </Button>;
+  const sendButton = () => <If when={activeRun()} else={
+    <Button disabled={sending() || savingSessionOption() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()}
+      onPress={() => void send()} accessibilityLabel={chinese() ? "发送" : "Send"}
+      class={desktop() ? "size-7 items-center justify-center rounded-full bg-primary disabled:opacity-40" : "rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40"}>
+      <Text class="text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
+    </Button>
+  }>
+    <Button onPress={() => void stop()} accessibilityLabel={chinese() ? "停止" : "Stop"}
+      class={desktop() ? "size-7 items-center justify-center rounded-full border border-input" : "rounded-(--radius) border border-input px-4 py-2"}>
+      <Text class="text-foreground">{desktop() ? "■" : "Stop"}</Text>
+    </Button>
+  </If>;
+  const companion = () => <If when={props.showPixelCompanion()}>
+    <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
+  </If>;
+  const showAndFocusSessions = (search: boolean) => {
+    if (!desktop() || composing || !props.desktop || fullscreen() || showBrowser() || canvasOpen() || thoughtTarget() || team()) return;
+    if (!props.desktop.showSidebar()) props.desktop.toggleSidebar();
+    focusSessions.set({ search });
+  };
+  if (props.desktop) {
+    sdk.commands.register({
+      id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
+      defaultKey: "mod+shift+k", run: () => showAndFocusSessions(true),
+    });
+  }
+  const sidebarToggle = () => <Button
+    onPress={() => {
+      if (props.desktop?.showSidebar()) {
+        props.desktop.toggleSidebar();
+        focusComposer();
+      } else showAndFocusSessions(false);
+    }}
+    accessibilityLabel={props.desktop?.showSidebar()
+      ? (chinese() ? "隐藏侧栏" : "Hide sidebar") : (chinese() ? "显示侧栏" : "Show sidebar")}
+    class="size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted">
+    <Text class="text-muted-foreground" accessibilityElementsHidden>◫</Text>
+  </Button>;
+
+  const desktopControls = props.desktop;
+  if (desktopControls) {
+    desktopControls.setSidebarContent({
+      sessions: sessionWorkspace,
+      agent: () => <ChatAgentPicker sdk={sdk} chinese={chinese} selected={newChatAgent}
+        onDefault={(id) => defaultChatAgent.set(id)}
+        disabled={() => !canChangeConversation()} select={(id) => {
+          if (!canChangeConversation() || (sessionKey() && !switchConversation(null))) return;
+          newChatAgent.set(id);
+          team.set(null);
+          showBrowser.set(false);
+          showCanvas.set(false);
+          focusComposer();
+        }} />,
+      newConversation: startConversation,
+      disabled: () => !canChangeConversation(),
+    });
+    cleanup(() => desktopControls.setSidebarContent(null));
+  }
+
   return (
-    <>
+    <View class="flex-1 flex-row" style={desktop() ? workbenchPalette()?.background : undefined}>
       <If when={showBrowser() && sdk.connection().native_browser_workspace}>
         <BrowserWorkspace sdk={sdk} close={() => showBrowser.set(false)} />
       </If>
-    <View class={showBrowser() && sdk.connection().native_browser_workspace ? "hidden" : "flex-1 flex-row"}>
-      <If when={horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
-        <View class="w-60 border-r border-border">
-          <Sessions sdk={sdk} workspace={{
-            selected: sessionKey,
-            disabled: () => !canChangeConversation(),
-            select: (key, name) => switchConversation(key, false, { name }),
-            deleted: () => { if (switchConversation(null, true)) notice.set("Conversation deleted."); },
-            openTeam: (selected) => { showCanvas.set(false); thoughtTarget.set(null); team.set(selected); },
-          }} />
-        </View>
+    <View class={showBrowser() && sdk.connection().native_browser_workspace ? "hidden" : "flex-1 min-w-0 flex-row"}>
+      <If when={!desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
+        <View class="w-60 border-r border-border">{sessionWorkspace()}</View>
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
       <If when={canvasOpen() && !team()}>
@@ -772,20 +984,42 @@ export function Chat(props: {
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} close={() => thoughtTarget.set(null)} />}
       </If>
-      <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
+      <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : desktop()
+        ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
-          <View class="gap-1 border-b border-border pb-2">
+          <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
             <View class="flex-row items-center gap-2">
+              <If when={desktop()}>{sidebarToggle}</If>
               <If when={horizontalSizeClass() === "compact"}>
                 <Button accessibilityLabel="Back to sessions" disabled={!canChangeConversation()}
                   onPress={() => sdk.navigate("aleph:sessions", sessionKey() ? { session_key: sessionKey() } : undefined)}><Text>Sessions</Text></Button>
               </If>
-              <View role="header" accessible accessibilityLevel={1} accessibilityLabel={conversationName()}
-                testID="chat-conversation-title" tooltip={conversationName()} class="flex-1 min-w-0">
-                <Text accessibilityElementsHidden class="font-semibold text-foreground" style={{ numberOfLines: 2 }}>
-                  {conversationName()}
-                </Text>
+              <View class="flex-1 min-w-0">
+                <If when={!desktop() || sessionKey()}>
+                  <View role="header" accessible accessibilityLevel={1} accessibilityLabel={conversationName()}
+                    testID="chat-conversation-title" tooltip={conversationName()}>
+                    <Text accessibilityElementsHidden class="font-semibold text-foreground" style={{ numberOfLines: 2 }}>
+                      {conversationName()}
+                    </Text>
+                  </View>
+                </If>
               </View>
+              <If when={desktop()}>
+                <If when={sdk.connection().native_browser_workspace}>
+                  <Button onPress={() => showBrowser.set(true)} accessibilityLabel={chinese() ? "打开浏览器" : "Browser"}
+                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                    <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>◎</Text>
+                  </Button>
+                </If>
+                <Button onPress={() => showCanvas.set(true)} accessibilityLabel={chinese() ? "打开画布库" : "Open Canvas library"}
+                  class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                  <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>▤</Text>
+                </Button>
+                <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
+                  class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                  <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
+                </Button>
+              </If>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
               <If when={recovering() && !historyFailed()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
@@ -796,8 +1030,10 @@ export function Chat(props: {
                 <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
               </If>
               <If when={sessionKey()}>
-                <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={() => switchConversation(null)}
-                  class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"><Text>New conversation</Text></Button>
+                <If when={!desktop() || !props.desktop?.showSidebar()}>
+                  <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={startConversation}
+                    class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"><Text>New conversation</Text></Button>
+                </If>
                 <If when={historyReady() && !waitingForAdmission() && !showFiles()}>
                   <Button class="shrink-0 flex-row items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                     accessibilityLabel="Context" onPress={() => showContext.set(!showContext())}>
@@ -810,10 +1046,10 @@ export function Chat(props: {
                     accessibilityLabel="Open conversation files"><Text>Files</Text></Button>
                 </If>
               </If>
-              <If when={sdk.connection().native_browser_workspace}>
+              <If when={!desktop() && sdk.connection().native_browser_workspace}>
                 <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showBrowser.set(true)}><Text>Browser</Text></Button>
               </If>
-              <If when={horizontalSizeClass() !== "compact"}>
+              <If when={!desktop() && horizontalSizeClass() !== "compact"}>
                 <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
               </If>
             </View>
@@ -841,7 +1077,8 @@ export function Chat(props: {
           {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
-          <TranscriptList keys={keys} groupRevision={groupRevision} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
+          <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
+            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}
@@ -853,7 +1090,9 @@ export function Chat(props: {
             loadOlder={() => void loadOlder()} reloadLatest={() => void load()}
             canLoadOlder={() => !waitingForAdmission()}
             diagram={(source) => model.mermaidView(source) as Diagram}
-            diff={(key, expanded) => model.diffView(key, expanded) as Change[]} />
+            diff={diff} />}>
+            <ChatHero chinese={chinese} seed={(prompt) => { draft.set(prompt); focusComposer(); }} />
+          </If>
         </If>
         <If when={!fullscreen() && activeRun()}>
           <If when={canResume()}>
@@ -901,20 +1140,14 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !showFiles()}>
-          <Questionnaire state={clarification} />
+          <Questionnaire state={clarification} fontFactor={props.fontFactor} />
           <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
-          <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
-            disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
-          <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
-            disabled={sending() || savingReasoning() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+          <If when={!desktop()}>{pickModel}{pickReasoning}</If>
           <View class="gap-1">
             <View class="flex-row items-center gap-2">
-              <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
-                onPress={() => void attachments.choose()}>
-                <Text>Attach files</Text>
-              </Button>
+              <If when={!desktop()}>{attach}</If>
               <If when={attachments.files().length > 0}>
                 <Text class="text-muted-foreground">512 KiB per message</Text>
               </If>
@@ -934,17 +1167,31 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && !showFiles() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} openChild={openChild} />
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
-        <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
-          <If when={props.showPixelCompanion()}>
-            <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
+        <View class={fullscreen() || showFiles() ? "hidden" : desktop()
+          ? "gap-2 rounded-xl border border-input bg-sidebar p-2" : "flex-row items-end gap-2"}
+          style={desktop() ? { ...workbenchPalette()?.composer, boxShadow: "0 2px 5px #00000018" } : undefined}>
+          <If when={!desktop()}>{companion}</If>
+          <If when={showCommands()}>
+            <ChatCommands sdk={sdk} draft={draft} agent={() => sessionKey() ? null : newChatAgent()}
+              chinese={chinese} select={(text) => {
+                batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
+                focusComposer();
+              }} />
           </If>
           <Input
             ref={(node) => { composer = node; }}
             value={draft()}
-            onChange={({ value }) => draft.set(value)}
+            onChange={({ value }) => {
+              batch(() => { dismissedCommandDraft.set(null); draft.set(value); });
+            }}
             onCompositionChange={({ composing: active }) => { composing = active; }}
+            onKeyPress={({ key }) => {
+              if (key !== "Escape" || composing) return;
+              if (showCommands()) dismissedCommandDraft.set(draft());
+              else showAndFocusSessions(false);
+            }}
             onSubmit={() => {
               // GTK submits only after its input method declines Enter. IBus
               // can commit the text without reporting the end of preedit to JS.
@@ -953,24 +1200,45 @@ export function Chat(props: {
             }}
             multiline
             submitBehavior="submit"
-            placeholder="Message Aleph"
-            accessibilityLabel="Message"
+            placeholder={chinese() ? "发送消息…" : "Message Aleph"}
+            accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
+            class={desktop() ? "min-h-7 px-1 py-1 text-foreground" : "flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"}
           />
-          <If when={activeRun()} else={
-            <Button disabled={sending() || savingReasoning() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
-              class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
-              <Text class="text-primary-foreground">Send</Text>
-            </Button>
-          }>
-            <Button onPress={() => void stop()} class="rounded-(--radius) border border-input px-4 py-2">
-              <Text class="text-foreground">Stop</Text>
-            </Button>
+          <If when={desktop()} else={sendButton}>
+            <View class="flex-row items-end gap-2">
+              <View class="min-w-0 flex-1 flex-row flex-wrap items-end gap-2">
+                {attach()}
+                <ComposerPopover open={voiceOpen()} change={voiceOpen.set} trigger={
+                  <Button class={composerActionClass} accessibilityLabel={chinese() ? "语音对话" : "Voice conversation"}>
+                    <Text class="text-xs text-foreground">{chinese() ? "语音" : "Voice"}</Text>
+                  </Button>
+                }>
+                  <If when={voiceOpen()}>
+                    <If when={props.desktop?.voiceAvailable()} else={<Text class="text-muted-foreground">{
+                      chinese() ? "语音服务不可用" : "Voice service is unavailable"
+                    }</Text>}>
+                      <Voice sdk={sdk} compact />
+                    </If>
+                  </If>
+                </ComposerPopover>
+                {companion()}
+                <ComposerProjects sdk={sdk} chinese={chinese()} />
+                {pickModel()}
+                <ChatSessionOptions sdk={sdk} kind="mode" value={sessionMode()} chinese={chinese()}
+                  select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
+                <ChatSessionOptions sdk={sdk} kind="exec_tier" value={sessionTier()} chinese={chinese()}
+                  select={(value) => selectSessionOption("exec_tier", value)} disabled={composersBlocked() || savingSessionOption()} />
+                {pickReasoning()}
+                <ChatSessionOptions sdk={sdk} kind="memory" value={sessionMemory()} chinese={chinese()}
+                  select={(value) => selectSessionOption("memory_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
+              </View>
+              {sendButton()}
+            </View>
           </If>
         </View>
       </View>
     </View>
-    </>
+    </View>
   );
 }

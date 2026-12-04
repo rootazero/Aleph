@@ -13,13 +13,23 @@ use crate::extension::manifest::parsers;
 use crate::extension::registry::SkillRegistration;
 use crate::extension::types::PluginOrigin;
 
+const CURSOR_PLUGIN_JSON: &str = ".cursor-plugin/plugin.json";
+const CURSOR_RULES_FILE: &str = ".cursorrules";
+const CURSOR_RULES_DIR: &str = ".cursor/rules";
+
 pub struct CursorAdapter;
 
 impl ManifestAdapter for CursorAdapter {
+    fn has_candidate_marker(&self, dir: &Path) -> bool {
+        inputs::is_file(dir.join(CURSOR_PLUGIN_JSON))
+            || inputs::is_file(dir.join(CURSOR_RULES_FILE))
+            || inputs::is_dir_no_follow(dir.join(CURSOR_RULES_DIR))
+    }
+
     fn detect(&self, dir: &Path) -> bool {
-        inputs::exists(dir.join(".cursor-plugin/plugin.json"))
-            || inputs::exists(dir.join(".cursorrules"))
-            || inputs::is_dir(dir.join(".cursor/rules"))
+        inputs::exists(dir.join(CURSOR_PLUGIN_JSON))
+            || inputs::exists(dir.join(CURSOR_RULES_FILE))
+            || inputs::is_dir(dir.join(CURSOR_RULES_DIR))
     }
 
     fn parse(&self, dir: &Path) -> Result<AdapterOutput> {
@@ -263,6 +273,7 @@ impl ManifestAdapter for CursorAdapter {
             },
             permissions: vec![],
             runtime_manifest,
+            native: None,
             diagnostics: Vec::new(),
         })
     }
