@@ -273,6 +273,16 @@ pub trait ExecutionAdapter: Send + Sync {
         emitter: Arc<dyn EventEmitter + Send + Sync>,
     ) -> Result<(), ExecutionError>;
 
+    /// Re-evaluate the current turn policy for a recovery Tool without asking for approval.
+    async fn allows_recovery_tool(
+        &self,
+        _request: &RunRequest,
+        _agent: &AgentInstance,
+        _name: &str,
+    ) -> bool {
+        false
+    }
+
     /// Launch an already-authorized session-owned batch item with the native
     /// subagent provider. Success means the exact dispatch ID is registered.
     /// `DeliveryUnconfirmed` means an incumbent intent makes retry unsafe.

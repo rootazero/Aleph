@@ -30,6 +30,8 @@ pub enum SessionError {
     /// An append crossed the write boundary without a definite commit/refusal.
     #[error("{0}")]
     AppendOutcomeUnknown(String),
+    #[error("tool replay is still in progress")]
+    ReplayInProgress,
     #[error("storage error: {0}")]
     Storage(String),
     #[allow(dead_code)] // reserved for future service impls; see NotFound.

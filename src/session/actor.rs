@@ -17,7 +17,7 @@ use crate::session::events::{
 use crate::session::observer::SessionEventObserver;
 use crate::session::reduction::{reduce_recovery_run, DanglingProvenance};
 use crate::session::service::{SessionError, SessionId};
-use crate::session::store::{SessionEventStore, ToolExecutionAppend};
+use crate::session::store::{RepairWrite, SessionEventStore, ToolExecutionAppend};
 use crate::session::tool_execution::{ToolExecutionCommit, ToolExecutionState};
 
 /// How long an idle actor survives before self-terminating.
@@ -254,6 +254,7 @@ impl SessionActor {
             reduce_recovery_run(&snapshot).map_err(|c| SessionError::Other(c.to_string()))?;
         let mut appended = 0usize;
         let mut first_error = None;
+        let generation = reduction.recovery_cut.map(|cut| cut.retirement_generation);
         for mut call in reduction.dangling {
             // A legacy request carries no execution facts to answer from.
             if call.turn_id != turn_id
@@ -267,14 +268,24 @@ impl SessionActor {
             let event = repair_event(&call, None, None, at);
             match self
                 .store
-                .append_tool_execution_repair(&self.id, call.seq, call.execution, &event, at)
+                .append_tool_execution_repair(
+                    &self.id,
+                    call.seq,
+                    generation,
+                    call.execution,
+                    &event,
+                    at,
+                )
                 .await
             {
-                Ok(Some(seq)) => {
+                Ok(RepairWrite::Appended(seq)) => {
                     self.finish_emitted(seq, event, at);
                     appended += 1;
                 }
-                Ok(None) => {}
+                Ok(RepairWrite::AlreadyAnswered) => {}
+                Ok(RepairWrite::Deferred) => {
+                    first_error.get_or_insert(SessionError::ReplayInProgress);
+                }
                 Err(error) => {
                     first_error.get_or_insert(error);
                 }

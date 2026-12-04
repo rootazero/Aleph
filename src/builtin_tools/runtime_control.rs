@@ -18,6 +18,23 @@ pub struct MemoryRuntimeStatusTool {
 }
 
 impl MemoryRuntimeStatusTool {
+    pub(crate) const REPLAY_CONTRACT_ID: &'static str = "aleph.builtin.memory_runtime_status";
+
+    pub(crate) fn owns_replay_contract(
+        descriptor: &crate::tools::descriptor::ToolCapabilityDescriptor,
+        input: &serde_json::Value,
+    ) -> bool {
+        descriptor.name == <Self as AlephTool>::NAME
+            && descriptor.source == crate::tools::service::ToolSource::Builtin
+            && descriptor
+                .implementation_contract
+                .as_ref()
+                .is_some_and(|contract| {
+                    contract.id == Self::REPLAY_CONTRACT_ID && contract.version == "1"
+                })
+            && input.as_object().is_some_and(serde_json::Map::is_empty)
+    }
+
     pub fn new(runtime: Arc<MemoryRuntime>) -> Self {
         Self { runtime }
     }
@@ -31,6 +48,15 @@ impl AlephTool for MemoryRuntimeStatusTool {
     type Output = MemoryStatus;
 
     async fn call(&self, _args: Self::Args) -> Result<Self::Output, AlephError> {
+        #[cfg(feature = "test-helpers")]
+        crate::session::replay_qa::observe(
+            if crate::tools::dispatch_verdict::has_replay_admission() {
+                "replay-handler"
+            } else {
+                "original-entry"
+            },
+        )
+        .await;
         Ok(self.runtime.status())
     }
 }

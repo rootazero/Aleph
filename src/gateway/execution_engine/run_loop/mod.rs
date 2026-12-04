@@ -103,7 +103,7 @@ use super::engine::ExecutionEngine;
 /// `chat.send`, which lands there. `handlers::agent::resolve_attribution`'s
 /// `None` arm carries the other half of this argument, and
 /// `the_two_room_claim_twins_agree_on_which_project_governs` pins the pair.
-pub(super) fn request_scope(request: &RunRequest) -> Option<crate::scope::ScopeAttribution> {
+pub(crate) fn request_scope(request: &RunRequest) -> Option<crate::scope::ScopeAttribution> {
     scope_for_session(&request.metadata, &request.session_key)
 }
 
@@ -259,7 +259,7 @@ fn request_scope_strings(request: &RunRequest) -> crate::scope::FlowScope {
 /// testability: unlike the other layers in that nest (agent id, project
 /// root, fs scope), this one depends on nothing but the metadata map, so it
 /// can be driven directly with a minimal `RunRequest` and a probe future.
-pub(super) async fn with_request_scope<F, T>(request: &RunRequest, fut: F) -> T
+pub(crate) async fn with_request_scope<F, T>(request: &RunRequest, fut: F) -> T
 where
     F: std::future::Future<Output = T>,
 {

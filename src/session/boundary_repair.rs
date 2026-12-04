@@ -29,7 +29,7 @@ use crate::session::reduction::{
     reduce_recovery_run, DanglingCall, DanglingProvenance, RunProgress, RunReduction,
 };
 use crate::session::service::{SessionError, SessionId};
-use crate::session::store::SessionEventStore;
+use crate::session::store::{RepairWrite, SessionEventStore};
 use crate::session::tool_execution::{ToolExecutionSettlement, ToolExecutionState};
 use crate::tools::descriptor::{ReplayPolicy, ToolCallIdentity, ToolDescriptorLookup};
 
@@ -61,6 +61,7 @@ impl DegradeNote {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RepairReport {
     pub appended: usize,
+    pub deferred: usize,
 }
 
 /// The instruction every arm ends with. Shared so the arms cannot drift apart
@@ -381,21 +382,26 @@ pub async fn repair_boundary_with_policy(
         // for. Saying so here rather than silently dropping it.
         return Ok(RepairReport::default());
     }
-    let mut appended = 0usize;
+    let mut report = RepairReport::default();
+    let generation = reduction.recovery_cut.map(|cut| cut.retirement_generation);
     for (call, event) in reduction.dangling.iter().zip(repairs) {
-        if call.execution == ToolExecutionState::Legacy {
-            let next = store.load_head_seq(session).await?.saturating_add(1);
-            store.append(session, next, &event, now_ms()).await?;
-            appended += 1;
-        } else if store
-            .append_tool_execution_repair(session, call.seq, call.execution, &event, now_ms())
+        match store
+            .append_tool_execution_repair(
+                session,
+                call.seq,
+                generation,
+                call.execution,
+                &event,
+                now_ms(),
+            )
             .await?
-            .is_some()
         {
-            appended += 1;
+            RepairWrite::Appended(_) => report.appended += 1,
+            RepairWrite::AlreadyAnswered => {}
+            RepairWrite::Deferred => report.deferred += 1,
         }
     }
-    Ok(RepairReport { appended })
+    Ok(report)
 }
 
 /// How many characters of the crashed run's last assistant message
@@ -414,6 +420,8 @@ const LAST_ASSISTANT_CHARS: usize = 1000;
 pub struct AbandonReport {
     /// Synthetic `ToolError`s appended for the dangling calls.
     pub appended: usize,
+    /// Calls whose live replay reservation prevents closing this run.
+    pub deferred: usize,
     /// `run_id` of the marker this call closed, or `None` when the log had no
     /// open run left to close.
     pub closed_run_id: Option<String>,
@@ -456,7 +464,11 @@ pub async fn repair_and_close_abandoned(
     let repaired = repair_boundary(store, session, &reduction, None).await?;
 
     let mut closed_run_id = None;
-    if let Some(open) = reduction.open_run.as_ref() {
+    if let Some(open) = reduction
+        .open_run
+        .as_ref()
+        .filter(|_| repaired.deferred == 0)
+    {
         let run_id = open.run_id.clone();
         let ev = SessionEvent::RunFinished {
             run_id: run_id.clone(),
@@ -482,6 +494,7 @@ pub async fn repair_and_close_abandoned(
 
     Ok(AbandonReport {
         appended: repaired.appended,
+        deferred: repaired.deferred,
         closed_run_id,
         progress: reduction.progress,
         last_assistant,

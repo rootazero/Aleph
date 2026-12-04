@@ -50,6 +50,7 @@ use crate::session::events::{
     durability_of, Durability, EventSeq, Retire, SessionEvent, SessionEventRecord, Timestamp,
     TurnId,
 };
+use crate::session::replay::{RecoveryCut, ReplayCandidate, ReplayDispatch};
 use crate::session::service::{SessionError, SessionId};
 use crate::session::tool_execution::{
     self, ToolExecutionEvidence, ToolExecutionKey, ToolExecutionState,
@@ -71,6 +72,7 @@ pub enum ToolExecutionAppend {
 #[derive(Default)]
 pub struct RecoveryEvents {
     pub events: Vec<SessionEventRecord>,
+    pub cut: Option<RecoveryCut>,
     pub(crate) retired_tool_executions: RetiredToolExecutions,
 }
 
@@ -148,17 +150,21 @@ pub trait SessionEventStore: Send + Sync + 'static {
         })
     }
 
-    /// Append one recovery answer for a still-unanswered tracked request.
-    /// Returns the seq of the new row, or `None` when the call already has an
-    /// answer.
+    /// Answer an unresolved request, or defer while a replay lease is live.
     async fn append_tool_execution_repair(
         &self,
-        _session_id: &SessionId,
+        session_id: &SessionId,
         _request_seq: EventSeq,
-        _expected: ToolExecutionState,
-        _event: &SessionEvent,
-        _at: Timestamp,
-    ) -> Result<Option<EventSeq>, SessionError> {
+        _generation: Option<RetireGeneration>,
+        expected: ToolExecutionState,
+        event: &SessionEvent,
+        at: Timestamp,
+    ) -> Result<RepairWrite, SessionError> {
+        if expected == ToolExecutionState::Legacy {
+            let seq = self.load_head_seq(session_id).await?.saturating_add(1);
+            self.append(session_id, seq, event, at).await?;
+            return Ok(RepairWrite::Appended(seq));
+        }
         Err(tool_execution::refused(
             "store lacks a conditional execution repair writer",
         ))
@@ -433,76 +439,30 @@ pub trait SessionEventStore: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
-    /// Atomically claim one still-unanswered Tool call for restricted replay.
-    /// Implementations must compare the durable head, the session's retire
-    /// generation, and the call's outcome state in the same transaction as
-    /// the cursor increment. A held, unexpired lease must be refused
-    /// ([`ReplayClaimResult::LeaseHeld`]) rather than overwritten, so the
-    /// original claim's token stays committable.
-    ///
-    /// `lease_ms` is the caller's lease duration in unix ms (must be at
-    /// least [`REPLAY_LEASE_TTL_MS`], i.e. 300_000ms) and is written to
-    /// `lease_until` — the executor passes a value covering the tool's
-    /// invoke deadline, not a store-wide default. A caller may pass a
-    /// *longer* lease to cover a slower tool, but a value below the floor
-    /// is refused ([`SessionError::Other`]) without touching the cursor:
-    /// a lease shorter than the default Tool budget could otherwise
-    /// fence-take-over a live handler mid-flight.
+    /// Reserve the only replay attempt for an exact admitted dispatch.
     async fn claim_replay_call(
         &self,
-        session_id: &SessionId,
-        expected_head: EventSeq,
-        expected_generation: RetireGeneration,
-        call_id: &str,
-        max_attempts: u32,
-        lease_ms: i64,
+        _session_id: &SessionId,
+        _candidate: &ReplayCandidate,
     ) -> Result<ReplayClaimResult, SessionError> {
-        let _ = (
-            session_id,
-            expected_head,
-            expected_generation,
-            call_id,
-            max_attempts,
-            lease_ms,
-        );
         Err(SessionError::Storage(
             "this event store cannot claim replay calls".into(),
         ))
     }
 
-    /// Commit one real replay outcome for a previously claimed call. The
-    /// implementation must verify, in the same transaction as the append,
-    /// that the claim token is non-empty, that the cursor is still `active`,
-    /// and that the cursor's stored retire generation matches the current
-    /// one. Any mismatch — a stale token, an answered/rewound cursor, or a
-    /// retire landing between claim and commit — fails closed as
-    /// [`ReplayOutcomeResult::ClaimLost`] and appends nothing.
-    async fn commit_replay_outcome(
-        &self,
-        session_id: &SessionId,
-        call_id: &str,
-        claim_token: &str,
-        event: &SessionEvent,
-        created_at_ms: i64,
-    ) -> Result<ReplayOutcomeResult, SessionError> {
-        let _ = (session_id, call_id, claim_token, event, created_at_ms);
-        Err(SessionError::Storage(
-            "this event store cannot commit replay outcomes".into(),
-        ))
+    /// Refresh the lease and durable dispatch proof at the handler boundary.
+    async fn validates_replay_claim(&self, _claim: &ReplayClaim) -> Result<bool, SessionError> {
+        Ok(false)
     }
 
-    /// Read the session's retire generation — the counter bumped on every
-    /// retire/rewind, which [`claim_replay_call`](Self::claim_replay_call)
-    /// compares against its `expected_generation`. A store that cannot report
-    /// it refuses (fail-closed): a claim must never proceed on a generation
-    /// its caller did not read.
-    async fn load_retire_generation(
+    /// Append the scoped response and close the claim in a single transaction.
+    async fn commit_replay_outcome(
         &self,
-        session_id: &SessionId,
-    ) -> Result<RetireGeneration, SessionError> {
-        let _ = session_id;
+        _claim: &ReplayClaim,
+        _event: &SessionEvent,
+    ) -> Result<ReplayOutcomeResult, SessionError> {
         Err(SessionError::Storage(
-            "this event store cannot report retire generation".into(),
+            "this event store cannot commit replay outcomes".into(),
         ))
     }
 
@@ -550,22 +510,8 @@ pub trait SessionEventStore: Send + Sync + 'static {
         ))
     }
 
-    /// Release a previously taken claim that will NOT start an effect — the
-    /// inverse of [`claim_replay_call`](Self::claim_replay_call). The
-    /// implementation must verify, in the same transaction as the cursor
-    /// write, that the token is non-empty, that the cursor is still `active`,
-    /// and that the stored token matches. A stale token must never release a
-    /// live claim, so any mismatch fails closed as
-    /// [`ReplayReleaseResult::ClaimLost`]. A successful release frees the
-    /// lease and does NOT consume the attempt (it is decremented) because no
-    /// effect started under it.
-    async fn release_replay_claim(
-        &self,
-        session_id: &SessionId,
-        call_id: &str,
-        claim_token: &str,
-    ) -> Result<ReplayReleaseResult, SessionError> {
-        let _ = (session_id, call_id, claim_token);
+    /// Clear the lease after a refused invocation, retaining the spent budget.
+    async fn release_replay_claim(&self, _claim: &ReplayClaim) -> Result<(), SessionError> {
         Err(SessionError::Storage(
             "this event store cannot release replay claims".into(),
         ))
@@ -623,55 +569,48 @@ pub struct EffectiveInputRecord {
     pub at: Timestamp,
 }
 
-/// Result of the serialized per-call replay claim.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReplayClaimResult {
-    Claimed {
-        attempt: u32,
-        claim_token: String,
-    },
-    HeadChanged {
-        expected: EventSeq,
-        found: EventSeq,
-    },
-    /// A retire/rewind landed after the caller read the head and generation.
-    GenerationChanged {
-        expected: RetireGeneration,
-        found: RetireGeneration,
-    },
-    NotDangling,
-    /// Another worker holds an unexpired lease on this call: the claim was
-    /// refused and the holder's token stays committable.
-    LeaseHeld {
-        attempt: u32,
-        lease_until_ms: i64,
-    },
-    BudgetExhausted {
-        attempts: u32,
-        max_attempts: u32,
-    },
+/// A store-issued capability for a single process-local invocation.
+/// The reservation remains spent if this value is dropped or lost on crash.
+pub struct ReplayClaim {
+    session_id: SessionId,
+    candidate: ReplayCandidate,
+    token: String,
+    invocation_taken: bool,
 }
 
-/// Result of the unanswered-call precondition and outcome append.
+impl ReplayClaim {
+    pub(crate) fn take_invocation(
+        &mut self,
+        session: &SessionId,
+        candidate: &ReplayCandidate,
+    ) -> bool {
+        if self.invocation_taken || &self.session_id != session || &self.candidate != candidate {
+            return false;
+        }
+        self.invocation_taken = true;
+        true
+    }
+}
+
+pub enum ReplayClaimResult {
+    Claimed(Box<ReplayClaim>),
+    StaleCut,
+    Ineligible,
+    LeaseHeld,
+    Spent,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplayOutcomeResult {
     Committed { seq: EventSeq },
-    AlreadyAnswered,
     ClaimLost,
 }
 
-/// Result of releasing a claim that will not start an effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReplayReleaseResult {
-    /// The cursor was `active` with the matching token: released. Token and
-    /// lease cleared, state moved to `released`, and the attempt is NOT
-    /// consumed (decremented) because no effect started under it.
-    Released,
-    /// The cursor is already `answered`: nothing to release.
+pub enum RepairWrite {
+    Appended(EventSeq),
     AlreadyAnswered,
-    /// No cursor row, the token did not match, or the cursor was not `active`:
-    /// fail-closed — a stale token must never release a live claim.
-    ClaimLost,
+    Deferred,
 }
 
 /// Inclusive bounds checked once against SQLite's signed sequence domain.
@@ -780,7 +719,20 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
         "#,
         )
         .and_then(|()| add_retired_at_column(conn))
-        .and_then(|()| add_replay_cursor_columns(conn));
+        .and_then(|()| migrate_replay_cursor_dispatches(conn))
+        .and_then(|()| {
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_session_events_live_run_boundary
+                 ON session_events(session_id, seq)
+                 WHERE retired_at IS NULL AND event_type IN ('run_started', 'run_finished');
+                 CREATE INDEX IF NOT EXISTS idx_replay_cursor_active
+                 ON session_replay_cursors(session_id, claim_generation, lease_until)
+                 WHERE state = 'active';
+                 CREATE INDEX IF NOT EXISTS idx_replay_cursor_call
+                 ON session_replay_cursors(session_id, turn_id, call_id)
+                 WHERE request_seq > 0;",
+            )
+        });
 
     if let Err(e) = result {
         let _ = conn.execute_batch(
@@ -817,17 +769,50 @@ fn add_retired_at_column(conn: &Connection) -> Result<(), rusqlite::Error> {
     conn.execute_batch("ALTER TABLE session_events ADD COLUMN retired_at INTEGER")
 }
 
-/// Add the `state`, `lease_until`, and `claim_generation` columns to a
-/// pre-existing `session_replay_cursors` table. Legacy rows (written before
-/// the lease existed) read as an already-expired active claim: their
-/// `claim_token` and `attempts` survive, but a new claim may take the cursor
-/// over immediately — the safe recovery for a worker that crashed mid-replay
-/// and left a claim with no way to expire it. `claim_generation` defaults to
-/// `0`, so a legacy claim is only committable while the session is still at
-/// generation 0 — a retire/rewind invalidates it (fail-closed).
-///
-/// `SQLite` has no `ADD COLUMN IF NOT EXISTS`, so probe `pragma_table_info`
-/// first — a DB created by the current `CREATE TABLE` above already has them.
+/// Old cursors do not identify a request. Keep their lease and spent budget
+/// for requests that already existed when the schema was migrated.
+fn migrate_replay_cursor_dispatches(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let migrated: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('session_replay_cursors') WHERE name = 'request_seq'",
+        [],
+        |row| row.get(0),
+    )?;
+    if migrated {
+        return Ok(());
+    }
+    add_replay_cursor_columns(conn)?;
+    conn.execute_batch(
+        "ALTER TABLE session_replay_cursors RENAME TO session_replay_cursors_legacy;
+         CREATE TABLE session_replay_cursors (
+             session_id TEXT NOT NULL,
+             request_seq INTEGER NOT NULL,
+             turn_id TEXT,
+             call_id TEXT NOT NULL,
+             attempts INTEGER NOT NULL,
+             state TEXT NOT NULL,
+             claim_token TEXT NOT NULL,
+             lease_until INTEGER NOT NULL,
+             claim_generation INTEGER NOT NULL,
+             legacy_through_seq INTEGER,
+             CHECK ((request_seq = 0 AND turn_id IS NULL AND legacy_through_seq IS NOT NULL)
+                 OR (request_seq > 0 AND turn_id IS NOT NULL AND legacy_through_seq IS NULL))
+         );
+         CREATE UNIQUE INDEX idx_replay_cursor_dispatch
+             ON session_replay_cursors(session_id, request_seq) WHERE request_seq > 0;
+         CREATE UNIQUE INDEX idx_replay_cursor_legacy
+             ON session_replay_cursors(session_id, call_id) WHERE request_seq = 0;
+         INSERT INTO session_replay_cursors (
+             session_id, request_seq, call_id, attempts, state, claim_token,
+             lease_until, claim_generation, legacy_through_seq
+         ) SELECT legacy.session_id, 0, legacy.call_id, legacy.attempts, legacy.state,
+                  legacy.claim_token, legacy.lease_until, legacy.claim_generation,
+                  COALESCE((SELECT MAX(seq) FROM session_events WHERE session_id = legacy.session_id), 0)
+           FROM session_replay_cursors_legacy AS legacy;
+         DROP TABLE session_replay_cursors_legacy;",
+    )
+}
+
+/// Add fields missing in cursor tables that predate leases.
 fn add_replay_cursor_columns(conn: &Connection) -> Result<(), rusqlite::Error> {
     for (name, ddl) in [
         (
@@ -1155,59 +1140,6 @@ fn retire_in_txn(
     }
 }
 
-fn replay_call_state(
-    tx: &rusqlite::Transaction<'_>,
-    session_key: &str,
-    call_id: &str,
-) -> Result<(usize, usize), SessionError> {
-    let mut stmt = tx
-        .prepare(
-            "SELECT seq, payload_json, created_at FROM session_events
-             WHERE session_id = ?1 AND retired_at IS NULL ORDER BY seq ASC",
-        )
-        .map_err(|e| SessionError::Storage(e.to_string()))?;
-    let rows = stmt
-        .query_map(params![session_key], |row| {
-            let seq: i64 = row.get(0)?;
-            let payload: String = row.get(1)?;
-            let created_at: i64 = row.get(2)?;
-            Ok((seq, payload, created_at))
-        })
-        .map_err(|e| SessionError::Storage(e.to_string()))?;
-
-    let mut requested = 0usize;
-    let mut outcomes = 0usize;
-    for row in rows {
-        let (seq, payload, created_at) = row.map_err(|e| SessionError::Storage(e.to_string()))?;
-        let seq = u64::try_from(seq)
-            .map_err(|_| SessionError::Storage(format!("stored seq {seq} is negative")))?;
-        let event = match decode_row(seq, created_at, &payload) {
-            DecodedRow::Event(record) => record.event,
-            DecodedRow::Skipped { .. } => continue,
-            DecodedRow::Undecodable(record) => {
-                return Err(SessionError::UndecodableRecord(record));
-            }
-        };
-        match event {
-            SessionEvent::ToolCallRequested { call_id: id, .. } if id == call_id => {
-                requested += 1;
-            }
-            SessionEvent::ToolResult { call_id: id, .. }
-            | SessionEvent::ToolError { call_id: id, .. }
-                if id == call_id =>
-            {
-                outcomes += 1;
-            }
-            _ => {}
-        }
-    }
-    Ok((requested, outcomes))
-}
-
-/// Read back the durable effective-input markers for one call (§4.3).
-/// Fail-closed: `None` when zero markers (unknown — never written, so not
-/// replay eligible) or two-or-more (ambiguous — dispatched and marked more
-/// than once, so the true input is unknowable). `Some` only for exactly one.
 fn replay_effective_input(
     tx: &rusqlite::Transaction<'_>,
     session_key: &str,
@@ -1259,86 +1191,140 @@ fn replay_effective_input(
     Ok(found)
 }
 
-fn replay_head(
-    tx: &rusqlite::Transaction<'_>,
-    session_key: &str,
-) -> Result<EventSeq, SessionError> {
-    let max_seq: Option<i64> = tx
-        .query_row(
-            "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
-            params![session_key],
-            |row| row.get(0),
-        )
-        .map_err(|e| SessionError::Storage(e.to_string()))?;
-    match max_seq {
-        Some(value) if value >= 0 => u64::try_from(value)
-            .map_err(|_| SessionError::Storage(format!("stored seq {value} is invalid"))),
-        Some(value) => Err(SessionError::Storage(format!(
-            "stored seq {value} is negative"
-        ))),
-        None => Ok(0),
+struct ReplayCursor {
+    attempts: u32,
+    state: String,
+    token: String,
+    lease_until: Timestamp,
+    generation: RetireGeneration,
+}
+
+impl ReplayCursor {
+    fn is_live(&self, now: Timestamp, generation: RetireGeneration) -> bool {
+        self.state == REPLAY_STATE_ACTIVE && self.lease_until > now && self.generation == generation
+    }
+
+    fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            attempts: row.get(0)?,
+            state: row.get(1)?,
+            token: row.get(2)?,
+            lease_until: row.get(3)?,
+            generation: row.get(4)?,
+        })
     }
 }
 
-/// Read the session's retire generation, or `0` for a session that has never
-/// retired anything.
-fn replay_generation(
-    tx: &rusqlite::Transaction<'_>,
+fn dispatch_cursor(
+    conn: &Connection,
     session_key: &str,
-) -> Result<RetireGeneration, SessionError> {
-    let generation: Option<i64> = tx
+    dispatch: &ReplayDispatch,
+) -> Result<Option<ReplayCursor>, SessionError> {
+    conn.query_row(
+        "SELECT attempts, state, claim_token, lease_until, claim_generation
+         FROM session_replay_cursors WHERE session_id = ?1 AND request_seq = ?2
+           AND request_seq > 0 AND turn_id = ?3 AND call_id = ?4",
+        params![
+            session_key,
+            dispatch.request_seq,
+            dispatch.key.turn_id.to_string(),
+            dispatch.key.call_id
+        ],
+        ReplayCursor::decode,
+    )
+    .optional()
+    .map_err(recovery_sql_error)
+}
+
+fn legacy_cursor(
+    conn: &Connection,
+    session_key: &str,
+    dispatch: &ReplayDispatch,
+) -> Result<Option<(ReplayCursor, EventSeq)>, SessionError> {
+    conn.query_row(
+        "SELECT attempts, state, claim_token, lease_until, claim_generation, legacy_through_seq
+         FROM session_replay_cursors WHERE session_id = ?1 AND request_seq = 0 AND call_id = ?2",
+        params![session_key, dispatch.key.call_id],
+        |row| Ok((ReplayCursor::decode(row)?, row.get(5)?)),
+    )
+    .optional()
+    .map_err(recovery_sql_error)
+}
+
+fn matches_replay_dispatch(
+    conn: &Connection,
+    session_key: &str,
+    candidate: &ReplayCandidate,
+) -> Result<bool, SessionError> {
+    let request_seq = candidate.dispatch.request_seq;
+    let (rows, retired) = read_execution_rows(conn, session_key, &candidate.dispatch.key)?;
+    if ToolExecutionEvidence::from_rows(&rows)
+        .replay_candidate(candidate.cut, retired)
+        .as_ref()
+        != Some(candidate)
+    {
+        return Ok(false);
+    }
+    let latest_run_boundary = conn
         .query_row(
-            "SELECT generation FROM session_retire_generations WHERE session_id = ?1",
-            params![session_key],
-            |row| row.get(0),
+            "SELECT seq, event_type FROM session_events
+             WHERE session_id = ?1 AND retired_at IS NULL
+               AND event_type IN ('run_started', 'run_finished')
+             ORDER BY seq DESC LIMIT 1",
+            [session_key],
+            |row| Ok((row.get::<_, EventSeq>(0)?, row.get::<_, String>(1)?)),
         )
         .optional()
-        .map_err(|e| SessionError::Storage(e.to_string()))?;
-    match generation {
-        Some(value) if value >= 0 => u64::try_from(value).map_err(|_| {
-            SessionError::Storage(format!("stored retire generation {value} is invalid"))
-        }),
-        Some(value) => Err(SessionError::Storage(format!(
-            "stored retire generation {value} is negative"
-        ))),
-        None => Ok(0),
-    }
+        .map_err(recovery_sql_error)?;
+    Ok(latest_run_boundary.is_some_and(|(seq, kind)| seq < request_seq && kind == "run_started"))
 }
 
-/// Read the replay cursor for one call: `(attempts, state, lease_until)`.
-fn replay_cursor(
-    tx: &rusqlite::Transaction<'_>,
+fn current_claim(
+    conn: &Connection,
     session_key: &str,
-    call_id: &str,
-) -> Result<Option<(u32, String, i64)>, SessionError> {
-    let row: Option<(i64, String, i64)> = tx
-        .query_row(
-            "SELECT attempts, state, lease_until FROM session_replay_cursors
-             WHERE session_id = ?1 AND call_id = ?2",
-            params![session_key, call_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()
-        .map_err(|e| SessionError::Storage(e.to_string()))?;
-    match row {
-        Some((attempts, state, lease_until)) => {
-            if attempts < 0 {
-                return Err(SessionError::Storage(
-                    "negative replay attempt cursor".into(),
-                ));
-            }
-            let attempts = u32::try_from(attempts)
-                .map_err(|_| SessionError::Storage("replay attempt cursor overflow".into()))?;
-            Ok(Some((attempts, state, lease_until)))
-        }
-        None => Ok(None),
+    claim: &ReplayClaim,
+    now: Timestamp,
+) -> Result<bool, SessionError> {
+    let generation = observation::retire_generation(conn, session_key)?;
+    if generation != claim.candidate.cut.retirement_generation {
+        return Ok(false);
     }
+    let Some(cursor) = dispatch_cursor(conn, session_key, &claim.candidate.dispatch)? else {
+        return Ok(false);
+    };
+    Ok(cursor.is_live(now, generation)
+        && cursor.attempts == 1
+        && cursor.token == claim.token
+        && matches_replay_dispatch(conn, session_key, &claim.candidate)?)
 }
 
-/// Bump the session's retire generation inside `tx`, so a claim that read the
-/// old generation fails its precondition. Called only when a retire actually
-/// retired rows (see callers): an idempotent no-op retire must not invalidate
-/// in-flight claims, because the conversation did not change.
+fn finish_replay_cursor(
+    conn: &Connection,
+    session_key: &str,
+    dispatch: &ReplayDispatch,
+    token: &str,
+    expected_state: &str,
+    state: &str,
+) -> Result<bool, SessionError> {
+    let updated = conn
+        .execute(
+            "UPDATE session_replay_cursors SET state = ?5, claim_token = '', lease_until = 0
+         WHERE session_id = ?1 AND request_seq = ?2 AND request_seq > 0
+           AND turn_id = ?3 AND call_id = ?4 AND state = ?7 AND claim_token = ?6",
+            params![
+                session_key,
+                dispatch.request_seq,
+                dispatch.key.turn_id.to_string(),
+                dispatch.key.call_id,
+                state,
+                token,
+                expected_state,
+            ],
+        )
+        .map_err(recovery_sql_error)?;
+    Ok(updated == 1)
+}
+
 fn bump_retire_generation(
     tx: &rusqlite::Transaction<'_>,
     session_key: &str,
@@ -1416,6 +1402,64 @@ fn write_batch(
         if retired > 0 {
             bump_retire_generation(&tx, session_key)
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
+        }
+    }
+    if rows
+        .iter()
+        .any(|row| matches!(row.event_type, "run_finished" | "resume_attempted"))
+    {
+        let generation = observation::retire_generation(&tx, session_key)?;
+        let active = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_replay_cursors
+             WHERE session_id = ?1 AND state = 'active' AND claim_generation = ?2
+               AND lease_until > ?3)",
+                params![session_key, generation, crate::session::events::now_ms()],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(recovery_sql_error)?;
+        if active {
+            return Err(SessionError::ReplayInProgress);
+        }
+    }
+    for row in rows
+        .iter()
+        .filter(|row| matches!(row.event_type, "tool_result" | "tool_error"))
+    {
+        // A reservation transfers the right to answer this dispatch to the
+        // replay or repair transaction, even if the original worker wakes late.
+        let reserved = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_replay_cursors AS cursor
+                 WHERE cursor.session_id = ?1 AND cursor.turn_id = ?2 AND cursor.request_seq > 0
+                   AND cursor.call_id = json_extract(?3, '$.call_id')
+                   AND EXISTS(SELECT 1 FROM session_events AS request
+                       WHERE request.session_id = cursor.session_id
+                         AND request.seq = cursor.request_seq AND request.retired_at IS NULL))",
+                params![session_key, row.turn_id, row.payload],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(recovery_sql_error)?;
+        if reserved {
+            return Err(tool_execution::refused("recovery owns this tool response"));
+        }
+    }
+    for row in rows
+        .iter()
+        .filter(|row| row.event_type == "resume_attempted")
+    {
+        let duplicate = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM session_events
+             WHERE session_id = ?1 AND event_type = 'resume_attempted' AND retired_at IS NULL
+                AND json_extract(payload_json, '$.target') = json_extract(?2, '$.target')
+                AND json_extract(payload_json, '$.attempt') = json_extract(?2, '$.attempt'))",
+                params![session_key, row.payload],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(recovery_sql_error)?;
+        if duplicate {
+            return Err(SessionError::ReplayInProgress);
         }
     }
     insert_event_rows(&tx, session_key, rows)?;
@@ -1509,12 +1553,16 @@ fn read_execution_rows(
     session_key: &str,
     key: &ToolExecutionKey,
 ) -> Result<(Vec<SessionEventRecord>, bool), SessionError> {
+    // The event primary key also satisfies ORDER BY, but choosing it here can
+    // read every event in a session for each tool admission or recovery write.
     let mut stmt = conn.prepare_cached(
         "SELECT seq, created_at, payload_json, retired_at IS NOT NULL
-         FROM session_events WHERE session_id = ?1 AND turn_id = ?2
+         FROM session_events INDEXED BY idx_session_events_session_turn
+         WHERE session_id = ?1 AND turn_id = ?2
            AND (event_type IN ('tool_execution_tracked', 'tool_execution_admitted', 'tool_execution_settled')
                 OR (retired_at IS NULL AND event_type IN
-                    ('tool_call_requested', 'tool_call_effective_input', 'tool_result', 'tool_error')))
+                    ('tool_call_requested', 'tool_call_effective_input', 'tool_result', 'tool_error',
+                     'tool_call_approved', 'tool_call_denied', 'tool_call_parked')))
          ORDER BY seq ASC",
     ).map_err(recovery_sql_error)?;
     let mut rows = stmt
@@ -1585,7 +1633,7 @@ fn next_event_seq(
     tx: &rusqlite::Transaction<'_>,
     session_key: &str,
 ) -> Result<EventSeq, SessionError> {
-    replay_head(tx, session_key)?
+    observation::head_seq(tx, session_key)?
         .checked_add(1)
         .ok_or_else(|| SessionError::Storage("seq overflow".into()))
 }
@@ -1660,249 +1708,123 @@ impl SessionEventStore for SqliteEventStore {
     async fn claim_replay_call(
         &self,
         session_id: &SessionId,
-        expected_head: EventSeq,
-        expected_generation: RetireGeneration,
-        call_id: &str,
-        max_attempts: u32,
-        lease_ms: i64,
+        candidate: &ReplayCandidate,
     ) -> Result<ReplayClaimResult, SessionError> {
         let session_key = session_id_to_string(session_id)?;
-        if lease_ms < REPLAY_LEASE_TTL_MS {
-            return Err(SessionError::Other(format!(
-                "replay claim lease_ms {lease_ms} is below the {REPLAY_LEASE_TTL_MS}ms floor"
-            )));
-        }
         let mut conn = self.conn.lock().await;
-        Ok(with_synchronous_full(
-            &mut conn,
-            |conn| -> Result<ReplayClaimResult, SessionError> {
-                let tx = conn
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|e| {
-                        SessionError::Storage(format!("replay claim BEGIN failed: {e}"))
-                    })?;
-                let found_head = replay_head(&tx, &session_key)?;
-                if found_head != expected_head {
-                    return Ok(ReplayClaimResult::HeadChanged {
-                        expected: expected_head,
-                        found: found_head,
-                    });
+        with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn)?;
+            let generation = observation::retire_generation(&tx, &session_key)?;
+            if generation != candidate.cut.retirement_generation
+                || observation::head_seq(&tx, &session_key)? != candidate.cut.head
+            {
+                return Ok(ReplayClaimResult::StaleCut);
+            }
+            if !matches_replay_dispatch(&tx, &session_key, candidate)? {
+                return Ok(ReplayClaimResult::Ineligible);
+            }
+            let now = crate::session::events::now_ms();
+            let dispatch = &candidate.dispatch;
+            if let Some((cursor, through)) = legacy_cursor(&tx, &session_key, dispatch)? {
+                if cursor.is_live(now, generation) {
+                    return Ok(ReplayClaimResult::LeaseHeld);
                 }
-                let found_generation = replay_generation(&tx, &session_key)?;
-                if found_generation != expected_generation {
-                    return Ok(ReplayClaimResult::GenerationChanged {
-                        expected: expected_generation,
-                        found: found_generation,
-                    });
+                if dispatch.request_seq <= through && cursor.attempts > 0 {
+                    return Ok(ReplayClaimResult::Spent);
                 }
-                let (requested, outcomes) = replay_call_state(&tx, &session_key, call_id)?;
-                if requested != 1 || outcomes != 0 {
-                    return Ok(ReplayClaimResult::NotDangling);
-                }
-                let now = crate::session::events::now_ms();
-                // A held, unexpired lease belongs to another worker: refuse
-                // without touching the cursor, so the holder's token still
-                // commits and its attempts survive.
-                let attempts = match replay_cursor(&tx, &session_key, call_id)? {
-                    Some((attempts, state, lease_until))
-                        if state == REPLAY_STATE_ACTIVE && lease_until > now =>
-                    {
-                        return Ok(ReplayClaimResult::LeaseHeld {
-                            attempt: attempts,
-                            lease_until_ms: lease_until,
-                        });
-                    }
-                    Some((attempts, ..)) => attempts,
-                    None => 0,
-                };
-                if attempts >= max_attempts {
-                    return Ok(ReplayClaimResult::BudgetExhausted {
-                        attempts,
-                        max_attempts,
-                    });
-                }
-                let next_attempt = attempts + 1;
-                let claim_token = uuid::Uuid::new_v4().to_string();
-                let claim_generation = i64::try_from(found_generation).map_err(|_| {
-                    SessionError::Storage(format!(
-                        "retire generation {found_generation} exceeds i64::MAX"
-                    ))
-                })?;
-                // Fail closed on a `lease_ms` large enough that `now + lease_ms`
-                // overflows i64: refuse before the INSERT so neither the cursor
-                // nor the attempt is written.
-                let lease_until = now.checked_add(lease_ms).ok_or_else(|| {
-                    SessionError::Storage(format!(
-                        "replay claim lease_ms {lease_ms} overflows lease expiry from now {now}"
-                    ))
-                })?;
-                tx.execute(
-                    "INSERT INTO session_replay_cursors
-                 (session_id, call_id, attempts, state, claim_token, lease_until, claim_generation)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(session_id, call_id) DO UPDATE SET
-                   attempts = excluded.attempts,
-                   state = excluded.state,
-                   claim_token = excluded.claim_token,
-                   lease_until = excluded.lease_until,
-                   claim_generation = excluded.claim_generation",
-                    params![
-                        session_key,
-                        call_id,
-                        i64::from(next_attempt),
-                        REPLAY_STATE_ACTIVE,
-                        claim_token,
-                        lease_until,
-                        claim_generation,
-                    ],
-                )
-                .map_err(|e| SessionError::Storage(e.to_string()))?;
-                tx.commit().map_err(|e| {
-                    SessionError::Storage(format!("replay claim COMMIT failed: {e}"))
-                })?;
-                Ok(ReplayClaimResult::Claimed {
-                    attempt: next_attempt,
-                    claim_token,
-                })
-            },
-        )??)
+            }
+            if let Some(cursor) = dispatch_cursor(&tx, &session_key, dispatch)? {
+                return Ok(if cursor.is_live(now, generation) {
+                    ReplayClaimResult::LeaseHeld
+                } else {
+                    ReplayClaimResult::Spent
+                });
+            }
+            let lease_until = now
+                .checked_add(REPLAY_LEASE_TTL_MS)
+                .ok_or_else(|| SessionError::Storage("replay lease expiry overflow".into()))?;
+            let token = uuid::Uuid::new_v4().to_string();
+            tx.execute(
+                "INSERT INTO session_replay_cursors
+                 (session_id, request_seq, turn_id, call_id, attempts, state, claim_token,
+                  lease_until, claim_generation)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8)",
+                params![
+                    session_key,
+                    dispatch.request_seq,
+                    dispatch.key.turn_id.to_string(),
+                    dispatch.key.call_id,
+                    REPLAY_STATE_ACTIVE,
+                    token,
+                    lease_until,
+                    generation
+                ],
+            )
+            .map_err(recovery_sql_error)?;
+            commit_event_write(tx)?;
+            Ok(ReplayClaimResult::Claimed(Box::new(ReplayClaim {
+                session_id: session_id.clone(),
+                candidate: candidate.clone(),
+                token,
+                invocation_taken: false,
+            })))
+        })?
+    }
+
+    async fn validates_replay_claim(&self, claim: &ReplayClaim) -> Result<bool, SessionError> {
+        let session_key = session_id_to_string(&claim.session_id)?;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        current_claim(&tx, &session_key, claim, crate::session::events::now_ms())
     }
 
     async fn commit_replay_outcome(
         &self,
-        session_id: &SessionId,
-        call_id: &str,
-        claim_token: &str,
+        claim: &ReplayClaim,
         event: &SessionEvent,
-        created_at_ms: i64,
     ) -> Result<ReplayOutcomeResult, SessionError> {
-        let event_call_id = match event {
-            SessionEvent::ToolResult { call_id, .. } | SessionEvent::ToolError { call_id, .. } => {
-                call_id
+        let dispatch = &claim.candidate.dispatch;
+        if !claim.invocation_taken
+            || !matches!(
+                event,
+                SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. }
+            )
+            || tool_execution::call_key(event)
+                != Some((dispatch.key.turn_id, dispatch.key.call_id.as_str()))
+        {
+            return Ok(ReplayOutcomeResult::ClaimLost);
+        }
+        let session_key = session_id_to_string(&claim.session_id)?;
+        let mut conn = self.conn.lock().await;
+        let committed = with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn)?;
+            let now = crate::session::events::now_ms();
+            if !current_claim(&tx, &session_key, claim, now)? {
+                return Ok(None);
             }
-            _ => {
-                return Err(SessionError::Other(
-                    "replay outcome must be ToolResult or ToolError".into(),
+            let seq = next_event_seq(&tx, &session_key)?;
+            let row = encode_event_row(seq, event, now)?;
+            insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
+            if !finish_replay_cursor(
+                &tx,
+                &session_key,
+                dispatch,
+                &claim.token,
+                REPLAY_STATE_ACTIVE,
+                REPLAY_STATE_ANSWERED,
+            )? {
+                return Err(tool_execution::refused(
+                    "replay cursor changed during outcome write",
                 ));
             }
+            commit_event_write(tx)?;
+            Ok(Some((seq, row)))
+        })??;
+        let Some((seq, row)) = committed else {
+            return Ok(ReplayOutcomeResult::ClaimLost);
         };
-        if event_call_id != call_id {
-            return Err(SessionError::Other(
-                "replay outcome call_id does not match claim".into(),
-            ));
-        }
-        let row = EncodedRow {
-            seq: 0,
-            turn_id: extract_turn_id(event).map(|id| id.to_string()),
-            event_type: event_type_tag(event),
-            payload: encode_row(event)?,
-            created_at: created_at_ms,
-            fts_body: render_event_text(event),
-        };
-        let session_key = session_id_to_string(session_id)?;
-        let mut conn = self.conn.lock().await;
-        let result = with_synchronous_full(
-            &mut conn,
-            |conn| -> Result<ReplayOutcomeResult, SessionError> {
-                let tx = conn
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|e| {
-                        SessionError::Storage(format!("replay outcome BEGIN failed: {e}"))
-                    })?;
-                // An empty token is never a valid claim: rejecting it here closes
-                // the bypass where an answered cursor's cleared token ('') would
-                // otherwise equal a caller's empty string. The cursor must still
-                // be `active`, and its stored retire generation must match the
-                // current one — a retire/rewind landed after the claim invalidates
-                // the token even though the call may read dangling again.
-                if claim_token.is_empty() {
-                    return Ok(ReplayOutcomeResult::ClaimLost);
-                }
-                let stored: Option<(String, String, i64)> = tx
-                    .query_row(
-                        "SELECT claim_token, state, claim_generation
-                     FROM session_replay_cursors
-                     WHERE session_id = ?1 AND call_id = ?2",
-                        params![session_key, call_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(|e| SessionError::Storage(e.to_string()))?;
-                let Some((stored_token, state, claim_generation)) = stored else {
-                    return Ok(ReplayOutcomeResult::ClaimLost);
-                };
-                if state != REPLAY_STATE_ACTIVE {
-                    return Ok(ReplayOutcomeResult::ClaimLost);
-                }
-                if stored_token != claim_token {
-                    return Ok(ReplayOutcomeResult::ClaimLost);
-                }
-                let current_generation = replay_generation(&tx, &session_key)?;
-                let current_generation_i64 = i64::try_from(current_generation).map_err(|_| {
-                    SessionError::Storage(format!(
-                        "retire generation {current_generation} exceeds i64::MAX"
-                    ))
-                })?;
-                if claim_generation != current_generation_i64 {
-                    return Ok(ReplayOutcomeResult::ClaimLost);
-                }
-                let (requested, outcomes) = replay_call_state(&tx, &session_key, call_id)?;
-                if requested != 1 || outcomes != 0 {
-                    return Ok(ReplayOutcomeResult::AlreadyAnswered);
-                }
-                let seq = replay_head(&tx, &session_key)?
-                    .checked_add(1)
-                    .ok_or_else(|| SessionError::Storage("seq overflow".into()))?;
-                let seq_i64 = i64::try_from(seq)
-                    .map_err(|_| SessionError::Storage(format!("seq {seq} exceeds i64::MAX")))?;
-                tx.execute(
-                    "INSERT INTO session_events
-                 (session_id, seq, turn_id, event_type, payload_json, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        session_key,
-                        seq_i64,
-                        row.turn_id,
-                        row.event_type,
-                        row.payload,
-                        row.created_at,
-                    ],
-                )
-                .map_err(|e| SessionError::Storage(e.to_string()))?;
-                // Answer the cursor, KEEPING `attempts`: the budget is a durable
-                // count of replay tries for this call and must survive a rewind
-                // that makes the call dangling again. Clearing the token makes a
-                // repeat commit with the stale token read as ClaimLost.
-                let updated = tx
-                    .execute(
-                        "UPDATE session_replay_cursors
-                     SET state = ?3, claim_token = '', lease_until = 0
-                     WHERE session_id = ?1 AND call_id = ?2 AND claim_token = ?4",
-                        params![session_key, call_id, REPLAY_STATE_ANSWERED, claim_token],
-                    )
-                    .map_err(|e| SessionError::Storage(e.to_string()))?;
-                if updated != 1 {
-                    return Ok(ReplayOutcomeResult::ClaimLost);
-                }
-                tx.commit().map_err(|e| {
-                    SessionError::Storage(format!("replay outcome COMMIT failed: {e}"))
-                })?;
-                Ok(ReplayOutcomeResult::Committed { seq })
-            },
-        )??;
-        if let ReplayOutcomeResult::Committed { seq } = result {
-            if let Some(body) = row.fts_body {
-                if let Err(e) = conn.execute(
-                    "INSERT INTO session_events_fts
-                     (body, session_id, seq, event_type, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![body, session_key, seq, row.event_type, row.created_at],
-                ) {
-                    tracing::debug!(error = %e, "replay outcome FTS index insert failed");
-                }
-            }
-        }
-        Ok(result)
+        index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
+        Ok(ReplayOutcomeResult::Committed { seq })
     }
 
     async fn append_tool_execution(
@@ -1953,9 +1875,14 @@ impl SessionEventStore for SqliteEventStore {
         let events = fold_strict(query_rows(&tx, &session_key, 0, i64::MAX)?)
             .map_err(SessionError::UndecodableRecord)?;
         let retired_tool_executions = read_retired_tool_executions(&tx, &session_key)?;
+        let cut = RecoveryCut {
+            head: observation::head_seq(&tx, &session_key)?,
+            retirement_generation: observation::retire_generation(&tx, &session_key)?,
+        };
         tx.commit().map_err(recovery_sql_error)?;
         Ok(RecoveryEvents {
             events,
+            cut: Some(cut),
             retired_tool_executions,
         })
     }
@@ -1964,15 +1891,11 @@ impl SessionEventStore for SqliteEventStore {
         &self,
         session_id: &SessionId,
         request_seq: EventSeq,
+        generation: Option<RetireGeneration>,
         expected: ToolExecutionState,
         event: &SessionEvent,
         at: Timestamp,
-    ) -> Result<Option<EventSeq>, SessionError> {
-        if expected == ToolExecutionState::Legacy {
-            return Err(tool_execution::refused(
-                "expected tracked recovery evidence",
-            ));
-        }
+    ) -> Result<RepairWrite, SessionError> {
         let SessionEvent::ToolError {
             turn_id, call_id, ..
         } = event
@@ -1981,18 +1904,26 @@ impl SessionEventStore for SqliteEventStore {
                 "a recovery answer must be a tool error",
             ));
         };
-        let key = ToolExecutionKey {
-            turn_id: *turn_id,
-            call_id: call_id.clone(),
+        let dispatch = ReplayDispatch {
+            request_seq,
+            key: ToolExecutionKey {
+                turn_id: *turn_id,
+                call_id: call_id.clone(),
+            },
         };
         let session_key = session_id_to_string(session_id)?;
         let mut conn = self.conn.lock().await;
-        let commit = with_synchronous_full(&mut conn, |conn| {
+        let (result, row) = with_synchronous_full(&mut conn, |conn| {
             let tx = begin_event_write(conn)?;
-            let (rows, retired) = read_execution_rows(&tx, &session_key, &key)?;
+            let current_generation = observation::retire_generation(&tx, &session_key)?;
+            if generation.is_some_and(|generation| generation != current_generation) {
+                return Err(tool_execution::refused("session retired before repair"));
+            }
+            let now = crate::session::events::now_ms();
+            let (rows, retired) = read_execution_rows(&tx, &session_key, &dispatch.key)?;
             let evidence = ToolExecutionEvidence::from_rows(&rows);
             if evidence.delivered() {
-                return Ok(None);
+                return Ok((RepairWrite::AlreadyAnswered, None));
             }
             if evidence.request() != Some(request_seq)
                 || evidence.recovery_state(retired) != expected
@@ -2001,16 +1932,38 @@ impl SessionEventStore for SqliteEventStore {
                     "recovery evidence changed before repair",
                 ));
             }
+            if legacy_cursor(&tx, &session_key, &dispatch)?
+                .is_some_and(|(cursor, _)| cursor.is_live(now, current_generation))
+            {
+                return Ok((RepairWrite::Deferred, None));
+            }
+            if let Some(cursor) = dispatch_cursor(&tx, &session_key, &dispatch)? {
+                if cursor.is_live(now, current_generation) {
+                    return Ok((RepairWrite::Deferred, None));
+                }
+                if !finish_replay_cursor(
+                    &tx,
+                    &session_key,
+                    &dispatch,
+                    &cursor.token,
+                    &cursor.state,
+                    REPLAY_STATE_ANSWERED,
+                )? {
+                    return Err(tool_execution::refused(
+                        "replay cursor changed during repair write",
+                    ));
+                }
+            }
             let seq = next_event_seq(&tx, &session_key)?;
             let row = encode_event_row(seq, event, at)?;
             insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
             commit_event_write(tx)?;
-            Ok(Some((seq, row)))
+            Ok((RepairWrite::Appended(seq), Some(row)))
         })??;
-        Ok(commit.map(|(seq, row)| {
+        if let Some(row) = row {
             index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
-            seq
-        }))
+        }
+        Ok(result)
     }
 
     async fn load_all_events(
@@ -2184,15 +2137,6 @@ impl SessionEventStore for SqliteEventStore {
         observation::head_seq(&conn, &session_key)
     }
 
-    async fn load_retire_generation(
-        &self,
-        session_id: &SessionId,
-    ) -> Result<RetireGeneration, SessionError> {
-        let session_key = session_id_to_string(session_id)?;
-        let conn = self.conn.lock().await;
-        observation::retire_generation(&conn, &session_key)
-    }
-
     async fn load_tool_call_effective_input(
         &self,
         session_id: &SessionId,
@@ -2288,77 +2232,22 @@ impl SessionEventStore for SqliteEventStore {
         .transpose()
     }
 
-    async fn release_replay_claim(
-        &self,
-        session_id: &SessionId,
-        call_id: &str,
-        claim_token: &str,
-    ) -> Result<ReplayReleaseResult, SessionError> {
-        let session_key = session_id_to_string(session_id)?;
+    async fn release_replay_claim(&self, claim: &ReplayClaim) -> Result<(), SessionError> {
+        let session_key = session_id_to_string(&claim.session_id)?;
         let mut conn = self.conn.lock().await;
-        Ok(with_synchronous_full(
-            &mut conn,
-            |conn| -> Result<ReplayReleaseResult, SessionError> {
-                let tx = conn
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|e| {
-                        SessionError::Storage(format!("replay release BEGIN failed: {e}"))
-                    })?;
-                // An empty token is never a valid claim (same bypass closed in
-                // commit): rejecting it here means a cleared cursor cannot be
-                // released by an empty-string caller.
-                if claim_token.is_empty() {
-                    return Ok(ReplayReleaseResult::ClaimLost);
-                }
-                let stored: Option<(String, String, i64)> = tx
-                    .query_row(
-                        "SELECT claim_token, state, attempts
-                         FROM session_replay_cursors
-                         WHERE session_id = ?1 AND call_id = ?2",
-                        params![session_key, call_id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(|e| SessionError::Storage(e.to_string()))?;
-                let Some((stored_token, state, attempts)) = stored else {
-                    return Ok(ReplayReleaseResult::ClaimLost);
-                };
-                if state == REPLAY_STATE_ANSWERED {
-                    return Ok(ReplayReleaseResult::AlreadyAnswered);
-                }
-                if state != REPLAY_STATE_ACTIVE {
-                    return Ok(ReplayReleaseResult::ClaimLost);
-                }
-                if stored_token != claim_token {
-                    return Ok(ReplayReleaseResult::ClaimLost);
-                }
-                // Release WITHOUT consuming the attempt: no effect started
-                // under this claim, so the budget is preserved for the next
-                // real try. Floor at 0 in case the cursor was hand-seeded.
-                let released_attempts = if attempts > 0 { attempts - 1 } else { 0 };
-                let updated = tx
-                    .execute(
-                        "UPDATE session_replay_cursors
-                         SET state = ?3, claim_token = '', lease_until = 0, attempts = ?4
-                         WHERE session_id = ?1 AND call_id = ?2 AND claim_token = ?5",
-                        params![
-                            session_key,
-                            call_id,
-                            REPLAY_STATE_RELEASED,
-                            released_attempts,
-                            claim_token,
-                        ],
-                    )
-                    .map_err(|e| SessionError::Storage(e.to_string()))?;
-                if updated != 1 {
-                    return Ok(ReplayReleaseResult::ClaimLost);
-                }
-                tx.commit().map_err(|e| {
-                    SessionError::Storage(format!("replay release COMMIT failed: {e}"))
-                })?;
-                Ok(ReplayReleaseResult::Released)
-            },
-        )??)
+        with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn)?;
+            let dispatch = &claim.candidate.dispatch;
+            finish_replay_cursor(
+                &tx,
+                &session_key,
+                dispatch,
+                &claim.token,
+                REPLAY_STATE_ACTIVE,
+                REPLAY_STATE_RELEASED,
+            )?;
+            commit_event_write(tx)
+        })?
     }
 
     async fn retire_from(
@@ -3310,6 +3199,15 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn legacy_recovery_snapshot_has_no_replay_cut() {
+        let store = test_support::CountingStore::in_memory();
+        let session = SessionId::ephemeral("legacy-recovery-cut");
+        let snapshot = store.load_recovery_events(&session).await.unwrap();
+        assert!(snapshot.cut.is_none());
+        assert!(snapshot.events.is_empty());
+    }
+
     // ========================================================================
     // The process-global handle, as a capability slot
     // ========================================================================
@@ -3560,241 +3458,266 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn replay_claim_is_expected_head_and_budget_bounded() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-
-        let first = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed {
-            attempt,
-            claim_token,
-        } = first
+    async fn append_replay_fixture(
+        store: &SqliteEventStore,
+        sid: &SessionId,
+        turn_id: TurnId,
+    ) -> ReplayCandidate {
+        use crate::tools::descriptor::{ReplayContractFingerprint, ToolCallIdentity};
+        let SessionEvent::ToolCallRequested {
+            identity: Some(identity),
+            ..
+        } = tool_requested(turn_id, "reused", now_ms())
         else {
-            panic!("expected first claim");
+            unreachable!()
         };
-        assert_eq!(attempt, 1);
-
-        let stale = store
-            .claim_replay_call(&sid, head - 1, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(stale, ReplayClaimResult::HeadChanged { .. }));
-
-        // A second claim while the first lease is held must NOT overwrite the
-        // token: the lease is refused and the original token stays committable.
-        let second = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            second,
-            ReplayClaimResult::LeaseHeld { attempt: 1, .. }
-        ));
-
-        let result = SessionEvent::ToolResult {
-            turn_id: tid,
-            call_id: "call-1".into(),
-            output: ToolOutput {
-                value: serde_json::json!({"ok": true}),
-                metadata: Default::default(),
+        crate::session::replay::fixtures::append_candidate(
+            store,
+            sid,
+            ToolExecutionKey {
+                turn_id,
+                call_id: "reused".into(),
             },
-            at: at + 1,
-        };
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", "wrong-token", &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::Committed { seq: 2 }
-        ));
-    }
-
-    #[tokio::test]
-    async fn replay_outcome_requires_claim_and_answers_once() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-2", at), at)
-            .await
-            .unwrap();
-        let claim = store
-            .claim_replay_call(&sid, 1, 0, "call-2", 1, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed { claim_token, .. } = claim else {
-            panic!("expected claim")
-        };
-        let result = SessionEvent::ToolError {
-            turn_id: tid,
-            call_id: "call-2".into(),
-            error: "replay failed".into(),
-            delivery_unavailable: false,
-            at: at + 1,
-        };
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-2", "wrong", &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-2", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::Committed { seq: 2 }
-        ));
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-2", &claim_token, &result, at + 2)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-        assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 2);
-    }
-
-    /// Test-only: force a claim's lease to expire so a later claim may take
-    /// the cursor over without waiting out `REPLAY_LEASE_TTL_MS`.
-    async fn expire_lease(store: &SqliteEventStore, call_id: &str) {
-        let conn = store.conn.lock().await;
-        conn.execute(
-            "UPDATE session_replay_cursors SET lease_until = 0 WHERE call_id = ?1",
-            params![call_id],
+            "safe_tool",
+            serde_json::json!({}),
+            ToolCallIdentity {
+                replay_contract_fingerprint: Some(
+                    ReplayContractFingerprint::parse(&format!("v1:{}", "a".repeat(64))).unwrap(),
+                ),
+                ..identity
+            },
         )
-        .unwrap();
+        .await
+    }
+
+    fn replay_answer(candidate: &ReplayCandidate) -> SessionEvent {
+        SessionEvent::ToolError {
+            turn_id: candidate.dispatch.key.turn_id,
+            call_id: candidate.dispatch.key.call_id.clone(),
+            error: "fixture response".into(),
+            delivery_unavailable: false,
+            at: now_ms(),
+        }
     }
 
     #[tokio::test]
-    async fn replay_claim_expired_lease_takes_over_and_hits_budget() {
-        let store = make_store();
+    async fn replay_repair_and_expiry_commit_one_answer() {
+        use crate::session::boundary_repair::{repair_and_close_abandoned, repair_boundary};
+        use crate::session::reduction::reduce_recovery_run;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("replay.db");
+        let conn = Connection::open(&path).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let store = SqliteEventStore::new(conn);
+        let other = SqliteEventStore::new(Connection::open(&path).unwrap());
         let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
         let at = now_ms();
         store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
+            .append(&sid, 1, &run_started("open", at), at)
             .await
             .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-
-        let first = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed { attempt: a1, .. } = first else {
-            panic!("expected first claim");
+        let candidate = append_replay_fixture(&store, &sid, uuid::Uuid::new_v4()).await;
+        let (winner, competitor) = tokio::join!(
+            store.claim_replay_call(&sid, &candidate),
+            other.claim_replay_call(&sid, &candidate),
+        );
+        let mut claim = match (winner.unwrap(), competitor.unwrap()) {
+            (ReplayClaimResult::Claimed(claim), ReplayClaimResult::LeaseHeld)
+            | (ReplayClaimResult::LeaseHeld, ReplayClaimResult::Claimed(claim)) => claim,
+            _ => panic!("exactly one connection may reserve the dispatch"),
         };
-        assert_eq!(a1, 1);
+        assert!(claim.take_invocation(&sid, &candidate));
+        assert!(!claim.take_invocation(&sid, &candidate));
+        let report = repair_and_close_abandoned(&other, &sid).await.unwrap();
+        assert_eq!(report.deferred, 1);
+        assert_eq!(report.closed_run_id, None);
+        assert_eq!(other.load_head_seq(&sid).await.unwrap(), candidate.cut.head);
+        for event in [
+            run_finished("open", at),
+            SessionEvent::ResumeAttempted {
+                target: 1,
+                attempt: 1,
+            },
+        ] {
+            assert!(matches!(
+                other.append(&sid, candidate.cut.head + 1, &event, at).await,
+                Err(SessionError::ReplayInProgress)
+            ));
+        }
+        let answer = replay_answer(&candidate);
+        assert!(other
+            .append(&sid, candidate.cut.head + 1, &answer, at)
+            .await
+            .is_err());
+        other
+            .conn
+            .lock()
+            .await
+            .execute(
+                "UPDATE session_replay_cursors SET lease_until = 0 WHERE request_seq = ?1",
+                [candidate.dispatch.request_seq],
+            )
+            .unwrap();
+        let snapshot = other.load_recovery_events(&sid).await.unwrap();
+        let reduction = reduce_recovery_run(&snapshot).unwrap();
+        let (late, repaired) = tokio::join!(
+            store.commit_replay_outcome(&claim, &answer),
+            repair_boundary(&other, &sid, &reduction, None),
+        );
+        assert_eq!(late.unwrap(), ReplayOutcomeResult::ClaimLost);
+        assert_eq!(repaired.unwrap().appended, 1);
+        assert!(other
+            .append(&sid, candidate.cut.head + 2, &answer, at)
+            .await
+            .is_err());
+        drop(other);
+        drop(store);
+        let reopened = SqliteEventStore::new(Connection::open(&path).unwrap());
+        let snapshot = reopened.load_recovery_events(&sid).await.unwrap();
+        assert_eq!(
+            snapshot
+                .events
+                .iter()
+                .filter(|row| matches!(row.event, SessionEvent::ToolError { .. }))
+                .count(),
+            1
+        );
+        let conn = reopened.conn.lock().await;
+        let cursor = dispatch_cursor(
+            &conn,
+            &session_id_to_string(&sid).unwrap(),
+            &candidate.dispatch,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (cursor.attempts, cursor.state.as_str()),
+            (1, REPLAY_STATE_ANSWERED)
+        );
+    }
 
-        // A held, unexpired lease refuses a second claim.
-        let held = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
+    #[tokio::test]
+    async fn replay_claim_fences_head_retirement_and_mismatched_answer() {
+        let store = make_store();
+        let sid = sample_session_id();
+        let at = now_ms();
+        store
+            .append(&sid, 1, &run_started("open", at), at)
             .await
             .unwrap();
+        let stale = append_replay_fixture(&store, &sid, uuid::Uuid::new_v4()).await;
+        let current = append_replay_fixture(&store, &sid, uuid::Uuid::new_v4()).await;
         assert!(matches!(
-            held,
-            ReplayClaimResult::LeaseHeld { attempt: 1, .. }
+            store.claim_replay_call(&sid, &stale).await.unwrap(),
+            ReplayClaimResult::StaleCut
         ));
-
-        // Expire the lease; the next claim may take over with attempt 2.
-        expire_lease(&store, "call-1").await;
-        let second = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
+        let mut forged = current.clone();
+        forged.tool_name = "another_tool".into();
         assert!(matches!(
-            second,
-            ReplayClaimResult::Claimed { attempt: 2, .. }
+            store.claim_replay_call(&sid, &forged).await.unwrap(),
+            ReplayClaimResult::Ineligible
         ));
-
-        // The budget is durable: after attempt 2 the cursor is exhausted.
-        expire_lease(&store, "call-1").await;
-        let exhausted = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
+        let ReplayClaimResult::Claimed(mut claim) =
+            store.claim_replay_call(&sid, &current).await.unwrap()
+        else {
+            panic!("a later dispatch with a reused call ID remains eligible")
+        };
+        assert!(!claim.take_invocation(&SessionId::ephemeral("wrong"), &current));
+        assert!(!claim.take_invocation(&sid, &stale));
+        assert!(claim.take_invocation(&sid, &current));
+        assert_eq!(
+            store
+                .commit_replay_outcome(&claim, &replay_answer(&stale))
+                .await
+                .unwrap(),
+            ReplayOutcomeResult::ClaimLost
+        );
+        let mut wrong_call = replay_answer(&current);
+        if let SessionEvent::ToolError { call_id, .. } = &mut wrong_call {
+            *call_id = "unknown".into();
+        }
+        assert_eq!(
+            store
+                .commit_replay_outcome(&claim, &wrong_call)
+                .await
+                .unwrap(),
+            ReplayOutcomeResult::ClaimLost
+        );
+        assert_eq!(store.load_head_seq(&sid).await.unwrap(), current.cut.head);
+        store.retire_from(&sid, current.cut.head).await.unwrap();
+        assert!(!store.validates_replay_claim(&claim).await.unwrap());
+        assert_eq!(
+            store
+                .commit_replay_outcome(&claim, &replay_answer(&current))
+                .await
+                .unwrap(),
+            ReplayOutcomeResult::ClaimLost
+        );
         assert!(matches!(
-            exhausted,
-            ReplayClaimResult::BudgetExhausted {
-                attempts: 2,
-                max_attempts: 2
-            }
+            store.claim_replay_call(&sid, &current).await.unwrap(),
+            ReplayClaimResult::StaleCut
         ));
     }
 
-    /// Regression: a lease below the enforced 300_000ms floor is refused
-    /// before any cursor write, so it neither creates nor bumps the attempt
-    /// cursor. A later valid (floor) claim still starts at attempt 1.
     #[tokio::test]
-    async fn replay_claim_below_floor_lease_is_refused_without_cursor_write() {
+    async fn replay_outcome_and_release_are_once_only() {
         let store = make_store();
         let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
         let at = now_ms();
         store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
+            .append(&sid, 1, &run_started("open", at), at)
             .await
             .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-
-        // Any lease below the floor — including a merely-positive one — must
-        // fail closed with the existing SessionError and touch nothing.
-        for below_floor in [1_i64, REPLAY_LEASE_TTL_MS - 1] {
-            let err = store
-                .claim_replay_call(&sid, head, 0, "call-1", 2, below_floor)
-                .await
-                .expect_err("below-floor lease must be refused");
-            assert!(
-                matches!(err, SessionError::Other(_)),
-                "unexpected error for lease_ms {below_floor}: {err:?}"
-            );
-        }
-
-        // No cursor row was written by the refused claims. The session key is
-        // stored as JSON (see `session_id_to_string`), so match that encoding.
-        {
-            let session_key = serde_json::to_string(&sid).unwrap();
-            let conn = store.conn.lock().await;
-            let rows: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM session_replay_cursors WHERE session_id = ?1",
-                    params![session_key],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(rows, 0, "a refused claim must not write a cursor row");
-        }
-
-        // A valid floor lease still claims attempt 1: no budget was consumed.
-        let valid = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
+        let candidate = append_replay_fixture(&store, &sid, uuid::Uuid::new_v4()).await;
+        let ReplayClaimResult::Claimed(mut claim) =
+            store.claim_replay_call(&sid, &candidate).await.unwrap()
+        else {
+            panic!("expected reservation");
+        };
+        let answer = replay_answer(&candidate);
+        assert_eq!(
+            store.commit_replay_outcome(&claim, &answer).await.unwrap(),
+            ReplayOutcomeResult::ClaimLost
+        );
+        assert!(claim.take_invocation(&sid, &candidate));
+        assert_eq!(
+            store.commit_replay_outcome(&claim, &answer).await.unwrap(),
+            ReplayOutcomeResult::Committed {
+                seq: candidate.cut.head + 1
+            }
+        );
+        assert_eq!(
+            store.commit_replay_outcome(&claim, &answer).await.unwrap(),
+            ReplayOutcomeResult::ClaimLost
+        );
+        let next = append_replay_fixture(&store, &sid, uuid::Uuid::new_v4()).await;
+        let ReplayClaimResult::Claimed(claim) = store.claim_replay_call(&sid, &next).await.unwrap()
+        else {
+            panic!("expected a separate reservation after an answered reused ID");
+        };
+        store.release_replay_claim(&claim).await.unwrap();
+        store.release_replay_claim(&claim).await.unwrap();
         assert!(matches!(
-            valid,
-            ReplayClaimResult::Claimed { attempt: 1, .. }
+            store.claim_replay_call(&sid, &next).await.unwrap(),
+            ReplayClaimResult::Spent
         ));
+        assert_eq!(store.load_head_seq(&sid).await.unwrap(), next.cut.head);
+        let recovery = store.load_recovery_events(&sid).await.unwrap();
+        let reduction = crate::session::reduction::reduce_recovery_run(&recovery).unwrap();
+        let repaired =
+            crate::session::boundary_repair::repair_boundary(&store, &sid, &reduction, None)
+                .await
+                .unwrap();
+        assert_eq!(repaired.appended, 1);
+        let conn = store.conn.lock().await;
+        let cursor = dispatch_cursor(&conn, &session_id_to_string(&sid).unwrap(), &next.dispatch)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (cursor.attempts, cursor.state.as_str()),
+            (1, REPLAY_STATE_ANSWERED)
+        );
     }
 
     fn effective_input_marker(
@@ -3932,496 +3855,6 @@ mod tests {
     /// A claim that will not start an effect can be released: the lease is
     /// freed and the attempt is NOT consumed, so a later claim starts again at
     /// attempt 1 (no budget burned).
-    #[tokio::test]
-    async fn release_replay_claim_frees_lease_and_preserves_budget() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-
-        let first = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed {
-            attempt,
-            claim_token,
-        } = first
-        else {
-            panic!("expected first claim");
-        };
-        assert_eq!(attempt, 1);
-
-        // While held, the lease refuses a second claim.
-        let held = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            held,
-            ReplayClaimResult::LeaseHeld { attempt: 1, .. }
-        ));
-
-        // Release the claim; the next claim is immediately available at attempt 1.
-        assert!(matches!(
-            store
-                .release_replay_claim(&sid, "call-1", &claim_token)
-                .await
-                .unwrap(),
-            ReplayReleaseResult::Released
-        ));
-        let again = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            again,
-            ReplayClaimResult::Claimed { attempt: 1, .. }
-        ));
-    }
-
-    /// A stale or empty token never releases a live claim; the cursor stays
-    /// active with its lease intact, and the real token stays committable.
-    #[tokio::test]
-    async fn release_replay_claim_fails_closed_on_token_mismatch() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let first = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed { claim_token, .. } = first else {
-            panic!("expected first claim");
-        };
-
-        assert!(matches!(
-            store
-                .release_replay_claim(&sid, "call-1", "wrong-token")
-                .await
-                .unwrap(),
-            ReplayReleaseResult::ClaimLost
-        ));
-        assert!(matches!(
-            store
-                .release_replay_claim(&sid, "call-1", "")
-                .await
-                .unwrap(),
-            ReplayReleaseResult::ClaimLost
-        ));
-
-        // The live claim survives the failed releases: still held by the real
-        // token, which still commits.
-        let held = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            held,
-            ReplayClaimResult::LeaseHeld { attempt: 1, .. }
-        ));
-        let result = SessionEvent::ToolResult {
-            turn_id: tid,
-            call_id: "call-1".into(),
-            output: ToolOutput {
-                value: serde_json::json!({ "ok": true }),
-                metadata: Default::default(),
-            },
-            at: at + 1,
-        };
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::Committed { seq: 2 }
-        ));
-    }
-
-    /// Releasing a released or answered cursor is fail-closed, and a released
-    /// claim can never be committed with its (now cleared) token.
-    #[tokio::test]
-    async fn release_replay_claim_is_once_only_and_cannot_be_committed() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let first = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed { claim_token, .. } = first else {
-            panic!("expected first claim");
-        };
-
-        assert!(matches!(
-            store
-                .release_replay_claim(&sid, "call-1", &claim_token)
-                .await
-                .unwrap(),
-            ReplayReleaseResult::Released
-        ));
-        // The token was cleared: a second release with the same token is lost.
-        assert!(matches!(
-            store
-                .release_replay_claim(&sid, "call-1", &claim_token)
-                .await
-                .unwrap(),
-            ReplayReleaseResult::ClaimLost
-        ));
-        // A released claim cannot be committed.
-        let result = SessionEvent::ToolResult {
-            turn_id: tid,
-            call_id: "call-1".into(),
-            output: ToolOutput {
-                value: serde_json::json!({ "ok": true }),
-                metadata: Default::default(),
-            },
-            at: at + 1,
-        };
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-        assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 1);
-    }
-
-    /// Releasing a cursor that has no row (never claimed) is fail-closed.
-    #[tokio::test]
-    async fn release_replay_claim_without_a_cursor_is_claim_lost() {
-        let store = make_store();
-        let sid = sample_session_id();
-        assert!(matches!(
-            store
-                .release_replay_claim(&sid, "call-1", "token")
-                .await
-                .unwrap(),
-            ReplayReleaseResult::ClaimLost
-        ));
-    }
-
-    /// Regression: a lease at or above the floor whose `now + lease_ms`
-    /// would overflow i64 must fail closed with an existing SessionError and
-    /// leave no cursor/attempt row behind — extreme i64 input must not panic
-    /// or wrap into a bogus expiry.
-    #[tokio::test]
-    async fn replay_claim_overflowing_lease_is_refused_without_cursor_write() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let head = store.load_head_seq(&sid).await.unwrap();
-
-        let err = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, i64::MAX)
-            .await
-            .expect_err("overflowing lease must be refused");
-        assert!(
-            matches!(err, SessionError::Storage(_)),
-            "unexpected error for overflowing lease: {err:?}"
-        );
-
-        // The refused claim wrote no cursor row, so no attempt was consumed.
-        {
-            let session_key = serde_json::to_string(&sid).unwrap();
-            let conn = store.conn.lock().await;
-            let rows: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM session_replay_cursors WHERE session_id = ?1",
-                    params![session_key],
-                    |row| row.get(0),
-                )
-                .unwrap();
-            assert_eq!(rows, 0, "a refused claim must not write a cursor row");
-        }
-
-        // A valid floor lease still claims attempt 1: no budget was consumed.
-        let valid = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            valid,
-            ReplayClaimResult::Claimed { attempt: 1, .. }
-        ));
-    }
-
-    #[tokio::test]
-    async fn replay_commit_preserves_budget_across_rewind() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let result = SessionEvent::ToolResult {
-            turn_id: tid,
-            call_id: "call-1".into(),
-            output: ToolOutput {
-                value: serde_json::json!({"ok": true}),
-                metadata: Default::default(),
-            },
-            at: at + 1,
-        };
-
-        // First claim + answer consumes attempt 1.
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let claim = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed {
-            claim_token,
-            attempt,
-        } = claim
-        else {
-            panic!("expected claim");
-        };
-        assert_eq!(attempt, 1);
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::Committed { seq: 2 }
-        ));
-
-        // Rewind the answer: the call is dangling again and the generation
-        // bumps, but the head (MAX(seq)) is unchanged — the exact case the
-        // generation precondition exists to catch.
-        assert_eq!(store.retire_from(&sid, 2).await.unwrap(), 1);
-        assert_eq!(store.load_retire_generation(&sid).await.unwrap(), 1);
-
-        // Re-claim with the new generation: attempts resume at 2, not 1.
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let reclaim = store
-            .claim_replay_call(&sid, head, 1, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed {
-            claim_token: token2,
-            attempt: attempt2,
-        } = reclaim
-        else {
-            panic!("expected reclaim");
-        };
-        assert_eq!(attempt2, 2);
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &token2, &result, at + 2)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::Committed { seq: 3 }
-        ));
-
-        // Rewind again and prove the budget survived both answers.
-        assert_eq!(store.retire_from(&sid, 3).await.unwrap(), 1);
-        assert_eq!(store.load_retire_generation(&sid).await.unwrap(), 2);
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let exhausted = store
-            .claim_replay_call(&sid, head, 2, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            exhausted,
-            ReplayClaimResult::BudgetExhausted {
-                attempts: 2,
-                max_attempts: 2
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn replay_claim_detects_high_seq_retire_via_generation() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let claim = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(claim, ReplayClaimResult::Claimed { .. }));
-
-        // Retire the dangling call itself. `MAX(seq)` still sees the row, so a
-        // head-only claim would wrongly proceed; the generation catches it.
-        assert_eq!(store.retire_from(&sid, 1).await.unwrap(), 1);
-        assert_eq!(
-            store.load_head_seq(&sid).await.unwrap(),
-            1,
-            "soft delete keeps MAX(seq)"
-        );
-        assert_eq!(store.load_retire_generation(&sid).await.unwrap(), 1);
-
-        let stale_gen = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        assert!(matches!(
-            stale_gen,
-            ReplayClaimResult::GenerationChanged {
-                expected: 0,
-                found: 1
-            }
-        ));
-    }
-
-    /// Regression: after a commit answers a claim and the answer is then
-    /// retired (making the call dangling again), the cursor is left in the
-    /// `answered` state with a cleared (empty) token. A later commit must NOT
-    /// sneak through on an empty token — which equals the cleared stored
-    /// token — nor on the stale real token (the cursor is `answered`, not
-    /// `active`). Both fail closed and append nothing.
-    #[tokio::test]
-    async fn replay_commit_rejects_empty_token_and_answered_cursor_after_retire() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        let result = SessionEvent::ToolResult {
-            turn_id: tid,
-            call_id: "call-1".into(),
-            output: ToolOutput {
-                value: serde_json::json!({"ok": true}),
-                metadata: Default::default(),
-            },
-            at: at + 1,
-        };
-
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let claim = store
-            .claim_replay_call(&sid, head, 0, "call-1", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed { claim_token, .. } = claim else {
-            panic!("expected claim")
-        };
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::Committed { seq: 2 }
-        ));
-
-        // Retire the answer: the call reads dangling again (request live,
-        // outcome retired), but the cursor stays `answered` with a cleared token.
-        assert_eq!(store.retire_from(&sid, 2).await.unwrap(), 1);
-
-        // Empty token must not bypass the claim even though the stored token
-        // is also empty and the call reads dangling.
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", "", &result, at + 2)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-
-        // A stale real token on an `answered` cursor also fails closed.
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-1", &claim_token, &result, at + 3)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-
-        // Nothing was appended: only the request survives; the answer stays retired.
-        assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 1);
-    }
-
-    /// The commit side of the generation precondition: a claim taken under
-    /// generation N must not commit once a retire bumps the generation, even
-    /// though the call still reads dangling and the cursor is still `active`.
-    #[tokio::test]
-    async fn replay_commit_rejects_stale_generation_token() {
-        let store = make_store();
-        let sid = sample_session_id();
-        let tid = uuid::Uuid::new_v4();
-        let at = now_ms();
-        store
-            .append(&sid, 1, &tool_requested(tid, "call-1", at), at)
-            .await
-            .unwrap();
-        store
-            .append(&sid, 2, &tool_requested(tid, "call-2", at), at)
-            .await
-            .unwrap();
-        let result = SessionEvent::ToolResult {
-            turn_id: tid,
-            call_id: "call-2".into(),
-            output: ToolOutput {
-                value: serde_json::json!({"ok": true}),
-                metadata: Default::default(),
-            },
-            at: at + 1,
-        };
-
-        let head = store.load_head_seq(&sid).await.unwrap();
-        let claim = store
-            .claim_replay_call(&sid, head, 0, "call-2", 2, REPLAY_LEASE_TTL_MS)
-            .await
-            .unwrap();
-        let ReplayClaimResult::Claimed { claim_token, .. } = claim else {
-            panic!("expected claim")
-        };
-
-        // Retire only call-1 (seq 1): call-2 stays live and dangling, but the
-        // generation bumps, invalidating the in-flight claim's generation.
-        assert!(store.retire_record(&sid, 1).await.unwrap());
-        assert_eq!(store.load_retire_generation(&sid).await.unwrap(), 1);
-
-        // The cursor is still active with a matching token, but its stored
-        // generation is stale: the commit must fail closed and append nothing.
-        assert!(matches!(
-            store
-                .commit_replay_outcome(&sid, "call-2", &claim_token, &result, at + 1)
-                .await
-                .unwrap(),
-            ReplayOutcomeResult::ClaimLost
-        ));
-
-        // No outcome appended: call-2's request remains the last live event.
-        assert_eq!(store.load_head_seq(&sid).await.unwrap(), 2);
-        assert_eq!(store.load_all_events(&sid).await.unwrap().len(), 1);
-    }
-
     #[tokio::test]
     async fn append_and_load_preserves_order() {
         let store = make_store();
@@ -5351,6 +4784,64 @@ mod tests {
 
         assert_eq!(store.retire_from(&sid, 1).await.unwrap(), 1);
         assert!(store.load_all_events(&sid).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn migrates_populated_replay_cursors_without_reusing_spent_attempts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("events.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session_replay_cursors (
+                 session_id TEXT NOT NULL, call_id TEXT NOT NULL,
+                 attempts INTEGER NOT NULL, state TEXT NOT NULL, claim_token TEXT NOT NULL,
+                 lease_until INTEGER NOT NULL, claim_generation INTEGER NOT NULL,
+                 PRIMARY KEY (session_id, call_id)
+             );
+             INSERT INTO session_replay_cursors VALUES
+                 ('s1', 'reused', 2, 'released', 'spent-token', 12345, 4),
+                 ('s1', 'other', 1, 'active', 'live-token', 98765, 4);",
+        )
+        .unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        drop(conn);
+
+        let conn = Connection::open(&path).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let rows = conn
+            .prepare("SELECT request_seq, call_id, attempts, state, claim_token, lease_until, claim_generation
+                      FROM session_replay_cursors ORDER BY call_id")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, i64>(5)?, row.get::<_, i64>(6)?))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    0,
+                    "other".into(),
+                    1,
+                    "active".into(),
+                    "live-token".into(),
+                    98765,
+                    4
+                ),
+                (
+                    0,
+                    "reused".into(),
+                    2,
+                    "released".into(),
+                    "spent-token".into(),
+                    12345,
+                    4
+                ),
+            ]
+        );
     }
 
     /// A `session_replay_cursors` table written before `state`/`lease_until`

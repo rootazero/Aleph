@@ -41,12 +41,10 @@ use crate::session::reduction::{
     is_disposition_bearing, reduce_disposition, reduce_recovery_run, reduce_run,
     unanswered_seed_provenance, LogContradiction, RunDisposition, RunReduction,
 };
-use crate::session::replay::{
-    ReplayPrepare, ReplayPreparer, ReplayRequest, REPLAY_MAX_ATTEMPTS_PER_CALL,
-};
+use crate::session::replay::{ReplayInvocation, ReplayPrepare, ReplayPreparer};
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::{
-    MarkerSlice, ReplayClaimResult, ReplayOutcomeResult, SessionEventStore, REPLAY_LEASE_TTL_MS,
+    MarkerSlice, ReplayClaimResult, ReplayOutcomeResult, SessionEventStore,
 };
 
 /// `FailsClosed`: `handlers/resume.rs` turns a missing handle into
@@ -654,6 +652,13 @@ pub(crate) struct ResumePlan {
     /// facts exist (writer-side failure); otherwise carries the restore
     /// decision from the marker.
     pub(crate) telecom_restore: Option<crate::gateway::telecom::persisted_marker::MarkerRestore>,
+}
+
+#[derive(Clone, Copy)]
+enum ReplayRunContext<'a> {
+    Production(&'a ResumePlan),
+    #[cfg(test)]
+    Fixture,
 }
 
 /// The per-run FACTS a `RunStarted` envelope freezes alongside the knobs —
@@ -1526,6 +1531,9 @@ impl ResumeCoordinator {
             session_id,
         )
         .await?;
+        if report.deferred > 0 {
+            return Err(SessionError::ReplayInProgress);
+        }
         tracing::info!(
             session = ?session_id,
             repaired = report.appended,
@@ -1938,16 +1946,17 @@ impl ResumeCoordinator {
             report.unsnapshotted += 1;
         }
 
-        // Replay-dangling pass (§S3): attempt a real replay of each dangling
-        // call before the VerifyOnly boundary repair answers them. Inert until
-        // §S4 wires a `ReplayPreparer` in from the bin crate: it is `None`
-        // here by default, and even when present a request carrying
-        // `effective_input: None` (the current `ToolCallRequested` is
-        // pre-sanitize) is always `Refused`, so nothing claims and nothing
-        // runs. The pass re-derives the reduction and returns it unchanged.
-        let reduction = self
-            .replay_dangling_calls(session_id, reduction, report)
-            .await;
+        let Some(reduction) = self
+            .replay_dangling_calls(
+                session_id,
+                reduction,
+                ReplayRunContext::Production(&plan),
+                report,
+            )
+            .await
+        else {
+            return;
+        };
 
         // Crash-boundary repair — append a synthetic ToolError for every
         // dangling call THIS reduction names, so the model sees each one
@@ -1966,6 +1975,10 @@ impl ResumeCoordinator {
             // silently comes back on a different model — so it gets its own
             // carrier rather than being dropped for want of one.
             Ok(repair) => {
+                if repair.deferred > 0 {
+                    report.busy += 1;
+                    return;
+                }
                 if repair.appended == 0 {
                     if let Some(note) = plan.degrade.as_ref() {
                         self.announce_degrade(session_id, note).await;
@@ -2027,121 +2040,213 @@ impl ResumeCoordinator {
         }
     }
 
-    /// §S3: walk this run's dangling calls and replay each one for real before
-    /// the VerifyOnly boundary repair answers them. The pass is inert by
-    /// design until the bin crate wires a preparer (§S4): with no preparer it
-    /// returns the reduction untouched; with one, every request here still
-    /// carries `effective_input: None` (the on-disk `ToolCallRequested` is
-    /// pre-sanitize) so `prepare` is `Refused` and the whole pass consumes no
-    /// claim and no attempt. Each prepared-and-claimed call is replayed under
-    /// a fresh head/generation fence and the reduction is re-derived after
-    /// each commit, so one stale read cannot replay the same call twice.
+    /// Every reservation uses the cut from which its candidate was derived.
     async fn replay_dangling_calls(
         &self,
         session_id: &SessionId,
         mut reduction: RunReduction,
+        context: ReplayRunContext<'_>,
         report: &mut ResumeReport,
-    ) -> RunReduction {
+    ) -> Option<RunReduction> {
         let Some(preparer) = self.replay_preparer.as_ref() else {
-            return reduction;
+            return Some(reduction);
         };
-
-        while let Some(dangling) = reduction.dangling.first().cloned() {
-            let req = ReplayRequest {
-                call_id: dangling.call_id.clone(),
-                tool_name: dangling.tool_name.clone(),
-                turn_id: dangling.turn_id,
-                effective_input: None,
-                stored_identity: dangling.identity,
-            };
-            let permit = match preparer.prepare(&req) {
-                ReplayPrepare::Ready(permit) => permit,
-                // Deterministic fail-closed: no effective input ⇒ nothing
-                // replays. Leave every dangling call to the boundary repair.
-                ReplayPrepare::Refused => break,
-            };
-
-            // Fresh fences: the head and retire generation are read at claim
-            // time, not once at scan time, so a write that landed between the
-            // scan's read and this claim cannot be silently overwritten.
-            let head = match self.event_store.load_head_seq(session_id).await {
-                Ok(head) => head,
-                Err(e) => {
-                    self.refuse_replay(session_id, e, report);
-                    break;
+        let original_run = reduction.open_run.as_ref()?.seq;
+        let mut refreshed_stale_cut = false;
+        loop {
+            let mut refresh = false;
+            for candidate in &reduction.replay_candidates {
+                let request = match context {
+                    ReplayRunContext::Production(plan) => {
+                        let Some(request) =
+                            self.authorize_replay(session_id, candidate, plan).await
+                        else {
+                            continue;
+                        };
+                        Some(request)
+                    }
+                    #[cfg(test)]
+                    ReplayRunContext::Fixture => None,
+                };
+                let prepared = async { preparer.prepare(session_id, candidate) };
+                let prepared = match &request {
+                    Some(request) => {
+                        crate::gateway::execution_engine::with_request_scope(request, prepared)
+                            .await
+                    }
+                    None => prepared.await,
+                };
+                let ReplayPrepare::Ready(permit) = prepared else {
+                    continue;
+                };
+                let mut claim = match self
+                    .event_store
+                    .claim_replay_call(session_id, candidate)
+                    .await
+                {
+                    Ok(ReplayClaimResult::Claimed(claim)) => claim,
+                    Ok(ReplayClaimResult::Ineligible | ReplayClaimResult::Spent) => continue,
+                    Ok(ReplayClaimResult::LeaseHeld) => {
+                        report.busy += 1;
+                        return None;
+                    }
+                    Ok(ReplayClaimResult::StaleCut) => {
+                        if refreshed_stale_cut {
+                            report.busy += 1;
+                            return None;
+                        }
+                        refreshed_stale_cut = true;
+                        refresh = true;
+                        break;
+                    }
+                    Err(error) => {
+                        self.handle_replay_error(session_id, error, report).await;
+                        return None;
+                    }
+                };
+                #[cfg(feature = "test-helpers")]
+                if matches!(context, ReplayRunContext::Production(_)) {
+                    crate::session::replay_qa::observe("replay-claim").await;
                 }
-            };
-            let generation = match self.event_store.load_retire_generation(session_id).await {
-                Ok(generation) => generation,
-                Err(e) => {
-                    self.refuse_replay(session_id, e, report);
-                    break;
+                let invoked = match context {
+                    ReplayRunContext::Production(plan) => {
+                        match self.authorize_replay(session_id, candidate, plan).await {
+                            Some(request) => {
+                                crate::gateway::execution_engine::with_request_scope(
+                                    &request,
+                                    crate::projects::with_project_root(
+                                        request.workspace_path().map(std::path::Path::to_path_buf),
+                                        permit.invoke(self.event_store.as_ref(), &mut claim),
+                                    ),
+                                )
+                                .await
+                            }
+                            None => Ok(ReplayInvocation::Refused),
+                        }
+                    }
+                    #[cfg(test)]
+                    ReplayRunContext::Fixture => {
+                        permit.invoke(self.event_store.as_ref(), &mut claim).await
+                    }
+                };
+                let outcome = match invoked {
+                    Ok(ReplayInvocation::Outcome(outcome)) => {
+                        let authorized = match context {
+                            ReplayRunContext::Production(plan) => self
+                                .authorize_replay(session_id, candidate, plan)
+                                .await
+                                .is_some(),
+                            #[cfg(test)]
+                            ReplayRunContext::Fixture => true,
+                        };
+                        let event = outcome.deliver(&candidate.dispatch.key, authorized);
+                        self.event_store.commit_replay_outcome(&claim, &event).await
+                    }
+                    Ok(ReplayInvocation::Refused) => {
+                        match self.event_store.release_replay_claim(&claim).await {
+                            Ok(()) => continue,
+                            Err(error) => Err(error),
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                match outcome {
+                    Ok(ReplayOutcomeResult::Committed { .. }) => report.replayed += 1,
+                    Ok(ReplayOutcomeResult::ClaimLost) => {}
+                    Err(error) => {
+                        self.handle_replay_error(session_id, error, report).await;
+                        return None;
+                    }
                 }
-            };
-            let claim = match self
-                .event_store
-                .claim_replay_call(
-                    session_id,
-                    head,
-                    generation,
-                    &req.call_id,
-                    REPLAY_MAX_ATTEMPTS_PER_CALL,
-                    REPLAY_LEASE_TTL_MS,
-                )
-                .await
-            {
-                Ok(claim) => claim,
-                Err(e) => {
-                    self.refuse_replay(session_id, e, report);
-                    break;
-                }
-            };
-            let ReplayClaimResult::Claimed { claim_token, .. } = claim else {
-                // Another writer changed the head/generation, the call is no
-                // longer dangling, a lease is held, or the budget is spent:
-                // nothing to replay here. Leave the rest to boundary repair.
+                refreshed_stale_cut = false;
+                refresh = true;
                 break;
-            };
-
-            let event = permit.invoke(claim_token.clone()).await;
-            match self
-                .event_store
-                .commit_replay_outcome(session_id, &req.call_id, &claim_token, &event, now_ms())
-                .await
-            {
-                Ok(ReplayOutcomeResult::Committed { .. }) => report.replayed += 1,
-                Ok(ReplayOutcomeResult::AlreadyAnswered | ReplayOutcomeResult::ClaimLost) => {}
-                Err(e) => {
-                    self.refuse_replay(session_id, e, report);
-                    break;
-                }
             }
-
-            // Re-derive: the commit above changed the log, so the next loop
-            // iteration must answer against the log as it is now.
-            let events = match self.event_store.load_recovery_events(session_id).await {
-                Ok(events) => events,
-                Err(e) => {
-                    self.refuse_replay(session_id, e, report);
-                    break;
-                }
-            };
-            match reduce_recovery_run(&events) {
-                Ok(next) => reduction = next,
-                Err(c) => {
-                    self.refuse_log(session_id, c, report);
-                    break;
-                }
+            if !refresh {
+                return Some(reduction);
             }
+            let next = self.reload_replay_reduction(session_id, report).await?;
+            if next.open_run.as_ref().map(|run| run.seq) != Some(original_run) {
+                report.busy += 1;
+                return None;
+            }
+            reduction = next;
         }
-
-        reduction
     }
 
-    /// Record a replay-path failure under the same kind the boundary repair
-    /// uses: the dangling call is still dangling and will be answered by the
-    /// VerifyOnly repair, but the attempt to do better failed and the operator
-    /// is told why.
+    async fn authorize_replay(
+        &self,
+        session_id: &SessionId,
+        candidate: &crate::session::replay::ReplayCandidate,
+        plan: &ResumePlan,
+    ) -> Option<RunRequest> {
+        use crate::session::tool_execution::ReplayAttestation;
+        let ReplayAttestation::V1 {
+            owner_user_id,
+            scope_id,
+            project_root,
+            ..
+        } = &candidate.attestation
+        else {
+            return None;
+        };
+        let (request, agent) = self.build_resume_request(session_id, plan).await.ok()?;
+        let scope = crate::gateway::execution_engine::request_scope(&request)?;
+        if &scope.owner_user_id != owner_user_id
+            || &scope.scope.render() != scope_id
+            || request.workspace_path().and_then(std::path::Path::to_str) != project_root.as_deref()
+            || request
+                .metadata
+                .get(crate::gateway::execution_engine::AUTHOR_USER_KEY)
+                .is_some_and(|author| author != owner_user_id)
+            || !self
+                .execution_adapter
+                .allows_recovery_tool(&request, &agent, &candidate.tool_name)
+                .await
+        {
+            return None;
+        }
+        Some(request)
+    }
+
+    async fn reload_replay_reduction(
+        &self,
+        session_id: &SessionId,
+        report: &mut ResumeReport,
+    ) -> Option<RunReduction> {
+        let events = match self.event_store.load_recovery_events(session_id).await {
+            Ok(events) => events,
+            Err(SessionError::UndecodableRecord(record)) => {
+                self.refuse_log(session_id, LogContradiction::from(&record), report);
+                return None;
+            }
+            Err(error) => {
+                self.refuse_replay(session_id, error, report);
+                return None;
+            }
+        };
+        match reduce_recovery_run(&events) {
+            Ok(reduction) => Some(reduction),
+            Err(contradiction) => {
+                self.refuse_log(session_id, contradiction, report);
+                None
+            }
+        }
+    }
+
+    async fn handle_replay_error(
+        &self,
+        session_id: &SessionId,
+        error: SessionError,
+        report: &mut ResumeReport,
+    ) {
+        if matches!(&error, SessionError::AppendOutcomeUnknown(_)) {
+            self.reload_replay_reduction(session_id, report).await;
+        }
+        self.refuse_replay(session_id, error, report);
+    }
+
+    /// Report a failed replay operation under the boundary repair refusal.
     fn refuse_replay(&self, session_id: &SessionId, e: SessionError, report: &mut ResumeReport) {
         report.refused.push((
             session_id.clone(),
@@ -2488,6 +2593,7 @@ impl ResumeCoordinator {
                 .await
             {
                 Ok(()) => true,
+                Err(SessionError::ReplayInProgress) => return,
                 Err(e) => {
                     tracing::warn!(session = ?session_id, error = %e, "resume: abandon marker append failed");
                     false
@@ -2750,11 +2856,17 @@ impl ResumeCoordinator {
     /// one for the whole resume (see `semaphore`), and a nested acquire here
     /// deadlocks as soon as `max_concurrent` candidates each hold a permit
     /// and wait for a second.
-    async fn retrigger(
+    async fn build_resume_request(
         &self,
         session_id: &SessionId,
         plan: &ResumePlan,
-    ) -> Result<(), ResumeRefusal> {
+    ) -> Result<
+        (
+            RunRequest,
+            Arc<crate::gateway::agent_instance::AgentInstance>,
+        ),
+        ResumeRefusal,
+    > {
         let workspace_override = plan.workspace.clone();
 
         let agent_id = session_id.agent_id().to_string();
@@ -2801,6 +2913,16 @@ impl ResumeCoordinator {
             plan.model_override.clone(),
             plan,
         )?;
+        Ok((request, agent))
+    }
+
+    async fn retrigger(
+        &self,
+        session_id: &SessionId,
+        plan: &ResumePlan,
+    ) -> Result<(), ResumeRefusal> {
+        let (request, agent) = self.build_resume_request(session_id, plan).await?;
+        let agent_id = agent.id();
         // A replayed `/btw` stamp makes this resume a side question; the
         // emitter choice below depends on it.
         let is_side_question = request
@@ -4353,15 +4475,8 @@ mod tests {
     /// through the full fence — claim → invoke → commit → re-reduce — against
     /// the real in-memory store.
     ///
-    /// This is the ONLY test that can construct a permit: `ReplayPermit::new`
-    /// and `ReplayInvoker` are `pub(crate)`, so the external integration suite
-    /// (a separate crate) can only implement a `ReplayPreparer` that returns
-    /// `Refused`. The fake preparer here deliberately ignores the
-    /// `effective_input` gate (that gate is the bridge adapter's job) so the
-    /// coordinator's claim/commit orchestration can be exercised against the
-    /// real store fence.
     #[tokio::test]
-    async fn replay_pass_claims_invokes_commits_and_rerereduces() {
+    async fn resume_considers_later_eligible_dispatch_after_refusal() {
         use crate::gateway::event_bus::GatewayEventBus;
         use crate::gateway::event_emitter::EventEmitter;
         use crate::gateway::execution_engine::{ExecutionError, RunStatus};
@@ -4369,8 +4484,15 @@ mod tests {
             FileSessionStore, FileSessionStoreConfig,
         };
         use crate::gateway::session_store::SessionStore;
-        use crate::session::replay::{ReplayInvoker, ReplayPermit};
-        use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+        use crate::session::replay::{
+            fixtures::{append_candidate, replay_store},
+            ReplayCandidate, ReplayInvoker, ReplayPermit,
+        };
+        use crate::session::store::ReplayClaim;
+        use crate::session::tool_execution::ToolExecutionKey;
+        use crate::tools::descriptor::{
+            ReplayContractFingerprint, ReplayPolicy, ToolCallIdentity, SCHEMA_VERSION,
+        };
         use async_trait::async_trait;
         use futures::future::BoxFuture;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -4400,88 +4522,81 @@ mod tests {
             }
         }
 
-        // Always `Ready`: the effective-input gate is deliberately bypassed so
-        // the fence is what this test proves.
-        struct AlwaysReadyPreparer {
+        struct SelectivePreparer {
             fired: Arc<AtomicBool>,
         }
-        impl ReplayPreparer for AlwaysReadyPreparer {
-            fn prepare(&self, req: &ReplayRequest) -> ReplayPrepare {
-                ReplayPrepare::Ready(ReplayPermit::new(Box::new(FakeInvoker {
-                    call_id: req.call_id.clone(),
-                    turn_id: req.turn_id,
-                    fired: self.fired.clone(),
-                })))
+        impl ReplayPreparer for SelectivePreparer {
+            fn prepare(&self, session: &SessionId, candidate: &ReplayCandidate) -> ReplayPrepare {
+                if candidate.tool_name == "refused" {
+                    return ReplayPrepare::Refused;
+                }
+                ReplayPrepare::Ready(ReplayPermit::new(
+                    session.clone(),
+                    candidate.clone(),
+                    Box::new(FakeInvoker {
+                        key: candidate.dispatch.key.clone(),
+                        fired: self.fired.clone(),
+                    }),
+                ))
             }
         }
-
         struct FakeInvoker {
-            call_id: String,
-            turn_id: TurnId,
+            key: ToolExecutionKey,
             fired: Arc<AtomicBool>,
         }
         impl ReplayInvoker for FakeInvoker {
-            fn invoke(self: Box<Self>, _claim_token: String) -> BoxFuture<'static, SessionEvent> {
+            fn invoke<'a>(
+                self: Box<Self>,
+                _store: &'a dyn SessionEventStore,
+                _claim: &'a ReplayClaim,
+            ) -> BoxFuture<'a, Result<ReplayInvocation, SessionError>> {
                 Box::pin(async move {
-                    self.fired.store(true, Ordering::SeqCst);
-                    SessionEvent::ToolResult {
-                        turn_id: self.turn_id,
-                        call_id: self.call_id,
-                        output: ToolOutput {
-                            value: serde_json::json!({"replayed": true}),
-                            metadata: Default::default(),
-                        },
-                        at: now_ms(),
-                    }
+                    assert!(!self.fired.swap(true, Ordering::SeqCst));
+                    Ok(ReplayInvocation::Outcome(
+                        crate::session::replay::ReplayOutcome::new(
+                            SessionEvent::ToolResult {
+                                turn_id: self.key.turn_id,
+                                call_id: self.key.call_id,
+                                output: ToolOutput {
+                                    value: serde_json::json!({"replayed": true}),
+                                    metadata: Default::default(),
+                                },
+                                at: now_ms(),
+                            },
+                            || true,
+                        ),
+                    ))
                 })
             }
         }
 
-        // Real store, seeded with one unanswered tool call (a dangling call).
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        migrate_add_session_events(&conn).unwrap();
-        let store = Arc::new(SqliteEventStore::new(conn));
         let sid = SessionId::main("replay-happy");
-        let tid = TurnId::new_v4();
-        let at = now_ms();
-        for (seq, event, created_at_ms) in [
-            (
-                1,
-                SessionEvent::RunStarted {
-                    run_id: "run-1".into(),
-                    at,
-                    project_root: None,
-                    envelope: None,
-                    telecom_provenance:
-                        crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
-                },
-                at,
+        let store = Arc::new(replay_store(&sid).await);
+        let identity = ToolCallIdentity {
+            schema_version: SCHEMA_VERSION,
+            revision: 1,
+            replay_policy: ReplayPolicy::Safe,
+            replay_contract_fingerprint: Some(
+                ReplayContractFingerprint::parse(&format!("v1:{}", "b".repeat(64))).unwrap(),
             ),
-            (
-                2,
-                SessionEvent::ToolCallRequested {
-                    turn_id: tid,
-                    call_id: "dangling-1".into(),
-                    name: "bash_exec".into(),
-                    input: serde_json::json!({"cmd": "sleep 999"}),
-                    identity: None,
-                    at: at + 1,
+        };
+        for (id, name) in [("dangling-1", "refused"), ("dangling-2", "accepted")] {
+            append_candidate(
+                &store,
+                &sid,
+                ToolExecutionKey {
+                    turn_id: TurnId::new_v4(),
+                    call_id: id.into(),
                 },
-                at + 1,
-            ),
-        ] {
-            store
-                .append(&sid, seq, &event, created_at_ms)
-                .await
-                .unwrap();
+                name,
+                serde_json::json!({}),
+                identity,
+            )
+            .await;
         }
-
-        let reduction = reduce_run(&store.load_all_events(&sid).await.unwrap()).unwrap();
-        assert_eq!(
-            reduction.dangling.len(),
-            1,
-            "seed must leave exactly one dangling call"
-        );
+        let reduction =
+            reduce_recovery_run(&store.load_recovery_events(&sid).await.unwrap()).unwrap();
+        assert_eq!(reduction.dangling.len(), 2);
 
         let dir = tempfile::tempdir().unwrap();
         let sessions: Arc<dyn SessionStore> = Arc::new(
@@ -4500,14 +4615,15 @@ mod tests {
             sessions,
             Arc::new(GatewayEventBus::new()),
         )
-        .with_replay_preparer(Arc::new(AlwaysReadyPreparer {
+        .with_replay_preparer(Arc::new(SelectivePreparer {
             fired: fired.clone(),
         }));
 
         let mut report = ResumeReport::default();
         let next = coordinator
-            .replay_dangling_calls(&sid, reduction, &mut report)
-            .await;
+            .replay_dangling_calls(&sid, reduction, ReplayRunContext::Fixture, &mut report)
+            .await
+            .unwrap();
 
         assert_eq!(
             report.replayed, 1,
@@ -4517,33 +4633,11 @@ mod tests {
             fired.load(Ordering::SeqCst),
             "the fake handler must have run"
         );
-        assert!(
-            next.dangling.is_empty(),
-            "re-reduce must see the committed outcome and drop the dangling call"
-        );
-
-        // The committed outcome is a real ToolResult on the log, not the
-        // VerifyOnly synthetic ToolError `repair_boundary` would have appended.
+        assert_eq!(next.dangling.len(), 1);
+        assert_eq!(next.dangling[0].call_id, "dangling-1");
         let all = store.load_all_events(&sid).await.unwrap();
-        assert_eq!(all.len(), 3, "seed (2) + one committed replay outcome");
-        let results: Vec<_> = all
-            .iter()
-            .filter_map(|r| match &r.event {
-                SessionEvent::ToolResult { call_id, .. } if call_id == "dangling-1" => {
-                    Some(call_id.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            results,
-            ["dangling-1"],
-            "exactly one replay outcome committed"
-        );
-        assert!(
-            all.iter()
-                .all(|r| !matches!(r.event, SessionEvent::ToolError { .. })),
-            "the happy path must not also append a synthetic ToolError"
-        );
+        assert!(matches!(&all.last().unwrap().event,
+            SessionEvent::ToolResult { call_id, .. } if call_id == "dangling-2"
+        ));
     }
 }

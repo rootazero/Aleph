@@ -234,6 +234,13 @@ pub(crate) async fn with_replay_admission<F: Future>(
         .await
 }
 
+#[cfg(feature = "test-helpers")]
+pub(crate) fn has_replay_admission() -> bool {
+    SAFE_REPLAY_ADMISSION
+        .try_with(Option::is_some)
+        .unwrap_or(false)
+}
+
 /// A nested dispatch masks the identity as well as both admission lanes.
 #[must_use]
 pub(super) fn current_admitted_handler_identity() -> Option<ToolCallIdentity> {
