@@ -3098,6 +3098,48 @@ test("Chat keeps the open transcript when an existence reply contains an invalid
   expect(app.shows("This conversation was deleted in another window.")).toBe(false);
 });
 
+test("Chat ignores an existence reply from before the conversation was reopened", async () => {
+  let releaseList!: () => void;
+  const held = new Promise<void>((resolve) => { releaseList = resolve; });
+  let holdList = false;
+  const { handlers } = chatGateway({
+    "sessions.list": async () => {
+      if (holdList) {
+        await held;
+        return { sessions: [{ key: "s-2", label: "Delayed list delivered", message_count: 1 }], count: 1 };
+      }
+      return { sessions: [
+        { key: "s-1", label: "Release notes", message_count: 1 },
+        { key: "s-2", label: "Build notes", message_count: 1 },
+      ], count: 2 };
+    },
+    "chat.history": (params) => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Build answer", timestamp: "t0" }] };
+    },
+  });
+  const app = await openChat(handlers);
+  const reads = rpcParams(app, "sessions.list").length;
+  holdList = true;
+  const update = app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  let openOther: Promise<unknown> | undefined;
+  let reopen: Promise<unknown> | undefined;
+  try {
+    await app.waitUntil(() => rpcParams(app, "sessions.list").length > reads);
+    openOther = app.press("label:Open chat Build notes");
+    await app.waitFor("s-2");
+    reopen = app.press("label:Open chat Release notes");
+    await app.waitFor("s-1");
+  } finally {
+    releaseList();
+    await Promise.all([update, openOther, reopen]);
+  }
+  await app.waitFor("label:Open chat Delayed list delivered");
+  await app.waitFor("Earlier answer");
+  expect(app.shows("This conversation was deleted in another window.")).toBe(false);
+});
+
 test("Chat leaves a deleted conversation while its send is in flight and ignores the late acknowledgement", async () => {
   let acknowledge!: () => void;
   const held = new Promise<void>((resolve) => { acknowledge = resolve; });

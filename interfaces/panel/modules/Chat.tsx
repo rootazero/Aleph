@@ -156,6 +156,7 @@ export function Chat(props: {
   const olderFailed = signal(false);
   let historyRequest = 0;
   let historyEpoch = 0;
+  let conversationEpoch = 0;
   let olderRequest = 0;
   let detailRequest = 0;
   let liveRevision = 0;
@@ -492,6 +493,7 @@ export function Chat(props: {
   const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
   const switchConversation = (key: string | null, force = false, preparedHistory?: History) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
+    ++conversationEpoch;
     ++childNavigation;
     attachments.clear();
     companionComplete.set(false);
@@ -555,10 +557,11 @@ export function Chat(props: {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
     const key = sessionKey();
     if (!key || update?.session_key !== key || update.origin_run_id) return;
+    const epoch = conversationEpoch;
     void (async () => {
       try {
         const result = await sdk.invoke("sessions.list") as { sessions?: Array<{ key?: unknown } | null> } | null;
-        if (!sdk.active() || key !== sessionKey() || !Array.isArray(result?.sessions)) return;
+        if (!sdk.active() || epoch !== conversationEpoch || !Array.isArray(result?.sessions)) return;
         // A malformed row makes the reply unusable as evidence of deletion.
         if (result.sessions.some((row) => typeof row?.key !== "string" || row.key.length === 0)) return;
         if (result.sessions.some((row) => row?.key === key)) return;
@@ -649,6 +652,7 @@ export function Chat(props: {
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (!canvasAttachments) attachments.clear();
       ++historyRequest;
+      if (result.session_key !== sessionKey()) ++conversationEpoch;
       sessionKey.set(result.session_key);
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
