@@ -39,7 +39,7 @@ pub mod directory;
 pub use carried::CarriedAttribution;
 
 /// A scope identifier representing the visibility boundary for an agent or resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScopeId {
     /// Organization-wide scope. Vocabulary only — no producer; see the module
     /// doc before treating a match on this arm as reachable.
@@ -86,7 +86,7 @@ impl ScopeId {
 }
 
 /// Ambient scope attribution: combines the owning user ID and the scope boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScopeAttribution {
     /// The user ID of the owner (e.g., `u-alice`).
     pub owner_user_id: String,

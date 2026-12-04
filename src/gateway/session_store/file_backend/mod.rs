@@ -693,6 +693,33 @@ impl SessionStore for FileSessionStore {
         transcript_path_under(&self.config.base_dir, &key.to_key_string())
     }
 
+    async fn ensure_child_session(
+        &self,
+        relation: &crate::session::store::SubagentRelation,
+    ) -> Result<SessionMetadata, SessionStoreError> {
+        let parent = self
+            .read_metadata(&relation.parent.to_key_string())
+            .await?
+            .ok_or_else(|| SessionStoreError::NotFound(relation.parent.to_key_string()))?;
+        let mut expected = super::child::child_metadata(&parent, relation)?;
+        let key = relation.child.to_key_string();
+        let mut guard = self.lock_metadata(&key).await?;
+        if let Some(existing) = guard.existing_mut() {
+            super::child::validate_existing(existing, &expected)?;
+            return Ok(existing.clone());
+        }
+        let rows = self.read_transcript(&key, None).await?;
+        super::child::restore_summary(
+            &mut expected,
+            rows.iter()
+                .map(|r| (r.role.as_str(), r.content.as_str(), r.timestamp)),
+        );
+        guard.insert(expected);
+        let meta = guard.commit().await?;
+        self.emit_session_changed(&key, "create", Some(&meta));
+        Ok(meta)
+    }
+
     async fn get_or_create(&self, key: &SessionKey) -> Result<SessionMetadata, SessionStoreError> {
         let key_str = key.to_key_string();
         // The lock is held across the "does it exist? no — create it" pair as
@@ -985,6 +1012,17 @@ impl SessionStore for FileSessionStore {
             .unwrap_or_else(chrono::Utc::now);
         msg.timestamp = at.timestamp_millis();
         let mut guard = self.lock_metadata(&key_str).await?;
+        // A relation heal can materialize a durable row before its queued live
+        // notification reaches the drain. Replays must not increment counts.
+        if crate::session::projection::parse_source_seq(&msg.id, &key_str).is_some()
+            && self
+                .read_transcript(&key_str, None)
+                .await?
+                .iter()
+                .any(|row| row.id == msg.id)
+        {
+            return Ok(());
+        }
         self.append_transcript(&key_str, &msg).await?;
         if let Some(meta) = guard.existing_mut() {
             meta.message_count += 1;
