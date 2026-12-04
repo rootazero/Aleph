@@ -1,6 +1,6 @@
 # Bounded production replay design / 有界生产重放设计
 
-Status. Replay-first sequencing selected. Independent builder check complete. Design approval pending. / 已选定生产重放优先，已完成独立可实施性审阅，待批准设计。
+Status. Replay-first sequencing selected. Independent builder check complete. Design approved on 2026-12-04. / 已选定生产重放优先，已完成独立可实施性审阅，设计于 2026-12-04 获批。
 
 ## Goal / 目标
 
