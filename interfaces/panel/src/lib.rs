@@ -220,32 +220,49 @@ impl ChatModel {
         }
     }
 
-    /// Visible line numbers and word spans from Aleph's recorded change.
-    pub fn diff_view(&self, key: String, expanded: bool) -> JsonValue {
-        use shared_ui_logic::transcript::{diff_rows, stats_label, DiffView};
-
-        let changes: Vec<_> = self.state.diff_body(&key).unwrap_or_default().iter().map(|change| {
-            let label = stats_label(change);
-            match diff_rows(change, expanded) {
-                DiffView::Unavailable(_) => {
-                    let (label, reason) = if label.starts_with('+') {
-                        (label, "Diff unavailable: too large to show".to_owned())
-                    } else {
-                        (String::new(), label)
-                    };
-                    json!({"path": change.path, "label": label, "unavailable": reason, "lines": [], "hidden": 0})
-                }
-                DiffView::Rows(body) => {
-                    let lines: Vec<_> = body.rows.iter().map(|line| {
-                        let spans: Vec<_> = line.spans.iter().map(|span| {
-                            json!({"text": span.text, "emphasis": span.emphasis})
-                        }).collect();
-                        json!({"number": line.line_number(), "tag": line.tag, "spans": spans})
-                    }).collect();
-                    json!({"path": change.path, "label": label, "unavailable": null, "lines": lines, "hidden": body.hidden_rows})
-                }
-            }
-        }).collect();
+    /// Paintable rows for the layout selected by the host.
+    pub fn diff_view(&self, key: String, expanded: bool, split: bool) -> JsonValue {
+        use shared_ui_logic::transcript::{diff_rows, split_diff_rows, stats_label, DiffView};
+        let changes: Vec<_> = self
+            .state
+            .diff_body(&key)
+            .unwrap_or_default()
+            .iter()
+            .map(|change| {
+                let label = stats_label(change);
+                let (lines, pairs, hidden, hidden_hunks) = if split {
+                    match split_diff_rows(change, expanded) {
+                        DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
+                        DiffView::Rows(body) => (
+                            json!([]),
+                            json!(body.rows),
+                            body.hidden_rows,
+                            body.hidden_hunks,
+                        ),
+                    }
+                } else {
+                    match diff_rows(change, expanded) {
+                        DiffView::Unavailable(_) => (json!([]), json!([]), 0, 0),
+                        DiffView::Rows(body) => (
+                            json!(body.rows),
+                            json!([]),
+                            body.hidden_rows,
+                            body.hidden_hunks,
+                        ),
+                    }
+                };
+                let (label, unavailable) = match change.unavailable {
+                    Some(_) if label.starts_with('+') => (
+                        label,
+                        Some("Diff unavailable: too large to show".to_owned()),
+                    ),
+                    Some(_) => (String::new(), Some(label)),
+                    None => (label, None),
+                };
+                json!({"path": change.path, "label": label, "unavailable": unavailable,
+                "lines": lines, "pairs": pairs, "hidden": hidden, "hiddenHunks": hidden_hunks})
+            })
+            .collect();
         json!(changes)
     }
 }
@@ -853,7 +870,7 @@ impl PanelModel {
     }
 
     /// Personal preferences read from storage:
-    /// `{ appearance, keybindings, stored, repair, theme, fontFactor, density }`.
+    /// `{ appearance, keybindings, diffViewMode, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
     /// the default size, which follows the system setting).
@@ -871,6 +888,7 @@ impl PanelModel {
         json!({
             "appearance": prefs.appearance,
             "keybindings": prefs.keybindings,
+            "diffViewMode": prefs.diff_view_mode,
             "stored": prefs.to_json(),
             "repair": repair,
             "theme": theme_tokens(&prefs.appearance),
@@ -905,6 +923,13 @@ impl PanelModel {
     pub fn set_appearance(stored: String, axis: String, value: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
+    }
+
+    /// Set the local Chat diff layout. An unknown layout leaves storage untouched.
+    pub fn set_diff_view_mode(stored: String, mode: String) -> Option<String> {
+        let mut prefs = stored_prefs(&stored);
+        prefs.diff_view_mode = shared_ui_logic::transcript::DiffViewMode::parse(&mode)?;
+        Some(prefs.to_json())
     }
 
     /// Set one command's key: `null` restores the default, `"cleared"`

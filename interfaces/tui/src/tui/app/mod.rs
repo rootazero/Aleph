@@ -9,6 +9,7 @@ mod browser_catalog;
 mod context_view;
 mod cost;
 pub(super) mod detail_setting;
+pub(super) mod diff_setting;
 mod events;
 mod hydration;
 mod trace;
@@ -961,6 +962,7 @@ pub struct AppState {
 
     // -- Settings --
     pub detail: DetailLevel,
+    pub diff_view_mode: shared_ui_logic::transcript::DiffViewMode,
     pub step_overrides: HashSet<String>,
     pub verbose: bool,
     pub tool_progress_mode: ToolProgressMode,
@@ -1093,6 +1095,7 @@ impl AppState {
             current_run_trace_summary_applied: false,
 
             detail: detail_setting::boot(),
+            diff_view_mode: diff_setting::boot(),
             step_overrides: HashSet::new(),
             verbose: false,
             tool_progress_mode: ToolProgressMode::default(),

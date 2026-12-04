@@ -48,8 +48,9 @@ pub use detail::{effective_open, DetailLevel};
 
 mod diff_view;
 pub use diff_view::{
-    diff_rows, stats_label, word_spans, DiffRow, DiffRows, DiffView, Span, COLLAPSED_DIFF_ROWS,
-    EXPANDED_DIFF_ROWS, LCS_CELL_BUDGET_COLLAPSED, LCS_CELL_BUDGET_EXPANDED, MAX_INLINE_LINE_CHARS,
+    diff_rows, split_diff_rows, stats_label, word_spans, DiffRow, DiffRows, DiffView, DiffViewMode,
+    Span, SplitDiffRow, COLLAPSED_DIFF_ROWS, EXPANDED_DIFF_ROWS, LCS_CELL_BUDGET_COLLAPSED,
+    LCS_CELL_BUDGET_EXPANDED, MAX_INLINE_LINE_CHARS,
 };
 
 mod md_flags;

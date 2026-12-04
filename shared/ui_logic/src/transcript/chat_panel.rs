@@ -15,6 +15,10 @@ use crate::subagent_tree::SubagentActivity;
 
 use super::{Change, RowBody, RowStatus, StepStatus, Transcript, TranscriptEntry};
 
+#[path = "chat_panel_groups.rs"]
+mod groups;
+use groups::{GroupChanges, GroupEntry, GroupProjection};
+
 const EARLY_FRAMES: usize = 64;
 const EARLY_BYTES: usize = 256 * 1024;
 const EARLY_AGE_MS: u64 = 10_000;
@@ -37,6 +41,7 @@ pub struct ChatState {
     plan: Option<PlanSnapshot>,
     activity: SubagentActivity,
     generation: u64,
+    groups: GroupProjection,
 }
 
 struct LiveRun {
@@ -147,6 +152,21 @@ enum Row {
 }
 
 impl Row {
+    fn group_entry(&self) -> GroupEntry {
+        let run = match self {
+            Self::Tool {
+                run_id,
+                groupable: true,
+                ..
+            } if !run_id.is_empty() => Some(run_id.clone()),
+            _ => None,
+        };
+        GroupEntry {
+            key: self.key().to_owned(),
+            run,
+        }
+    }
+
     fn key(&self) -> &str {
         match self {
             Self::Text { key, .. } | Self::Tool { key, .. } => key,
@@ -160,6 +180,8 @@ struct Patch {
     upsert: Vec<Row>,
     remove: Vec<String>,
     append_order: Vec<String>,
+    #[serde(flatten)]
+    groups: GroupChanges,
     #[serde(skip_serializing_if = "Option::is_none")]
     insert_after: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -246,7 +268,7 @@ impl ChatState {
         };
         patch.insert(pending.prompt.row());
         self.pending = Some(pending);
-        encode(patch)
+        self.encode_patch(patch)
     }
 
     pub fn resolve_send(&mut self, session: String, run: Option<String>, now_ms: u64) -> Value {
@@ -256,7 +278,7 @@ impl ChatState {
         };
         let Some(run_id) = run else {
             patch.remove.push(pending.prompt.key);
-            return encode(patch);
+            return self.encode_patch(patch);
         };
         self.session = session;
         let held = std::mem::take(&mut pending.held);
@@ -294,7 +316,7 @@ impl ChatState {
         patch.reconcile |= missing;
         self.record_plan(&patch);
         self.finish_patch(&mut patch);
-        encode(patch)
+        self.encode_patch(patch)
     }
 
     pub fn accept(&mut self, event: Value) -> Value {
@@ -390,7 +412,7 @@ impl ChatState {
         }
         self.record_plan(&patch);
         self.finish_patch(&mut patch);
-        encode(patch)
+        self.encode_patch(patch)
     }
 
     fn record_plan(&mut self, patch: &Patch) {
@@ -419,7 +441,7 @@ impl ChatState {
             self.retain_live_preview(&mut patch, true);
             self.finish_patch(&mut patch);
         }
-        encode(patch)
+        self.encode_patch(patch)
     }
 
     pub fn replace_history(&mut self, history: Value, details: Value) -> Value {
@@ -762,7 +784,10 @@ impl ChatState {
         if let Some(run) = &self.live {
             rows.extend(run.rows());
         }
-        json!({"rows": rows, "activeRun": self.live.as_ref().map(|run| &run.id), "plan": self.plan,
+        self.groups
+            .rebuild(rows.iter().map(Row::group_entry).collect());
+        let (visible_order, groups) = self.groups.layout();
+        json!({"rows": rows, "visibleOrder": visible_order, "groups": groups, "activeRun": self.live.as_ref().map(|run| &run.id), "plan": self.plan,
             "missingPrefix": self.has_missing_prefix(), "unconfirmed": !self.sealed.is_empty(),
             "unconfirmedRuns": self.sealed.iter().map(|run| &run.id).collect::<Vec<_>>(),
             "droppedUnconfirmed": self.dropped_unconfirmed,
@@ -791,6 +816,44 @@ impl ChatState {
             Some(RowBody::FileChanges(changes)) => Some(changes),
             _ => None,
         }
+    }
+
+    fn encode_patch(&mut self, mut patch: Patch) -> Value {
+        for key in &patch.remove {
+            if let Some(index) = self.groups.position(key) {
+                self.groups.replace(index..index + 1, [], &mut patch.groups);
+            }
+        }
+        let appended: HashSet<_> = patch.append_order.iter().map(String::as_str).collect();
+        let mut entries = HashMap::new();
+        for row in &patch.upsert {
+            let entry = row.group_entry();
+            if appended.contains(row.key()) && self.groups.position(row.key()).is_none() {
+                entries.insert(row.key(), entry);
+            } else {
+                self.groups.update(entry, &mut patch.groups);
+            }
+        }
+        if !entries.is_empty() {
+            let at = patch
+                .insert_before
+                .as_deref()
+                .and_then(|key| self.groups.position(key))
+                .or_else(|| {
+                    patch
+                        .insert_after
+                        .as_deref()
+                        .and_then(|key| self.groups.position(key))
+                        .map(|index| index + 1)
+                })
+                .unwrap_or_else(|| self.groups.len());
+            let inserted = patch
+                .append_order
+                .iter()
+                .filter_map(|key| entries.remove(key.as_str()));
+            self.groups.replace(at..at, inserted, &mut patch.groups);
+        }
+        encode(patch)
     }
 
     fn patch(&self) -> Patch {

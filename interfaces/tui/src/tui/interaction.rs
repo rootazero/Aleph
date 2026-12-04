@@ -283,6 +283,23 @@ impl InteractionController {
         })
     }
 
+    /// The preview of the option the user is currently on.
+    ///
+    /// The preview belongs to the question, not to the draft buffer: it is
+    /// derived from the stored question and the highlighted option, so the
+    /// stored [`DialogState`] and the ID-based submission route stay
+    /// untouched. The highlight decides the preview, never the other way
+    /// around, so moving the selection moves the preview with it.
+    #[must_use]
+    pub fn active_preview(&self) -> Option<&str> {
+        let card = self.active_question_card()?;
+        let question = card.questions.get(card.cursor)?;
+        let dialog = card.dialogs.get(card.cursor)?;
+        let preview = question.options.get(dialog.selected)?.preview.as_deref()?;
+        let trimmed = preview.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
     #[must_use]
     pub fn active_phase(&self) -> Option<SubmissionPhase> {
         let owner = self.active_owner()?;
@@ -1829,5 +1846,66 @@ mod tests {
         assert!(c.active_owner().is_none());
         c.offer_question(two_questions("s", "req", "run"));
         assert!(c.active_owner().is_none());
+    }
+
+    /// The preview is read-only context for the highlighted choice: it
+    /// follows the selection and never becomes the answer.
+    #[test]
+    fn the_preview_follows_the_highlighted_option() {
+        let mut c = InteractionController::new("s");
+        let mut pending = pending("s", "r1", "run", false);
+        pending.questions[0].options = vec![
+            AskUserOption {
+                label: "alpha".into(),
+                description: None,
+                preview: Some("first preview".into()),
+            },
+            AskUserOption {
+                label: "bravo".into(),
+                description: None,
+                preview: Some("second preview".into()),
+            },
+        ];
+        c.offer_question(pending);
+
+        assert_eq!(c.active_preview(), Some("first preview"));
+        c.active_dialog_mut().unwrap().selected = 1;
+        assert_eq!(c.active_preview(), Some("second preview"));
+    }
+
+    /// A question without a preview does not invent one.
+    #[test]
+    fn a_question_without_a_preview_has_no_preview() {
+        let mut c = InteractionController::new("s");
+        c.offer_question(pending("s", "r1", "run", false));
+        assert_eq!(c.active_preview(), None);
+    }
+
+    /// The preview is inert: it does not change the question identity, the
+    /// staged answer, or the answer the server receives.
+    #[test]
+    fn a_preview_does_not_change_the_answer() {
+        let mut c = InteractionController::new("s");
+        let mut pending = pending("s", "r1", "run", false);
+        pending.questions[0].options = vec![
+            AskUserOption {
+                label: "alpha".into(),
+                description: None,
+                preview: Some("alpha preview".into()),
+            },
+            AskUserOption {
+                label: "bravo".into(),
+                description: None,
+                preview: Some("bravo preview".into()),
+            },
+        ];
+        c.offer_question(pending);
+        c.active_dialog_mut().unwrap().selected = 1;
+
+        assert!(c.stage_current());
+        let ticket = c.submit().unwrap();
+        assert_eq!(ticket.params.expected_request_id, "r1");
+        assert_eq!(ticket.params.expected_question_id, "q1");
+        assert_eq!(c.review_rows()[0].value, "bravo");
     }
 }
