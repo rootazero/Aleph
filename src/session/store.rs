@@ -2508,17 +2508,7 @@ impl SessionEventStore for SqliteEventStore {
         let filter = if child.is_some() {
             "AND COALESCE(json_extract(payload_json, '$.child_id.ephemeral_id'),
                  json_extract(payload_json, '$.child_id.subagent_id')) =
-                 COALESCE(json_extract(?3, '$.ephemeral_id'), json_extract(?3, '$.subagent_id'))
-             AND NOT EXISTS (
-                 SELECT fullkey, type, atom FROM json_tree(json_extract(payload_json, '$.child_id'))
-                 WHERE type NOT IN ('object', 'array')
-                 EXCEPT SELECT fullkey, type, atom FROM json_tree(?3)
-                 WHERE type NOT IN ('object', 'array'))
-             AND NOT EXISTS (
-                 SELECT fullkey, type, atom FROM json_tree(?3)
-                 WHERE type NOT IN ('object', 'array')
-                 EXCEPT SELECT fullkey, type, atom FROM json_tree(json_extract(payload_json, '$.child_id'))
-                 WHERE type NOT IN ('object', 'array'))"
+                 COALESCE(json_extract(?3, '$.ephemeral_id'), json_extract(?3, '$.subagent_id'))"
         } else {
             ""
         };
@@ -2538,38 +2528,56 @@ impl SessionEventStore for SqliteEventStore {
                 row.get::<_, i64>(4)?,
             ))
         };
-        let limit = i64::try_from(limit.min(256)).unwrap_or(256);
-        let rows = if let Some(child_json) = child_json {
-            stmt.query_map(params![after, limit, child_json], read)
-        } else {
-            stmt.query_map(params![after, limit], read)
-        }
-        .map_err(|e| SessionError::Storage(e.to_string()))?;
+        let limit = limit.min(256);
         let mut out = Vec::new();
-        for row in rows {
-            let (cursor, parent, seq, payload, created_at_ms) =
-                row.map_err(|e| SessionError::Storage(e.to_string()))?;
-            let seq = u64::try_from(seq).map_err(|e| SessionError::Storage(e.to_string()))?;
-            let DecodedRow::Event(record) = decode_row(seq, created_at_ms, &payload) else {
-                return Err(SessionError::Storage("unreadable subagent relation".into()));
-            };
-            let SessionEvent::SubagentSpawned {
-                child_id,
-                attribution,
-                ..
-            } = record.event
-            else {
-                return Err(SessionError::Storage(
-                    "invalid subagent relation type".into(),
-                ));
-            };
-            out.push(SubagentRelation {
-                cursor,
-                parent: serde_json::from_str(&parent)?,
-                child: child_id,
-                attribution,
-                created_at_ms,
-            });
+        let mut cursor = after;
+        while out.len() < limit {
+            let page_size = 256i64;
+            let rows = if let Some(child_json) = &child_json {
+                stmt.query_map(params![cursor, page_size, child_json], read)
+            } else {
+                stmt.query_map(params![cursor, page_size], read)
+            }
+            .map_err(|e| SessionError::Storage(e.to_string()))?;
+            let mut candidates = 0;
+            for row in rows {
+                let (row_cursor, parent, seq, payload, created_at_ms) =
+                    row.map_err(|e| SessionError::Storage(e.to_string()))?;
+                cursor = row_cursor;
+                candidates += 1;
+                let seq = u64::try_from(seq).map_err(|e| SessionError::Storage(e.to_string()))?;
+                let DecodedRow::Event(record) = decode_row(seq, created_at_ms, &payload) else {
+                    return Err(SessionError::Storage("unreadable subagent relation".into()));
+                };
+                let SessionEvent::SubagentSpawned {
+                    child_id,
+                    attribution,
+                    ..
+                } = record.event
+                else {
+                    return Err(SessionError::Storage(
+                        "invalid subagent relation type".into(),
+                    ));
+                };
+                // Historical encoders omitted serde defaults in nested keys.
+                // The index narrows candidates; decoded identity decides equality.
+                if child.is_some_and(|child| *child != child_id) {
+                    continue;
+                }
+                out.push(SubagentRelation {
+                    cursor,
+                    parent: serde_json::from_str(&parent)?,
+                    child: child_id,
+                    attribution,
+                    created_at_ms,
+                });
+                if out.len() == limit {
+                    break;
+                }
+            }
+            if candidates < page_size {
+                break;
+            }
         }
         Ok(out)
     }
