@@ -73,6 +73,40 @@ Apple M3 Max，macOS 27.2.1 arm64，Rust 1.99.1，NSH 0.8.0，Obscura 0.2.7，Go
 | Ubuntu 24.04 amd64 base image ID | `sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b` |
 | Linux Obscura 0.2.7 archive SHA-256 | `11b53d27cd743e00e196e216920e7f3f794cf378e3f1792b8d25d3beabaf9cad` |
 
+### macOS arm64 发行包 / macOS arm64 package
+
+使用本地隔离签名生成 `Aleph-26.9.1-macos-aarch64.tar.gz`，SHA-256 为 `a68a7862a99f333220383aba26cf661621c92022f7f264647376a8bd608ec4f6`。解包后通过 `codesign --verify --deep --strict`，原生 Shell 经打包默认 Local 发现真实 Desktop IPC，完成 Chat 打开浏览器、Obscura 首帧、Chromium 恢复、页面链接点击及返回 Chat。独立菜单夹具从自身拉起 Core，经 `Quit Aleph and Stop Server` 正常退出，监听端口在 0.890 秒关闭，Shell 在 0.953 秒退出，Core PID 已回收。 / The locally signed archive passed strict recursive signature verification. The unpacked native Shell discovered real Desktop IPC through bundled Local and exercised Chat, the Obscura frame, Chromium recovery, a page link and return to Chat. In a separate fixture the Shell started its own Core and quit through the native menu. The listener closed in 0.890 seconds, the Shell exited in 0.953 seconds and the Core process was reaped.
+
+`nsh-updater` 0.8.0 通过隔离开发签名清单完整替换 App，验证候选和回退 App 签名。分别以真实 Gateway RPC 读取旧对话、续写候选对话并确认原配对设备身份。回退、重新装入候选及恢复停机 SQLite 快照后再次读取，两组夹具各五次 Core 均以 `0` 退出。快照检查使用 Core 锁定的 SQLite 3.53.2。 / With an isolated development signing manifest, `nsh-updater` 0.8.0 replaced the full app and verified signatures on the candidate and restored app. Real Gateway RPC read the earlier conversation, continued it on the candidate and identified the original paired device. Both fixtures repeated the reads after rollback, candidate reinstall and stopped SQLite snapshot recovery. Each fixture recorded five clean Core exits. The SQLite snapshot was inspected with the Core-pinned 3.53.2 build.
+
+发行包数据取同一回环页面和固定 viewport，单位为 ms。端口与 Core 在独立停止夹具分别于 0.050 秒和 0.104 秒结束，Core 退出码 `0`。 / Release measurements use the same loopback page and viewport. In the stop-pipe fixture the listener closed in 0.050 seconds and Core exited with code `0` in 0.104 seconds.
+
+| 发行包项目 / Release measurement | n | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Obscura 冷首帧 / Cold first frame | 1 | 140.4 | 140.4 |
+| Obscura 暖首帧 / Warm first frame | 8 | 19.7 | 20.0 |
+| Obscura 暖导航 / Warm navigation | 8 | 15.8 | 16.3 |
+| Chromium 暖导航 / Warm navigation | 8 | 65.9 | 67.2 |
+| Obscura 取帧 / Frame | 8 | 11.05 | 12.3 |
+| Chromium 取帧 / Frame | 8 | 49.0 | 49.8 |
+| Chromium 冷交接 / Cold handoff | 1 | 814.6 | 814.6 |
+| Chromium 暖交接 / Warm handoff | 7 | 152.6 | 588.4 |
+
+发行包单引擎与双引擎快照分别为 3 与 15 个后代进程、201,184 与 1,171,552 KiB RSS。 / The release snapshots recorded 3 and 15 descendants with summed RSS of 201,184 and 1,171,552 KiB, respectively.
+
+以下文件位于本地 `target/browser-baseline/pve-source-396845b63/`。 / The following files are retained under the local fixture directory above.
+
+| 实机证据 / Evidence | SHA-256 |
+| --- | --- |
+| `macos-bundled-routing-2/metrics.json` | `47050905e1d21d81945e07619b0733f77c5a7a3ad78a69b3b364877634d41e5d` |
+| `macos-bundled-routing-2/shutdown.json` | `699291db07dd37407fecb8e11f6a19e6fb1c193ece611645371997e4f2aa050a` |
+| `macos-menu-verified.json` | `2d792d30cf17eb29de539121444358caca5ac3cccb51fca3d1e3dea2589aa4f6` |
+| `updater-ref/macos-replacement.log` | `f7f4169d7b056ea9f6a240f215e30f302df118e377ee605ed353f2102f574516` |
+| `updater-ref/macos-chat.log` | `66b7321eccd5e93f3702b6eead18d73bfa344d6c5503c2c46c0137e31534b799` |
+| `updater-ref/macos-devices-exact.log` | `a26b1637a2864ace7152482d73976642abd717e73d77932b4772eb6c724dfc04` |
+
+### Web TLS
+
 真实 Chromium 在 390 px 和 1100 px 都成功加载 WASM，原生 TLS 与受控 TLS 反代均在配对前失败。Gateway CSP 拦截 NSH 0.8.0 运行时创建的内联 import map，浏览器随后无法解析 `nsh` 模块。以原工作树现有 Web 产物作为对照，在相同 Gateway 的 1100 px 原生 TLS 路径复现了同样的错误。配对 Cookie、WebSocket、旧票据和设备接续结果因此仍未得到这次 Web 运行的验证。 / Real Chromium loaded the WASM at 390 px and 1100 px, but both native TLS and the controlled TLS proxy runs stopped before pairing. Gateway CSP blocked NSH 0.8.0's runtime-generated import map, leaving the browser unable to resolve `nsh`. The existing Web artifact from the original worktree reproduced the same failure against the same Gateway at 1100 px over native TLS. These runs could not exercise pairing cookies, authenticated WebSocket, expired tickets or device continuity.
 
 运行方式见 [QA 指南 / QA guide](../../../qa/README.md#native-desktop-browser-workspace--原生桌面浏览工作区)。 / See the QA guide for reproduction commands.
