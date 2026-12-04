@@ -52,7 +52,7 @@ impl LocalService {
                     .map_err(|_| "could not initialize the local service runtime".to_owned())?
                     .block_on(async {
                         ensure_compatible_ready(&mut child.lock().unwrap(), desktop_ipc).await?;
-                        #[cfg(unix)]
+                        #[cfg(any(unix, windows))]
                         if desktop_ipc {
                             aleph_desktop_host::local_server::bundled_desktop_endpoint().await?;
                         }

@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn original_tauri_credential_shapes_are_preserved() {
+    fn remote_pairing_accepts_bootstrap_device_and_shared_credentials() {
         let ticket = Pairing {
             bootstrap_ticket: Some("aleph-bt-ticket".into()),
             device_token: None,

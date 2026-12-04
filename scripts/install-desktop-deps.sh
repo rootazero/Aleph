@@ -3,7 +3,7 @@
 
 usage() {
   printf 'Usage: %s [--check|--install|--help]\n' "${0##*/}"
-  printf '%s\n' 'Check GTK4 and WebKitGTK 6 runtime libraries (default), or request installation through the distro package manager.'
+  printf '%s\n' 'Check the GTK4 runtime library (default), or request installation through the distro package manager.'
 }
 
 probe() {
@@ -17,7 +17,7 @@ probe() {
     return 2
   fi
 
-  missing=(libgtk-4.so.1 libwebkitgtk-6.0.so.4)
+  missing=(libgtk-4.so.1)
   local row='^[[:space:]]*([^[:space:]]+)[[:space:]]+\(([^)]*)\)[[:space:]]+=>[[:space:]]+(.+)$'
   local -a abi_flags
   while IFS= read -r line; do
@@ -57,7 +57,7 @@ main() {
   local -a missing
   probe || return "$?"
   if (( ${#missing[@]} == 0 )); then
-    printf 'GTK4 and WebKitGTK 6 runtime libraries found.\n'
+    printf 'GTK4 runtime library found.\n'
     return 0
   fi
   printf 'Missing runtime libraries: %s\n' "${missing[*]}" >&2
@@ -81,10 +81,10 @@ main() {
   fi
   local -a manager privilege=()
   case "$distro" in
-    arch) manager=(pacman -S --needed gtk4 webkitgtk-6.0) ;;
-    debian|ubuntu) manager=(apt-get install libgtk-4-1 libwebkitgtk-6.0-4) ;;
-    fedora) manager=(dnf install gtk4 webkitgtk6.0) ;;
-    *) printf 'Unsupported distribution (%s); install GTK4 and WebKitGTK 6 with your distro tools.\n' "${distro:-unknown}" >&2; return 2 ;;
+    arch) manager=(pacman -S --needed gtk4) ;;
+    debian|ubuntu) manager=(apt-get install libgtk-4-1) ;;
+    fedora) manager=(dnf install gtk4) ;;
+    *) printf 'Unsupported distribution (%s). Install GTK4 with your distro tools.\n' "${distro:-unknown}" >&2; return 2 ;;
   esac
   if ! command -v "${manager[0]}" >/dev/null; then
     printf 'Package manager not found: %s\n' "${manager[0]}" >&2
@@ -109,7 +109,7 @@ main() {
     printf 'Runtime libraries still missing after installation: %s\n' "${missing[*]}" >&2
     return 1
   fi
-  printf 'GTK4 and WebKitGTK 6 runtime libraries found after installation.\n'
+  printf 'GTK4 runtime library found after installation.\n'
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
