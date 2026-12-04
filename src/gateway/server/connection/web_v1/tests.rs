@@ -922,10 +922,10 @@ async fn panel_boot_nonce_matches_each_document_and_never_changes_asset_policy()
         "/v1/panel/viewer.html",
         "/v1/panel/",
     ] {
-        let response = get_panel(app.clone(), path).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
-        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+        let (parts, body) = get_panel(app.clone(), path).await.into_parts();
+        assert_eq!(parts.status, StatusCode::OK, "{path}");
+        assert_eq!(parts.headers[header::CACHE_CONTROL], "no-store");
+        let csp = parts.headers[header::CONTENT_SECURITY_POLICY]
             .to_str()
             .unwrap();
         let nonce = csp
@@ -939,9 +939,7 @@ async fn panel_boot_nonce_matches_each_document_and_never_changes_asset_policy()
             .expect("script-src has the document nonce");
         assert!(nonces.insert(nonce.to_owned()));
         assert!(!csp.contains("'unsafe-inline'"));
-        let bytes = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
+        let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
         let html = std::str::from_utf8(&bytes).unwrap();
         assert!(html.contains(&format!("nonce=\"{nonce}\" data-aleph-nsh-boot")));
     }
