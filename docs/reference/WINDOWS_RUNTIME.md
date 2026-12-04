@@ -168,9 +168,15 @@ cargo test -p aleph-desktop-windows --test uia_live -- --ignored --nocapture
 
 ### 配对桌面 CLI / Paired desktop CLI
 
+`desktop_ax_snapshot` 分别给出 AX 遍历是否截断和输出行是否截断。`desktop_ax_query_by_role` 按相同的深度优先顺序返回扁平匹配，保留搜索的节点数和截断标记。 / `desktop_ax_snapshot` reports tree and row truncation separately. `desktop_ax_query_by_role` returns flat depth-first matches and preserves the search node count and truncation flag.
+
 `aleph desktop windows` 返回完整的 HWND 与 PID。将两者交给 `snapshot` 或 `verify` 可将 AX 读取限定到该窗口。验证会复核窗口所有者和 UIA 根身份，并把不完整证据保留为 `unknown`。按显示器 ID 截图可用，要求所有者验证的 CLI 窗口截图会返回 `window_scope_unsupported`。命令与回执见[桌面 Bridge](DESKTOP_BRIDGE.md)。
 
 Use the full HWND and PID from `aleph desktop windows` for exact-window AX snapshots and verification. Verification rechecks the owner and UIA root identity and reports incomplete evidence as `unknown`. Display capture accepts an explicit display ID. Owner-checked CLI window capture reports `window_scope_unsupported`. See the [desktop Bridge reference](DESKTOP_BRIDGE.md).
+
+精确窗口验证会保留最后一个预算内节点。到达深度上限时，每个边界节点只探测一次首个子控件。窗口范围无法确认、导航失败或选择器字段读取失败时，Windows 会标记证据不完整。成功读取的空名称仍是有效证据。自有 Win32 夹具与配对 Gateway 验证见[实测记录](../superpowers/runs/2026-12-05-windows-computer-use-traversal-verification.md)。
+
+Exact-window verification retains the last node admitted by the budget. At the depth limit, each boundary node gets one first-child probe. Windows marks the tree incomplete when it cannot establish scope, navigate the tree, or read a selector field. A successfully read empty name remains valid evidence. See the [Win32 fixture and paired Gateway verification report](../superpowers/runs/2026-12-05-windows-computer-use-traversal-verification.md).
 
 ### 2. 子进程一律无控制台窗口
 
