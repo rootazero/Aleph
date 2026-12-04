@@ -48,7 +48,7 @@ use super::backend::BrowserBackend;
 use super::engine::process::LaunchRequest;
 use super::engine::registry::EngineRegistry;
 use super::engine::{
-    Cap, Engine, EngineCapabilities, EngineHandle, EngineLaunch, capabilities, supported_by,
+    capabilities, supported_by, Cap, Engine, EngineCapabilities, EngineHandle, EngineLaunch,
 };
 use super::error::BrowserError;
 use super::network_policy::BrowserSsrfGuard;
@@ -301,6 +301,10 @@ impl CdpBackend {
     }
 
     /// `open_tab` that also returns the receipt of the tab it created.
+    pub(crate) async fn create_workspace_tab(&self) -> Result<TabId, BrowserError> {
+        self.mutate(None, true, tabs::create_tab(self)).await
+    }
+
     pub(crate) async fn open_tab_with_record(
         &self,
         url: &str,
@@ -1495,8 +1499,8 @@ mod tests {
     // that the allowance is exactly that wide and that a refusal happens
     // before the refused future is polled.
 
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use aleph_cdp::{CdpConnection, ConnectOptions, SessionId};
     use aleph_protocol::browser_live::{
@@ -1504,7 +1508,7 @@ mod tests {
         ViewerBinding, ViewerPermission, ViewportCssPx,
     };
 
-    use super::{CdpBackend, MUTATION_SCOPE, MutationScope};
+    use super::{CdpBackend, MutationScope, MUTATION_SCOPE};
     use crate::browser::engine::{EngineHandle, TabEntry};
     use crate::browser::live::control::TargetControl;
 

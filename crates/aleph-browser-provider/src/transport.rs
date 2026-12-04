@@ -176,6 +176,7 @@ async fn dispatch_requests(
                 }
                 match request.request {
                     Request::Shutdown => {
+                        dispatch.workspace.stop();
                         // Continue draining reliable output and bulk I/O while
                         // already-dispatched work gets its bounded window.
                         let _ = tokio::time::timeout(CLEANUP_BUDGET, async {
@@ -236,7 +237,9 @@ async fn dispatch_requests(
                 let dispatch = dispatch.clone();
                 reaper.spawn(async move {
                     dispatch.manager.reap_idle().await;
-                    dispatch.manager.reap_idle_tabs().await;
+                    dispatch.manager.reap_idle_tabs(|profile, target| {
+                        dispatch.workspace.owns_target(profile, target)
+                    }).await;
                 });
             }
             Some(result) = reaper.join_next() => { result.map_err(io::Error::other)?; }

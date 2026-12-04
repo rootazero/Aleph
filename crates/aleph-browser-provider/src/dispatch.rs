@@ -8,14 +8,13 @@ use aleph_browser_provider_ipc::{
     QaObservation, QaRequest, Reply, Request, TransferId, TransferManifest,
 };
 use aleph_slot_api::browser::{
-    ActionTarget, BrowserCapabilities, BrowserContractError, BrowserFeature,
-    BrowserManagerContract, BrowserOperation, BrowserReply, BrowserRequest,
-    validate_browser_request,
+    validate_browser_request, ActionTarget, BrowserCapabilities, BrowserContractError,
+    BrowserFeature, BrowserManagerContract, BrowserOperation, BrowserReply, BrowserRequest,
 };
 use tokio::sync::{Mutex, RwLock};
 
 use crate::artifacts::{Artifacts, Stage};
-use crate::browser::backend::{BrowserBackend, get_active_tab};
+use crate::browser::backend::{get_active_tab, BrowserBackend};
 use crate::browser::cdp_backend::CdpBackend;
 use crate::browser::error::BrowserError;
 use crate::browser::manager::ProfileManager;
@@ -26,6 +25,7 @@ pub(crate) struct Dispatch {
     pub manager: ProfileManager,
     pub artifacts: Arc<Artifacts>,
     pub viewers: Arc<Viewers>,
+    pub(crate) workspace: crate::workspace::Workspace,
     legacy_guards: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     recordings: Mutex<HashMap<String, StagedRecording>>,
 }
@@ -223,6 +223,7 @@ impl Dispatch {
             settings: RwLock::new((revision, settings)),
             artifacts,
             viewers,
+            workspace: Default::default(),
             legacy_guards: Mutex::new(HashMap::new()),
             recordings: Mutex::new(HashMap::new()),
         }
@@ -281,6 +282,15 @@ impl Dispatch {
 
     pub async fn request(&self, request: Request) -> Result<Reply> {
         match request {
+            Request::Workspace {
+                principal,
+                operation,
+            } => self
+                .workspace
+                .execute(&self.manager, &principal, operation)
+                .await
+                .map(|result| Reply::Workspace { result })
+                .map_err(Into::into),
             Request::Execute { profile, operation } => {
                 let key = self.profile_key(&profile).await?;
                 let backend = self.manager.get_backend(&key)?;
@@ -501,7 +511,7 @@ impl Dispatch {
         backend: &CdpBackend,
         operation: &BrowserOperation,
     ) -> std::result::Result<(), BrowserError> {
-        use crate::browser::page_state::refs::{RefId, is_minted_shape};
+        use crate::browser::page_state::refs::{is_minted_shape, RefId};
 
         let (tab_id, target) = match operation {
             BrowserOperation::Click { tab_id, target }

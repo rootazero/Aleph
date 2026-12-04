@@ -8,6 +8,7 @@ mod render;
 mod runtime;
 mod transport;
 mod viewers;
+mod workspace;
 
 pub use transport::serve;
 
