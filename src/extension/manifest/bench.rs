@@ -30,7 +30,7 @@ pub(super) fn count(update: impl FnOnce(&mut Counts)) {
     });
 }
 
-fn measure(operation: impl FnOnce()) -> serde_json::Value {
+pub(super) fn measure(operation: impl FnOnce()) -> serde_json::Value {
     COUNTS.set(Some(Counts::default()));
     let start = Instant::now();
     operation();

@@ -278,6 +278,10 @@ use crate::extension::types::PluginOrigin;
 pub struct ClaudeCodeJsonAdapter;
 
 impl ManifestAdapter for ClaudeCodeJsonAdapter {
+    fn has_candidate_marker(&self, plugin_dir: &Path) -> bool {
+        inputs::is_file(plugin_dir.join(CC_PLUGIN_JSON))
+    }
+
     fn detect(&self, plugin_dir: &Path) -> bool {
         inputs::exists(plugin_dir.join(CC_PLUGIN_JSON))
     }

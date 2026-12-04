@@ -723,6 +723,43 @@ fn a_root_level_hooks_json_makes_a_plugin_candidate() {
     );
 }
 
+#[test]
+fn candidate_markers_include_package_metadata_without_claiming_generic_node_projects() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path();
+    let registry = crate::extension::manifest::adapter::AdapterRegistry::with_defaults();
+    assert!(!has_plugin_manifest(dir));
+    std::fs::write(dir.join("package.json"), r#"{"name":"generic-node"}"#).unwrap();
+    assert!(has_plugin_manifest(dir));
+    assert!(registry.parse_dir_fresh(dir).is_err());
+    std::fs::create_dir(dir.join("prompts")).unwrap();
+    std::fs::write(dir.join("prompts/greet.md"), "A Pi prompt.").unwrap();
+    assert!(has_plugin_manifest(dir));
+    assert_eq!(
+        registry.parse_dir_fresh(dir).unwrap().plugin_id,
+        "generic-node"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn scanner_follows_manifest_files_and_does_not_follow_contribution_directories() {
+    use std::os::unix::fs::symlink;
+
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("plugin");
+    let metadata = dir.join(".claude-plugin");
+    std::fs::create_dir_all(&metadata).unwrap();
+    let external = root.path().join("external");
+    std::fs::create_dir(&external).unwrap();
+    symlink(&external, dir.join("skills")).unwrap();
+    assert!(!has_plugin_manifest(&dir));
+    let manifest = external.join("plugin.json");
+    std::fs::write(&manifest, r#"{"name":"linked-metadata"}"#).unwrap();
+    symlink(manifest, metadata.join("plugin.json")).unwrap();
+    assert!(has_plugin_manifest(&dir));
+}
+
 /// A root that appears AFTER the scanner was built is found by the NEXT
 /// scan.
 ///

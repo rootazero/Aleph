@@ -1,10 +1,6 @@
 //! Plugin manifest parsing and validation
 //!
-//! Supported formats (in priority order):
-//! 1. `.claude-plugin/plugin.toml` (CC-compat, preferred)
-//! 2. `.claude-plugin/plugin.json` (CC-compat, read-only)
-//! 3. `aleph.plugin.toml` (deprecated — warn)
-//! 4. Auto-discover from well-known component directories
+//! Format selection and normalized filesystem observations are owned by `adapter`.
 
 pub mod adapter;
 pub mod adapters;
@@ -46,18 +42,10 @@ pub fn global_manifest_cache() -> &'static ManifestCache {
 
 /// Read the runtime metadata from the shared normalized package snapshot.
 pub fn parse_manifest_from_dir_cached_global(dir: &Path) -> ExtensionResult<PluginManifest> {
-    let output = adapter::AdapterRegistry::defaults()
-        .parse_declarations(dir)
-        .map_err(|error| ExtensionError::InvalidManifest {
-            path: dir.to_owned(),
-            message: error.to_string(),
-        })?;
-    output
-        .runtime_manifest
-        .ok_or_else(|| ExtensionError::InvalidManifest {
-            path: dir.to_owned(),
-            message: "Package has no runtime manifest".into(),
-        })
+    adapter::AdapterRegistry::defaults()
+        .read_runtime_manifest(dir, Some(global_manifest_cache()))
+        .map_err(|error| ExtensionError::invalid_manifest(dir, error.to_string()))?
+        .ok_or_else(|| ExtensionError::invalid_manifest(dir, "Package has no runtime manifest"))
 }
 
 // Re-export TOML types and parsing
@@ -163,92 +151,21 @@ pub const ALEPH_PLUGIN_MANIFEST: &str = "aleph.plugin.json";
 // Auto-Detection Parser
 // =============================================================================
 
-/// Parse a plugin manifest from a directory, consulting the process-wide
-/// manifest cache.
+/// Read the runtime metadata from a fresh package snapshot.
 pub fn parse_manifest_from_dir_sync(dir: &Path) -> ExtensionResult<PluginManifest> {
     parse_manifest_from_dir_sync_with(dir, None)
 }
 
-/// Synchronous version of `parse_manifest_from_dir` that consults and
-/// populates a [`ManifestCache`]. Cache hits skip the parse + deserialize
-/// entirely; the (path, size, mtime, ctime, dev, ino) tuple invalidates the
-/// entry on any in-place edit.
-///
-/// When `cache` is `None`, this is identical to
-/// [`parse_manifest_from_dir_sync`].
+/// Read runtime metadata using the supplied package cache, if present.
 pub fn parse_manifest_from_dir_sync_with(
     dir: &Path,
     cache: Option<&manifest_cache::ManifestCache>,
 ) -> ExtensionResult<PluginManifest> {
-    // 1. .claude-plugin/plugin.toml (CC-compat, preferred)
-    let cc_toml_path = dir.join(CC_PLUGIN_TOML);
-    if let Some(outcome) = try_cached_or_parse(&cc_toml_path, dir, cache, parse_cc_plugin_toml_sync)
-    {
-        return outcome;
-    }
-
-    // 2. .claude-plugin/plugin.json (CC-compat, read-only)
-    let cc_json_path = dir.join(CC_PLUGIN_JSON);
-    if let Some(outcome) = try_cached_or_parse(&cc_json_path, dir, cache, parse_cc_plugin_json_sync)
-    {
-        return outcome;
-    }
-
-    // 3. aleph.plugin.toml (deprecated — warn)
-    let aleph_toml_path = dir.join(ALEPH_PLUGIN_TOML);
-    if let Some(outcome) = try_cached_or_parse(&aleph_toml_path, dir, cache, |d| {
-        tracing::warn!(
-                "Plugin at {:?} uses deprecated aleph.plugin.toml format. Migrate to .claude-plugin/plugin.toml",
-                d
-            );
-        parse_aleph_plugin_toml_sync(d)
-    }) {
-        return outcome;
-    }
-
-    // 4. Auto-discover (no manifest file at all)
-    auto_discover_manifest(dir)
-}
-
-/// Look up the parsed manifest in `cache` for `manifest_path`; on miss, call
-/// `parser(dir)` to produce one and (if `cache` is provided) populate it.
-///
-/// Returns `None` when `manifest_path` does not exist on disk (caller should
-/// move to the next candidate). Returns `Some(result)` when the file
-/// existed — the inner `Result` propagates parse errors so the caller
-/// doesn't accidentally fall through to the next candidate on a bad
-/// manifest.
-fn try_cached_or_parse<F>(
-    manifest_path: &Path,
-    dir: &Path,
-    cache: Option<&manifest_cache::ManifestCache>,
-    parser: F,
-) -> Option<ExtensionResult<PluginManifest>>
-where
-    F: FnOnce(&Path) -> ExtensionResult<PluginManifest>,
-{
-    if !manifest_path.exists() {
-        return None;
-    }
-
-    if let Some(cache) = cache {
-        if let Ok(meta) = std::fs::metadata(manifest_path) {
-            if let Some(manifest) = cache.get(dir, manifest_path, &meta) {
-                return Some(Ok(manifest));
-            }
-        }
-    }
-
-    match parser(dir) {
-        Ok(manifest) => {
-            if let Some(cache) = cache {
-                if let Ok(meta) = std::fs::metadata(manifest_path) {
-                    cache.put(dir, manifest_path, &meta, manifest.clone());
-                }
-            }
-            Some(Ok(manifest))
-        }
-        Err(e) => Some(Err(e)),
+    match adapter::AdapterRegistry::defaults().read_runtime_manifest(dir, cache) {
+        Ok(Some(manifest)) => Ok(manifest),
+        Ok(None) => auto_discover_manifest(dir),
+        Err(error) if error.is::<adapter::NoManifestAdapter>() => auto_discover_manifest(dir),
+        Err(error) => Err(ExtensionError::invalid_manifest(dir, error.to_string())),
     }
 }
 

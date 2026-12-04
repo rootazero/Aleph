@@ -17,6 +17,10 @@ use super::foreign::{checked_path, relative_path};
 pub struct PiAdapter;
 
 impl ManifestAdapter for PiAdapter {
+    fn has_candidate_marker(&self, dir: &Path) -> bool {
+        inputs::is_dir(dir.join("prompts"))
+    }
+
     fn detect(&self, dir: &Path) -> bool {
         let manifest = dir.join("package.json");
         inputs::is_dir(dir.join("prompts"))
@@ -34,10 +38,25 @@ impl ManifestAdapter for PiAdapter {
     fn parse_if_detected(&self, dir: &Path) -> Result<Option<AdapterOutput>> {
         let manifest = dir.join("package.json");
         let conventional = inputs::is_dir(dir.join("prompts"));
-        let Some(package) = read_package(dir, &manifest, conventional)? else {
+        let has_manifest = inputs::is_file(&manifest);
+        if !has_manifest && !conventional {
             return Ok(None);
+        }
+        let root = inputs::canonicalize(dir)?;
+        let empty = Value::Object(Default::default());
+        let source;
+        let package = if has_manifest {
+            checked_path(&root, &manifest)?;
+            source = inputs::read_json(&manifest)?;
+            match source.as_ref() {
+                Ok(package) if conventional || package.get("pi").is_some() => package,
+                Err(error) if conventional => bail!("invalid {}: {error}", manifest.display()),
+                _ => return Ok(None),
+            }
+        } else {
+            &empty
         };
-        parse_pi(dir, &manifest, &package).map(Some)
+        parse_pi(dir, &root, &manifest, package).map(Some)
     }
 
     fn format_name(&self) -> &str {
@@ -49,31 +68,7 @@ impl ManifestAdapter for PiAdapter {
     }
 }
 
-/// The scanner admits a package file cheaply. The adapter turns it into a row
-/// only when Pi metadata or its conventional prompt directory is present.
-pub(crate) fn candidate_marker(dir: &Path) -> bool {
-    dir.join("package.json").is_file() || dir.join("prompts").is_dir()
-}
-
-fn read_package(dir: &Path, manifest: &Path, conventional: bool) -> Result<Option<Value>> {
-    if !inputs::is_file(manifest) {
-        return Ok(conventional.then(|| Value::Object(Default::default())));
-    }
-    let root = inputs::canonicalize(dir)?;
-    checked_path(&root, manifest)?;
-    let text = inputs::read_to_string(manifest)?;
-    match serde_json::from_str::<Value>(&text) {
-        Ok(package) if conventional || package.get("pi").is_some() => Ok(Some(package)),
-        Ok(_) => Ok(None),
-        Err(error) if conventional => {
-            Err(error).with_context(|| format!("invalid {}", manifest.display()))
-        }
-        Err(_) => Ok(None),
-    }
-}
-
-fn parse_pi(dir: &Path, manifest: &Path, package: &Value) -> Result<AdapterOutput> {
-    let root = inputs::canonicalize(dir)?;
+fn parse_pi(dir: &Path, root: &Path, manifest: &Path, package: &Value) -> Result<AdapterOutput> {
     let raw_name = package
         .get("name")
         .and_then(Value::as_str)
@@ -114,11 +109,11 @@ fn parse_pi(dir: &Path, manifest: &Path, package: &Value) -> Result<AdapterOutpu
     ] {
         let entries = config.and_then(|config| config.get(kind));
         let files = if explicit {
-            select_files(&root, manifest, entries, kind, &mut diagnostics)?
+            select_files(root, manifest, entries, kind, &mut diagnostics)?
         } else {
             let mut paths = BTreeSet::new();
             collect_files(
-                &root,
+                root,
                 &root.join(kind),
                 kind,
                 true,
@@ -183,7 +178,7 @@ fn parse_pi(dir: &Path, manifest: &Path, package: &Value) -> Result<AdapterOutpu
             manifest.display()
         );
     }
-    ImportDiagnostic::make_package_relative(&mut diagnostics, &root);
+    ImportDiagnostic::make_package_relative(&mut diagnostics, root);
     Ok(AdapterOutput {
         plugin_id: id.clone(),
         name: Some(raw_name.to_owned()),
