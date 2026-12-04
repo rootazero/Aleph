@@ -31,7 +31,7 @@
 //! * a closed host never delivers later mutations — `close` publishes the
 //!   closed bit and the source worker delivers a final closed snapshot.
 
-use crate::capability::backend::TOOL_NAMESPACE;
+use crate::capability::backend::{ToolBackendAdapter, TOOL_NAMESPACE};
 use crate::capability::descriptor::CapabilityId;
 use crate::capability::diagnostic_control::{
     DiagnosticError, DiagnosticLifecycle, DiagnosticStatus,
@@ -49,7 +49,7 @@ use crate::sync_primitives::{Arc, AtomicBool, AtomicU64, Mutex, Ordering, Poison
 use crate::tools::registry::{
     RegistryEntry, RegistryPublication, RegistrySnapshot, ToolHandlerRegistry,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
@@ -210,6 +210,17 @@ impl std::fmt::Debug for ProjectionEvent {
 struct QueueState {
     items: VecDeque<ProjectionEvent>,
     last_cursor: Cursor,
+    facet_members: Option<HashSet<String>>,
+}
+impl QueueState {
+    fn push_snapshot(&mut self, snapshot: HostSnapshot) {
+        if let Some(members) = &mut self.facet_members {
+            members.clear();
+            members.extend(snapshot.entries.keys().cloned());
+        }
+        self.last_cursor = snapshot.registry_cursor;
+        self.items.push_back(ProjectionEvent::Snapshot(snapshot));
+    }
 }
 
 /// The delivery state of one subscriber (default or attached handle).
@@ -227,12 +238,14 @@ impl ConsumerState {
             capacity >= MIN_PENDING_CAPACITY,
             "capacity {capacity} cannot represent an Invalidated+Snapshot pair"
         );
+        let facet_members = scope.facet.map(|_| HashSet::new());
         ConsumerState {
             scope,
             capacity,
             queue: Mutex::new(QueueState {
                 items: VecDeque::new(),
                 last_cursor: Cursor(0),
+                facet_members,
             }),
             wake: Notify::new(),
             closed: AtomicBool::new(false),
@@ -288,9 +301,7 @@ impl ConsumerState {
         } else {
             false
         };
-        q.items
-            .push_back(ProjectionEvent::Snapshot(snapshot.clone()));
-        q.last_cursor = snapshot.registry_cursor;
+        q.push_snapshot(snapshot);
         drop(q);
         self.wake.notify_one();
         backlog_cleared
@@ -305,9 +316,7 @@ impl ConsumerState {
             q.items.clear();
         }
         q.items.push_back(ProjectionEvent::Invalidated);
-        q.items
-            .push_back(ProjectionEvent::Snapshot(snapshot.clone()));
-        q.last_cursor = snapshot.registry_cursor;
+        q.push_snapshot(snapshot);
         drop(q);
         self.wake.notify_one();
     }
@@ -318,27 +327,74 @@ impl ConsumerState {
     /// `Invalidated` + truthful replacement `Snapshot` pair.
     fn enqueue_cohort(
         &self,
-        changes: Vec<CapabilityChange>,
+        changes: &[CapabilityChange],
         cursor: Cursor,
         replacement: HostSnapshot,
+        is_visible: impl Fn(&CapabilityChange) -> bool,
     ) {
         let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if cursor <= q.last_cursor {
             return;
         }
-        if changes.len() > self.capacity.saturating_sub(q.items.len()) {
+        let visible: Vec<_> = changes
+            .iter()
+            .filter_map(|change| match &mut q.facet_members {
+                Some(members) => project_facet_change(members, &replacement, change),
+                None => is_visible(change).then(|| change.clone()),
+            })
+            .collect();
+        if visible.len() > self.capacity.saturating_sub(q.items.len()) {
             q.items.clear();
             q.items.push_back(ProjectionEvent::Invalidated);
-            q.items
-                .push_back(ProjectionEvent::Snapshot(replacement.clone()));
-            q.last_cursor = replacement.registry_cursor;
+            q.push_snapshot(replacement);
         } else {
             q.items
-                .extend(changes.into_iter().map(ProjectionEvent::Change));
+                .extend(visible.into_iter().map(ProjectionEvent::Change));
             q.last_cursor = cursor;
         }
         drop(q);
         self.wake.notify_one();
+    }
+}
+fn project_facet_change(
+    members: &mut HashSet<String>,
+    snapshot: &HostSnapshot,
+    change: &CapabilityChange,
+) -> Option<CapabilityChange> {
+    let (id, revision) = match change {
+        CapabilityChange::Unregistered { id, .. } => {
+            return members.remove(&id.name).then(|| change.clone());
+        }
+        CapabilityChange::Registered { id, revision }
+        | CapabilityChange::Replaced { id, revision } => (id, revision),
+        CapabilityChange::Invalidated => return Some(change.clone()),
+    };
+    let entry = snapshot.entries.get(&id.name);
+    if entry.is_some_and(|entry| {
+        !ToolBackendAdapter::source_allowed(
+            &entry.descriptor.source,
+            &crate::extension::visibility::VisibilityCtx::for_authorized_run(),
+        )
+    }) {
+        return None;
+    }
+    match (members.contains(&id.name), entry.is_some()) {
+        (true, true) => Some(change.clone()),
+        (false, true) => {
+            members.insert(id.name.clone());
+            Some(CapabilityChange::Registered {
+                id: id.clone(),
+                revision: *revision,
+            })
+        }
+        (true, false) => {
+            members.remove(&id.name);
+            Some(CapabilityChange::Unregistered {
+                id: id.clone(),
+                revision: *revision,
+            })
+        }
+        (false, false) => None,
     }
 }
 
@@ -1847,13 +1903,10 @@ fn process_registry_publication(inner: &HostInner, publication: RegistryPublicat
         if consumer.is_closed() {
             continue;
         }
-        let visible = changes
-            .iter()
-            .filter(|change| inner.facade.change_in_scope(change, &consumer.scope))
-            .cloned()
-            .collect();
         let replacement = build_snapshot_from_cut(inner, &consumer.scope, &registry_cut);
-        consumer.enqueue_cohort(visible, cursor, replacement);
+        consumer.enqueue_cohort(&changes, cursor, replacement, |change| {
+            inner.facade.change_in_scope(change, &consumer.scope)
+        });
     }
 }
 
