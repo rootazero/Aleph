@@ -24,6 +24,10 @@ const MCP_CLIENT: &str = "@deepseek-ai/dsh-mcp-client";
 pub struct DshAdapter;
 
 impl ManifestAdapter for DshAdapter {
+    fn has_candidate_marker(&self, dir: &Path) -> bool {
+        inputs::is_file(dir.join("package.json"))
+    }
+
     fn detect(&self, dir: &Path) -> bool {
         inputs::read_to_string(dir.join("package.json"))
             .ok()
@@ -43,9 +47,9 @@ impl ManifestAdapter for DshAdapter {
         }
         let root = inputs::canonicalize(dir)?;
         super::foreign::checked_path(&root, &manifest)?;
-        let source = inputs::read_to_string(&manifest)
+        let source = inputs::read_json(&manifest)
             .with_context(|| format!("reading {}", manifest.display()))?;
-        let Ok(package) = serde_json::from_str::<Json>(&source) else {
+        let Ok(package) = source.as_ref() else {
             return Ok(None);
         };
         let Some(patch) = package.pointer("/dsh/bundle/patch") else {
@@ -58,7 +62,7 @@ impl ManifestAdapter for DshAdapter {
         let patch = super::foreign::relative_path(patch)?;
         let patch = super::foreign::checked_path(&root, &root.join(patch))?
             .context("dsh.bundle.patch does not exist")?;
-        parse_bundle(&root, &package, &patch).map(Some)
+        parse_bundle(&root, package, &patch).map(Some)
     }
 
     fn format_name(&self) -> &str {

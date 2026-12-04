@@ -394,6 +394,10 @@ use crate::extension::types::PluginOrigin;
 pub struct ClaudeCodeTomlAdapter;
 
 impl ManifestAdapter for ClaudeCodeTomlAdapter {
+    fn has_candidate_marker(&self, plugin_dir: &Path) -> bool {
+        inputs::is_file(plugin_dir.join(CC_PLUGIN_TOML))
+    }
+
     fn detect(&self, plugin_dir: &Path) -> bool {
         inputs::exists(plugin_dir.join(CC_PLUGIN_TOML))
     }

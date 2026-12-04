@@ -78,6 +78,11 @@ pub trait ManifestAdapter: Send + Sync {
     /// Returns true if `plugin_dir` contains a manifest this adapter can parse.
     fn detect(&self, plugin_dir: &Path) -> bool;
 
+    /// Cheap scanner prefilter. Detection may validate the contents of a marker.
+    fn has_candidate_marker(&self, plugin_dir: &Path) -> bool {
+        self.detect(plugin_dir)
+    }
+
     /// Parse the plugin directory and return all declared capabilities.
     fn parse(&self, plugin_dir: &Path) -> Result<AdapterOutput>;
 
@@ -164,6 +169,13 @@ impl AdapterRegistry {
             .sort_by_key(|a| std::cmp::Reverse(a.priority()));
     }
 
+    /// Check format markers without reading a manifest or a contribution body.
+    pub fn has_candidate_marker(&self, dir: &Path) -> bool {
+        self.adapters
+            .iter()
+            .any(|adapter| adapter.has_candidate_marker(dir))
+    }
+
     /// Read a package for a consumer that displays its contribution bodies.
     pub fn parse_dir(&self, dir: &Path) -> Result<AdapterOutput> {
         let mut output = self.parse_declarations(dir)?;
@@ -181,22 +193,57 @@ impl AdapterRegistry {
     /// Read normalized declarations, reusing the result while its inputs match.
     pub(crate) fn parse_declarations(&self, dir: &Path) -> Result<AdapterOutput> {
         if self.shared_cache {
-            if let Some(output) = super::global_manifest_cache().get_package(dir) {
-                return Ok(output);
-            }
+            return self
+                .read_cached(dir, super::global_manifest_cache())
+                .map(|package| package.output.clone());
         }
         self.parse_dir_fresh(dir)
     }
 
+    pub(super) fn read_runtime_manifest(
+        &self,
+        dir: &Path,
+        cache: Option<&super::ManifestCache>,
+    ) -> Result<Option<crate::extension::manifest::PluginManifest>> {
+        match cache {
+            Some(cache) => self
+                .read_cached(dir, cache)
+                .map(|package| package.output.runtime_manifest.clone()),
+            None => self
+                .read_observed(dir)
+                .map(|(output, _)| output.runtime_manifest),
+        }
+    }
+
+    fn read_cached(
+        &self,
+        dir: &Path,
+        cache: &super::ManifestCache,
+    ) -> Result<std::sync::Arc<super::manifest_cache::CachedPackage>> {
+        if let Some(package) = cache.get_package(dir) {
+            return Ok(package);
+        }
+        let (output, inputs) = self.read_observed(dir)?;
+        Ok(cache.put_package(dir, output, inputs))
+    }
+
     /// Re-read normalized declarations for installation and reload preflight.
     pub fn parse_dir_fresh(&self, dir: &Path) -> Result<AdapterOutput> {
-        let (result, inputs) = super::inputs::capture(|| self.read_package(dir));
-        let output = result?;
-        inputs.verify()?;
+        let (output, inputs) = self.read_observed(dir)?;
         if self.shared_cache {
             super::global_manifest_cache().put_package(dir, output.clone(), inputs);
         }
         Ok(output)
+    }
+
+    fn read_observed(
+        &self,
+        dir: &Path,
+    ) -> Result<(AdapterOutput, super::inputs::SourceObservations)> {
+        let (result, inputs) = super::inputs::capture(|| self.read_package(dir));
+        let output = result?;
+        inputs.verify()?;
+        Ok((output, inputs))
     }
 
     fn read_package(&self, dir: &Path) -> Result<AdapterOutput> {
@@ -539,6 +586,61 @@ mod tests {
     }
 
     #[test]
+    fn package_json_read_once_for_pi_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        std::fs::create_dir(dir.join("prompts")).unwrap();
+        std::fs::write(dir.join("prompts/greet.md"), "A Pi prompt.").unwrap();
+        std::fs::write(dir.join("package.json"), r#"{"name":"pi-once","pi":{}}"#).unwrap();
+        let registry = AdapterRegistry::with_defaults();
+        let measurement = super::super::bench::measure(|| {
+            let output = registry.parse_dir_fresh(dir).unwrap();
+            assert_eq!(output.plugin_id, "pi-once");
+            assert_eq!(output.capabilities.len(), 1);
+        });
+        // One read for the package descriptor and one for the prompt body.
+        assert_eq!(measurement["operations"]["content_reads"], 2);
+    }
+
+    #[test]
+    fn warm_package_reselects_on_format_marker_change() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let package = dir.join("package.json");
+        std::fs::create_dir(dir.join("prompts")).unwrap();
+        std::fs::write(dir.join("prompts/greet.md"), "A Pi prompt.").unwrap();
+        let registry = AdapterRegistry::with_defaults();
+        let assert_selected = |id| {
+            assert_eq!(registry.parse_declarations(dir).unwrap().plugin_id, id);
+            assert_eq!(registry.parse_dir_fresh(dir).unwrap().plugin_id, id);
+        };
+        std::fs::write(&package, r#"{"name":"pi-before","pi":{}}"#).unwrap();
+        assert_selected("pi-before");
+        std::fs::create_dir_all(dir.join("skills/sample")).unwrap();
+        std::fs::write(
+            dir.join("skills/sample/SKILL.md"),
+            "---\nname: sample\ndescription: A sample skill.\n---\nUse this skill.\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("patch.yml"), "[]\n").unwrap();
+        std::fs::write(
+            &package,
+            r#"{"name":"dsh-after","pi":{},"dsh":{"bundle":{"patch":"patch.yml"}}}"#,
+        )
+        .unwrap();
+        assert_selected("dsh-after");
+        let aleph = dir.join("aleph.plugin.toml");
+        std::fs::write(
+            &aleph,
+            "[plugin]\nid=\"aleph-first\"\nname=\"Aleph first\"\nversion=\"1.0.0\"\nkind=\"static\"\n",
+        )
+        .unwrap();
+        assert_selected("aleph-first");
+        std::fs::remove_file(aleph).unwrap();
+        assert_selected("dsh-after");
+    }
+
+    #[test]
     fn cached_package_tracks_component_bytes_and_preferred_manifest() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
@@ -570,10 +672,14 @@ description: sample
         };
         write_skill("first body");
         assert!(has_body("first body"));
-        write_skill("revised body");
-        assert!(has_body("revised body"));
+        write_skill("other body");
+        assert!(has_body("other body"));
+        let replacement = skill_dir.join("replacement.md");
+        std::fs::rename(&body, &replacement).unwrap();
+        write_skill("third body");
+        assert!(has_body("third body"));
         std::fs::remove_file(body).unwrap();
-        assert!(!has_body("revised body"));
+        assert!(!has_body("third body"));
 
         std::fs::write(
             meta.join("plugin.toml"),
