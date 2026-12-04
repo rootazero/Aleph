@@ -23,6 +23,8 @@ pub(crate) enum ManagementError {
     Provider(#[from] SkillProviderError),
     #[error("skill '{0}' is absent from the current catalog")]
     Missing(String),
+    #[error("skill activation changed; read the current revision and retry")]
+    ActivationConflict,
     #[error("this skill has no credential to store")]
     NoCredential,
     #[error("skill credential is empty")]
@@ -67,6 +69,58 @@ impl<'a> Management<'a> {
         }
         rows.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
         Ok(rows)
+    }
+
+    pub(crate) async fn activation_entries(
+        &self,
+    ) -> Result<Vec<(SkillEntry, bool)>, ManagementError> {
+        let catalog = self
+            .provider
+            .catalog(&self.context, SkillAccess::Explicit)
+            .await?;
+        if catalog.entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let config = shared_skill_system().inner.config.read().await;
+        Ok(catalog
+            .entries
+            .iter()
+            .map(|entry| (entry.clone(), Self::activation(&config, entry)))
+            .collect())
+    }
+
+    fn activation(config: &super::config::SkillsConfig, entry: &SkillEntry) -> bool {
+        config
+            .get_entry(&entry.summary.metadata.id)
+            .and_then(|item| item.enabled)
+            != Some(false)
+    }
+
+    pub(crate) async fn set_activation(
+        &self,
+        id: &str,
+        enabled: bool,
+        current: impl Fn(&SkillEntry, bool) -> bool,
+    ) -> Result<(SkillEntry, bool), ManagementError> {
+        let entry = self.find(id).await?;
+        let system = shared_skill_system();
+        let mut config = system.inner.config.write().await;
+        let old = Self::activation(&config, &entry);
+        if !current(&entry, old) {
+            return Err(ManagementError::ActivationConflict);
+        }
+        if old != enabled {
+            let mut next = config.clone();
+            next.apply_update(
+                &entry.summary.metadata.id,
+                SkillConfigUpdate::SetEnabled(enabled),
+            );
+            next.save(&system.inner.config_path)?;
+            *config = next;
+            drop(config);
+            self.provider.invalidate(SkillCatalogChange::All);
+        }
+        Ok((entry, old != enabled))
     }
 
     async fn status_entry(&self, entry: &SkillEntry) -> SkillStatusEntry {

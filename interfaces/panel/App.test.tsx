@@ -1380,6 +1380,85 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(app.shows("Appearance")).toBe(false);
 });
 
+test("Web capability settings route uses the checkbox receipt and keeps MCP separate", async () => {
+  const cron = {
+    id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",
+    origin: "Aleph", aliases: ["/cron"], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "cron-1",
+  };
+  const mcp = {
+    ...cron, id: "mcp:fixture", kind: "mcp", category: "MCP", label: "MCP fixture",
+    origin: "Local", aliases: ["/mcp:fixture"], revision: "mcp-1",
+  };
+  const changed = {
+    ...cron, configured_enabled: false, runtime_state: "restart_required", revision: "cron-2",
+  };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "capabilities.settings.list": () => ({ items: [cron, mcp] }),
+      "capabilities.settings.set": () => ({ item: changed, outcome: "restart_required" }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "commands" }),
+  } } });
+  await app.waitFor("Scheduled jobs");
+  expect(app.shows("MCP fixture")).toBe(false);
+  await app.press("Scheduled jobs");
+  await app.waitFor("Saved. Restart the Gateway to apply this change.");
+  expect(app.shows("Aleph · /cron · restart required · Currently enabled")).toBe(true);
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+    { id: "builtin:cron_manage", enabled: false, revision: "cron-1" },
+  ]);
+  await app.host.send("aleph.route.changed", { settings: "mcp" });
+  await app.waitFor("MCP fixture");
+  expect(app.shows("Scheduled jobs")).toBe(false);
+});
+
+test("Desktop capability settings refresh a conflict and ignore a late older list", async () => {
+  const item = {
+    id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",
+    origin: "Aleph", aliases: ["/cron"], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "cron-1",
+  };
+  const current = { ...item, configured_enabled: false, effective_enabled: false, runtime_state: "disabled", revision: "cron-2" };
+  let completeOldRead: (value: { items: Array<typeof item> }) => void = () => {};
+  const oldRead = new Promise<{ items: Array<typeof item> }>((resolve) => { completeOldRead = resolve; });
+  let lists = 0;
+  let writes = 0;
+  const base = gateway({
+    "capabilities.settings.list": () => {
+      lists += 1;
+      if (lists === 2) return oldRead;
+      return { items: [lists === 1 ? item : current] };
+    },
+  });
+  const app = await openPanel({ host: { handlers: {
+    ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "capabilities.settings.set") return base["aleph.rpc"](call);
+      writes += 1;
+      return writes === 1
+        ? { error: { code: -32602, message: "Conflict", data: { kind: "revision_conflict" } } }
+        : { result: { item: current, outcome: "apply_failed", message: "Fixture provider unavailable" } };
+    },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.waitFor("Scheduled jobs");
+  const pendingEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await app.waitUntil(() => rpcCalls(app, "capabilities.settings.list") === 2);
+  await app.press("Scheduled jobs");
+  await app.waitFor("This setting changed. Review its current value and try again.");
+  await app.waitFor("Aleph · /cron · disabled");
+  completeOldRead({ items: [item] });
+  await pendingEvent;
+  await app.press("Scheduled jobs");
+  await app.waitFor("Fixture provider unavailable");
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+    { id: item.id, enabled: false, revision: "cron-1" },
+    { id: item.id, enabled: true, revision: "cron-2" },
+  ]);
+});
+
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
   let pending = [
     { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },

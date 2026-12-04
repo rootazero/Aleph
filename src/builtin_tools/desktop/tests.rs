@@ -2506,10 +2506,12 @@ mod effect_grading {
         let mut set_b = leaf("set_value");
         set_b.text = Some("b".into());
         let mut args = make_args("batch");
-        args.actions = vec![set_a, set_b];
+        args.actions = vec![set_a, leaf("screenshot"), set_b];
         let out = AlephTool::call(&tool(true), args).await.unwrap();
         assert!(out.success, "batch failed: {:?}", out.message);
-        assert_eq!(out.data.unwrap()["effect"], "confirmed");
+        let data = out.data.unwrap();
+        assert_eq!(data["effect"], "confirmed");
+        assert_eq!(data["delivered_count"], 2);
     }
 
     #[tokio::test]
@@ -2521,17 +2523,18 @@ mod effect_grading {
         bad_scroll.delta_x = Some(0.0);
         bad_scroll.delta_y = Some(0.0);
         let mut args = make_args("batch");
-        args.actions = vec![good_click, bad_scroll, leaf("click")];
+        args.actions = vec![leaf("screenshot"), good_click, bad_scroll, leaf("click")];
         let out = AlephTool::call(&tool(false), args).await.unwrap();
         assert!(!out.success);
         let data = out.data.unwrap();
         assert_eq!(data["effect"], "partial");
         assert_eq!(data["delivered_count"], 1);
-        assert_eq!(
-            data["results"].as_array().unwrap().len(),
-            2,
-            "the chain stops at the first failure"
-        );
+        let rows = data["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0]["status"], "completed");
+        assert_eq!(rows[1]["status"], "completed");
+        assert_eq!(rows[2]["status"], "failed");
+        assert_eq!(rows[3]["status"], "not_started");
     }
 }
 
@@ -3399,7 +3402,7 @@ pub(super) mod post_observation {
             let mut action = call(
                 case,
                 serde_json::json!({
-                    "action": "set_value", "element": token, "text": SECRET
+                    "action": "set_value", "element": token, "text": SECRET, "observe": "state"
                 }),
             );
             let approval_id = loop {
@@ -3436,16 +3439,23 @@ pub(super) mod post_observation {
             let output = result.value.to_string();
             assert_eq!(recorded_count(), 1, "{case}: {output}");
             if index == 0 {
-                assert!(output.contains("confirmed"), "{output}");
-                platform.assert_calls(&[Call::NativeAction(AxReferenceAction {
-                    reference: NativeAxReference {
-                        lease: "opaque fixture lease".into(),
-                        index: 3,
-                    },
-                    mutation: AxMutation::SetValue {
-                        value: SECRET.into(),
-                    },
-                })]);
+                let receipt: serde_json::Value =
+                    serde_json::from_str(result.value.as_str().expect("desktop receipt text"))
+                        .expect("desktop receipt JSON");
+                assert_eq!(receipt["data"]["effect"], "confirmed", "{output}");
+                assert_eq!(receipt["data"]["post_state"]["target_pid"], PID, "{output}");
+                platform.assert_calls(&[
+                    Call::NativeAction(AxReferenceAction {
+                        reference: NativeAxReference {
+                            lease: "opaque fixture lease".into(),
+                            index: 3,
+                        },
+                        mutation: AxMutation::SetValue {
+                            value: SECRET.into(),
+                        },
+                    }),
+                    Call::Focus(Some(PID)),
+                ]);
             } else {
                 assert!(output.contains("stale_reference"), "{output}");
             }
@@ -3488,17 +3498,37 @@ pub(super) mod post_observation {
             assert_eq!(settled.data.unwrap()["code"], "action_pending");
             tokio::task::yield_now().await;
         }
-        assert_eq!(platform.calls.lock().unwrap().len(), 2);
+        assert_eq!(platform.calls.lock().unwrap().len(), 3);
         platform.calls.lock().unwrap().clear();
         state.hold_native_action.store(false, Ordering::Release);
         state.native_action_unsettled.store(true, Ordering::Release);
         let token = TURN_CONTEXT.scope(turn.clone(), read()).await;
         let allowed_tool = DesktopTool::new().with_platform(platform.clone());
-        let uncertain = TURN_CONTEXT.scope(turn.clone(), AlephTool::call(
-            &allowed_tool,
-            serde_json::from_value(serde_json::json!({"action":"ax_action", "element":token, "ax_action_name":"AXPress"})).unwrap(),
-        )).await.unwrap();
-        assert_eq!(uncertain.data.unwrap()["code"], "action_outcome_unknown");
+        let uncertain = TURN_CONTEXT
+            .scope(
+                turn.clone(),
+                AlephTool::call(
+                    &allowed_tool,
+                    serde_json::from_value(serde_json::json!({
+                        "action": "batch", "observe": "state", "actions": [
+                            {"action":"ax_action", "element":token, "ax_action_name":"AXPress"},
+                            {"action":"cursor_position"},
+                        ]
+                    }))
+                    .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert!(!uncertain.success);
+        let data = uncertain.data.unwrap();
+        assert_eq!(data["code"], "action_outcome_unknown");
+        assert_eq!(data["delivered_count"], 0);
+        assert_eq!(data["results"][0]["status"], "delivery_unknown");
+        assert_eq!(data["results"][0]["data"]["code"], "action_outcome_unknown");
+        assert!(data["results"][0]["data"].get("post_state").is_none());
+        assert_eq!(data["results"][1]["status"], "not_started");
+        assert_eq!(platform.calls.lock().unwrap().len(), 1);
         let readback = TURN_CONTEXT.scope(turn.clone(), read_snapshot()).await;
         assert_eq!(readback.data.unwrap()["code"], "action_pending");
         state.launch_stamp.fetch_add(1, Ordering::Release);
@@ -4029,9 +4059,10 @@ pub(super) mod post_observation {
         assert_eq!(data["effect"], "partial");
         assert_eq!(data["delivered_count"], 1);
         let entries = data["results"].as_array().unwrap();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
         assert_eq!(entries[0]["data"]["post_state"]["target_pid"], PID);
         assert!(entries[1]["data"].get("post_state").is_none());
+        assert_eq!(entries[2]["status"], "not_started");
         assert_eq!(
             crate::tools::result_processing::hoist_inline_images(&mut data).len(),
             1

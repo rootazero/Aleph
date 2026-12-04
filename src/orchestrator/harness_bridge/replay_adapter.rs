@@ -1,23 +1,23 @@
-//! Bridge adapter: turns a [`ReplayRequest`] into a [`ReplayPermit`] backed by
-//! one frozen `RegistrySnapshot`, and runs the prepared handler on invoke.
-//!
-//! `prepare` is the fail-closed eligibility gate (contract C4/C5/C6): it
-//! refuses on `effective_input == None`, on a missing stored identity, on a
-//! closed registry, on an unknown tool name, and on any policy/schema/
-//! fingerprint drift — reading handler and descriptor from a single
-//! [`ToolHandlerRegistry::snapshot_state`] so they can never be paired across
-//! registry generations.
+//! Prepare the current canonical Tool for a durable recovery candidate.
 
 use futures::future::BoxFuture;
 
+use crate::capability::facade::{BackendLease, Reference, Zahir};
+use crate::capability::ownership::VisibilityScope;
+use crate::capability::zahir_facade::ZahirFacade;
+
 use crate::session::events::{now_ms, SessionEvent, TurnId};
 use crate::session::replay::{
-    ReplayInvoker, ReplayPermit, ReplayPrepare, ReplayPreparer, ReplayRequest,
+    ReplayCandidate, ReplayInvocation, ReplayInvoker, ReplayOutcome, ReplayPermit, ReplayPrepare,
+    ReplayPreparer,
 };
+use crate::session::store::{ReplayClaim, SessionEventStore};
+use crate::session::tool_execution::ToolExecutionKey;
+use crate::session::{SessionError, SessionId};
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::{ReplayPolicy, ToolCallIdentity};
 use crate::tools::handlers::ToolHandler;
-use crate::tools::registry::ToolHandlerRegistry;
+use crate::tools::registry::{CanonicalEntryLease, ToolHandlerRegistry};
 
 /// Sealed replay eligibility for one captured Safe handler generation.
 /// No public constructor, mutable fields, Clone, Default or serde support.
@@ -65,87 +65,136 @@ impl ReplayAdmissionToken {
 /// Concrete [`ReplayPreparer`] for the orchestrator bridge.
 pub struct ReplayAdapter {
     registry: Arc<ToolHandlerRegistry>,
+    facade: Option<Arc<ZahirFacade>>,
 }
 
 impl ReplayAdapter {
     #[must_use]
-    pub fn new(registry: Arc<ToolHandlerRegistry>) -> Self {
-        Self { registry }
+    pub fn new(registry: Arc<ToolHandlerRegistry>, facade: Arc<ZahirFacade>) -> Self {
+        Self {
+            registry,
+            facade: Some(facade),
+        }
+    }
+
+    #[cfg(test)]
+    fn fixture(registry: Arc<ToolHandlerRegistry>) -> Self {
+        Self {
+            registry,
+            facade: None,
+        }
     }
 }
 
 impl ReplayPreparer for ReplayAdapter {
-    fn prepare(&self, req: &ReplayRequest) -> ReplayPrepare {
-        // C4: the effective-input gate is first — refuse before any snapshot or
-        // eligibility read, so a `None` never reaches the registry.
-        if req.effective_input.is_none() {
-            return ReplayPrepare::Refused;
-        }
-        let Some(stored) = req.stored_identity else {
+    fn prepare(&self, session: &SessionId, candidate: &ReplayCandidate) -> ReplayPrepare {
+        let Some(lease) = self.registry.capture_entry(&candidate.tool_name) else {
             return ReplayPrepare::Refused;
         };
-        let snapshot = self.registry.snapshot_state(); // C6: one snapshot
-        if snapshot.is_closed() {
-            return ReplayPrepare::Refused;
-        }
-        let Some(entry) = snapshot.entry(&req.tool_name) else {
-            return ReplayPrepare::Refused;
-        };
-        if entry.cold.is_some() {
-            // Replay claims are consumed before PermitInvoker runs. A Cold
-            // declaration would otherwise consume a claim and fail after the
-            // handler rebinds to Ready, so replay stays mounted-only.
-            return ReplayPrepare::Refused;
-        }
+        let entry = lease.entry();
+        let stored = candidate.identity;
         let current = ToolCallIdentity::from_descriptor(&entry.descriptor);
-        // C5: predicate parity with `boundary_repair::replay_decision`, plus the
-        // `closed`/`effective_input` gates above.
-        if stored.replay_policy != ReplayPolicy::Safe
+        if entry.cold.is_some()
+            || stored.replay_policy != ReplayPolicy::Safe
             || current.replay_policy != ReplayPolicy::Safe
             || stored.schema_version != current.schema_version
             || stored.replay_contract_fingerprint != current.replay_contract_fingerprint
             || stored.replay_contract_fingerprint.is_none()
-        // both Some + equal
         {
             return ReplayPrepare::Refused;
         }
-        let effective_input = req.effective_input.as_ref().cloned().unwrap_or_default();
-        ReplayPrepare::Ready(ReplayPermit::new(Box::new(PermitInvoker {
+        let authority = if let Some(facade) = &self.facade {
+            if !crate::builtin_tools::runtime_control::MemoryRuntimeStatusTool::owns_replay_contract(
+                &entry.descriptor,
+                &candidate.input,
+            ) {
+                return ReplayPrepare::Refused;
+            }
+            let Ok(backend) = facade.resolve_with_capture(
+                Reference {
+                    id: crate::capability::descriptor::CapabilityId {
+                        namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                        name: entry.descriptor.name.clone(),
+                    },
+                    visibility: VisibilityScope::default(),
+                },
+                lease.clone(),
+            ) else {
+                return ReplayPrepare::Refused;
+            };
+            Some((facade.clone(), backend))
+        } else {
+            None
+        };
+        let key = &candidate.dispatch.key;
+        let invoker = PermitInvoker {
+            authority,
+            registry: self.registry.clone(),
             handler: entry.handler.clone(),
             admission: ReplayAdmissionToken::new(
-                req.call_id.clone(),
-                req.tool_name.clone(),
+                key.call_id.clone(),
+                candidate.tool_name.clone(),
                 current,
-                effective_input.clone(),
+                candidate.input.clone(),
             ),
-            call_id: req.call_id.clone(),
-            turn_id: req.turn_id,
-            effective_input,
-        })))
+            call_id: key.call_id.clone(),
+            turn_id: key.turn_id,
+            max_result_tokens: entry.max_result_tokens,
+            effective_input: candidate.input.clone(),
+            lease,
+        };
+        ReplayPrepare::Ready(ReplayPermit::new(
+            session.clone(),
+            candidate.clone(),
+            Box::new(invoker),
+        ))
     }
 }
 
-/// The bridge-private permit inner: a handler captured from the frozen
-/// snapshot plus the call correlation needed to rebuild the outcome event.
 struct PermitInvoker {
+    authority: Option<(Arc<ZahirFacade>, BackendLease)>,
+    registry: Arc<ToolHandlerRegistry>,
+    lease: CanonicalEntryLease,
     handler: Arc<dyn ToolHandler>,
     admission: ReplayAdmissionToken,
     call_id: String,
     turn_id: TurnId,
+    max_result_tokens: Option<usize>,
     effective_input: serde_json::Value,
 }
 
+impl PermitInvoker {
+    fn authority_is_current(&self) -> bool {
+        self.lease.validate(&self.registry.canonical_publication())
+            && self
+                .authority
+                .as_ref()
+                .is_none_or(|(facade, lease)| facade.validate_lease(lease).is_ok())
+    }
+}
+
 impl ReplayInvoker for PermitInvoker {
-    fn invoke(self: Box<Self>, _claim_token: String) -> BoxFuture<'static, SessionEvent> {
+    fn invoke<'a>(
+        self: Box<Self>,
+        store: &'a dyn SessionEventStore,
+        claim: &'a ReplayClaim,
+    ) -> BoxFuture<'a, Result<ReplayInvocation, SessionError>> {
         Box::pin(async move {
+            if !store.validates_replay_claim(claim).await? || !self.authority_is_current() {
+                return Ok(ReplayInvocation::Refused);
+            }
+            // Keep the exact captured lease available through outcome delivery.
             let PermitInvoker {
+                authority,
                 handler,
                 admission,
                 call_id,
                 turn_id,
+                max_result_tokens,
                 effective_input,
+                lease,
+                registry,
             } = *self;
-            let at = now_ms();
             let invocation = crate::tools::dispatch_verdict::with_replay_admission(
                 admission,
                 handler.invoke(effective_input),
@@ -158,21 +207,69 @@ impl ReplayInvoker for PermitInvoker {
                 invocation,
             )
             .await;
-            match result {
-                Ok(output) => SessionEvent::ToolResult {
+            #[cfg(feature = "test-helpers")]
+            if authority.is_some() {
+                crate::session::replay_qa::observe("replay-entry").await;
+            }
+            if !store.validates_replay_claim(claim).await? {
+                return Ok(ReplayInvocation::Refused);
+            }
+            let at = now_ms();
+            let name = &lease.entry().descriptor.name;
+            let result = match result {
+                Ok(mut output) if authority.is_some() => {
+                    let budget = crate::tools::result_processing::resolve_result_budget(
+                        name,
+                        max_result_tokens,
+                    );
+                    let ingress = crate::tool_output::ingress::clean_for_ingress_of(
+                        name,
+                        &mut output.value,
+                        budget,
+                        Some(&call_id),
+                    );
+                    if budget.is_some_and(|limit| {
+                        crate::context::budget::pressure::estimate_tokens_smart(
+                            &ingress.model_facing,
+                        ) > limit
+                    }) {
+                        None
+                    } else {
+                        output.value = serde_json::Value::String(ingress.model_facing);
+                        Some(Ok(output))
+                    }
+                }
+                result => Some(result),
+            };
+            let event = match result {
+                Some(Ok(output)) => SessionEvent::ToolResult {
                     turn_id,
                     call_id,
                     output,
                     at,
                 },
-                Err(e) => SessionEvent::ToolError {
+                Some(Err(error)) => SessionEvent::ToolError {
                     turn_id,
                     call_id,
-                    error: e.to_string(),
+                    error: crate::tools::ScopedToolService::sanitize_tool_error(name, error)
+                        .to_string(),
                     delivery_unavailable: false,
                     at,
                 },
-            }
+                None => crate::session::replay::delivery_unavailable(&ToolExecutionKey {
+                    turn_id,
+                    call_id,
+                }),
+            };
+            Ok(ReplayInvocation::Outcome(ReplayOutcome::new(
+                event,
+                move || {
+                    lease.validate(&registry.canonical_publication())
+                        && authority
+                            .as_ref()
+                            .is_none_or(|(facade, lease)| facade.validate_lease(lease).is_ok())
+                },
+            )))
         })
     }
 }
@@ -302,58 +399,99 @@ mod tests {
         (Arc::new(registry), identity)
     }
 
-    fn request(
-        name: &str,
-        stored_identity: ToolCallIdentity,
-        effective_input: Option<Value>,
-    ) -> ReplayRequest {
-        ReplayRequest {
-            call_id: "call-1".into(),
+    fn session() -> SessionId {
+        SessionId::main("replay-adapter-test")
+    }
+
+    fn request(name: &str, identity: ToolCallIdentity, input: Option<Value>) -> ReplayCandidate {
+        use crate::session::replay::{RecoveryCut, ReplayDispatch};
+        use crate::session::tool_execution::{ReplayAttestation, ToolExecutionKey};
+        ReplayCandidate {
+            dispatch: ReplayDispatch {
+                request_seq: 2,
+                key: ToolExecutionKey {
+                    turn_id: TurnId::nil(),
+                    call_id: "call-1".into(),
+                },
+            },
+            cut: RecoveryCut {
+                head: 4,
+                retirement_generation: 0,
+            },
+            attempt_id: Uuid::nil(),
             tool_name: name.into(),
-            turn_id: Uuid::new_v4(),
-            effective_input,
-            stored_identity: Some(stored_identity),
+            identity,
+            input: input.unwrap(),
+            attestation: ReplayAttestation::Unsupported,
         }
     }
 
-    #[test]
-    fn none_effective_input_is_refused_before_any_registry_read() {
-        // Even a fully eligible Safe tool must be refused when `effective_input`
-        // is `None`: the gate is the first statement of `prepare` (C4), ahead of
-        // the snapshot and every eligibility read.
-        let (registry, identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry);
-        let req = request("safe_tool", identity, None);
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+    async fn admit(
+        req: ReplayCandidate,
+    ) -> (crate::session::store::SqliteEventStore, ReplayCandidate) {
+        use crate::session::replay::fixtures::{append_candidate, replay_store};
+        let session = session();
+        let store = replay_store(&session).await;
+        let req = append_candidate(
+            &store,
+            &session,
+            req.dispatch.key,
+            &req.tool_name,
+            req.input,
+            req.identity,
+        )
+        .await;
+        (store, req)
+    }
+
+    async fn invoke(
+        permit: ReplayPermit,
+        store: &dyn SessionEventStore,
+        req: &ReplayCandidate,
+    ) -> Option<SessionEvent> {
+        use crate::session::store::ReplayClaimResult;
+        let ReplayClaimResult::Claimed(mut claim) =
+            store.claim_replay_call(&session(), req).await.unwrap()
+        else {
+            panic!("durable fixture must reserve a claim");
+        };
+        match permit.invoke(store, &mut claim).await.unwrap() {
+            ReplayInvocation::Outcome(outcome) => Some(outcome.deliver(&req.dispatch.key, true)),
+            ReplayInvocation::Refused => None,
+        }
     }
 
     #[test]
     fn cold_safe_tool_is_refused_before_replay_claim() {
         let (registry, identity) = register_cold_safe("cold_tool");
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         let req = request("cold_tool", identity, Some(serde_json::json!({})));
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
     #[tokio::test]
     async fn some_effective_input_on_safe_tool_is_ready_and_invokes() {
         let (registry, identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         let req = request("safe_tool", identity, Some(serde_json::json!({"x": 1})));
-        let turn_id = req.turn_id;
+        let (store, req) = admit(req).await;
+        let turn_id = req.dispatch.key.turn_id;
 
-        let permit = match adapter.prepare(&req) {
+        let permit = match adapter.prepare(&session(), &req) {
             ReplayPrepare::Ready(p) => p,
             ReplayPrepare::Refused => panic!("expected Ready for a Safe, matching tool"),
         };
 
         // The permit is single-use: it is consumed here exactly once.
-        match permit.invoke("claim-token".into()).await {
-            SessionEvent::ToolResult {
+        match invoke(permit, &store, &req).await {
+            Some(SessionEvent::ToolResult {
                 turn_id: t,
                 call_id,
                 output,
                 ..
-            } => {
+            }) => {
                 assert_eq!(t, turn_id);
                 assert_eq!(call_id, "call-1");
                 assert_eq!(output.value, serde_json::json!({"tool": "safe_tool"}));
@@ -366,43 +504,55 @@ mod tests {
     fn closed_registry_is_refused() {
         let (registry, identity) = register_safe("safe_tool");
         registry.close();
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         let req = request("safe_tool", identity, Some(serde_json::json!({})));
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
 
     #[test]
     fn unknown_tool_name_is_refused() {
         let (registry, identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         let req = request("missing", identity, Some(serde_json::json!({})));
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
 
     #[test]
     fn unsafe_stored_policy_is_refused() {
         let (registry, identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         let mut stored = identity;
         stored.replay_policy = ReplayPolicy::Unsafe;
         let req = request("safe_tool", stored, Some(serde_json::json!({})));
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
 
     #[test]
     fn schema_version_mismatch_is_refused() {
         let (registry, identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         let mut stored = identity;
         stored.schema_version += 1;
         let req = request("safe_tool", stored, Some(serde_json::json!({})));
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
 
     #[test]
     fn fingerprint_drift_is_refused() {
         let (registry, _identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry);
+        let adapter = ReplayAdapter::fixture(registry);
         // A different audited implementation contract yields a different
         // fingerprint, so the stored identity must refuse even though policy and
         // schema still match.
@@ -414,7 +564,10 @@ mod tests {
             ..safe_desc("safe_tool")
         });
         let req = request("safe_tool", drifted, Some(serde_json::json!({})));
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
 
     struct ScopeProbe {
@@ -507,9 +660,10 @@ mod tests {
             ToolCallIdentity::from_descriptor(&entry.descriptor),
             Some(serde_json::json!({"original": true})),
         );
+        let (store, req) = admit(req).await;
         assert!(crate::tools::current_dispatch_verdict().is_none());
-        let adapter = ReplayAdapter::new(registry);
-        let permit = match adapter.prepare(&req) {
+        let adapter = ReplayAdapter::fixture(registry);
+        let permit = match adapter.prepare(&session(), &req) {
             ReplayPrepare::Ready(p) => p,
             ReplayPrepare::Refused => panic!("valid Safe replay must prepare"),
         };
@@ -517,7 +671,7 @@ mod tests {
             crate::tools::current_dispatch_verdict().is_none(),
             "prepare never publishes authority"
         );
-        let event = permit.invoke("claim".into()).await;
+        let event = invoke(permit, &store, &req).await;
         assert!(
             crate::tools::current_dispatch_verdict().is_none(),
             "replay scope must end"
@@ -532,21 +686,21 @@ mod tests {
             "only the prepared parent reaches the raw effect"
         );
         match event {
-            SessionEvent::ToolResult { output, .. } => assert_eq!(
+            Some(SessionEvent::ToolResult { output, .. }) => assert_eq!(
                 output.value,
                 serde_json::json!({
                     "input_denied": true, "call_denied": true, "actor_denied": true,
                     "child_denied_without_dispatch_proof": true,
                 })
             ),
-            other => panic!("prepared parent must succeed: {other:?}"),
+            _ => panic!("prepared parent must succeed"),
         }
         let after = crate::approval::with_call_identity(
             Some(crate::approval::CallIdentity {
                 turn_id: TurnId::nil(),
                 call_id: "call-1".into(),
             }),
-            entry.handler.invoke(req.effective_input.unwrap()),
+            entry.handler.invoke(req.input),
         )
         .await;
         assert!(
@@ -557,29 +711,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepared_replay_keeps_its_snapshot_and_error_clears_both_scopes() {
+    async fn prepared_replay_refuses_replaced_handler() {
         let registry = Arc::new(ToolHandlerRegistry::new());
         registry
             .register(safe_desc("safe_error"), handler("safe_error", true))
             .unwrap();
         let identity =
             ToolDescriptorLookup::tool_call_identity(registry.as_ref(), "safe_error").unwrap();
-        let adapter = ReplayAdapter::new(registry.clone());
+        let adapter = ReplayAdapter::fixture(registry.clone());
         let req = request("safe_error", identity, Some(serde_json::json!({})));
-        let permit = match adapter.prepare(&req) {
+        let (store, req) = admit(req).await;
+        let permit = match adapter.prepare(&session(), &req) {
             ReplayPrepare::Ready(p) => p,
             _ => panic!("matching Safe tool prepares"),
         };
-        // Replacement is not re-resolved by PermitInvoker. Its success would
-        // disguise the captured handler's error, so this is an effect assertion.
         registry
             .replace(safe_desc("safe_error"), handler("safe_error", false))
             .unwrap();
         assert!(crate::tools::current_dispatch_verdict().is_none());
-        let event = permit.invoke("claim".into()).await;
-        assert!(
-            matches!(event, SessionEvent::ToolError { ref error, .. } if error.contains("boom"))
-        );
+        let event = invoke(permit, &store, &req).await;
+        assert!(event.is_none());
         assert!(crate::tools::current_dispatch_verdict().is_none());
         assert!(crate::approval::current_tool_call_id().is_none());
         let entry = registry.resolve_entry("safe_error").unwrap();
@@ -594,79 +745,95 @@ mod tests {
         assert!(matches!(after, Err(ToolError::PermissionDenied { .. })));
     }
 
+    #[tokio::test]
+    async fn replay_validates_current_authority_at_entry_and_delivery() {
+        use crate::session::store::ReplayClaimResult;
+
+        for fail in [false, true] {
+            for (replace_owner, allowed) in [(true, true), (false, false)] {
+                let name = "safe_tool";
+                let registry = Arc::new(ToolHandlerRegistry::new());
+                registry
+                    .register(safe_desc(name), handler(name, fail))
+                    .unwrap();
+                let identity =
+                    ToolDescriptorLookup::tool_call_identity(registry.as_ref(), name).unwrap();
+                let (store, req) =
+                    admit(request(name, identity, Some(serde_json::json!({})))).await;
+                let adapter = ReplayAdapter::fixture(registry.clone());
+                let ReplayPrepare::Ready(permit) = adapter.prepare(&session(), &req) else {
+                    panic!("matching Safe tool must prepare");
+                };
+                let ReplayClaimResult::Claimed(mut claim) =
+                    store.claim_replay_call(&session(), &req).await.unwrap()
+                else {
+                    panic!("durable fixture must reserve a claim");
+                };
+                let ReplayInvocation::Outcome(outcome) =
+                    permit.invoke(&store, &mut claim).await.unwrap()
+                else {
+                    panic!("current lease must enter the handler");
+                };
+                if replace_owner {
+                    registry
+                        .replace(safe_desc(name), handler(name, false))
+                        .unwrap();
+                }
+                // Replacing the owner and losing policy independently withhold
+                // both successful and failed handler payloads.
+                let event = outcome.deliver(&req.dispatch.key, allowed);
+                assert!(matches!(
+                    event,
+                    SessionEvent::ToolError {
+                        delivery_unavailable: true,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+
     #[test]
-    fn missing_identity_current_unsafe_and_missing_contract_are_refused() {
+    fn current_unsafe_and_missing_contract_are_refused() {
         let (registry, identity) = register_safe("safe_tool");
-        let adapter = ReplayAdapter::new(registry.clone());
+        let adapter = ReplayAdapter::fixture(registry.clone());
         let mut req = request("safe_tool", identity, Some(serde_json::json!({})));
-        req.stored_identity = None;
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
-        req.stored_identity = Some(ToolCallIdentity {
+        req.identity = ToolCallIdentity {
             replay_contract_fingerprint: None,
             ..identity
-        });
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
-        req.stored_identity = Some(identity);
+        };
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
+        req.identity = identity;
         registry
             .replace(desc("safe_tool"), handler("safe_tool", false))
             .unwrap();
-        assert!(matches!(adapter.prepare(&req), ReplayPrepare::Refused));
+        assert!(matches!(
+            adapter.prepare(&session(), &req),
+            ReplayPrepare::Refused
+        ));
     }
 
     #[tokio::test]
-    async fn invoke_maps_ok_to_tool_result_and_err_to_tool_error() {
-        let turn_id = Uuid::new_v4();
-
-        let ok_invoker = PermitInvoker {
-            handler: handler("t", false),
-            admission: ReplayAdmissionToken::new(
-                "c-ok".into(),
-                "t".into(),
-                ToolCallIdentity::from_descriptor(&safe_desc("t")),
-                serde_json::json!({}),
-            ),
-            call_id: "c-ok".into(),
-            turn_id,
-            effective_input: serde_json::json!({}),
+    async fn admitted_handler_error_becomes_tool_error() {
+        let registry = Arc::new(ToolHandlerRegistry::new());
+        registry
+            .register(safe_desc("safe_error"), handler("safe_error", true))
+            .unwrap();
+        let identity =
+            ToolDescriptorLookup::tool_call_identity(registry.as_ref(), "safe_error").unwrap();
+        let (store, req) =
+            admit(request("safe_error", identity, Some(serde_json::json!({})))).await;
+        let adapter = ReplayAdapter::fixture(registry);
+        let ReplayPrepare::Ready(permit) = adapter.prepare(&session(), &req) else {
+            panic!("matching Safe tool prepares");
         };
-        match Box::new(ok_invoker).invoke("token".into()).await {
-            SessionEvent::ToolResult {
-                turn_id: t,
-                call_id,
-                output,
-                ..
-            } => {
-                assert_eq!(t, turn_id);
-                assert_eq!(call_id, "c-ok");
-                assert_eq!(output.value, serde_json::json!({"tool": "t"}));
-            }
-            _ => panic!("expected ToolResult"),
-        }
-
-        let err_invoker = PermitInvoker {
-            handler: handler("t", true),
-            admission: ReplayAdmissionToken::new(
-                "c-err".into(),
-                "t".into(),
-                ToolCallIdentity::from_descriptor(&safe_desc("t")),
-                serde_json::json!({}),
-            ),
-            call_id: "c-err".into(),
-            turn_id,
-            effective_input: serde_json::json!({}),
-        };
-        match Box::new(err_invoker).invoke("token".into()).await {
-            SessionEvent::ToolError {
-                turn_id: t,
-                call_id,
-                error,
-                ..
-            } => {
-                assert_eq!(t, turn_id);
-                assert_eq!(call_id, "c-err");
-                assert!(error.contains("boom"), "error body: {error}");
-            }
-            _ => panic!("expected ToolError"),
-        }
+        assert!(matches!(invoke(permit, &store, &req).await,
+            Some(SessionEvent::ToolError { error, delivery_unavailable: false, .. }) if error.contains("boom")
+        ));
+        assert!(crate::tools::current_dispatch_verdict().is_none());
+        assert!(crate::approval::current_tool_call_id().is_none());
     }
 }

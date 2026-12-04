@@ -53,6 +53,7 @@ pub mod bundled_sync;
 pub mod canvas;
 pub mod canvas_error;
 pub mod capabilities;
+pub(crate) mod capability_settings;
 pub mod channel;
 pub mod chat;
 pub(crate) mod chat_presentation;

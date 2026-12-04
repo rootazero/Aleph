@@ -722,7 +722,7 @@ impl McpFace {
     }
 }
 
-fn discovery_allowed(
+pub(crate) fn discovery_allowed(
     name: &str,
     descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
     tier: ExecTier,

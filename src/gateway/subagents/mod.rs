@@ -119,6 +119,10 @@ impl SubagentsCapability {
             .await;
     }
 
+    pub(crate) fn configured_admission(&self) -> bool {
+        self.server_executable.get().is_some() && *self.delivery_enabled.borrow()
+    }
+
     pub(crate) async fn ensure_enabled(&self) -> Result<(), ProviderFault> {
         self.supervisor.ensure_enabled().await
     }

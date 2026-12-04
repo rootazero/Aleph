@@ -14,9 +14,11 @@ type Skill = {
   disabled: boolean;
   eligible: boolean;
 };
+import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
+
 type SkillChange = { enabled: boolean } | { scope: Scope };
 
-export function GatewaySkills(props: { sdk: PanelSdk }) {
+export function GatewaySkills(props: { sdk: PanelSdk; capabilitySettings?: CapabilitySettingsModel | null }) {
   const { sdk } = props;
   const opened = signal(false);
   const skills = signal<Skill[]>([]);
@@ -116,10 +118,15 @@ export function GatewaySkills(props: { sdk: PanelSdk }) {
             <If when={selected()?.description}><Text>{selected()?.description}</Text></If>
             <Text>{selected()?.disabled ? "Disabled" : selected()?.eligible ? "Eligible" : "Ineligible"}</Text>
             <Text>{`Scope: ${selected()?.scope ?? ""}`}</Text>
-            <Button disabled={busy()} onPress={() => {
-              const skill = selected();
-              if (skill) void load(true, { id: skill.id, params: { enabled: skill.disabled } });
-            }}><Text>{selected()?.disabled ? "Enable skill" : "Disable skill"}</Text></Button>
+            <If when={props.capabilitySettings}>
+              {() => props.capabilitySettings && <CapabilityActivation model={props.capabilitySettings} kinds={["skill"]} filter={(item) => item.id === `skill:${selected()?.id}`} />}
+            </If>
+            <If when={!props.capabilitySettings || props.capabilitySettings.unsupported()}>
+              <Button disabled={busy()} onPress={() => {
+                const skill = selected();
+                if (skill) void load(true, { id: skill.id, params: { enabled: skill.disabled } });
+              }}><Text>{selected()?.disabled ? "Enable skill" : "Disable skill"}</Text></Button>
+            </If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={scopes}>
                 {(scope) => (

@@ -108,6 +108,7 @@ const ADMIN_PREFIXES: &[&str] = &[
     // --- Gateway trust boundary: tokens, tickets, devices, credentials ---
     "telecom.approval.", // operator-only private-read/disclosure control plane.
     "gateway.",          // token.{current,rotate}, ticket.{create,list,revoke},
+    "capabilities.settings.", // Server-wide activation settings are operator-only.
     "capabilities.terminal.", // PTY control is operator-only and effectful.
     "capabilities.desktop.", // Desktop observation and control require a paired operator.
     // devices.{list,revoke},

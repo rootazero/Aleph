@@ -36,6 +36,12 @@ cargo clippy --workspace --all-targets    # 先 just _stage-shell-placeholders�
 - **桌面宿主检查 / Desktop host check**：`cargo check -p aleph-nsh-shell`。Linux 安装 [NSH 系统依赖](LINUX_DESKTOP.md) 后编译。
 - 验证是怎么骗你的（数字 / 仪器 / 扫描边界 / 闸 / 命令陷阱）→ [FEATURE_LOCATOR 附录 C](FEATURE_LOCATOR.md) · 触发器 → 附录 E.10。
 
+### Gateway crash recovery QA / Gateway 崩溃恢复验收
+
+`qa/resume_boundary/run.sh` runs the real Gateway against an isolated home and a mock provider. The `replay-original`, `replay-claim` and `replay-entry` stages build with `test-helpers` to pause at three durable replay boundaries. `replay-denied`, `replay-withheld` and `replay-identity` exercise the refusal paths. Run `denied`, `parked` and `attribute` for the existing repair behavior. Use `SKIP_BUILD=1 ALEPH_QA_SERVER_BIN=/path/to/aleph-server` to select a previously built executable.
+
+`qa/resume_boundary/run.sh` 在独立主目录内运行真实 Gateway，并连接模拟模型服务。`replay-original`、`replay-claim` 与 `replay-entry` 使用 `test-helpers` 构建，在三个持久化边界暂停。`replay-denied`、`replay-withheld` 与 `replay-identity` 验证拒绝路径。运行 `denied`、`parked` 与 `attribute` 验证既有修复行为。可使用 `SKIP_BUILD=1 ALEPH_QA_SERVER_BIN=/path/to/aleph-server` 选择已构建的可执行文件。 [Evidence / 证据](../superpowers/runs/2026-12-04-zahir-production-replay.md)
+
 ---
 
 ## 工具链与版本

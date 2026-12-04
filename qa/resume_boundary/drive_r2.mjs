@@ -614,6 +614,105 @@ async function cmdDangle(marker = "qa-dangle", model = null, tier = null, key = 
   conn.close();
 }
 
+const replayDir = path.join(QA_ROOT, "replay-barriers");
+const replayMarks = (phase) => fs.readdirSync(replayDir).filter((mark) => mark.startsWith(`${phase}.`)).length;
+
+function replaySnapshot() {
+  const key = readSession();
+  const requested = rowsOfKind(key, "tool_call_requested").find((row) => row.payload.name === "memory_runtime_status");
+  const callId = requested?.payload.call_id;
+  const answers = ["tool_result", "tool_error"].flatMap((kind) =>
+    rowsOfKind(key, kind).filter((row) => row.payload.call_id === callId));
+  const cursors = withEvents((db) => db?.prepare(
+    `SELECT attempts, state FROM session_replay_cursors WHERE ${MAIN_WHERE} AND request_seq = ?`
+  ).all(...mainKeyParams(key), requested?.seq ?? 0) ?? []);
+  const admitted = rowsOfKind(key, "tool_execution_admitted").find((row) => row.payload.key?.call_id === callId);
+  const modelRequests = requests().filter(({ body }) =>
+    body?.tools?.length && userText(body).includes("qa-replay-status"));
+  const latestStarted = rowsOfKind(key, "run_started").at(-1);
+  const completed = latestStarted && rowsOfKind(key, "run_finished").some((row) =>
+    row.seq > latestStarted.seq && row.payload.run_id === latestStarted.payload.run_id);
+  return { requested, answers, cursors, admitted, modelRequests, completed };
+}
+
+async function cmdReplay(phase, expected = "") {
+  if (phase === "send") {
+    const conn = new Conn("driver");
+    await conn.open();
+    const started = await sendTurn(conn, "qa-replay-status please check memory", null);
+    fs.writeFileSync(SESSION_FILE, started.session_key);
+    conn.close();
+  }
+  if (["send", "replay-claim", "replay-entry"].includes(phase)) {
+    const observation = phase === "send" ? "original-admission" : phase;
+    check(Boolean(await until(() => replayMarks(observation) === 1, 60_000)), `reached ${observation} exactly once`);
+    const { requested, answers, cursors, admitted, modelRequests } = replaySnapshot();
+    check(Boolean(requested && admitted?.payload.attempt?.replay), "original request and attested admission are durable");
+    check(answers.length === 0, "the dispatch has no durable answer at the barrier", show(answers));
+    check(cursors.length === (phase === "send" ? 0 : 1) && cursors.every((row) => row.attempts === 1 && row.state === "active"), "barrier has the expected durable reservation", show(cursors));
+    check(replayMarks("original-entry") === 0, "the original handler never entered");
+    check(replayMarks("replay-handler") === (phase === "replay-entry" ? 1 : 0), "observed replay handler entry count");
+    check(modelRequests.length === 1, "the model has only seen the original turn", show(modelRequests.length));
+    return;
+  }
+  if (phase === "competing") {
+    const receipt = JSON.parse(fs.readFileSync(expected, "utf8"));
+    check(receipt.busy === 1 && receipt.resumed === 0, "the competing controller deferred without retriggering", show(receipt));
+    return;
+  }
+  if (phase === "expire") {
+    const db = new DatabaseSync(EVENTS_DB);
+    try {
+      const changed = db.prepare(`UPDATE session_replay_cursors SET lease_until = 0 WHERE ${MAIN_WHERE} AND state = 'active'`).run(...mainKeyParams(readSession()));
+      check(changed.changes === 1, "advanced the one dead process's lease past its deadline");
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (phase === "change-admission") {
+    const { admitted } = replaySnapshot();
+    const db = new DatabaseSync(EVENTS_DB);
+    try {
+      if (expected === "withheld") admitted.payload.attempt.input = "withheld";
+      else if (expected === "identity") admitted.payload.attempt.replay.fingerprint = `v1:${"f".repeat(64)}`;
+      else throw new Error(`unknown admission change ${expected}`);
+      const changed = db.prepare(`UPDATE session_events SET payload_json = ? WHERE ${MAIN_WHERE} AND seq = ? AND event_type = 'tool_execution_admitted'`).run(JSON.stringify(admitted.payload), ...mainKeyParams(readSession()), admitted.seq);
+      check(changed.changes === 1, `changed exactly one admission (${expected}) with the Gateway down`);
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  if (phase !== "final") throw new Error(`unknown replay step ${phase}`);
+  const observed = await until(() => {
+    const snapshot = replaySnapshot();
+    return snapshot.answers.length && snapshot.modelRequests.length >= 2 && snapshot.completed ? snapshot : null;
+  }, 60_000);
+  check(Boolean(observed), "a durable answer reached the resumed model and the run finished");
+  const { answers, cursors, modelRequests } = observed ?? replaySnapshot();
+  check(answers.length === 1, "exactly one durable answer for the original call", show(answers));
+  const answer = answers[0];
+  const refused = ["denied", "withheld", "identity"].includes(expected);
+  const repaired = refused || ["replay-claim", "replay-entry"].includes(expected);
+  let status = null;
+  if (typeof answer?.payload.output?.value === "string") {
+    status = JSON.parse(answer.payload.output.value);
+  }
+  check(repaired ? answer?.event_type === "tool_error" : status?.state === "off",
+    repaired ? "recovery persisted the repair error" : "the actual status response says Memory is Off", show(answer?.payload));
+  const expectedAttempts = refused ? 0 : 1;
+  check(cursors.length === expectedAttempts && cursors.every((row) => row.attempts === 1 && row.state === "answered"),
+    "persistent reservation count and terminal state match the scenario", show(cursors));
+  check(replayMarks("original-admission") === 1 && replayMarks("original-entry") === 0, "original admission did not enter the handler");
+  check(replayMarks("replay-claim") === expectedAttempts, "one observation for each durable reservation");
+  check(replayMarks("replay-handler") === Number(!refused && expected !== "replay-claim"), "replay handler entry count matches the scenario");
+  check(modelRequests.length === 2, "one original and one resumed model turn", show(modelRequests.length));
+  const delivered = JSON.stringify(modelRequests[1]?.body?.messages ?? []);
+  const resultMarker = repaired ? answer?.payload.error : '"state"';
+  check(Boolean(resultMarker) && delivered.includes(JSON.stringify(resultMarker).slice(1, -1)), "the resumed model received the persisted outcome");
+}
+
 /** The body of `cmdDangle`, on a connection the caller owns. */
 async function dangleOn(conn, marker, model = null, tier = null, key = null, requireAdmission = false) {
   const prior = key || (fs.existsSync(SESSION_FILE) ? readSession() : null);
@@ -2604,6 +2703,9 @@ const main = async () => {
       break;
     case "assert-dangling":
       await cmdAssertDangling(REST[0] ?? 1, ...REST.slice(1));
+      break;
+    case "replay":
+      await cmdReplay(...REST);
       break;
     case "claims-wire":
       await cmdClaimsWire();

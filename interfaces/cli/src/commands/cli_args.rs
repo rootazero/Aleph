@@ -432,6 +432,18 @@ pub enum ConfigAction {
         /// Value to set (JSON or plain string)
         value: String,
     },
+    /// List or change durable capability settings
+    Capabilities {
+        /// Print the current settings
+        #[arg(long)]
+        list: bool,
+        /// Set the state of a capability by its ID
+        #[arg(long, value_name = "ID", requires = "enabled", conflicts_with = "list")]
+        set: Option<String>,
+        /// New state for the capability
+        #[arg(value_name = "true|false", requires = "set", value_parser = clap::builder::BoolValueParser::new())]
+        enabled: Option<bool>,
+    },
     /// Validate current configuration
     Validate,
     /// Reload configuration on the server

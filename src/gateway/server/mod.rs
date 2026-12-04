@@ -848,6 +848,21 @@ impl GatewayServer {
         patcher: Arc<crate::ConfigPatcher>,
         vault: Arc<super::security::SharedTokenManager>,
     ) {
+        let settings_patcher = patcher.clone();
+        self.handlers_mut()
+            .register("capabilities.settings.list", move |request| {
+                super::handlers::capability_settings::list(request, settings_patcher.clone())
+            });
+        let settings_patcher = patcher.clone();
+        let settings_bus = self.event_bus.clone();
+        self.handlers_mut()
+            .register("capabilities.settings.set", move |request| {
+                super::handlers::capability_settings::set(
+                    request,
+                    settings_patcher.clone(),
+                    settings_bus.clone(),
+                )
+            });
         let bus = self.event_bus.clone();
         self.handlers_mut()
             .register("config.patch", move |request| {
@@ -2027,6 +2042,127 @@ pub enum GatewayError {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn capability_settings_rejects_stale_write_and_preserves_unrelated_edit() {
+        use crate::config::backup::ConfigBackup;
+        use crate::config::patcher::ConfigPatcher;
+        use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
+        use crate::gateway::security::{SecurityStore, SharedTokenManager};
+        use serde_json::{json, Value};
+
+        async fn request(
+            chain: &MiddlewareChain,
+            role: &str,
+            method: &str,
+            params: Value,
+        ) -> JsonRpcResponse {
+            let payload = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            let response = crate::gateway::caller_identity::CALLER_ROLE
+                .scope(Some(role.to_owned()), async {
+                    handler::process_request(&payload.to_string(), chain).await
+                })
+                .await;
+            serde_json::from_str(&response).unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("aleph.toml");
+        std::fs::write(&path, "[policies.terminal]\nenabled = false\n").unwrap();
+        let mut initial = crate::Config::default();
+        initial.policies.terminal.enabled = false;
+        let config = Arc::new(RwLock::new(initial));
+        let (_facade, source, _, _) =
+            terminal_tool_domain_with_config(Default::default(), config.clone());
+        let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let patcher = ConfigPatcher::new(
+            config.clone(),
+            path.clone(),
+            ConfigBackup::new(dir.path().join("backups"), 3),
+        )
+        .with_event_bus(server.event_bus().clone())
+        .with_terminal_capability_source(source.clone());
+        let vault = SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        );
+        server.register_config_patch_handler(Arc::new(patcher), Arc::new(vault));
+        let _router = server.build_router();
+        let chain = MiddlewareChain::new(
+            server.handlers().clone(),
+            Arc::new(RateLimiter::new(RateLimitConfig::default())),
+        );
+
+        let list = "capabilities.settings.list";
+        let set = "capabilities.settings.set";
+        let response = request(&chain, "operator", list, json!({})).await;
+        assert!(response.is_success(), "settings list: {:?}", response.error);
+        let listed = response.result.unwrap();
+        let terminal = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "terminal")
+            .expect("Terminal remains visible while disabled");
+        assert_eq!(terminal["configured_enabled"], false);
+        let edit = json!({"id": terminal["id"], "enabled": true, "revision": terminal["revision"]});
+        for (method, params) in [(list, json!({})), (set, edit.clone())] {
+            let response = request(&chain, "member", method, params).await;
+            assert_eq!(
+                response.error.unwrap().code,
+                crate::gateway::protocol::AUTH_REQUIRED
+            );
+        }
+        let response = request(
+            &chain,
+            "operator",
+            "config.patch",
+            json!({"path": "general", "patch": {"language": "en"}}),
+        )
+        .await;
+        assert!(
+            response.is_success(),
+            "unrelated config edit: {:?}",
+            response.error
+        );
+
+        let response = request(&chain, "operator", set, edit.clone()).await;
+        assert!(
+            response.is_success(),
+            "settings write: {:?}",
+            response.error
+        );
+        let receipt = response.result.unwrap();
+        assert_eq!(receipt["outcome"], "applied");
+        assert_eq!(receipt["item"]["effective_enabled"], true);
+        assert!(source.native_lifecycle_snapshot().unwrap().enabled);
+        assert_eq!(config.read().await.general.language.as_deref(), Some("en"));
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["policies"]["terminal"]["enabled"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(saved["general"]["language"].as_str(), Some("en"));
+
+        let mut stale = edit.clone();
+        stale["enabled"] = json!(false);
+        let response = request(&chain, "operator", set, stale).await;
+        assert_eq!(
+            response.error.unwrap().data.unwrap()["kind"],
+            "revision_conflict"
+        );
+        let mut unknown = edit.clone();
+        unknown["id"] = json!("unknown");
+        let response = request(&chain, "operator", set, unknown).await;
+        assert_eq!(
+            response.error.unwrap().data.unwrap()["kind"],
+            "unknown_setting"
+        );
+        let mut repeated = edit;
+        repeated["revision"] = receipt["item"]["revision"].clone();
+        let response = request(&chain, "operator", set, repeated).await;
+        assert_eq!(response.result.unwrap()["outcome"], "unchanged");
+    }
+
     #[tokio::test]
     async fn registered_terminal_discovery_and_config_keep_the_provider_cold() {
         use crate::capability::provider::ProviderState;

@@ -159,6 +159,9 @@ pub fn serialize_parsed_command(parsed: &crate::command::ParsedCommand) -> Optio
 
     let args = parsed.arguments.as_deref().unwrap_or("");
     let mut value = match &parsed.context {
+        CommandContext::Disabled => {
+            serde_json::json!({"type": "disabled", "command_name": parsed.command_name})
+        }
         CommandContext::Skill {
             skill_id,
             display_name,
@@ -191,6 +194,9 @@ pub fn serialize_parsed_command(parsed: &crate::command::ParsedCommand) -> Optio
             "args": args,
             "source": "custom",
         }),
+        CommandContext::McpServer { server_name } => serde_json::json!({
+            "type": "mcp_server", "server_name": server_name,
+        }),
         CommandContext::Mcp { server_name } => serde_json::json!({
             "type": "mcp",
             "server_name": server_name,
@@ -204,6 +210,9 @@ pub fn serialize_parsed_command(parsed: &crate::command::ParsedCommand) -> Optio
             "source": "slash_command",
         }),
     };
+    if parsed.tool_id.starts_with("builtin:") {
+        value["catalog_command_id"] = serde_json::Value::String(parsed.tool_id.clone());
+    }
     if let Some(owner) = &parsed.owning_plugin {
         value["owning_plugin"] = serde_json::Value::String(owner.clone());
     }
