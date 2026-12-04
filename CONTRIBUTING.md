@@ -36,7 +36,7 @@ The CLA ensures that:
 Please review [CLAUDE.md](CLAUDE.md) for architectural redlines and design principles. Key rules:
 
 - Core must not depend on platform-specific APIs (R1)
-- Core owns business rules and authorization. The Leptos/WASM Panel provides the shared business UI, and `desktop/nsh-shell` adapts it to the native window and system APIs (R2).
+- Core owns business rules and authorization. The NSH Panel provides the shared UI, and `desktop/nsh-shell` connects it to native windows and system APIs (R2).
 - Prefer Skills/MCP Servers over adding heavy dependencies to core (R3)
 
 ## License
