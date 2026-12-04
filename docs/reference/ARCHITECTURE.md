@@ -212,6 +212,10 @@ This closes only the provider-neutral Tool host and the source-backed Memory Res
 
 `ToolBackendAdapter` 在 canonical Tool registry 条目上判断 kind、namespace 精确匹配和 facet，并与完整 descriptor 共用 facet 推导。`ZahirFacade::describe` 读取一份 Tool publication，经来源可见性、作用域、special capability 优先级和 owner 可见性过滤后，为保留下来的工具返回完整 descriptor 与 canonical schema fingerprint。`ProjectionHost` 从捕获的 publication 选出 Tool identity，一次读取可见的 owner generation，再用这些 identity 从同一份 publication 取条目。Tool registry cursor 仍指向同一份 publication 时，订阅者也可收到 ownership invalidation 和新快照。快照是读面，调用准入继续经由 canonical handler 与实时所有权校验。
 
+A live facet-filtered subscription tracks the Tool names represented by its snapshot and queued changes. A registry replacement can add a Tool to the scope, remove it, or replace it within the scope. The host sends `Registered`, `Unregistered`, or `Replaced` at that publication's revision. On overflow, `Invalidated` and a fresh snapshot replace the pending changes and reset membership together.
+
+实时 facet 订阅记录快照和已入队变更所表示的 Tool 名称。注册表替换可使 Tool 进入、退出或留在作用域内，宿主以该次发布的 revision 发送 `Registered`、`Unregistered` 或 `Replaced`。队列溢出时，`Invalidated` 和新快照替换待发送变更，并同步重置成员集合。
+
 ### Current Generic Gateway source-owned capability read/lease slice / 当前 Generic Gateway 源所有 capability read/lease 切片（2026-10-30）
 
 The bounded Generic Gateway implementation now has a source-owned asynchronous read/lease surface over existing `ChannelRegistry` Bound entries. `describe_bound_capabilities`, `list_bound_capabilities`, and `project_bound_capabilities` share one source publication cut. `resolve_bound_capability` captures source evidence, validates provider generation and ownership without holding source locks, then revalidates the source cut before returning `BoundChannelCapture`. This is a derived read model over `ChannelRegistry`, `ProviderHandle`, and `OwnershipTree`; it is not a second registry, descriptor catalog, runtime table, `CapabilityBackend`, or universal `ZahirFacade` mount.
@@ -319,6 +323,8 @@ SQLite 会话事件流在同一事务提交请求和 `ToolExecutionTracked`。�
 The restart coordinator reads a retirement-aware snapshot. A tracked request without admission can prove that the handler did not enter. An admitted attempt without settlement has an unknown outcome. A settlement whose delivery is missing produces a marked recovery message. Chat history uses that same execution evidence for tool cards and the last-run summary. Legacy rows retain conservative verification semantics. Production startup installs the replay adapter. The coordinator supplies `effective_input: None`, so preparation refuses the replay and the boundary repair path records the appropriate recovery message. `EffectClaim` provides a separate reducer and event contract. Production Tool dispatch records execution through the Tool execution journal. Exactly-once effects require a separate external contract. [Feature locator](FEATURE_LOCATOR.md#durable-tool-session-recovery--工具会话耐久恢复)
 
 重启协调器读取包含软退休影响的快照。受跟踪请求缺少准入可证明 handler 未进入。已准入但未结算的尝试归为结果未知。有结算但缺交付时，恢复流程生成带标记的消息。聊天历史的工具卡片与最近运行摘要同样依据该执行凭据。旧记录继续使用保守验证语义。生产启动安装 Replay Adapter。协调器传入 `effective_input: None`，因此准备阶段拒绝重放，由边界修复路径记录相应的恢复消息。`EffectClaim` 单独提供 reducer 与事件契约。生产 Tool 调用由 Tool execution journal 记录执行证据。外部副作用的 exactly-once 需要独立契约。 [功能定位](FEATURE_LOCATOR.md#durable-tool-session-recovery--工具会话耐久恢复)
+
+The production replay proposal defines a pilot for one audited read-only built-in Tool. Activation requires durable proof of the original input, current scoped authorization, and SQLite restart and race tests. / 生产重放提案定义了仅覆盖一个受审计只读内置 Tool 的试点。启用前需验证原始输入的持久凭据、当前作用域授权，以及 SQLite 重启和竞态行为。 [Production replay design / 生产重放设计](../superpowers/specs/2026-12-04-zahir-production-replay-design.md)
 
 ### ACP session lifecycle ownership / ACP 会话生命周期所有权
 
