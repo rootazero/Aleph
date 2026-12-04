@@ -3364,6 +3364,7 @@ async fn start_server_body(
             // (§Phase 2B S4). Cloned before the spawn: the adapter needs its
             // own retained `Arc`, and this closure moves every capture.
             let tool_registry_for_replay = tool_registry_phase2.clone();
+            let facade_for_replay = projection_host.facade();
             tokio::spawn(async move {
                 let rr = reconciler.reconcile_candidates().await;
                 tracing::info!(
@@ -3398,6 +3399,7 @@ async fn start_server_body(
                     .with_replay_preparer(std::sync::Arc::new(
                         alephcore::orchestrator::harness_bridge::replay_adapter::ReplayAdapter::new(
                             tool_registry_for_replay,
+                            facade_for_replay,
                         ),
                     ));
                     let coordinator = std::sync::Arc::new(match state_db_for_resume {

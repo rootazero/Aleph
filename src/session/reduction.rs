@@ -44,6 +44,7 @@ use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
 use crate::session::events::{
     EventSeq, ParkReason, RunEnvelopeSnapshot, SessionEvent, SessionEventRecord, Timestamp, TurnId,
 };
+use crate::session::replay::{RecoveryCut, ReplayCandidate};
 use crate::session::store::{MarkerSlice, UndecodableRecord};
 use crate::session::store::{RecoveryEvents, RetiredToolExecutions};
 use crate::session::tool_execution::{self, ToolExecutionEvidence, ToolExecutionState};
@@ -393,6 +394,8 @@ pub struct RunReduction {
     /// a run that a dangling call can belong to.
     pub open_run: Option<RunStartFacts>,
     pub dangling: Vec<DanglingCall>,
+    pub recovery_cut: Option<RecoveryCut>,
+    pub replay_candidates: Vec<ReplayCandidate>,
     pub progress: RunProgress,
     /// Every REPORT kind found, in detection order. Never holds a REJECT kind
     /// — those come back as `Err`.
@@ -622,17 +625,22 @@ struct Dispatch<'a> {
 /// a log with no `RunStarted` holds exactly one run's worth of events, so the
 /// whole log IS the scope). Provenance is decided against `open_run`.
 pub fn reduce_run(events: &[SessionEventRecord]) -> Result<RunReduction, LogContradiction> {
-    reduce_run_with_retirement(events, &RetiredToolExecutions::default())
+    reduce_run_with_retirement(events, &RetiredToolExecutions::default(), None)
 }
 
 /// Fold a recovery snapshot without bringing retired payloads into the run.
 pub fn reduce_recovery_run(snapshot: &RecoveryEvents) -> Result<RunReduction, LogContradiction> {
-    reduce_run_with_retirement(&snapshot.events, &snapshot.retired_tool_executions)
+    reduce_run_with_retirement(
+        &snapshot.events,
+        &snapshot.retired_tool_executions,
+        snapshot.cut,
+    )
 }
 
 fn reduce_run_with_retirement(
     events: &[SessionEventRecord],
     retired: &RetiredToolExecutions,
+    cut: Option<RecoveryCut>,
 ) -> Result<RunReduction, LogContradiction> {
     let mut execution = std::collections::HashMap::<
         TurnId,
@@ -663,6 +671,14 @@ fn reduce_run_with_retirement(
         evidence_for(turn_id, call_id).map_or(ToolExecutionState::Legacy, |e| {
             e.recovery_state(retired.contains(turn_id, call_id))
         })
+    };
+    let matches_dispatch = |dispatch: &Dispatch<'_>, turn_id, call_id: &str| {
+        dispatch.call_id == call_id
+            && if state_for(turn_id, call_id) == ToolExecutionState::Legacy {
+                state_for(dispatch.turn_id, call_id) == ToolExecutionState::Legacy
+            } else {
+                dispatch.turn_id == turn_id
+            }
     };
     validate_slice(events)?;
 
@@ -814,13 +830,17 @@ fn reduce_run_with_retirement(
             // * no dispatch of this id at all.
             // The last two are `ParkedWithoutRequest` — reported, not acted on.
             SessionEvent::ToolCallParked {
-                call_id, reason, ..
+                turn_id,
+                call_id,
+                reason,
             } => {
-                let any_of_id = dispatches.iter().any(|d| d.call_id == call_id);
+                let any_of_id = dispatches
+                    .iter()
+                    .any(|d| matches_dispatch(d, *turn_id, call_id));
                 match dispatches
                     .iter_mut()
                     .rev()
-                    .find(|d| d.call_id == call_id && d.answered.is_none())
+                    .find(|d| matches_dispatch(d, *turn_id, call_id) && d.answered.is_none())
                 {
                     Some(d) if !d.denied => d.parked = Some(*reason),
                     None if any_of_id => {}
@@ -832,20 +852,24 @@ fn reduce_run_with_retirement(
             }
             // The gate was answered yes: the call went on to run, so from
             // here a crash is OUTCOME UNKNOWN again, not "never ran".
-            SessionEvent::ToolCallApproved { call_id, .. } => {
+            SessionEvent::ToolCallApproved {
+                turn_id, call_id, ..
+            } => {
                 if let Some(d) = dispatches
                     .iter_mut()
                     .rev()
-                    .find(|d| d.call_id == call_id && d.answered.is_none())
+                    .find(|d| matches_dispatch(d, *turn_id, call_id) && d.answered.is_none())
                 {
                     d.parked = None;
                 }
             }
-            SessionEvent::ToolCallDenied { call_id, .. } => {
+            SessionEvent::ToolCallDenied {
+                turn_id, call_id, ..
+            } => {
                 if let Some(d) = dispatches
                     .iter_mut()
                     .rev()
-                    .find(|d| d.call_id == call_id && d.answered.is_none())
+                    .find(|d| matches_dispatch(d, *turn_id, call_id) && d.answered.is_none())
                 {
                     d.denied = true;
                     // The denied arm speaks for it now; a park it was in is over.
@@ -858,15 +882,10 @@ fn reduce_run_with_retirement(
             | SessionEvent::ToolError {
                 turn_id, call_id, ..
             } => {
-                let state = state_for(*turn_id, call_id);
-                let dispatch = dispatches.iter_mut().rev().find(|d| {
-                    d.call_id == call_id
-                        && if state == ToolExecutionState::Legacy {
-                            state_for(d.turn_id, d.call_id) == ToolExecutionState::Legacy
-                        } else {
-                            d.turn_id == *turn_id
-                        }
-                });
+                let dispatch = dispatches
+                    .iter_mut()
+                    .rev()
+                    .find(|d| matches_dispatch(d, *turn_id, call_id));
                 match dispatch {
                     None => contradictions.push(LogContradiction::ReceiptWithoutDispatch {
                         call_id: call_id.clone(),
@@ -933,6 +952,7 @@ fn reduce_run_with_retirement(
 
     let open_seq = open_run.as_ref().map(|facts| facts.seq);
     let mut dangling = Vec::new();
+    let mut replay_candidates = Vec::new();
     for d in dispatches
         .iter()
         .filter(|d| d.answered.is_none() && !child_calls.contains(&(d.turn_id, d.call_id)))
@@ -954,6 +974,14 @@ fn reduce_run_with_retirement(
                 seq: d.seq,
             });
         }
+        if provenance == DanglingProvenance::ThisRestart && !d.denied && d.parked.is_none() {
+            if let Some(candidate) = cut.and_then(|cut| {
+                evidence_for(d.turn_id, d.call_id)?
+                    .replay_candidate(cut, retired.contains(d.turn_id, d.call_id))
+            }) {
+                replay_candidates.push(candidate);
+            }
+        }
         dangling.push(DanglingCall {
             call_id: d.call_id.to_string(),
             tool_name: d.tool_name.to_string(),
@@ -973,6 +1001,9 @@ fn reduce_run_with_retirement(
     }
     if let Some(first_seq) = unmarked_first {
         contradictions.push(LogContradiction::UnmarkedActivity { first_seq });
+    }
+    if !contradictions.is_empty() {
+        replay_candidates.clear();
     }
 
     let in_scope = |seq: EventSeq| run_anchor.is_none_or(|anchor| seq > anchor);
@@ -1006,6 +1037,8 @@ fn reduce_run_with_retirement(
         run_id,
         open_run,
         dangling,
+        recovery_cut: cut,
+        replay_candidates,
         progress,
         contradictions,
     })

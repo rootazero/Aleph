@@ -334,12 +334,23 @@ pub async fn register_builtin_routers_with_computer_use(
             name.clone(),
             Arc::clone(&tool_registry),
         ));
-        let descriptor = ToolCapabilityDescriptor::from_definition(&handler.definition(), 0);
+        let mut descriptor = ToolCapabilityDescriptor::from_definition(&handler.definition(), 0);
+        let tool = tool_registry.get_tool(&name);
+        use crate::builtin_tools::runtime_control::MemoryRuntimeStatusTool;
+        if name == <MemoryRuntimeStatusTool as crate::tools::AlephTool>::NAME
+            && descriptor.source == ToolSource::Builtin
+            && tool.is_some()
+        {
+            descriptor.replay_policy = crate::tools::descriptor::ReplayPolicy::Safe;
+            descriptor.implementation_contract =
+                Some(crate::tools::descriptor::ImplementationContract {
+                    id: MemoryRuntimeStatusTool::REPLAY_CONTRACT_ID.into(),
+                    version: "1".into(),
+                });
+        }
         // Capture the producer's actual result budget in the same admission as
         // the handler and descriptor. A missing metadata entry remains None.
-        let max_result_tokens = tool_registry
-            .get_tool(&name)
-            .and_then(|tool| tool.max_result_tokens);
+        let max_result_tokens = tool.and_then(|tool| tool.max_result_tokens);
         let result = match computer_use
             .as_ref()
             .filter(|_| crate::capability::computer_use::TOOL_NAMES.contains(&name.as_str()))
@@ -590,6 +601,76 @@ mod builtin_handler_tests {
         );
         tool.max_result_tokens = max_result_tokens;
         tool
+    }
+
+    #[tokio::test]
+    async fn memory_status_replay_is_published_as_safe_and_does_not_start_memory() {
+        use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+        use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
+        use crate::tools::descriptor::ReplayPolicy;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = MemoryRuntime::new(
+            MemoryRuntimeConfig {
+                metadata_path: dir.path().join("metadata.db"),
+                note_memory_dir: dir.path().join("notes"),
+                retrieval_tuning: Default::default(),
+            },
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        );
+        let builtins: Arc<dyn ToolRegistry> = Arc::new(
+            BuiltinToolRegistry::with_config(BuiltinToolConfig {
+                memory_runtime: Some(runtime.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap(),
+        );
+        let config = [
+            "memory_runtime_status",
+            "memory_runtime_start",
+            "memory_runtime_stop",
+        ];
+        let mut first_fingerprint = None;
+        for _ in 0..2 {
+            let registry = ToolHandlerRegistry::new();
+            let scope = register_builtin_routers(
+                &registry,
+                builtins.clone(),
+                config.into_iter().map(str::to_owned),
+            )
+            .await
+            .unwrap();
+            let snapshot = registry.snapshot_state();
+            let status = snapshot.entry(config[0]).unwrap();
+            assert_eq!(status.descriptor.replay_policy, ReplayPolicy::Safe);
+            let fingerprint = status.descriptor.replay_contract_fingerprint().unwrap();
+            assert_eq!(*first_fingerprint.get_or_insert(fingerprint), fingerprint);
+            for name in &config[1..] {
+                assert_eq!(
+                    snapshot.entry(name).unwrap().descriptor.replay_policy,
+                    ReplayPolicy::Unsafe
+                );
+            }
+            let value = status
+                .handler
+                .invoke(serde_json::json!({}))
+                .await
+                .unwrap()
+                .value;
+            assert_eq!(value["state"], "off");
+            assert!(status
+                .handler
+                .invoke(serde_json::json!({"start": true}))
+                .await
+                .is_err());
+            assert_eq!(
+                serde_json::to_value(runtime.status()).unwrap()["state"],
+                "off"
+            );
+            assert!(scope.dispose().await.all_ok());
+        }
     }
 
     #[tokio::test]
