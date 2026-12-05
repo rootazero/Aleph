@@ -1,4 +1,4 @@
-import { canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
+import { canvasArrow, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
 
 export type Reveal = {
   start_ms: number;
@@ -11,8 +11,6 @@ type ExportShape = PaintShape & {
   id: string;
   x: number;
   y: number;
-  text?: string;
-  title?: string;
   reveal?: Reveal;
 };
 
@@ -29,9 +27,10 @@ export function canvasSvg<T extends ExportShape>(bounds: Bounds, shapes: T[],
   const items = shapes.map((shape, index) => {
     const { x, y, w, h, reveal } = shape;
     const paint = canvasPaint(shape);
-    const clean = canvasOutline(shape);
+    const arrow = canvasArrow(shape);
+    const clean = canvasOutline(shape, arrow);
     const image = imageSource(shape);
-    const label = shape.text ?? shape.title;
+    const label = canvasLabel(shape, arrow);
     const animate = (attribute: string, from: number, to: number) => {
       if (!reveal) return "";
       const curve = reveal.ease === "ease_in_out" ? "0.42 0 0.58 1" : "0.2 0.65 0.3 1";
@@ -49,11 +48,14 @@ export function canvasSvg<T extends ExportShape>(bounds: Bounds, shapes: T[],
         const dash = draw ? ' pathLength="1" stroke-dasharray="1" stroke-dashoffset="1"'
           : paint.dash.length ? ` stroke-dasharray="${paint.dash.join(" ")}"` : "";
         body += `<path d="${path}" fill="none" stroke="${paint.color}" stroke-width="${paint.width}"${dash}>${draw ? animate("stroke-dashoffset", 1, 0) : ""}</path>`;
+        for (const mark of arrow?.heads ?? []) {
+          body += `<path d="${mark.path}" fill="${mark.fill ? paint.color : "none"}" stroke="${paint.color}" stroke-width="${paint.width}"/>`;
+        }
       }
     }
     if (label) {
-      const lines = label.split("\n").slice(0, Math.max(1, Math.floor((h - 16) / 18)));
-      body += lines.map((line, row) => `<text x="8" y="${22 + row * 18}" fill="#172235" font-family="sans-serif" font-size="14">${escapeXml(line)}</text>`).join("");
+      const anchor = label.center ? ' text-anchor="middle"' : "";
+      body += label.lines.map((line, row) => `<text x="${label.x}" y="${label.y + label.size + row * 18}"${anchor} fill="${label.color}" font-family="sans-serif" font-size="${label.size}">${escapeXml(line)}</text>`).join("");
     }
     if (reveal?.mode === "wipe") {
       return `<g transform="translate(${x} ${y})"><clipPath id="reveal-${index}"><rect x="-5" y="-5" width="0" height="${h + 10}">${animate("width", 0, w + 10)}</rect></clipPath><g clip-path="url(#reveal-${index})">${body}</g></g>`;

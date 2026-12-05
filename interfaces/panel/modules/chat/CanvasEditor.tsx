@@ -6,22 +6,17 @@ import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
 import { CanvasDecks, type CanvasDeck } from "./CanvasDecks";
-import { playableDeckFrames, presentationViewport } from "./canvasGeometry";
-import { canvasOutline, canvasPaint, type CanvasStyle } from "./canvasPaint";
+import { playableDeckFrames, presentationClip, presentationViewport } from "./canvasGeometry";
+import { canvasArrow, canvasExportBounds, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
 import { canvasSvg, type Reveal } from "./canvasExport";
 
 export type CanvasAttachment = { name: string; mime_type: string; data: string };
 export type CanvasSendResult = "sent" | "refused" | "unknown";
 
-type Shape = {
-  id: string; type: string; x: number; y: number; w: number; h: number; z: string;
-  text?: string; title?: string; form?: string; d?: string; closed?: boolean; asset_id?: string;
-  natural_w?: number; natural_h?: number;
-  points?: [number, number, number][];
-  style?: CanvasStyle;
+type Shape = PaintShape & {
+  id: string; x: number; y: number; z: string;
+  asset_id?: string; natural_w?: number; natural_h?: number;
   reveal?: Reveal;
-  start?: { x: number; y: number };
-  end?: { x: number; y: number };
   prompt?: string; reference_asset_ids?: string[]; status?: "draft" | "pending" | "done" | "failed";
 };
 type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[]; decks: CanvasDeck[] } };
@@ -53,6 +48,7 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
   outline: (shape: Shape, clean: string, width: number) => Path2D, image?: string) {
   const { x, y, w, h } = shape;
   const paint = canvasPaint(shape);
+  const arrow = canvasArrow(shape);
   cx.save();
   cx.lineWidth = paint.width;
   cx.strokeStyle = paint.color;
@@ -60,23 +56,30 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
   if (image) {
     cx.drawImage(image, x, y, w, h);
   } else {
-    const clean = canvasOutline(shape);
+    const clean = canvasOutline(shape, arrow);
     if (clean) {
       cx.save();
       cx.translate(x, y);
       if (paint.fill) cx.fill(new Path2D(clean));
       cx.setLineDash(paint.dash);
       cx.stroke(outline(shape, clean, paint.width));
+      cx.setLineDash([]);
+      for (const mark of arrow?.heads ?? []) {
+        const path = new Path2D(mark.path);
+        if (mark.fill) cx.fill(path);
+        cx.stroke(path);
+      }
       cx.restore();
     }
   }
-  const label = shape.text ?? shape.title;
+  const label = canvasLabel(shape, arrow);
   if (label) {
-    cx.fillStyle = "#172235";
-    cx.font = "14px sans-serif";
+    cx.fillStyle = label.color;
+    cx.font = `${label.size}px sans-serif`;
     cx.textBaseline = "top";
-    for (const [index, line] of label.split("\n").slice(0, Math.max(1, Math.floor((h - 16) / 18))).entries()) {
-      cx.fillText(line, x + 8, y + 8 + index * 18);
+    cx.textAlign = label.center ? "center" : "left";
+    for (const [index, line] of label.lines.entries()) {
+      cx.fillText(line, x + label.x, y + label.y + index * 18);
     }
   }
   if (selected) {
@@ -417,8 +420,7 @@ export function CanvasEditor(props: {
     const current = () => active() && ready() && !saving() && document()?.canvas.revision === revision;
     const items = shape.type === "frame" ? ordered().filter((item) => item.x < shape.x + shape.w &&
       item.y < shape.y + shape.h && item.x + item.w > shape.x && item.y + item.h > shape.y) : [shape];
-    const { x, y, w, h } = shape;
-    const bounds = { x: x - 5, y: y - 5, w: Math.max(1, w) + 10, h: Math.max(1, h) + 10 };
+    const bounds = canvasExportBounds(shape);
     const image = (item: Shape) => item.type === "image" ? assets().get(`image:${item.asset_id}`) : undefined;
     exporting.set(true);
     notice.set(null);
@@ -719,10 +721,12 @@ export function CanvasEditor(props: {
             const moving = preview();
             return moving?.id === shape().id ? moving : shape();
           };
-          return <If when={assets().has(key())}>
+          const clip = () => presentationClip(slide(), geometry(), transform().scale);
+          return <If when={assets().has(key()) && clip() !== null}>
             <CanvasHtmlFrame html={assets().get(key()) ?? ""}
               style={{ position: "absolute", left: transform().x + geometry().x * transform().scale, top: transform().y + geometry().y * transform().scale,
                 width: geometry().w * transform().scale, height: geometry().h * transform().scale,
+                clipPath: clip() ?? "none",
                 pointerEvents: !slide() && selection() === shape().id && !preview() ? "auto" : "none" }} />
           </If>;
         }}

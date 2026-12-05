@@ -7,6 +7,16 @@ export function presentationViewport(slide: Bounds, viewport: { width: number; h
     y: (viewport.height - slide.h * scale) / 2 - slide.y * scale };
 }
 
+export function presentationClip(slide: Bounds | null | undefined, shape: Bounds, scale: number): string | null | undefined {
+  if (!slide) return undefined;
+  const top = Math.max(0, slide.y - shape.y);
+  const right = Math.max(0, shape.x + shape.w - slide.x - slide.w);
+  const bottom = Math.max(0, shape.y + shape.h - slide.y - slide.h);
+  const left = Math.max(0, slide.x - shape.x);
+  if (top + bottom >= shape.h || left + right >= shape.w) return null;
+  return `inset(${top * scale}px ${right * scale}px ${bottom * scale}px ${left * scale}px)`;
+}
+
 export function playableDeckFrames<T extends Bounds & { id: string; type: string }>(ids: string[], shapes: T[]): T[] {
   return ids.flatMap(id => {
     const frame = shapes.find(shape => shape.id === id && shape.type === "frame" && shape.w > 0 && shape.h > 0);
