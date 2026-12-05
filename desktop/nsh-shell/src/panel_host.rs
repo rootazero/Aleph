@@ -15,6 +15,8 @@
 //! - event `aleph.event` `{ topic, data }`: a live Gateway event (negotiated
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
+//! - `aleph.autostart.status` and `aleph.autostart.set` are local desktop calls
+//!   that return `AutostartStatus` for this app's login item.
 //!
 //! Local uses Desktop IPC when supported. Remote authorizes a token over the
 //! Gateway WebSocket and uses NSH Storage for persistence.
@@ -26,9 +28,11 @@ use std::time::Duration;
 
 use aleph_client::{AlephClient, CliError, CliResult, TopicEvent};
 use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
+use aleph_protocol::panel_shell::AutostartStatus;
 use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
 use aleph_protocol::StreamEvent;
 use nsh_engine::{HostCall, HostChannel};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -48,6 +52,8 @@ const ENDPOINT: &str = "desktop-ipc";
 
 const VOICE_AVAILABILITY: &str = "aleph.voice.availability";
 const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
+const AUTOSTART_STATUS: &str = "aleph.autostart.status";
+const AUTOSTART_SET: &str = "aleph.autostart.set";
 const FUNCTIONS: [&str; 6] = [
     "aleph.rpc",
     "aleph.pair",
@@ -56,6 +62,18 @@ const FUNCTIONS: [&str; 6] = [
     VOICE_AVAILABILITY,
     artifact_save::BINDING_METHOD,
 ];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetAutostart {
+    enabled: bool,
+}
+
+struct AutostartCall {
+    id: Uuid,
+    enabled: Option<bool>,
+    call: HostCall,
+}
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 // Counts active ordinary calls and callers queued behind the turn lock.
@@ -132,6 +150,8 @@ struct Shared {
     voice_slots: VoiceSlots,
     ordinary_slots: Arc<Semaphore>,
     artifact_binding: Uuid,
+    autostart: crate::autostart::Reader,
+    autostart_call: Mutex<Option<AutostartCall>>,
 }
 
 enum AdmittedRpc {
@@ -221,6 +241,8 @@ impl Handle {
             voice_slots: VoiceSlots::default(),
             ordinary_slots: Arc::new(Semaphore::new(ORDINARY_RPC_SLOTS)),
             artifact_binding: Uuid::new_v4(),
+            autostart: crate::autostart::Reader::new(None),
+            autostart_call: Mutex::new(None),
         });
         artifact_save::bind(&shared);
         for name in FUNCTIONS {
@@ -241,6 +263,70 @@ impl Handle {
 }
 
 impl Handle {
+    pub(crate) fn bind_autostart(&self, emit: impl Fn(Value) + Send + Sync + 'static) {
+        let emit = Arc::new(emit);
+        for name in [AUTOSTART_STATUS, AUTOSTART_SET] {
+            let shared = Arc::downgrade(&self.shared);
+            let emit = emit.clone();
+            self.shared.host.handle(name, move |mut call| {
+                let Some(shared) = shared.upgrade() else {
+                    call.reject("The Panel host has stopped");
+                    return;
+                };
+                let enabled = if call.name() == AUTOSTART_SET {
+                    let Ok(params) = serde_json::from_value::<SetAutostart>(call.take_data())
+                    else {
+                        call.reject("Expected one boolean enabled field");
+                        return;
+                    };
+                    Some(params.enabled)
+                } else {
+                    if !call.data().is_null() {
+                        call.reject("Launch at login status takes no parameters");
+                        return;
+                    }
+                    None
+                };
+                let id = Uuid::new_v4();
+                {
+                    let mut slot = shared.autostart_call.lock().expect("autostart call lock");
+                    if slot.is_some() {
+                        call.resolve(json!(AutostartStatus::Failed {}));
+                        return;
+                    }
+                    *slot = Some(AutostartCall { id, enabled, call });
+                }
+                emit(json!(id));
+            });
+        }
+    }
+
+    pub(crate) fn apply_autostart(&self, id: Uuid) {
+        let pending = {
+            let mut slot = self
+                .shared
+                .autostart_call
+                .lock()
+                .expect("autostart call lock");
+            if !slot.as_ref().is_some_and(|pending| pending.id == id) {
+                return;
+            }
+            slot.take()
+        };
+        if let Some(AutostartCall { enabled, call, .. }) = pending {
+            // The NSH login item belongs to the outer app, whose native event
+            // supplies the UI context needed by set_launch_at_login.
+            let autostart = self.shared.autostart.clone();
+            nsh_core::element::spawn(async move {
+                let status = match enabled {
+                    Some(enabled) => autostart.set(enabled).await,
+                    None => autostart.query().await,
+                };
+                call.resolve(json!(status));
+            });
+        }
+    }
+
     pub(crate) fn set_visible(&self, visible: bool) {
         let cancel = {
             let mut link = self.shared.link();
@@ -274,8 +360,20 @@ impl Drop for Handle {
                 client.retire_panel_connection();
             }
         }
-        for name in FUNCTIONS {
+        for name in FUNCTIONS
+            .into_iter()
+            .chain([AUTOSTART_STATUS, AUTOSTART_SET])
+        {
             self.shared.host.remove_handler(name);
+        }
+        if let Some(pending) = self
+            .shared
+            .autostart_call
+            .lock()
+            .expect("autostart call lock")
+            .take()
+        {
+            pending.call.reject("The Panel host has stopped");
         }
         // The surface drops on the UI thread: stop without waiting. In-flight
         // calls are cancelled, which drops their clones of the client.

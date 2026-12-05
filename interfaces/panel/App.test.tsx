@@ -1029,6 +1029,53 @@ test("desktop Settings routes within its own sidebar", async () => {
   expect(app.shows("label:Search settings")).toBe(false);
 });
 
+test("settings general renders native autostart receipts independently of Gateway", async () => {
+  let status: unknown = { status: "disabled" };
+  let finishSet!: (receipt: unknown) => void;
+  let startSet!: () => void;
+  const started = new Promise<void>((resolve) => { startSet = resolve; });
+  const receipt = new Promise<unknown>((resolve) => { finishSet = resolve; });
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connection": () => ({ state: "disconnected", endpoint: ENDPOINT, subject: null, pairing: false }),
+    "aleph.autostart.status": () => status,
+    "aleph.autostart.set": () => { startSet(); return receipt; },
+  } } });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: General");
+  await app.waitFor("Launch at login is off.");
+  const setting = app.press("Turn on launch at login");
+  try {
+    await started;
+    expect(app.shows("Launch at login is on.")).toBe(false);
+  } finally {
+    finishSet({ status: "failed" });
+    await setting;
+  }
+  await app.waitFor("Could not confirm the launch at login setting.");
+  expect(app.shows("Launch at login is on.")).toBe(false);
+  expect(app.host.calls().filter((call) => call.name === "aleph.autostart.set").map((call) => call.data)).toEqual([{ enabled: true }]);
+  expect(rpcCalls(app, "general_config.get")).toBe(0);
+  expect(rpcCalls(app, "aleph.autostart.set")).toBe(0);
+
+  status = { status: "enabled" };
+  await app.press("Read launch at login status");
+  await app.waitFor("Launch at login is on.");
+  status = { status: "requires_approval" };
+  await app.press("label:Back to Settings");
+  await app.press("label:Settings page: General");
+  await app.waitFor("Approve Aleph in System Settings to launch at login.");
+  status = { status: "unavailable", reason: "not_app_bundle" };
+  await app.press("Read launch at login status");
+  await app.waitFor("Launch at login requires an installed Aleph app.");
+
+  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() } });
+  await web.host.send("aleph.route.changed", { settings: "general" });
+  await web.waitFor("Launch at login is available in the desktop app.");
+  expect(web.host.calls().filter((call) => call.name.startsWith("aleph.autostart."))).toEqual([]);
+});
+
 test("theme picker and Appearance apply one Panel theme", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");

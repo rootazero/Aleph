@@ -129,6 +129,7 @@ pub fn run() -> ExitCode {
             size: (1180, 800),
             app_id: APP_ID.to_string(),
             notifications: true,
+            login_item: true,
             data_dir: window_data_dir,
             ..AppOptions::default()
         },
