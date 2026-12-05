@@ -1,5 +1,5 @@
-import { cleanup, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
+import { Button, DatePicker, Input } from "nsh/base";
 import { SessionArchivePreview } from "./SessionArchivePreview";
 import { SessionArchiveSearch } from "./SessionArchiveSearch";
 import type { PanelSdk } from "./sdk";
@@ -9,6 +9,8 @@ type SessionRow = {
   agent_id: string;
   workspace_id: string | null;
   started_at: number;
+  ended_at: number | null;
+  duration_seconds: number | null;
   message_count: number;
   tool_call_count: number;
   compression_status: string;
@@ -31,9 +33,15 @@ function utcDate(value: string): number | null {
   return date.getTime() / 1000;
 }
 
-export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void }) {
-  const { sdk } = props;
-  const opened = signal(false);
+export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void; chinese?: () => boolean }) {
+  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
+  const width = signal(0);
+  const statusLabel = (value: string) => ({
+    all: t("All", "全部"), pending: t("Pending", "待压缩"),
+    compressed: t("Compressed", "已压缩"), archived: t("Archived", "已归档"),
+  })[value.toLowerCase()] ?? value;
+  const wide = () => horizontalSizeClass() !== "compact" && width() >= 660;
+  const detailOpen = signal(false);
   const result = signal<Page | null>(null);
   const preview = signal<string | null>(null);
   const search = signal(false);
@@ -46,32 +54,33 @@ export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void 
   const status = signal("All");
   const busy = signal(false);
   const error = signal(false);
-  let filters: Filters = {};
+  const filters = signal<Filters>({});
   let generation = 0;
   cleanup(() => { generation += 1; });
+  cleanup(props.sdk.onInvalidate(() => { generation += 1; busy.set(false); }));
 
-  async function load(nextOffset: number, nextFilters = filters) {
-    if (busy() || !sdk.active()) return;
+  async function load(nextOffset: number, nextFilters = filters()) {
+    if (busy() || !props.sdk.active()) return;
     const attempt = ++generation;
+    filters.set(nextFilters);
+    offset.set(nextOffset);
     result.set(null);
     error.set(false);
     busy.set(true);
     try {
-      const page = await sdk.invoke("memory.sessions.summary", {
+      const page = await props.sdk.invoke("memory.sessions.summary", {
         ...nextFilters, limit: pageSize, offset: nextOffset,
       }) as Page;
-      if (attempt !== generation || !sdk.active()) return;
+      if (attempt !== generation || !props.sdk.active()) return;
       if (!Array.isArray(page?.sessions) || typeof page.has_more !== "boolean"
         || !Number.isSafeInteger(page.total) || page.total < 0) {
         throw new Error("Invalid archived session page");
       }
-      filters = nextFilters;
-      offset.set(nextOffset);
       result.set(page);
     } catch {
-      if (attempt === generation && sdk.active()) error.set(true);
+      if (attempt === generation && props.sdk.active()) error.set(true);
     } finally {
-      if (attempt === generation && sdk.active()) busy.set(false);
+      if (attempt === generation && props.sdk.active()) busy.set(false);
     }
   }
 
@@ -86,88 +95,112 @@ export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void 
     const invalid = (start !== "" && from === null) || (end !== "" && through === null)
       || (from !== null && through !== null && from > through);
     invalidDates.set(invalid);
-    if (invalid) {
-      result.set(null);
-      error.set(false);
-      return;
-    }
+    if (invalid) return;
     if (from !== null) next.start_date = from;
     if (through !== null) next.end_date = through + 86_399;
     if (status() !== "All") next.compression_status = status().toLowerCase();
     void load(0, next);
   }
 
-  function close() {
-    generation += 1;
-    opened.set(false);
-    preview.set(null);
-    search.set(false);
-    result.set(null);
-    busy.set(false);
-    error.set(false);
+  function clear() {
     agent.set("");
     workspace.set("");
     startDate.set("");
     endDate.set("");
     invalidDates.set(false);
     status.set("All");
-    filters = {};
+    void load(0, {});
   }
 
+  function select(id: string) {
+    preview.set(id);
+    detailOpen.set(true);
+  }
+
+  void load(0);
+
   return (
-    <View class="gap-2">
-      <Text class="text-lg text-foreground">Session history</Text>
-      <If when={opened()} else={
-        <Button onPress={() => { opened.set(true); void load(0); }}><Text>Open session history</Text></Button>
-      }>
-        <View class="gap-2">
-          <Button onPress={close}><Text>Close session history</Text></Button>
-          <If when={!preview() && !search()} else={
-            <If when={search()} else={
-              <SessionArchivePreview sdk={sdk} sessionId={preview() ?? ""} onClose={() => preview.set(null)}
-                onChatOpened={props.onChatOpened} />
-            }>
-              <SessionArchiveSearch sdk={sdk} agentId={agent().trim()} onClose={() => search.set(false)}
-                onChatOpened={props.onChatOpened} />
-            </If>
+    <View class="gap-2" onLayout={({ bounds }) => width.set(bounds.size.width)}>
+      <Text class="text-lg text-foreground">{t("Session history", "会话历史")}</Text>
+      <View class={wide() ? "flex-row items-start gap-3" : "gap-2"}>
+        <View class={wide() ? "w-3/5 min-w-0 shrink gap-2" : detailOpen() ? "hidden" : "gap-2"}>
+          <If when={!search()} else={
+            <SessionArchiveSearch sdk={props.sdk} agentId={filters().agent_id ?? ""} onClose={() => search.set(false)}
+              onSelect={select} chinese={props.chinese} />
           }>
-            <Button onPress={() => search.set(true)}><Text>Search session history</Text></Button>
-            <Input accessibilityLabel="Session history agent" placeholder="Agent ID" value={agent()} onChange={({ value }) => agent.set(value)} />
-            <Input accessibilityLabel="Session history workspace" placeholder="Workspace ID" value={workspace()} onChange={({ value }) => workspace.set(value)} />
-            <Input accessibilityLabel="Session history start date" placeholder="From YYYY-MM-DD (UTC)" value={startDate()} onChange={({ value }) => startDate.set(value)} />
-            <Input accessibilityLabel="Session history end date" placeholder="Through YYYY-MM-DD (UTC)" value={endDate()} onChange={({ value }) => endDate.set(value)} />
-            <If when={invalidDates()}><Text>Enter valid dates in YYYY-MM-DD order.</Text></If>
+            <Button onPress={() => search.set(true)}><Text>{t("Search session history", "搜索会话历史")}</Text></Button>
+            <Input accessibilityLabel={t("Session history agent", "会话历史代理")} placeholder={t("Agent ID", "代理 ID")} value={agent()} onChange={({ value }) => agent.set(value)} />
+            <Input accessibilityLabel={t("Session history workspace", "会话历史工作区")} placeholder={t("Workspace ID", "工作区 ID")} value={workspace()} onChange={({ value }) => workspace.set(value)} />
+            <View class="flex-row items-center gap-2">
+              <Input class="flex-1" accessibilityLabel={t("Session history start date", "会话历史起始日期")}
+                placeholder={t("From YYYY-MM-DD (UTC)", "起始日期 YYYY-MM-DD（UTC）")} value={startDate()} onChange={({ value }) => startDate.set(value)} />
+              <DatePicker accessibilityLabel={t("Choose start date", "选择起始日期")} value={utcDate(startDate()) === null ? null : startDate()}
+                onChange={({ value }) => { if (typeof value === "string") startDate.set(value); }}
+                popupClass="rounded-md border border-border bg-background p-2" itemClass="rounded p-1 text-foreground selected:bg-accent"
+                trigger={<View class="rounded-md border border-border p-2"><Text>{t("Calendar", "日历")}</Text></View>} />
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Input class="flex-1" accessibilityLabel={t("Session history end date", "会话历史截止日期")}
+                placeholder={t("Through YYYY-MM-DD (UTC)", "截止日期 YYYY-MM-DD（UTC）")} value={endDate()} onChange={({ value }) => endDate.set(value)} />
+              <DatePicker accessibilityLabel={t("Choose end date", "选择截止日期")} value={utcDate(endDate()) === null ? null : endDate()}
+                onChange={({ value }) => { if (typeof value === "string") endDate.set(value); }}
+                popupClass="rounded-md border border-border bg-background p-2" itemClass="rounded p-1 text-foreground selected:bg-accent"
+                trigger={<View class="rounded-md border border-border p-2"><Text>{t("Calendar", "日历")}</Text></View>} />
+            </View>
+            <If when={invalidDates()}><Text>{t("Enter valid dates in YYYY-MM-DD order.", "请输入有效日期（YYYY-MM-DD），起始日期须早于或等于截止日期。")}</Text></If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={statusChoices}>
-                {(choice) => <Button onPress={() => status.set(choice())}><Text>{status() === choice() ? `${choice()} ✓` : choice()}</Text></Button>}
+                {(choice) => <Button onPress={() => status.set(choice())}><Text>{status() === choice() ? `${statusLabel(choice())} ✓` : statusLabel(choice())}</Text></Button>}
               </Each>
             </View>
-            <Button onPress={submit} disabled={busy()}><Text>Filter session history</Text></Button>
-            <If when={busy()}><Text>Loading session history…</Text></If>
-            <If when={error()}><Text>Session history is unavailable.</Text></If>
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={submit} disabled={busy()}><Text>{t("Filter session history", "筛选会话历史")}</Text></Button>
+              <Button onPress={clear} disabled={busy()}><Text>{t("Clear session history filters", "清除会话历史筛选条件")}</Text></Button>
+            </View>
+            <If when={busy()}><Text>{t("Loading session history…", "正在加载会话历史…")}</Text></If>
+            <If when={error()}>
+              <Text>{t("Session history is unavailable.", "无法读取会话历史。")}</Text>
+              <Button onPress={() => void load(offset())}><Text>{t("Retry session history", "重试读取会话历史")}</Text></Button>
+            </If>
             <If when={result()}>
-              <Text>{`${result()?.total} ${result()?.total === 1 ? "session" : "sessions"}`}</Text>
-              <If when={result()?.sessions.length === 0}><Text>No sessions match these filters.</Text></If>
+              <Text>{`${result()?.total} ${t(result()?.total === 1 ? "session" : "sessions", "个会话")}`}</Text>
+              <If when={result()?.sessions.length === 0}><Text>{t("No sessions match these filters.", "没有符合筛选条件的会话。")}</Text></If>
               <Each of={result()?.sessions ?? []} key={(row) => row.session_id}>
                 {(row) => <View class="gap-1 rounded-md border border-border p-2">
-                  <Text>{row().session_id}</Text>
+                  <Text class={preview() === row().session_id ? "text-primary" : "text-foreground"}>{row().session_id}</Text>
                   <Text class="text-sm text-muted-foreground">{new Date(row().started_at * 1000).toLocaleString()}</Text>
-                  <Text class="text-sm text-muted-foreground">{`${row().agent_id} · ${row().compression_status}`}</Text>
-                  <Text class="text-sm text-muted-foreground">{`${row().message_count} messages · ${row().tool_call_count} tool calls`}</Text>
+                  <Text class="text-sm text-muted-foreground">{`${row().agent_id} · ${statusLabel(row().compression_status)}`}</Text>
+                  <Text class="text-sm text-muted-foreground">{`${row().message_count} ${t("messages", "条消息")} · ${row().tool_call_count} ${t("tool calls", "次工具调用")}`}</Text>
+                  <If when={row().ended_at != null}>
+                    <Text class="text-sm text-muted-foreground">{`${t("Ended", "结束于")} ${new Date((row().ended_at ?? 0) * 1000).toLocaleString()}`}</Text>
+                  </If>
+                  <If when={row().duration_seconds != null}>
+                    <Text class="text-sm text-muted-foreground">{`${row().duration_seconds} ${t("seconds", "秒")}`}</Text>
+                  </If>
                   {row().workspace_id && <Text class="text-sm text-muted-foreground">{row().workspace_id}</Text>}
-                  <Button accessibilityLabel={`Preview archived session ${row().session_id}`} onPress={() => preview.set(row().session_id)}>
-                    <Text>Preview transcript</Text>
+                  <Button accessibilityLabel={t(`Preview archived session ${row().session_id}`, `预览归档会话 ${row().session_id}`)} onPress={() => select(row().session_id)}>
+                    <Text>{t("Preview transcript", "预览对话记录")}</Text>
                   </Button>
                 </View>}
               </Each>
-              <View class="flex-row flex-wrap gap-2">
-                <Button onPress={() => void load(offset() - pageSize)} disabled={offset() === 0}><Text>Previous session history page</Text></Button>
-                <Button onPress={() => void load(offset() + pageSize)} disabled={!result()?.has_more}><Text>Next session history page</Text></Button>
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Button onPress={() => void load(offset() - pageSize)} disabled={offset() === 0}><Text>{t("Previous session history page", "上一页会话历史")}</Text></Button>
+                <Text class="text-sm text-muted-foreground">{t(`Page ${offset() / pageSize + 1}`, `第 ${offset() / pageSize + 1} 页`)}</Text>
+                <Button onPress={() => void load(offset() + pageSize)} disabled={!result()?.has_more}><Text>{t("Next session history page", "下一页会话历史")}</Text></Button>
               </View>
             </If>
           </If>
         </View>
-      </If>
+        <If when={wide() || detailOpen()}>
+          <View class={wide() ? "flex-1 min-w-0 gap-2" : "gap-2"}>
+            <If when={wide() && !preview()}><Text>{t("Select a session to view details", "选择会话以查看详情")}</Text></If>
+            <Each of={preview() ? [preview() as string] : []} key={(id) => id}>
+              {(id) => <SessionArchivePreview sdk={props.sdk} sessionId={id()} chinese={props.chinese}
+                onClose={wide() ? undefined : () => detailOpen.set(false)} onChatOpened={props.onChatOpened} />}
+            </Each>
+          </View>
+        </If>
+      </View>
     </View>
   );
 }

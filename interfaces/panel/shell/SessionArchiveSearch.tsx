@@ -1,7 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "./sdk";
-import { SessionArchivePreview } from "./SessionArchivePreview";
 
 type Match = { session_id: string; agent_id: string; started_at: number; excerpt: string };
 
@@ -9,15 +8,17 @@ export function SessionArchiveSearch(props: {
   sdk: PanelSdk;
   agentId: string;
   onClose: () => void;
-  onChatOpened: () => void;
+  onSelect: (id: string) => void;
+  chinese?: () => boolean;
 }) {
   const query = signal("");
   const matches = signal<Match[] | null>(null);
   const busy = signal(false);
   const error = signal(false);
-  const selected = signal<string | null>(null);
+  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
   let alive = true;
   cleanup(() => { alive = false; });
+  cleanup(props.sdk.onInvalidate(() => busy.set(false)));
 
   async function search() {
     const value = query().trim();
@@ -40,32 +41,28 @@ export function SessionArchiveSearch(props: {
   }
 
   return (
-    <If when={!selected()} else={
-      <SessionArchivePreview sdk={props.sdk} sessionId={selected() ?? ""} onClose={() => selected.set(null)}
-        onChatOpened={props.onChatOpened} />
-    }>
-      <View class="gap-2">
-        <Button onPress={props.onClose}><Text>Back to session filters</Text></Button>
-        <Text class="text-lg text-foreground">Search archived transcripts</Text>
-        <If when={props.agentId}><Text class="text-sm text-muted-foreground">{`Agent: ${props.agentId}`}</Text></If>
-        <Input accessibilityLabel="Archive search query" placeholder="Search terms" value={query()}
-          onChange={({ value }) => query.set(value)} />
-        <Button onPress={() => void search()} disabled={busy() || !query().trim() || [...query().trim()].length > 256}>
-          <Text>Search transcripts</Text>
-        </Button>
-        <If when={busy()}><Text>Searching archived transcripts…</Text></If>
-        <If when={error()}><Text>Archive search is unavailable.</Text></If>
-        <If when={matches()?.length === 0}><Text>No archived transcripts match.</Text></If>
-        <Each of={matches() ?? []} key={(match) => match.session_id}>
-          {(match) => <View class="gap-1 rounded-md border border-border p-2">
-            <Text>{match().session_id}</Text>
-            <Text class="text-sm text-muted-foreground">{match().excerpt}</Text>
-            <Button accessibilityLabel={`Preview search result ${match().session_id}`} onPress={() => selected.set(match().session_id)}>
-              <Text>Preview transcript</Text>
-            </Button>
-          </View>}
-        </Each>
-      </View>
-    </If>
+    <View class="gap-2">
+      <Button onPress={props.onClose}><Text>{t("Back to session filters", "返回会话筛选")}</Text></Button>
+      <Text class="text-lg text-foreground">{t("Search archived transcripts", "搜索已归档对话")}</Text>
+      <If when={props.agentId}><Text class="text-sm text-muted-foreground">{`${t("Agent", "代理")} · ${props.agentId}`}</Text></If>
+      <Input accessibilityLabel={t("Archive search query", "归档搜索词")} placeholder={t("Search terms", "搜索词")} value={query()}
+        onChange={({ value }) => query.set(value)} />
+      <Button onPress={() => void search()} disabled={busy() || !query().trim() || [...query().trim()].length > 256}>
+        <Text>{t("Search transcripts", "搜索对话记录")}</Text>
+      </Button>
+      <If when={busy()}><Text>{t("Searching archived transcripts…", "正在搜索已归档对话…")}</Text></If>
+      <If when={error()}><Text>{t("Archive search is unavailable.", "无法搜索会话归档。")}</Text></If>
+      <If when={matches()?.length === 0}><Text>{t("No archived transcripts match.", "没有符合条件的已归档对话。")}</Text></If>
+      <Each of={matches() ?? []} key={(match) => match.session_id}>
+        {(match) => <View class="gap-1 rounded-md border border-border p-2">
+          <Text>{match().session_id}</Text>
+          <Text class="text-sm text-muted-foreground">{`${match().agent_id} · ${new Date(match().started_at * 1000).toLocaleString()}`}</Text>
+          <Text class="text-sm text-muted-foreground">{match().excerpt}</Text>
+          <Button accessibilityLabel={t(`Preview search result ${match().session_id}`, `预览搜索结果 ${match().session_id}`)} onPress={() => props.onSelect(match().session_id)}>
+            <Text>{t("Preview transcript", "预览对话记录")}</Text>
+          </Button>
+        </View>}
+      </Each>
+    </View>
   );
 }
