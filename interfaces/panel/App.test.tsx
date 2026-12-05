@@ -4583,6 +4583,36 @@ test("an older page failure is retryable without losing the visible transcript",
   ]);
 });
 
+test("a successful reply keeps revealing before terminal history replaces its live row", async () => {
+  const reply = `Reply start ${"visible text ".repeat(48)}Reply end`;
+  let ended = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({
+      session_key: "s-1", active_run: null,
+      messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+        ...(ended ? [{ role: "assistant", content: reply, run_id: "r-1", timestamp: "t1" }] : []),
+      ],
+    }),
+  });
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  await app.type("label:Message", "start a long reply");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk(reply, 1));
+  await app.wait(200);
+  expect(app.shows("text:" + reply)).toBe(false);
+  const reads = rpcParams(app, "chat.history").length;
+  ended = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2 } });
+  await app.wait(200);
+  expect(rpcParams(app, "chat.history").length).toBe(reads);
+  expect(app.shows("text:" + reply)).toBe(false);
+  await app.wait(6500);
+  await app.waitFor("Thought blocks");
+  expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+});
+
 test("terminal history gets one follow-up when the committed stamp arrives late", async () => {
   let readsAfterTerminal = 0;
   let ended = false;
