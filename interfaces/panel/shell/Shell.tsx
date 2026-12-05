@@ -91,7 +91,8 @@ export function Shell() {
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
-  const typingSpeed = computed(() => (prefs() ?? readPrefs(null)).typingSpeed);
+  const typingSpeedDraft = signal<number | null>(null);
+  const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
   const paletteOpen = signal(false);
@@ -382,9 +383,11 @@ export function Shell() {
 
   const changeTypingSpeed = (speed: number) => {
     const current = prefs();
-    if (!current) return;
-    const stored = PanelModel.setTypingSpeed(current.stored, speed);
-    if (stored) keepPrefs(stored);
+    if (current && current.typingSpeed !== speed) {
+      const stored = PanelModel.setTypingSpeed(current.stored, speed);
+      if (stored) keepPrefs(stored);
+    }
+    typingSpeedDraft.set(null);
   };
 
   // A stored form that needed repair is written back, but the Panel shows
@@ -491,14 +494,10 @@ export function Shell() {
     const entry = keys().find((candidate) => candidate.id === id);
     return entry?.key && !entry.problem && !keyFailures().has(id) ? entry.key : null;
   };
-  const shortcutCapture = signal<string | null>(null);
-  const focusShortcutRecorder = (id: string, focused: boolean) => {
-    if (focused) shortcutCapture.set(id);
-    else if (shortcutCapture() === id) shortcutCapture.set(null);
-  };
-  // Raw recording owns the focused keyboard while the app keymap is suspended.
+  const activeRecorder = signal<string | null>(null);
+  // A recording session owns the app keymap, including its Save and Cancel controls.
   effect(() => {
-    if (shortcutCapture()) return;
+    if (activeRecorder()) return;
     const bound = bindCommands(commands(), keys());
     keyFailures.set(bound.failures);
     return () => bound.unbind();
@@ -710,6 +709,8 @@ export function Shell() {
                 onAppearance={changeAppearance}
                 resetAppearance={resetAppearance}
                 onDiffViewMode={changeDiffViewMode}
+                typingSpeed={typingSpeed}
+                previewTypingSpeed={typingSpeedDraft.set}
                 onTypingSpeed={changeTypingSpeed}
                 view={view}
                 onMove={(key, forward) => edit((stored) => PanelModel.moveTab(stored, key, forward))}
@@ -724,7 +725,7 @@ export function Shell() {
                 }
                 labelOf={labelOf}
                 onBinding={changeBinding}
-                onCaptureFocus={focusShortcutRecorder}
+                activeRecorder={activeRecorder} onRecord={activeRecorder.set}
                 gatewaySdk={settingsSdk}
                 gatewayGeneral={general}
                 onArchiveChatOpened={() => {
