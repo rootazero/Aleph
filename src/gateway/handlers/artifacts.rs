@@ -208,6 +208,7 @@ async fn list(
                     "origin": record.origin,
                     "text_preview": aleph_protocol::artifact::is_previewable_text(&record.mime_type),
                     "image_preview": can_preview_image(record),
+                    "browser_preview": record.is_rendered_html(),
                 })
             })
             .collect()
@@ -845,6 +846,22 @@ mod tests {
     async fn summary_is_scoped_and_does_not_issue_download_credentials() {
         let session_key = "agent:main:main";
         let (_tmp, store) = store_with_one_artifact(session_key).await;
+        for (filename, origin) in [
+            ("deliverable.html", ArtifactOrigin::Deliverable),
+            ("attachment.html", ArtifactOrigin::Inbound),
+        ] {
+            store
+                .put(
+                    session_key,
+                    None,
+                    origin,
+                    filename,
+                    "text/html",
+                    b"<p>Report</p>",
+                )
+                .await
+                .expect("put HTML");
+        }
         let session_tmp = TempDir::new().expect("tempdir");
         let sessions = session_store(&session_tmp);
         create_session(&sessions, session_key, Some("u-alice")).await;
@@ -861,10 +878,16 @@ mod tests {
                 .await;
             if caller == "u-alice" {
                 let result = response.result.expect("owner can read the summary");
-                assert_eq!(result["count"], 1);
-                assert_eq!(result["items"][0]["text_preview"], false);
-                assert_eq!(result["items"][0]["image_preview"], true);
-                assert!(result["items"][0].get("url").is_none());
+                assert_eq!(result["count"], 3);
+                for row in result["items"].as_array().unwrap() {
+                    let filename = row["filename"].as_str().unwrap();
+                    assert_eq!(row["browser_preview"], filename == "deliverable.html");
+                    assert!(row.get("url").is_none());
+                    if filename == "chart one.png" {
+                        assert_eq!(row["text_preview"], false);
+                        assert_eq!(row["image_preview"], true);
+                    }
+                }
             } else {
                 assert_eq!(
                     response.error.expect("foreign owner").code,

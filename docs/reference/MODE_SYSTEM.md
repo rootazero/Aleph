@@ -17,10 +17,8 @@
 | schema 常驻核 | 默认核 − dev 工具（bash/code_exec/file_write/file_edit/file_ops 折叠为占位，`get_tool_schema` 按需取回；code_check 走整族延迟不进减表） | `[tools] core` 原样（**字节等价旧行为**） | 默认核 + `apply_patch`/`ctx_search` |
 | 整族延迟（deferred，`tool_search` 可发现+晋升） | desktop/browser/team/task/node/arena/生成族/cron/automation/heartbeat/goal/loop/workflow/google_meet/hub/clawhub/skill_install·manage/a2a/acp/gateway_route/apply_patch/code_check/strategy/vault_store/session_collaborate·turn 族 + 精确名 media/media_send | 无 | desktop/google_meet/生成族 + 精确名 media/media_send |
 | prompt | `Usage mode: chat …` 一行 | `Usage mode: work …` 一行（deliverable-first 语域） | `Usage mode: code …` 一行（技术细节欢迎语域） |
-| Panel 右栏 | 三档相同：产物面板（交付物置顶 / 附件 / 工作区文件），不随模式变化 |||
+| Panel 右栏 / Side pane | 各模式共用会话文件和项目工作区 / All modes share Conversation files and the project workspace |||
 
-> ⚠️ **右栏一行的订正（2026-07-26）**：上表此前写「chat 不自动驱动 / work live-follow Plan / code live-follow 工具·diff」，那描述的是**已删除的** `components/inspector/`。右栏现在是产物面板（FEATURE_LOCATOR §6.7），**不按模式分化**——模式只管工具呈现面，不管右栏渲染什么。
->
 > **`artifact_publish` 三档常驻**（不在任何 defer 表里，`session_mode.rs` 的两处测试钉住）：把成品交到用户手里在 chat 里同样是合法结局（"帮我写成一份报告"），而它的 schema 只有一个小对象。
 
 **匹配语义（v2）**：族条目在 `_` 词边界匹配（`matches_family`——`desktop` 命中 `desktop`/`desktop_som`，
@@ -107,53 +105,20 @@ whenToUse 目录（chat=快问答 / work=通用多步 / code=repo 工程）+ "�
 `config.get_tool_permissions` 响应携带 `mode` + `modes`（与 tier 同一 fetch 同一解码器），
 `config.update_tool_permissions` 接受 `mode` 部分更新。
 
-**Panel**（`interfaces/webchat/`）：`interfaces/webchat/src/platform/wide/views/chat/mode_picker.rs`（composer pill，exec_tier_picker
-克隆；mode presets 空=旧核→整体隐藏）+ `interfaces/webchat/src/components/mode_labels.rs`（i18n 显式 match，未知 id 降级裸 id）+
-`ChatState.session_mode`（会话覆盖，5 生命周期位点 + SessionSnapshot）+ **`ChatState.global_mode`**
-（全局默认镜像，picker fetch 喂入，全局态不随 clear_session 清空、不进快照）+ locales
-`settings.policies.mode_*`（en/zh）。**载运纪律（v2 P1 修复）**：4 条 send 路径（typed / queue-flush /
-听写 voice / 沉浸 voice）只在**首条消息**（`session_key` 为 None）载运 mode——会话存在后 store 权威，
-每次重发 pill 缓存值会以 request 优先级**静默回滚**模型的 `session_set_mode` 切换；live 会话的 pill
-切换直接走 `sessions.patch`。**回同步**：`chat_sidebar.rs` 的 Effect 监听会话列表刷新，把当前会话行的
-mode/exec_tier 覆盖值回写 `chat.session_mode`/`session_exec_tier`（`session_set_mode` / 外部 patch →
-`run.session_updated` → 列表刷新 → pill 与右栏读到真值）。**侧栏**：会话行显式覆盖时渲染 mode 徽标；
-重选还原不变。**team chat**：mode/tier 两 pill 隐藏（team send 不携带、session_key 已清、写不进）。
-**Settings→Policies**：全局 `[policies] mode` 三卡选择器（`ToolPermissionsApi::set_mode`，tier 孪生面板面）。
-**右栏：模式不再分派（锚点订正 2026-07-27）**——此处此前写「`state/layout.rs::follow_plan` +
-`events.rs` 的 `tool_call_started` 按有效模式分派（chat=不驱动 / work=有计划后 follow Plan /
-code=follow 工具）」。那套 live-follow 是**上下文检查器**时代的东西，随 `components/inspector/`
-在产物面板重构（§6.8）中整体删除；右栏不再通过这两个旧 follow 开关分派。
-右栏是产物面板，内容＝「这次会话产出了什么」，与会话模式正交：模式只做**工具呈现面**的静态分区，
-不改右栏。`events.rs` 的 `tool_call_started` 也不再碰右栏状态（2026-07-27 round-3 一并撤掉了它
-残留的徽标计数，见 FEATURE_LOCATOR §6.8）。
+**Panel 与 TUI / Panel and TUI**
 
-**团队 run 钉 Work，不继承全局。** 成员 run 不是用户会话（无 composer、无 pill），
-留空会落到全局 `[policies] mode`——`chat` 档把 `task`/`team` 整族 defer 掉，正好是
-`teams::leader_prompt` 点名要 leader 调的四步动词。所以两个团队 run 产地
-（`broadcast::member_run_metadata` 群聊、`dispatcher::runner::task_run_metadata`
-任务派发/workflow step）都显式写入 `teams::run_mode::TEAM_RUN_MODE`。
-不变量测试从 `member_provision` 的 `WORKER_ESSENTIAL_TOOLS` /
-`LEADER_ESSENTIAL_TOOLS` 取数——声明侧契约与呈现侧分区因此不可能各说各话。
-钉死压得住模型自己的切换：团队 run 里调 `session_set_mode` 会成功写进会话，
-但每个团队 run 的 metadata 都重新 stamp 一次，`requested.or(stored)` 让
-request 携带的 `TEAM_RUN_MODE` 继续赢过 stored 值——工具回报"已切换"，团队 run
-的工具面却一轮都不会变。
-**团队要收窄工具面用每成员 `tools` 声明，不是用 mode。**
+- Panel 的 `interfaces/panel/modules/Chat.tsx` 提供模式选择器。两个界面接受独立的 `/chat`、`/work`、`/code`，以及 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。/ The Panel composer offers a mode picker. Both composers accept standalone mode commands, show mode with `/mode`, select with `/mode <id>`, and clear the override with `/mode default`.
+- 客户端从 `config.get_tool_permissions` 读取模式目录。草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode`。`stream.session_updated` 提示客户端重新读取当前会话。/ Clients read the catalog from Core. A draft supplies its explicit mode on the first request. Existing sessions write through `sessions.patch`. The update event prompts clients to refresh the active session.
+- 团队运行固定使用 `teams::run_mode::TEAM_RUN_MODE`（Work）。Core 在会话 patch、入口请求和模型工具中拒绝覆盖，团队成员的工具清单由成员声明提供。/ Team runs use Work. Core rejects mode overrides at the patch, turn ingress, and model-tool boundaries. Member tool declarations define each member’s tool set.
 
-## 4. 刻意不做 (Deliberately NOT)
+**项目与交付物 / Projects and deliverables**
 
-1. 不按 session mode 绑定模型或 provider。模型选择使用 per-turn binding、session `select_model` pin、显式 `BrainRef` 或命名 preset；这些是显式绑定/配置引用，不是 semantic routing；旧 AgentDef hint 只作兼容诊断；
+- 项目会话以历史快照或已验证的房间归属连接工作区。Panel 的 Conversation files 复用 `ProjectWorkspace`，经 `projects.workspace.list` 和 `projects.workspace.read` 显示绑定目录与文件。Gateway 按既有授权和优先级解析显式的单轮 `project_root`。/ The conversation uses its project association to show the bound directory and read files through the existing Project APIs. Gateway resolves an explicit single-turn project root through the existing authorization and precedence rules.
+- 模型以 `artifact_publish` 发布交付物。用户从 Conversation files 显式打开可信渲染的 HTML，或者保存文件。详见 [Feature Locator](FEATURE_LOCATOR.md) §6.8。/ The model publishes deliverables with `artifact_publish`. Users can explicitly open trusted rendered HTML or save a file from Conversation files.
 
-2. 不动 PromptMode Full/Compact/Minimal（prompt_mode.rs 实测警告）；
-3. mode 不携带/不联动 exec tier（两 pill 各自显示、互不写入）；
-4. 不做 mode 的 channel clamp（模式非安全边界）；
-5. 不做自定义模式（三内建；`session_mode.rs` 的声明式表为未来留形，零现实消费者不预建）；
-6. 不做 per-mode compaction/context budget（无 per-run 缝）；
-7. 不绑 `FlowOverrides.extra_system_prompt`/`context_mode`（零消费者死字段，CUT 候选）；
-8. 右栏不建新 surface/tab 系统（只做模式条件默认行为，在 InspectorTarget 缝内）。
+## 4. 模式职责 / Mode boundaries
 
-~~已知限制（v1）：Panel 右栏行为只认会话显式 override~~ **已修（v2）**：全局默认经
-`ChatState.global_mode` 挂进事件处理层，右栏按有效模式（会话覆盖 else 全局）分派。
+模型选择、执行审批、推理深度和会话压缩使用各自的配置。工具呈现按请求重建，项目目录和交付物继续使用 Project 与 Artifact 的授权流程。 / Model selection, approvals, reasoning depth, and compaction use their own settings. Tool presentation is rebuilt per request. Project directories and deliverables use Project and Artifact authorization.
 
 **v2 调研沉淀的 backlog（未做，机制已验证过 Aleph 约束）**：一次性 per-message mode
 （request 载运不 stamp 的变体，Aider one-shot 形状——现协议 request 恒 stamp）；per-workspace

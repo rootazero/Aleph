@@ -103,6 +103,14 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
     SessionSnapshot {
         session_key: meta.key.clone(),
         agent_id: meta.agent_id.clone(),
+        project_id: match meta
+            .scope_id
+            .as_deref()
+            .and_then(crate::scope::ScopeId::parse)
+        {
+            Some(crate::scope::ScopeId::Project(id)) => Some(id),
+            _ => None,
+        },
         mode: custom_str(meta, MODE_SESSION_KEY),
         exec_tier: custom_str(meta, EXEC_TIER_SESSION_KEY),
         think_level: custom_str(meta, THINK_LEVEL_SESSION_KEY),
@@ -655,6 +663,17 @@ mod tests {
             identity_meta: Some(identity),
             ..SessionMetadata::default()
         }
+    }
+
+    #[test]
+    fn snapshot_reads_project_scope_independently_of_run_directory() {
+        let mut meta = meta_with(serde_json::json!({ "project_root": "/tmp/turn" }));
+        meta.scope_id = Some(crate::scope::ScopeId::Project("p-room".into()).render());
+        let snapshot = snapshot_from_metadata(&meta);
+        assert_eq!(snapshot.project_id.as_deref(), Some("p-room"));
+        assert_eq!(snapshot.project_root.as_deref(), Some("/tmp/turn"));
+        meta.scope_id = None;
+        assert_eq!(snapshot_from_metadata(&meta).project_id, None);
     }
 
     #[test]

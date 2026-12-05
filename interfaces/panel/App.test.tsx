@@ -3549,6 +3549,38 @@ test("conversation file previews render Markdown and preserve literal text", asy
   ]);
 });
 
+test("project chat reopens its bound workspace and opens a published document on demand", async () => {
+  const root = "/projects/release";
+  const url = "/artifact/report?cap=test-token";
+  const report = { id: "report", filename: "summary.html", size: 42, browser_preview: true };
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session: { project_id: "p-release" },
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "projects.workspace.list": () => ({ root_bound: true, workspace_path: root,
+      entries: [{ name: "notes.txt", is_dir: false, size: 13 }] }),
+    "projects.workspace.read": () => ({ content: "Release notes from the bound folder" }),
+    "artifacts.summary": () => ({ session_key: "s-1", items: [report] }),
+    "artifacts.list": () => ({ session_key: "s-1", items: [{ id: report.id, url }] }),
+  });
+  const app = await openChat({ ...handlers,
+    "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
+  });
+  await app.press("label:Open conversation files");
+  await app.waitFor("label:Open summary.html in browser");
+  expect(rpcCalls(app, "artifacts.list")).toBe(0);
+  expect(app.openedUrls()).toEqual([]);
+  await app.press("Project workspace");
+  await app.waitFor(root);
+  await app.press("label:Open file notes.txt");
+  await app.waitFor("Release notes from the bound folder");
+  expect(rpcParams(app, "projects.workspace.list")).toEqual([{ project_id: "p-release" }]);
+  expect(rpcParams(app, "projects.workspace.read")).toEqual([{ project_id: "p-release", rel_path: "notes.txt" }]);
+  await app.press("Published files");
+  await app.press("label:Open summary.html in browser");
+  expect(rpcParams(app, "artifacts.list")).toEqual([{ session_key: "s-1" }]);
+  expect(app.openedUrls()).toEqual([`https://aleph.test${url}`]);
+});
+
 test("Web conversation downloads address the selected file even without a preview", async () => {
   const row = { id: "archive", filename: "archive.bin", size: 90, text_preview: false, image_preview: false };
   const { handlers } = chatGateway({

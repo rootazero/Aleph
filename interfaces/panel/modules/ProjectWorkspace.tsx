@@ -3,7 +3,7 @@ import { Button } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type Entry = { name: string; is_dir: boolean; size: number };
-type Listing = { root_bound: boolean; entries: Entry[] };
+type Listing = { root_bound: boolean; workspace_path?: string; entries: Entry[] };
 type Preview = { content: string; truncated: boolean };
 
 export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string }) {
@@ -63,6 +63,9 @@ export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string }) {
           <Text>Refresh workspace</Text>
         </Button>
       </View>
+      <If when={listing()?.workspace_path}>
+        {(path) => <Text class="text-muted-foreground" selectable>{path()}</Text>}
+      </If>
       <If when={loading()}><Text class="text-muted-foreground">Loading workspace…</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <Scroll class="flex-1" scrollbar>

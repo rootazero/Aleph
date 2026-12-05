@@ -1123,6 +1123,13 @@ pub async fn build_run_request(
 
     let attribution =
         resolve_attribution(sessions, session_key, params.project_id.as_deref()).await?;
+    if params.mode.is_some() && crate::teams::run_mode::is_team_session(session_key) {
+        return Err(format!(
+            "Team sessions use {} mode",
+            crate::teams::run_mode::TEAM_RUN_MODE.id()
+        )
+        .into());
+    }
     let explicit_override = params
         .model_override
         .map(validate_explicit_model)
