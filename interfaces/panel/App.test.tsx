@@ -866,6 +866,7 @@ test("layout round-trips through storage", async () => {
   await first.press("label:Settings page: Tab layout");
   await first.press("label:Move Sessions up");
   await first.press("label:Hide Capabilities");
+  await first.waitFor("Tab layout saved");
   const saved = (await first.storage())[LAYOUT_KEY];
   expect(JSON.parse(saved).order.slice(0, 2)).toEqual([
     { plugin_id: "aleph", tab_id: "sessions" },
@@ -877,6 +878,15 @@ test("layout round-trips through storage", async () => {
   await second.waitFor("label:Open Sessions");
   expect(second.count("label:Open Capabilities")).toBe(0);
   expect((await second.storage())[LAYOUT_KEY]).toBe(saved);
+});
+
+test("a settings bookmark uses the connected Gateway language", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.initialRoute": () => ({ settings: "menu" }),
+  } } });
+  await app.waitFor("调整切换器中的页签显隐和顺序。");
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
 });
 
 test("a stored tab the gateway no longer offers renders unavailable", async () => {
@@ -1004,11 +1014,11 @@ test("settings opens the overview and mounts only the selected form", async () =
   await app.waitFor("Configured");
   await app.waitFor("Setup needed");
   await app.waitFor("Status unavailable");
-  expect(rpcCalls(app, "general_config.get")).toBe(0);
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
   expect(rpcCalls(app, "generation_providers.list_presets")).toBe(0);
   await app.press("label:Settings page: General");
   await app.waitFor("Reload configuration");
-  expect(rpcCalls(app, "general_config.get")).toBe(1);
+  expect(rpcCalls(app, "general_config.get")).toBe(2);
   expect(app.shows("label:Settings overview")).toBe(false);
 });
 
