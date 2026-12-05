@@ -3,14 +3,16 @@
 // `session_key` intent (Overview's usage queue and subagents do) to show that
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
-import { cleanup, computed, effect, List, platform, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
+import { cleanup, computed, effect, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
 import { Button, Input } from "nsh/base";
+import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import type { PanelSdk } from "../shell/sdk";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 export type SessionRow = {
   key: string;
+  agent_id?: string | null;
   label?: string | null;
   topic?: string | null;
   message_count?: number;
@@ -65,6 +67,7 @@ export function Sessions(props: {
   selectedTeam?: () => string | null;
   focusRequest?: () => { search: boolean } | null;
   onFocusHandled?: () => void;
+  registerFilterFocus?: FilterFocusRegistration;
   workspace?: { selected(): string | null; disabled(): boolean; select(key: string, title: string): void; deleted(key: string): void; openTeam(team: TeamConversation): void };
 }) {
   const sessions = signal<SessionRow[] | null>(null);
@@ -76,8 +79,13 @@ export function Sessions(props: {
   const teamError = signal<string | null>(null);
   const query = signal("");
   const needle = computed(() => query().trim().toLowerCase());
-  const displayedSessions = computed(() => {
+  const scopedSessions = computed(() => {
     const rows = sessions();
+    const agent = props.workspace ? props.teamAgent?.() : null;
+    return agent ? rows?.filter((row) => !row.agent_id || row.agent_id === agent) : rows;
+  });
+  const displayedSessions = computed(() => {
+    const rows = scopedSessions();
     const search = needle();
     return search ? rows?.filter((row) => title(row).toLowerCase().includes(search)) : rows;
   });
@@ -324,22 +332,16 @@ export function Sessions(props: {
           }}><Text>Team conversations</Text></Button>
         </View>
       </If>
-      <Input ref={(node) => { search = node; restoreFocus(); }}
-        value={query()} onChange={({ value }) => { pendingFocus = null; query.set(value); }}
-        submitBehavior="submit"
-        captureKeys={platform.os === "web" ? ["arrowdown"] : undefined}
-        onKeyDown={({ key }) => {
-          if (platform.os === "web" && key.toLowerCase() === "arrowdown") moveFocus(null, key);
-        }}
-        onKeyPress={({ key }) => {
-          if (platform.os !== "web" && key === "ArrowDown") moveFocus(null, key);
-        }}
+      <ListFilter
+        inputRef={(node) => { search = node; restoreFocus(); }} registerFocus={props.registerFilterFocus}
+        value={query} onChange={(value) => { pendingFocus = null; query.set(value); }}
+        onFirstRow={() => moveFocus(null, "arrowdown")}
         onSubmit={() => {
           const match = showTeams() ? undefined : displayedSessions()?.[0];
           if (match) open(match);
         }}
         class={desktop ? "rounded-lg bg-muted px-2 py-1.5 text-sm text-foreground" : undefined}
-        placeholder={label("搜索对话…", "Search conversations")} accessibilityLabel={label("搜索对话", "Search conversations")} />
+        label={label("搜索对话", "Search conversations")} />
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={navigationFailed()}>
         <Text class="text-destructive">Chat is hidden. Show it in Settings to open this conversation.</Text>

@@ -14,7 +14,9 @@ type Corrections = { corrections: { id: string; content: string; status: string;
 type Report = { kind: "trace"; data: Trace } | { kind: "dream"; data: Dream } |
   { kind: "corrections"; data: Corrections };
 
-export function MemoryDiagnostics(props: { sdk: PanelSdk }) {
+export function MemoryDiagnostics(props: { sdk: PanelSdk; agentId?: string }) {
+  const agentId = props.agentId;
+  const scope = agentId ? { agent_id: agentId } : {};
   const query = signal("");
   const namespace = signal("");
   const includeDistilled = signal(true);
@@ -34,7 +36,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk }) {
       const sdk = props.sdk;
       let result: Report;
       if (kind === "trace") {
-        const data = await sdk.invoke("memory.retrieve_with_trace", { query: query().trim(), limit: 10 }) as Trace;
+        const data = await sdk.invoke("memory.retrieve_with_trace", { ...scope, query: query().trim(), limit: 10 }) as Trace;
         if (!Array.isArray(data?.trace?.stages) || !Array.isArray(data.results)) throw new Error();
         result = { kind, data };
       } else if (kind === "dream") {
@@ -46,7 +48,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk }) {
         result = { kind, data };
       } else {
         const data = await sdk.invoke("memory.list_corrections", {
-          limit: 25, include_distilled: includeDistilled(),
+          ...scope, limit: 25, include_distilled: includeDistilled(),
         }) as Corrections;
         if (!Array.isArray(data?.corrections)) throw new Error();
         result = { kind, data };
@@ -68,7 +70,9 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk }) {
     <Input accessibilityLabel="Memory trace query" value={query()} onChange={({ value }) => query.set(value)} />
     <View class="flex-row flex-wrap gap-2">
       <Button disabled={busy() || !query().trim()} onPress={() => void run("trace")}><Text>Run retrieval trace</Text></Button>
-      <Button disabled={busy()} onPress={() => { namespace.set(""); void run("dream"); }}><Text>Load Dream insights</Text></Button>
+      <If when={!agentId}>
+        <Button disabled={busy()} onPress={() => { namespace.set(""); void run("dream"); }}><Text>Load Dream insights</Text></Button>
+      </If>
       <Button disabled={busy()} onPress={() => void run("corrections")}><Text>Load corrections</Text></Button>
     </View>
     <Checkbox disabled={busy()} checked={includeDistilled()} onChange={(event) => includeDistilled.set(event.checked)}>

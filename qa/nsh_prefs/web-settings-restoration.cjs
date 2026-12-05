@@ -127,6 +127,57 @@ async function replaySpeed(page, value, drain, instant = false) {
   return { totalMs, frames, events };
 }
 
+async function checkConversationFilter(page, drain, checks) {
+  await page.evaluate(() => { location.hash = '#/chat'; });
+  const filter = page.getByPlaceholder('Search conversations', { exact: true });
+  const rows = page.getByRole('button', { name: /^Open chat / });
+  await wait(rows.nth(2));
+  await filter.focus();
+  drain();
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (const [preedit, committed, title] of [
+      ['xiaozhun', '校准', '校准中文'],
+      ['Calibration English', 'Calibration English', 'Calibration English'],
+    ]) {
+      const visibleRows = (await rows.allTextContents()).sort();
+      await cdp.send('Input.imeSetComposition', { text: preedit, selectionStart: preedit.length, selectionEnd: preedit.length });
+      assert.equal(await filter.inputValue(), preedit);
+      assert.deepEqual((await rows.allTextContents()).sort(), visibleRows);
+      await cdp.send('Input.insertText', { text: committed });
+      const matches = page.getByRole('button', { name: `Open chat ${title}`, exact: true });
+      await wait(matches.first());
+      assert.equal(await matches.count(), 2);
+      assert.equal(await rows.count(), 2);
+      await page.keyboard.press('Escape');
+      await matches.first().waitFor({ state: 'detached', timeout: 15000 });
+      assert.equal(await filter.evaluate(el => el === document.activeElement && el.value === ''), true);
+      await wait(rows.nth(2));
+    }
+  } finally {
+    await cdp.detach();
+  }
+  assert(!drain().includes('sessions.list'), 'filtering uses the loaded session list');
+  checks.push('conversation filter keeps results during IME preedit and applies committed text');
+}
+
+async function checkMemoryExport(page, drain, checks) {
+  await page.evaluate(() => { location.hash = '#/dashboard/overview'; });
+  const action = button(page, 'Export memory facts');
+  await wait(action);
+  drain();
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), click(action)]);
+  assert.equal(download.suggestedFilename(), 'aleph-memory.json');
+  const document = JSON.parse(await fs.readFile(await download.path(), 'utf8'));
+  assert.equal(document.export_type, 'memory_facts');
+  assert.equal(document.facts.length, document.total_facts);
+  assert(document.total_facts <= 1000);
+  assert(Number.isSafeInteger(document.available_facts) && document.available_facts >= document.total_facts);
+  assert.equal(document.truncated, document.available_facts > document.total_facts);
+  assert.deepEqual(drain().filter(method => method === 'memory.listFacts'), ['memory.listFacts']);
+  checks.push('Dashboard downloads the Core-authorized memory snapshot with explicit truncation metadata');
+}
+
 async function effects(page, out, drain, report) {
   const receipts = report.effects;
   const screenshot = (name) => page.screenshot({ path: path.join(out, `web-${name}.png`) });
@@ -137,6 +188,22 @@ async function effects(page, out, drain, report) {
   await page.setViewportSize({ width: 390, height: 780 });
   await wait(button(page, '返回设置'));
   await screenshot('zh-compact-general');
+  const more = labeled(page, '更多');
+  await click(more);
+  const moreSettings = labeled(page, '更多：设置');
+  await wait(moreSettings);
+  assert.equal(new URL(page.url()).hash, '#/settings/general');
+  assert.equal(await moreSettings.getAttribute('aria-selected'), 'true');
+  await screenshot('zh-compact-more');
+  await page.keyboard.press('Escape');
+  await moreSettings.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '更多');
+  await page.keyboard.press('Enter');
+  await wait(moreSettings);
+  await click(moreSettings);
+  await moreSettings.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('main').count(), 1);
+  receipts.push('localized compact More, selected Settings row, Escape focus return and the shared main frame');
   for (const [section, title] of [['appearance', '外观'], ['behavior', '行为'], ['shortcuts', '快捷键']]) {
     await route(page, section);
     await wait(text(page, title));
@@ -149,7 +216,7 @@ async function effects(page, out, drain, report) {
   await screenshot('en-compact-general');
   await page.setViewportSize({ width: 1100, height: 760 });
   await click(button(page, 'Reload configuration'));
-  const reload = page.getByText(/^(Configuration reloaded|Subsystems that failed to reload policies\.terminal)$/).first();
+  const reload = page.getByText(/^(Configuration reloaded|Subsystems that failed to reload policies\.terminal(?:, memory\.dreaming\.graph_recompute)?)$/).first();
   await wait(reload);
   receipts.push(`Gateway language write/readback, compact navigation, and reload result: ${await reload.textContent()}`);
 
@@ -163,6 +230,11 @@ async function effects(page, out, drain, report) {
   await click(labeled(page, 'Sample primary action'));
   await wait(text(page, 'Sample saved'));
   await screenshot('en-dark-appearance');
+  await click(labeled(page, 'Mode glass'));
+  await click(labeled(page, 'Material default'));
+  await screenshot('en-glass-appearance');
+  await click(labeled(page, 'Mode light'));
+  await screenshot('en-light-appearance');
   await click(labeled(page, 'Reset appearance'));
   for (const choice of ['Mode system', 'Material default', 'Accent mauve', 'Text size default', 'Corners default', 'Density compact']) {
     assert.equal(await labeled(page, choice).getAttribute('aria-selected'), 'true');
@@ -186,14 +258,19 @@ async function effects(page, out, drain, report) {
   receipts.push('Gateway reply mode readback, live speed feedback during drag, and persisted speed after reload');
 
   await route(page, 'shortcuts');
-  await click(labeled(page, 'Record shortcut for Command palette'));
+  await click(labeled(page, 'Record shortcut for Focus filter'));
   await wait(text(page, 'Press the keys to record'));
   await page.keyboard.press('Control+Shift+Y');
-  await click(labeled(page, 'Save shortcut for Command palette'));
+  await click(labeled(page, 'Save shortcut for Focus filter'));
+  await route(page);
+  const settingsFilter = page.getByPlaceholder('Search settings', { exact: true });
+  await wait(settingsFilter);
   await page.keyboard.press('Control+Shift+Y');
-  await wait(labeled(page, 'Command search'));
+  await page.keyboard.type('appearance');
+  assert.equal(await settingsFilter.inputValue(), 'appearance');
   await page.keyboard.press('Escape');
-  await click(labeled(page, 'Reset shortcut for Command palette'));
+  await route(page, 'shortcuts');
+  await click(labeled(page, 'Reset shortcut for Focus filter'));
   receipts.push('record, invoke and reset a Panel-only shortcut');
 
   report.progressiveReply = {};
@@ -243,7 +320,7 @@ async function run(filename) {
       general: button(page, 'English'),
       appearance: labeled(page, 'Mode dark'),
       behavior: button(page, 'Configure reply delivery'),
-      shortcuts: labeled(page, 'Shortcut for Command palette'),
+      shortcuts: labeled(page, fixture.baseline ? 'Shortcut for Command palette' : 'Shortcut for Focus filter'),
     };
     for (let index = 0; index < 7; index++) {
       for (const [section, probe] of Object.entries(probes)) {
@@ -262,6 +339,8 @@ async function run(filename) {
     if (!fixture.baseline) {
       report.effects.push('paired Panel discovers capabilities from the live Core');
       await checkMember(browser, base, fixture.memberTicket, report.effects);
+      await checkConversationFilter(page, drain, report.effects);
+      await checkMemoryExport(page, drain, report.effects);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await effects(page, fixture.out, drain, report);
     }

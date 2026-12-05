@@ -92,16 +92,17 @@ def press(ax, pid, *choices):
 
 
 def edit_from_ui(desktop, ax, shots):
-    """Open Capabilities from the palette and edit the Appearance page."""
+    """Focus the Settings filter and edit the Appearance page."""
 
     def action(pid):
         shots.append(capture(desktop, pid, 'edit-start'))
-        command(pid, 'k')
-        shots.append(capture(desktop, pid, 'edit-palette'))
-        press(ax, pid, 'Open Capabilities', '打开能力')
-        shots.append(capture(desktop, pid, 'edit-palette-ran'))
         command(pid, KEY_COMMA)
+        command(pid, 'k')
+        system_events(pid, '  keystroke "appearance"')
+        shots.append(capture(desktop, pid, 'edit-settings-filter'))
         press(ax, pid, 'Settings page: Appearance', '设置页：外观')
+        command(pid, 'k')
+        key_code(pid, KEY_ESCAPE)
         shots.append(capture(desktop, pid, 'edit-settings'))
         press(ax, pid, 'Mode dark')
         press(ax, pid, 'Mode glass')
@@ -118,16 +119,17 @@ def edit_from_ui(desktop, ax, shots):
 
 
 def keys_after_restore(desktop, shots):
-    """Stored overrides: palette on mod+j, a conflict, a reserved key."""
+    """Capture the default and rebound keys from the Settings rail."""
 
     def action(pid):
         shots.append(capture(desktop, pid, 'restored-start'))
+        command(pid, KEY_COMMA)
         command(pid, 'k')
         shots.append(capture(desktop, pid, 'restored-mod-k'))
         command(pid, 'j')
+        system_events(pid, '  keystroke "shortcuts"')
         shots.append(capture(desktop, pid, 'restored-mod-j'))
         key_code(pid, KEY_ESCAPE)
-        command(pid, KEY_COMMA)
 
     return action
 
@@ -141,15 +143,13 @@ def offline_settings(desktop, shots):
 
 
 def type_in_chat(desktop, shots):
-    """Letters typed into the focused composer stay text; under an input
-    method they compose first. mod+k still opens the palette from the field."""
+    """Capture real keyboard input in the focused Chat composer."""
 
     def action(pid):
         system_events(pid, '  keystroke "kkjj"')
         time.sleep(1)
         shots.append(capture(desktop, pid, 'chat-typed'))
         key_code(pid, KEY_RETURN)
-        command(pid, 'k')
 
     return action
 
@@ -172,7 +172,7 @@ def desktop_phase(desktop, ax, gateway, report):
     expected = {'mode': 'dark', 'accent': 'ocean', 'roundness': 'round', 'fontScale': 'large'}
     got = {axis: edited['appearance'].get(axis) for axis in expected}
     s2.require(got == expected, f'Desktop Settings clicks stored {got}, expected {expected}')
-    print('PASS desktop: palette ran Open Capabilities; Settings clicks stored mode, accent, corners, text size',
+    print('PASS desktop: Settings clicks stored mode, accent, corners, text size',
           flush=True)
 
     # Density and shortcut overrides go in while the shell is down: the next

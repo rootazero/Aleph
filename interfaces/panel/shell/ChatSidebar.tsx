@@ -1,6 +1,7 @@
-import { Scroll, signal, Text, View, type JSX } from "nsh";
+import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
+import { NavigationRow, PaneFrame } from "./PanelChrome";
 import { workbenchPalette } from "./workbenchPalette";
 import { glassChrome } from "./prefs";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
@@ -13,25 +14,22 @@ export type ChatSidebarContent = {
 };
 
 export function ChatSidebar(props: MoreModulesProps & {
-  chinese: () => boolean;
   chat: () => ChatSidebarContent | null;
   currentLabel: () => string | undefined;
   openHub: () => void;
-  openSettings: () => void;
   toggleSettings: () => void;
   theme: ThemePickerProps;
-  settingsOpen: () => boolean;
   onWidth: (width: number) => void;
   children: JSX.Element;
 }) {
   const menuOpen = signal(false);
   const menuWidth = signal(0);
+  let menuTrigger: ViewRef | undefined;
   const closeMenu = () => menuOpen.set(false);
   const live = (key: string) => props.view()?.slots.some((slot) => slot.key === key && slot.state === "live");
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
-  const row = "flex-row items-center justify-start gap-2 rounded-lg px-2 py-1 hover:bg-muted focus-visible:bg-muted";
   return (
-    <View class="w-[230px] shrink-0 gap-1.5 border-r border-sidebar-border bg-sidebar px-2 pb-1" style={glassChrome(props.theme.mode(), props.theme.material()) ?? workbenchPalette(props.theme.material())?.sidebar}
+    <PaneFrame role="navigation" class="w-[230px] gap-1.5 px-2 pb-1" style={glassChrome(props.theme.mode(), props.theme.material()) ?? workbenchPalette(props.theme.material())?.sidebar}
       onLayout={({ bounds }) => props.onWidth(bounds.size.width)} testID="desktop-chat-sidebar">
       <View class="flex-row items-center gap-2 px-1 py-1">
         <View class="size-5 items-center justify-center rounded-full" style={{ backgroundColor: "#2874b6" }}>
@@ -48,22 +46,22 @@ export function ChatSidebar(props: MoreModulesProps & {
         {(chat) => <View class="flex-1 gap-1.5">
           <View class="gap-0.5">
             <If when={live("aleph:teams")}>
-              <Button class={row} onPress={() => props.navigate("aleph:teams")}>
+              <NavigationRow label={label("团队群聊", "Team chats")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:teams")}>
                 <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>♧</Text>
                 <Text class="text-sm text-sidebar-foreground">{label("团队群聊", "Team chats")}</Text>
-              </Button>
+              </NavigationRow>
             </If>
             <If when={live("aleph:projects")}>
-              <Button class={row} onPress={() => props.navigate("aleph:projects")}>
+              <NavigationRow label={label("项目管理", "Projects")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:projects")}>
                 <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>▱</Text>
                 <Text class="text-sm text-sidebar-foreground">{label("项目管理", "Projects")}</Text>
-              </Button>
+              </NavigationRow>
             </If>
             <If when={live("aleph:overview")}>
-              <Button class={row} onPress={props.openHub}>
+              <NavigationRow label="Aleph Hub" selected={false} density={props.density()} onPress={props.openHub}>
                 <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>◇</Text>
                 <Text class="text-sm text-sidebar-foreground">Aleph Hub</Text>
-              </Button>
+              </NavigationRow>
             </If>
           </View>
           <View class="flex-row items-start gap-1.5">
@@ -81,29 +79,28 @@ export function ChatSidebar(props: MoreModulesProps & {
         <Text class="text-xs text-muted-foreground">{label("正常", "Connected")}</Text>
       </View>
       <View onLayout={({ bounds }) => menuWidth.set(bounds.size.width)}>
-        <Popover open={menuOpen()} onOpenChange={({ open }) => menuOpen.set(open)}
+        <Popover open={menuOpen()} onOpenChange={({ open, reason }) => {
+          menuOpen.set(open);
+          if (!open && reason === "cancel") requestAnimationFrame(() => menuTrigger?.focus());
+        }}
           placement="top" align="start" offset={4} margin={4}
-          popupClass="rounded-lg border border-sidebar-border bg-popover p-1 shadow-lg"
+          popupClass="rounded-(--radius) border border-sidebar-border bg-popover p-1 shadow-lg"
           popupStyle={{ width: menuWidth(), ...glassChrome(props.theme.mode(), props.theme.material()) }}
           trigger={
-            <Button class={row} accessibilityLabel={label("聊天工具与页面", "Chat tools and pages")}>
-              <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? label("聊天", "Chat")}</Text>
+            <NavigationRow label={label("聊天工具与页面", "Chat tools and pages")} selected={false}
+              expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>
+              <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? label("对话", "Chat")}</Text>
               <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>{menuOpen() ? "⌄" : "⌃"}</Text>
-            </Button>
+            </NavigationRow>
           }>
           <Scroll class="max-h-80" scrollbar onMouseLeave={closeMenu}>
-            <Button class={`w-full justify-start ${props.settingsOpen() ? "bg-muted" : "active:bg-muted"}`}
-              accessibilityLabel={label("更多：设置", "More: Settings")}
-              onPress={() => { closeMenu(); props.openSettings(); }}>
-              <Text>{label("设置", "Settings")}</Text>
-            </Button>
-            <MoreModules view={props.view} pendingApprovals={props.pendingApprovals} alertCount={props.alertCount}
-              settingsOpen={props.settingsOpen}
+            <MoreModules {...props}
+              openSettings={() => { closeMenu(); props.openSettings(); }}
               openAlerts={() => { closeMenu(); props.openAlerts(); }}
               navigate={(key) => { closeMenu(); props.navigate(key); }} />
           </Scroll>
         </Popover>
       </View>
-    </View>
+    </PaneFrame>
   );
 }

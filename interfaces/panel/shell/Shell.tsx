@@ -19,8 +19,7 @@ import { Teams } from "../modules/Teams";
 import { Terminal } from "../modules/Terminal";
 import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
-import { CommandPalette } from "./CommandPalette";
-import { bindCommands, type BindingProblem, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
+import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
@@ -29,13 +28,15 @@ import { type CommandSpec, type ConnectionState, createSdk, type DashboardSectio
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
+import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
 import { workbenchPalette } from "./workbenchPalette";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
+import { PaneFrame } from "./PanelChrome";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
-import type { PanelTab, PanelView, Slot } from "./view";
+import { tabLabel, type PanelTab, type PanelView, type Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
@@ -76,6 +77,17 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
     ? { timeout: VOICE_CAPTURE_HOST_TIMEOUT_MS } : undefined));
 
 export function Shell() {
+  type FilterLocation = "module" | "settings" | "navigation";
+  const mountedFilters = new Map<FilterLocation, () => boolean>();
+  const registerFilter = (location: FilterLocation): FilterFocusRegistration => (focus) => {
+    mountedFilters.set(location, focus);
+    return () => {
+      if (mountedFilters.get(location) === focus) mountedFilters.delete(location);
+    };
+  };
+  const moduleFilter = registerFilter("module");
+  const settingsFilter = registerFilter("settings");
+  const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
   const generation = signal(0);
   let alertModel = new AlertModel();
@@ -95,7 +107,6 @@ export function Shell() {
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
-  const paletteOpen = signal(false);
   const readerMode = signal(false);
   const chatSidebarOpen = signal(true);
   // Commands the mounted module registered (already prefixed with its key).
@@ -438,10 +449,19 @@ export function Shell() {
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
     if (phoneOverlay() === overlay) return;
+    const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
-    if (platform.os === "web" && host.available()) {
+    if (!moreOverSettings && platform.os === "web" && host.available()) {
       navigateWeb(overlay ? { overlay } : { section: null }, replace);
     }
+  }
+
+  let moreTrigger: ViewRef | undefined;
+  function closeMore() {
+    showPhoneOverlay(null);
+    requestAnimationFrame(() => {
+      if (phoneOverlay() === null) moreTrigger?.focus();
+    });
   }
 
   const changeBinding = (id: string, binding: Binding | null): BindingProblem | null => {
@@ -457,15 +477,24 @@ export function Shell() {
     return null;
   };
 
-  const commands = computed<Command[]>(() => [
+  const focusFilter = () => {
+    if (readerMode() || phoneOverlay() !== null) return;
+    if (settingsOpen()) {
+      mountedFilters.get("settings")?.();
+      return;
+    }
+    if (!mountedFilters.get("module")?.()) mountedFilters.get("navigation")?.();
+  };
+  const reconnect = () => {
+    if (host.available()) void host.call("aleph.connect", null);
+  };
+  const commands = computed<CommandSpec[]>(() => [
     ...shellCommands(
       {
-        palette: () => paletteOpen.update((open) => !open),
+        focusFilter,
         settings: toggleSettings,
         toggleScheme: () => void changeAppearance("mode", colorScheme() === "dark" ? "light" : "dark"),
-        reconnect: () => {
-          if (host.available()) void host.call("aleph.connect", null);
-        },
+        reconnect,
         openSlot: (index) => {
           const live = (view()?.slots ?? []).filter((slot) => slot.state === "live");
           const slot = live[index];
@@ -473,9 +502,10 @@ export function Shell() {
         },
       },
       platform.os === "web",
+      chinese(),
     ),
     ...menuCommands(view(), openModule),
-    ...moduleCommands().map((command) => ({ ...command, group: "module" as const })),
+    ...moduleCommands(),
   ]);
   // Keys resolve over the live commands and the module commands seen
   // earlier, once, so Settings and the bound keys agree on every conflict.
@@ -490,10 +520,6 @@ export function Shell() {
     return current ? resolveKeys(keyedCommands(), current.stored) : [];
   });
   const labelOf = (id: string) => keyedCommands().find((command) => command.id === id)?.label ?? id;
-  const keyOf = (id: string) => {
-    const entry = keys().find((candidate) => candidate.id === id);
-    return entry?.key && !entry.problem && !keyFailures().has(id) ? entry.key : null;
-  };
   const activeRecorder = signal<string | null>(null);
   // A recording session owns the app keymap, including its Save and Cancel controls.
   effect(() => {
@@ -622,7 +648,7 @@ export function Shell() {
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
-    return active && active !== CHAT ? tabOf(active)?.label : undefined;
+    return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
   };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
@@ -641,7 +667,8 @@ export function Shell() {
           class="flex-1 flex-row bg-background"
         >
           <If when={showWorkbenchSidebar()}>
-            <ChatSidebar view={view} chinese={chinese} navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
+            <ChatSidebar view={view} chinese={chinese} density={() => current().density}
+              navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -649,9 +676,10 @@ export function Shell() {
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
                 <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                  density={() => current().density} chinese={chinese} onOpen={openModule} />
+                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection} />
+                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
+                  density={() => current().density} registerFilterFocus={settingsFilter} />
               </If>
             </ChatSidebar>
           </If>
@@ -664,14 +692,17 @@ export function Shell() {
               density={() => current().density}
               chinese={chinese}
               onOpen={openModule}
+              registerFilterFocus={navigationFilter}
               onSettings={toggleSettings}
               theme={themePicker}
               onMore={() => showPhoneOverlay("more")}
+              moreOpen={() => phoneOverlay() === "more"}
+              moreTriggerRef={(ref) => { moreTrigger = ref; }}
               pendingApprovals={phoneApprovalCount}
               onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
-          <View class="flex-1">
+          <PaneFrame role="main" testID="panel-main-pane">
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -687,7 +718,7 @@ export function Shell() {
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
-                          typingSpeed={typingSpeed}
+                          typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -702,6 +733,7 @@ export function Shell() {
                 section={() => item().section}
                 chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
+                registerFilterFocus={settingsFilter}
                 openSection={selectSettingsSection}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
@@ -728,6 +760,7 @@ export function Shell() {
                 activeRecorder={activeRecorder} onRecord={activeRecorder.set}
                 gatewaySdk={settingsSdk}
                 gatewayGeneral={general}
+                onReconnect={reconnect}
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
@@ -735,10 +768,12 @@ export function Shell() {
               />}
               </Each>
             </If>
-          </View>
+          </PaneFrame>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
-              pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
+            <MoreDrawer view={view} chinese={chinese} density={() => current().density} navigate={openModule}
+              settingsOpen={settingsOpen} openSettings={() => { if (settingsOpen()) closeMore(); else setSettingsOpen(true); }}
+              openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount}
+              alertCount={() => alerts().length} close={closeMore} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
@@ -750,9 +785,6 @@ export function Shell() {
                   close={() => showPhoneOverlay(null)} />}
               </Each>
             )}
-          </If>
-          <If when={paletteOpen()}>
-            <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />
           </If>
         </View>
       )}
@@ -772,6 +804,7 @@ function ModuleSlot(props: {
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  registerFilterFocus: FilterFocusRegistration;
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
@@ -790,10 +823,10 @@ function ModuleSlot(props: {
     case OVERVIEW:
       return <Overview sdk={sdk} route={props.route} />;
     case "aleph:sessions":
-      return <Sessions sdk={sdk} />;
+      return <Sessions sdk={sdk} registerFilterFocus={props.registerFilterFocus} />;
     case "aleph:chat":
       return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
-        fontFactor={props.fontFactor} canvasRoute={() => {
+        registerFilterFocus={props.registerFilterFocus} fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

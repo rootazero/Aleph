@@ -36,6 +36,7 @@ import type { PanelView } from "./view";
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
 import { SettingsSidebar } from "./SettingsSidebar";
+import type { FilterFocusRegistration } from "./ListFilter";
 
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
 
@@ -44,6 +45,7 @@ export function Settings(props: {
   section: () => SettingsSection;
   chinese: () => boolean;
   sidebarVisible: () => boolean;
+  registerFilterFocus?: FilterFocusRegistration;
   openSection: (section: SettingsSection) => void;
   prefs: () => Prefs;
   fontScaleSupported: () => boolean;
@@ -63,6 +65,7 @@ export function Settings(props: {
   activeRecorder: () => string | null;
   onRecord: (id: string | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
   onArchiveChatOpened: () => void;
 }) {
@@ -85,7 +88,8 @@ export function Settings(props: {
         <If when={!directPage}>
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
           <If when={!props.sidebarVisible()}>
-            <SettingsSidebar inline section={props.section} chinese={props.chinese} select={props.openSection} />
+            <SettingsSidebar inline section={props.section} chinese={props.chinese} select={props.openSection}
+              density={() => props.prefs().density} registerFilterFocus={props.registerFilterFocus} />
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
@@ -131,7 +135,7 @@ export function Settings(props: {
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["group"]} title="Capability groups" />}
         </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} onReconnect={props.onReconnect} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("workspaces")}>
           {() => sdk && <GatewayWorkspaces sdk={sdk} />}

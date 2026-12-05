@@ -29,7 +29,7 @@ ROUTES = {
     'General': ('English', '常规', '英语'),
     'Appearance': ('Mode dark', '外观', '模式 dark'),
     'Behavior': ('Configure reply delivery', '行为', '设置回复方式'),
-    'Shortcuts': ('Shortcut for Command palette', '快捷键', '命令面板 的快捷键'),
+    'Shortcuts': ('Shortcut for Focus filter', '快捷键', '聚焦过滤框 的快捷键'),
 }
 
 
@@ -59,6 +59,19 @@ def port_is_open(port):
             return True
     except OSError:
         return False
+
+
+def pair_desktop(window, ticket, wait, click, find):
+    from pywinauto import keyboard
+
+    window.set_focus()
+    wait('Authorize this device')
+    edit = until(lambda: next((field for field in window.descendants(control_type='Edit')
+                              if field.element_info.element.CurrentIsPassword), None), 'masked native pairing input')
+    edit.click_input()
+    keyboard.send_keys(ticket)
+    click('Authorize')
+    until(lambda: find('Connected') or find('正常'), 'paired Desktop chat')
 
 
 def desktop_replay(child, out, baseline, ticket, restart):
@@ -100,12 +113,14 @@ def desktop_replay(child, out, baseline, ticket, restart):
     def click(name):
         wait(name, actionable=True, enabled=True).click_input()
 
-    wait('Authorize this device')
-    edit = until(lambda: next(iter(window.descendants(control_type='Edit')), None), 'native pairing input')
-    edit.click_input()
-    keyboard.send_keys(ticket)
-    click('Authorize')
-    until(lambda: find('Connected') or find('正常'), 'paired Desktop chat')
+    def check_filter_shortcut():
+        field = wait('Search settings')
+        keyboard.send_keys('^+j', vk_packet=False)
+        until(field.has_keyboard_focus, 'shortcut focuses the Settings filter', timeout=5)
+
+    routes = ROUTES if not baseline else {**ROUTES, 'Shortcuts': ('Shortcut for Command palette', '快捷键', '命令面板 的快捷键')}
+
+    pair_desktop(window, ticket, wait, click, find)
     click('Settings' if find('Settings', actionable=True) else '外观与设置')
     general = until(lambda: find('Settings page: General', actionable=True)
                     or find('设置页：常规', actionable=True), 'open Settings navigation')
@@ -114,9 +129,9 @@ def desktop_replay(child, out, baseline, ticket, restart):
     wait('English')
     print('Paired Desktop and opened Settings', flush=True)
     wide = window.rectangle()
-    timings = {page: [] for page in ROUTES}
+    timings = {page: [] for page in routes}
     for _ in range(7):
-        for page, (probe, _, _) in ROUTES.items():
+        for page, (probe, _, _) in routes.items():
             click('Settings page: Overview')
             button = wait(f'Settings page: {page}', actionable=True, enabled=True)
             start = time.perf_counter_ns()
@@ -126,29 +141,31 @@ def desktop_replay(child, out, baseline, ticket, restart):
 
     (out / 'desktop-timings.json').write_text(json.dumps(timings, indent=2), encoding='utf-8')
     print('Measured seven paired visits to each Desktop page', flush=True)
-    for page, (probe, _, _) in ROUTES.items():
+    for page, (probe, _, _) in routes.items():
         click(f'Settings page: {page}')
         wait(probe)
         window.capture_as_image().save(out / f'desktop-en-wide-{page.lower()}.png')
     receipts = []
     if not baseline:
-        click('Record shortcut for Command palette')
+        click('Record shortcut for Focus filter')
         wait('Press the keys to record')
-        capture = wait('Shortcut recording for Command palette')
+        capture = wait('Shortcut recording for Focus filter')
         until(capture.has_keyboard_focus, 'automatic focus on the native shortcut recorder', timeout=5)
         keyboard.send_keys('^+j', vk_packet=False)
-        wait('Save shortcut for Command palette', enabled=True)
-        click('Save shortcut for Command palette')
-        keyboard.send_keys('^+j', vk_packet=False)
-        wait('Command search')
-        keyboard.send_keys('{ESC}')
-        click('Reset shortcut for Command palette')
+        wait('Save shortcut for Focus filter', enabled=True)
+        click('Save shortcut for Focus filter')
+        check_filter_shortcut()
+        click('Reset shortcut for Focus filter')
         receipts.append('record, invoke and reset the native Panel command')
         click('Settings page: Appearance')
         click('Mode dark')
         click('Accent ocean')
         wait('Reset appearance')
         window.capture_as_image().save(out / 'desktop-en-dark-appearance.png')
+        click('Mode glass')
+        window.capture_as_image().save(out / 'desktop-en-glass-appearance.png')
+        click('Mode light')
+        window.capture_as_image().save(out / 'desktop-en-light-appearance.png')
         click('Reset appearance')
         receipts.append('apply native theme and accent and reset the six axes')
         click('Settings page: Behavior')
@@ -163,27 +180,36 @@ def desktop_replay(child, out, baseline, ticket, restart):
         click('Chinese')
         wait('设置页：常规')
         window.capture_as_image().save(out / 'desktop-zh-wide-general.png')
+        click('聊天工具与页面')
+        wait('更多：设置')
+        window.capture_as_image().save(out / 'desktop-zh-wide-more.png')
+        keyboard.send_keys('{ESC}', vk_packet=False)
+        until(lambda: find('更多：设置') is None, 'native menu closes on Escape')
         click('英语')
         wait('Settings page: General')
+        click('Chat tools and pages')
+        click('More: Settings')
+        wait('Settings page: General')
+        receipts.append('native anchored menu opens in both languages, dismisses and preserves the Settings route')
         click('Reload configuration')
         reload = until(lambda: find('Configuration reloaded')
                        or find('Subsystems that failed to reload policies.terminal'),
                        'native Gateway reload result')
         receipts.append(f'Gateway language read-back and reload result: {reload.element_info.name}')
         click('Settings page: Shortcuts')
-        click('Record shortcut for Command palette')
-        capture = wait('Shortcut recording for Command palette')
+        click('Record shortcut for Focus filter')
+        capture = wait('Shortcut recording for Focus filter')
         until(capture.has_keyboard_focus, 'automatic focus before restart', timeout=5)
         keyboard.send_keys('^+j', vk_packet=False)
-        click('Save shortcut for Command palette')
-        keyboard.send_keys('^+j', vk_packet=False)
-        wait('Command search')
+        click('Save shortcut for Focus filter')
+        check_filter_shortcut()
         child = restart()
         window = until(find_window, 'native Aleph window after restart', timeout=45)
         window.set_focus()
         wait('Connected')
-        keyboard.send_keys('^+j', vk_packet=False)
-        wait('Command search')
+        if not find('Search settings'):
+            click('Settings')
+        check_filter_shortcut()
         receipts.append('restore the paired connection and dispatch the saved shortcut after a native restart')
     return {'window_px': [wide.width(), wide.height()], 'timings_ms': timings, 'effects': receipts}
 
@@ -196,7 +222,11 @@ def main():
     parser.add_argument('--node-modules', type=Path)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--session-count', type=int, choices=(100, 1000))
+    parser.add_argument('--web-benchmark', action='store_true', help='measure one paired Web workload')
     args = parser.parse_args()
+    if args.web_benchmark and (not args.web or not args.session_count):
+        parser.error('--web-benchmark needs --web and --session-count')
     if bool(args.shell) == bool(args.web):
         parser.error('provide one product surface per isolated profile')
     if args.web and not args.node_modules:
@@ -217,7 +247,8 @@ def main():
     port = s2.fixture_port()
     env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home), 'APPDATA': str(roaming),
            'LOCALAPPDATA': str(local), 'ALEPH_HOME': str(aleph), 'NO_PROXY': '127.0.0.1,localhost'}
-    s2.write_config(aleph, port, args.web, tls_enabled=bool(args.web))
+    replay_memory_export = bool(args.web and not args.web_benchmark and not args.baseline)
+    s2.write_config(aleph, port, args.web, memory_enabled=replay_memory_export, tls_enabled=bool(args.web))
     with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
         config.write('\n[general]\nlanguage = "en"\n')
         if args.web:
@@ -226,7 +257,10 @@ def main():
                 config.write(f'\n[gateway.rate_limit.{scope}]\nmax_requests = 2000\n')
     report = {'baseline': args.baseline, 'platform': sys.platform, 'server_sha256': s2.sha256(args.server)}
     provider = None
-    if args.web:
+    session_count = args.session_count or (100 if args.web and not args.baseline else None)
+    if session_count is not None:
+        report['session_fixture_sha256'] = s2.seed_panel_filter_sessions(aleph, session_count)
+    if args.web and not args.web_benchmark:
         provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
                                             root / 'web-release', out / 'provider.log')
     core_argv = [str(args.server), '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only', 'start']
@@ -261,7 +295,10 @@ def main():
                     fixture = {'origin': f'https://127.0.0.1:{port}', 'out': str(out), 'baseline': args.baseline,
                                'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                                'ticket': s2.pairing_ticket(args.server, root, env)}
-                    if not args.baseline:
+                    if args.web_benchmark:
+                        fixture.update(count=session_count, digest=report['session_fixture_sha256'],
+                                       chrome=os.environ.get('ALEPH_BROWSER_LIVE_CHROME_PATH'))
+                    elif not args.baseline:
                         with sqlite3.connect(aleph / 'data' / 'security.db') as database:
                             database.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                              "VALUES ('u-settings-member', 'Settings QA', 'member', 'active', 1700000000)")
@@ -270,8 +307,9 @@ def main():
                     fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
                     node_env = {**os.environ, 'NODE_PATH': str(args.node_modules)}
                     report['web_index_sha256'] = s2.sha256(args.web / 'index.html')
+                    driver = 'web-panel-benchmark.cjs' if args.web_benchmark else 'web-settings-restoration.cjs'
                     try:
-                        subprocess.run(['node', str(HERE / 'web-settings-restoration.cjs'), str(fixture_path)],
+                        subprocess.run(['node', str(HERE / driver), str(fixture_path)],
                                        env=node_env, check=True, timeout=420)
                     finally:
                         fixture_path.unlink()

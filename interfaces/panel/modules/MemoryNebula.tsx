@@ -1,7 +1,9 @@
-import { cleanup, effect, List, signal, Text, View } from "nsh";
+import { cleanup, effect, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
+import { PaneFrame } from "../shell/PanelChrome";
+import { MemoryDiagnostics } from "../shell/MemoryDiagnostics";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
@@ -49,7 +51,14 @@ function errorMessage(error: unknown): string {
 
 export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; route?: () => PanelRoute | null }) {
   const vault = signal(false);
-  const memoryOverlay = signal<"curated" | "ledger" | null>(null);
+  const partition = signal<string | null>(null);
+  const activePartition = () => partition() ?? "main";
+  const memoryOverlay = signal<"curated" | "ledger" | "diagnostics" | null>(null);
+  function changePartition(id: string) {
+    memoryOverlay.set(null);
+    clearSelection();
+    partition.set(id);
+  }
   effect(() => {
     if (!props.route) return;
     const route = props.route();
@@ -316,12 +325,20 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
         </Button>
         <Button disabled={!connected()} onPress={() => memoryOverlay.set("curated")}><Text>Curated memory</Text></Button>
         <Button disabled={!connected()} onPress={() => memoryOverlay.set("ledger")}><Text>Show write decisions</Text></Button>
+        <Button disabled={!connected()} onPress={() => memoryOverlay.set(memoryOverlay() === "diagnostics" ? null : "diagnostics")}>
+          <Text>{memoryOverlay() === "diagnostics" ? "Hide memory diagnostics" : "Memory diagnostics"}</Text>
+        </Button>
       </View>
       <If when={memoryOverlay() === "curated" && connected()}>
-        <CuratedMemory sdk={props.sdk} close={() => memoryOverlay.set(null)} />
+        <CuratedMemory sdk={props.sdk} agentId={activePartition()} close={() => memoryOverlay.set(null)} />
       </If>
       <If when={memoryOverlay() === "ledger" && connected()}>
-        <MemoryWriteLedger sdk={props.sdk} close={() => memoryOverlay.set(null)} />
+        <MemoryWriteLedger sdk={props.sdk} agentId={activePartition()} close={() => memoryOverlay.set(null)} />
+      </If>
+      <If when={memoryOverlay() === "diagnostics" && connected()}>
+        <Scroll class="max-h-96" scrollbar>
+          <MemoryDiagnostics sdk={props.sdk} agentId={activePartition()} />
+        </Scroll>
       </If>
       <If when={!vault()}>
         <View class="flex-row items-center gap-2">
@@ -396,11 +413,12 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
           )}
         </List>}>
           <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
+            agentId={partition} onChangeAgent={changePartition}
             onSelect={(target, name) => void select(target, name)} onChangePartition={clearSelection} />
         </If>
         <If when={selected()}>
           {(note) => (
-            <View class="flex-1 min-h-0 gap-1 border-l border-border pl-3">
+            <PaneFrame role="detail" class="flex-1 gap-1 pl-3">
               <View class="flex-row items-center gap-2">
                 <Text class="flex-1 text-foreground">{note().name}</Text>
                 <If when={!vault() && selectedIndex() >= 0}>
@@ -491,7 +509,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
                   )}
                 </List>
               </If>
-            </View>
+            </PaneFrame>
           )}
         </If>
       </View>

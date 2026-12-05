@@ -1,6 +1,6 @@
 // Drives the two-column TSX Panel in Chrome over Web v1 against the isolated
 // Gateway started by run.py: appearance edits and their restore, shortcut
-// rebinding, conflicts, the command palette, and Settings while offline.
+// rebinding, conflicts, filter focus, and Settings while offline.
 // Line protocol with run.py: printing STOP_GATEWAY makes it stop the Gateway
 // and answer one line ("stopped") on stdin.
 const assert = require('node:assert/strict');
@@ -30,8 +30,8 @@ const rootFontSize = (page) => page.evaluate(() => document.documentElement.styl
 // its heading row, so take the sidebar entry (first in the document).
 const openSettings = (page) => page.getByLabel('Settings', { exact: true }).first().click();
 const settingsPage = (page, label) => page.getByLabel(`Settings page: ${label}`, { exact: true });
-const menuEntry = (page, label) => page.getByLabel(`Open ${label}`, { exact: true }).first();
-const palette = (page) => page.getByLabel('Command search');
+const settingsFilter = (page) => page.getByPlaceholder('Search settings', { exact: true });
+const settingsOverview = (page) => page.getByRole('button', { name: 'Back to Settings', exact: true }).click();
 
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
@@ -97,43 +97,47 @@ async function run(fixturePath) {
     await page.screenshot({ path: shot('appearance-restored') });
     step('appearance_restored_after_reload');
 
-    // 4. mod+k opens the palette; typing filters it; Return runs the entry.
+    // 4. mod+k focuses the Settings filter and the matching page is still clickable.
+    await settingsOverview(page);
+    await settingsFilter(page).waitFor({ timeout: 5000 });
     await page.keyboard.press('Meta+k');
-    await palette(page).waitFor({ timeout: 5000 });
-    await palette(page).fill('capab');
-    await page.screenshot({ path: shot('palette-filtered') });
-    await page.keyboard.press('Enter');
-    await page.getByText('enabled').first().waitFor({ timeout: 15000 });
-    assert.equal(await palette(page).count(), 0, 'the palette closes after running an entry');
-    step('palette_filter_runs_open_capabilities');
+    await page.keyboard.type('general');
+    assert.equal(await settingsFilter(page).inputValue(), 'general');
+    await page.screenshot({ path: shot('settings-filtered') });
+    await settingsPage(page, 'General').click();
+    await page.getByRole('button', { name: 'Back to Settings', exact: true }).waitFor({ timeout: 5000 });
+    step('settings_filter_opens_matching_page');
 
-    // 5. Rebind the palette to mod+j: the new key opens it, the old one no longer does.
-    await openSettings(page);
+    // 5. Rebind the focus shortcut to mod+j.
+    await settingsOverview(page);
     await settingsPage(page, 'Shortcuts').click();
-    const paletteShortcut = page.getByLabel('Shortcut for Command palette', { exact: true });
-    await paletteShortcut.fill('mod+j');
-    await paletteShortcut.press('Enter');
-    await page.waitForTimeout(300);
-    assert.deepEqual((await storedPrefs(page)).keybindings['shell.palette'], { key: 'mod+j' });
-    await menuEntry(page, 'Overview').click();
+    const focusShortcut = page.getByLabel('Shortcut for Focus filter', { exact: true });
+    await focusShortcut.fill('mod+j');
+    await focusShortcut.press('Enter');
+    await page.waitForFunction(key => {
+      const name = Object.keys(localStorage).find(candidate => candidate.endsWith(key));
+      return name && JSON.parse(localStorage[name]).keybindings?.['shell.palette']?.key === 'mod+j';
+    }, PREFS_KEY);
+    await settingsOverview(page);
+    await settingsFilter(page).waitFor({ timeout: 5000 });
     await page.keyboard.press('Meta+k');
-    await page.waitForTimeout(500);
-    assert.equal(await palette(page).count(), 0, 'mod+k no longer opens the palette');
+    await page.keyboard.type('x');
+    assert.equal(await settingsFilter(page).inputValue(), '');
     await page.keyboard.press('Meta+j');
-    await palette(page).waitFor({ timeout: 5000 });
+    await page.keyboard.type('shortcuts');
+    assert.equal(await settingsFilter(page).inputValue(), 'shortcuts');
     await page.keyboard.press('Escape');
-    await palette(page).waitFor({ state: 'detached', timeout: 5000 });
-    step('rebound_palette_to_mod_j');
+    assert.equal(await settingsFilter(page).inputValue(), '');
+    step('rebound_filter_focus_to_mod_j');
 
     // 6. A second command on the same key: the earlier one keeps it, the
     //    later row names the owner and its key does not take effect.
-    await openSettings(page);
     await settingsPage(page, 'Shortcuts').click();
     const settingsShortcut = page.getByLabel('Shortcut for Settings', { exact: true });
     await settingsShortcut.fill('mod+j');
     await settingsShortcut.press('Enter');
-    await page.getByText('Conflicts with Command palette').waitFor({ timeout: 5000 });
-    await page.getByText('Conflicts with Command palette').scrollIntoViewIfNeeded();
+    await page.getByText('Conflicts with Focus filter').waitFor({ timeout: 5000 });
+    await page.getByText('Conflicts with Focus filter').scrollIntoViewIfNeeded();
     await page.screenshot({ path: shot('shortcut-conflict') });
     step('conflict_named_on_later_row');
 
@@ -145,14 +149,18 @@ async function run(fixturePath) {
     assert.equal((await storedPrefs(page)).keybindings['shell.scheme'], undefined);
     step('invalid_shortcut_refused');
 
-    // 8. Reset both overrides: mod+k opens the palette again.
-    await page.getByLabel('Reset shortcut for Settings', { exact: true }).click();
-    await page.getByLabel('Reset shortcut for Command palette', { exact: true }).click();
-    await page.waitForTimeout(300);
-    assert.deepEqual((await storedPrefs(page)).keybindings, {});
-    await menuEntry(page, 'Overview').click();
+    // 8. Reset the override and use mod+k again.
+    await page.getByLabel('Reset shortcut for Focus filter', { exact: true }).click();
+    await page.waitForFunction(key => {
+      const name = Object.keys(localStorage).find(candidate => candidate.endsWith(key));
+      return name && !JSON.parse(localStorage[name]).keybindings?.['shell.palette'];
+    }, PREFS_KEY);
+    assert.deepEqual((await storedPrefs(page)).keybindings ?? {}, {});
+    await settingsOverview(page);
+    await settingsFilter(page).waitFor({ timeout: 5000 });
     await page.keyboard.press('Meta+k');
-    await palette(page).waitFor({ timeout: 5000 });
+    await page.keyboard.type('general');
+    assert.equal(await settingsFilter(page).inputValue(), 'general');
     await page.keyboard.press('Escape');
     step('reset_restores_defaults');
 
@@ -161,7 +169,6 @@ async function run(fixturePath) {
     const answer = await lines.next();
     assert.equal(answer.value, 'stopped');
     await page.getByText('Disconnected from Aleph').waitFor({ timeout: 60000 });
-    await openSettings(page);
     await settingsPage(page, 'Appearance').click();
     await page.getByLabel('Mode light', { exact: true }).click();
     await page.waitForTimeout(300);
