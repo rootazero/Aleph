@@ -35,21 +35,23 @@ Linux x86_64，Intel Core i5-10400T。`qa/code_mode_bench.py` 编译生产 `runt
 
 ## 变更范围 / Code footprint
 
-对 `605a0d10d..f775ea15a` 中已变更的 `src/` 和 `interfaces/` 下 Rust、TS、TSX 文件取固定集合。排除独立测试文件、`tests/` 和隔离测试 crate，保留源文件里的内联测试，新文件基线计 0 行。 / Count physical lines in the fixed set of changed Rust, TS and TSX files under `src/` and `interfaces/`. This excludes separate test files, `tests/` directories and isolated test crates. Inline tests count with their source files, and new files count as zero before the change.
+对 `605a0d10d..ef9d75dda` 中已变更的 `src/` 和 `interfaces/` 下 Rust、TS、TSX 文件取固定集合。排除独立测试文件、`tests/` 和隔离测试 crate，保留源文件里的内联测试，新文件基线计 0 行。 / Count physical lines in the fixed set of changed Rust, TS and TSX files under `src/` and `interfaces/`. This excludes separate test files, `tests/` directories and isolated test crates. Inline tests count with their source files, and new files count as zero before the change.
 
 | 指标 / Metric | 基线 / Baseline | 实现 / Implementation | 差异 / Change |
 |---|---:|---:|---:|
-| 存在的文件 / Files present | 25 | 35 | +10 |
-| 物理行数 / Physical lines | 35,349 | 38,738 | +3,389 (+9.6%) |
+| 存在的文件 / Files present | 27 | 37 | +10 |
+| 物理行数 / Physical lines | 36,748 | 40,174 | +3,426 (+9.3%) |
 
 ## 验证范围 / Verification scope
 
 | 验证 / Check | 结果 / Result |
 |---|---|
 | 实际 QuickJS、Git、回执和并发支持代码的隔离测试 / Isolated QuickJS, Git, receipt, and concurrency source tests | 63 passed. 使用真实叶子模块，Core 接线使用替身。 / Production leaf modules with stubs at the Core boundaries. |
-| Panel `/mode` 解析与目录语义 / Panel parsing and catalog semantics | 直接 Bun 断言和 TSX 转译通过。用 `bun:test` 执行同一份纯逻辑测试，4 项通过、18 条断言。 / Direct Bun assertions and TSX transpilation passed. Running the pure test source with `bun:test` passed all four tests and 18 assertions. |
+| 产物并发和协议 / Artifact concurrency and protocol | 实际 ArtifactStore 与协议源文件的独立测试通过 32 项。同一会话、同一轮次的同名候选有各自的 ID 和内容。 / All 32 isolated tests of the production store and artifact protocol passed, including distinct IDs and contents for concurrent same-name candidates in one run. |
+| Panel / Panel | 使用 NSH 生成的声明执行 TypeScript 7.0.2 检查，通过。模式解析 4 项测试、18 条断言通过，Web 宿主 50 项通过。 / TypeScript 7.0.2 passed against NSH-generated declarations. Mode parsing passed four tests and 18 assertions. The web host passed 50 tests. |
 | TUI 基线 / TUI baseline | 20 slash + 62 command tests passed, 1 ignored. |
-| 修改后的 TUI / Modified TUI | 直接编译真实解析器并通过 21 项测试。复用 Cargo 基线依赖产物，测试源码类型检查通过。完整 Cargo 检查在 `aleph-protocol` 触及 1.5 GiB 地址空间限制，复用产物后完整测试二进制也在代码生成时触及上限。 / All 21 tests passed when the production parser was compiled directly. Type checking the test crate passed against the original Cargo dependency artifacts. The full check hit the 1.5 GiB ceiling in `aleph-protocol`, and test binary code generation hit the same ceiling when reusing those artifacts. |
-| 完整 Core、Panel NSH、ACP 端到端 / Full Core, Panel NSH, ACP end to end | 当前受内存约束未完成。 / Pending under the memory constraint. |
+| 修改后的 TUI / Modified TUI | 在 1.5 GiB cgroup 内复用 Cargo 对应的依赖产物，重新编译并运行实际 TUI 测试二进制，624 项通过、2 项忽略。含 21 项 slash 和 69 项 command 测试。 / The actual TUI test binary was rebuilt with the matching cached Cargo dependencies and run under a 1.5 GiB cgroup. It passed 624 tests with two ignored, including 21 slash and 69 command tests. |
+| Core 正式派发 / Canonical Core dispatch | 已加入正式工具注册和派发路径的上下文回归。Core 编译触及 1.5 GiB 内存上限，未执行该测试。 / A context regression test exercises the canonical registry and dispatch path. Core compilation reached the 1.5 GiB memory cap before that test could run. |
+| Panel NSH、跨客户端、原生与 ACP 实际启动、provider A/B / Panel NSH, cross-client, live native and ACP launches, and provider A/B | 待端到端验证。 / End-to-end verification remains pending. |
 
 [模式参考 / Mode reference](../reference/MODE_SYSTEM.md) · [重构设计 / Design](../superpowers/specs/2026-12-05-code-mode-design.md)
