@@ -1,5 +1,7 @@
 import { cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button, DatePicker, Input } from "nsh/base";
+import { PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
+import { archiveDate } from "./SessionArchiveFormat";
 import { SessionArchivePreview } from "./SessionArchivePreview";
 import { SessionArchiveSearch } from "./SessionArchiveSearch";
 import type { PanelSdk } from "./sdk";
@@ -128,65 +130,65 @@ export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void;
             <SessionArchiveSearch sdk={props.sdk} agentId={filters().agent_id ?? ""} onClose={() => search.set(false)}
               onSelect={select} chinese={props.chinese} />
           }>
-            <Button onPress={() => search.set(true)}><Text>{t("Search session history", "搜索会话历史")}</Text></Button>
-            <Input accessibilityLabel={t("Session history agent", "会话历史代理")} placeholder={t("Agent ID", "代理 ID")} value={agent()} onChange={({ value }) => agent.set(value)} />
-            <Input accessibilityLabel={t("Session history workspace", "会话历史工作区")} placeholder={t("Workspace ID", "工作区 ID")} value={workspace()} onChange={({ value }) => workspace.set(value)} />
+            <Button class={PANEL_CONTROL} onPress={() => search.set(true)}><Text>{t("Search session history", "搜索会话历史")}</Text></Button>
+            <Input class={PANEL_FIELD} accessibilityLabel={t("Session history agent", "会话历史代理")} placeholder={t("Agent ID", "代理 ID")} value={agent()} onChange={({ value }) => agent.set(value)} />
+            <Input class={PANEL_FIELD} accessibilityLabel={t("Session history workspace", "会话历史工作区")} placeholder={t("Workspace ID", "工作区 ID")} value={workspace()} onChange={({ value }) => workspace.set(value)} />
             <View class="flex-row items-center gap-2">
-              <Input class="flex-1" accessibilityLabel={t("Session history start date", "会话历史起始日期")}
+              <Input class={`flex-1 ${PANEL_FIELD}`} accessibilityLabel={t("Session history start date", "会话历史起始日期")}
                 placeholder={t("From YYYY-MM-DD (UTC)", "起始日期 YYYY-MM-DD（UTC）")} value={startDate()} onChange={({ value }) => startDate.set(value)} />
               <DatePicker accessibilityLabel={t("Choose start date", "选择起始日期")} value={utcDate(startDate()) === null ? null : startDate()}
                 onChange={({ value }) => { if (typeof value === "string") startDate.set(value); }}
                 popupClass="rounded-md border border-border bg-background p-2" itemClass="rounded p-1 text-foreground selected:bg-accent"
-                trigger={<View class="rounded-md border border-border p-2"><Text>{t("Calendar", "日历")}</Text></View>} />
+                trigger={<View class={PANEL_CONTROL}><Text>{t("Calendar", "日历")}</Text></View>} />
             </View>
             <View class="flex-row items-center gap-2">
-              <Input class="flex-1" accessibilityLabel={t("Session history end date", "会话历史截止日期")}
+              <Input class={`flex-1 ${PANEL_FIELD}`} accessibilityLabel={t("Session history end date", "会话历史截止日期")}
                 placeholder={t("Through YYYY-MM-DD (UTC)", "截止日期 YYYY-MM-DD（UTC）")} value={endDate()} onChange={({ value }) => endDate.set(value)} />
               <DatePicker accessibilityLabel={t("Choose end date", "选择截止日期")} value={utcDate(endDate()) === null ? null : endDate()}
                 onChange={({ value }) => { if (typeof value === "string") endDate.set(value); }}
                 popupClass="rounded-md border border-border bg-background p-2" itemClass="rounded p-1 text-foreground selected:bg-accent"
-                trigger={<View class="rounded-md border border-border p-2"><Text>{t("Calendar", "日历")}</Text></View>} />
+                trigger={<View class={PANEL_CONTROL}><Text>{t("Calendar", "日历")}</Text></View>} />
             </View>
             <If when={invalidDates()}><Text>{t("Enter valid dates in YYYY-MM-DD order.", "请输入有效日期（YYYY-MM-DD），起始日期须早于或等于截止日期。")}</Text></If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={statusChoices}>
-                {(choice) => <Button onPress={() => status.set(choice())}><Text>{status() === choice() ? `${statusLabel(choice())} ✓` : statusLabel(choice())}</Text></Button>}
+                {(choice) => <Button class={PANEL_CONTROL} onPress={() => status.set(choice())}><Text>{status() === choice() ? `${statusLabel(choice())} ✓` : statusLabel(choice())}</Text></Button>}
               </Each>
             </View>
             <View class="flex-row flex-wrap gap-2">
-              <Button onPress={submit} disabled={busy()}><Text>{t("Filter session history", "筛选会话历史")}</Text></Button>
-              <Button onPress={clear} disabled={busy()}><Text>{t("Clear session history filters", "清除会话历史筛选条件")}</Text></Button>
+              <Button class={PANEL_CONTROL} onPress={submit} disabled={busy()}><Text>{t("Filter session history", "筛选会话历史")}</Text></Button>
+              <Button class={PANEL_CONTROL} onPress={clear} disabled={busy()}><Text>{t("Clear session history filters", "清除会话历史筛选条件")}</Text></Button>
             </View>
             <If when={busy()}><Text>{t("Loading session history…", "正在加载会话历史…")}</Text></If>
             <If when={error()}>
               <Text>{t("Session history is unavailable.", "无法读取会话历史。")}</Text>
-              <Button onPress={() => void load(offset())}><Text>{t("Retry session history", "重试读取会话历史")}</Text></Button>
+              <Button class={PANEL_CONTROL} onPress={() => void load(offset())}><Text>{t("Retry session history", "重试读取会话历史")}</Text></Button>
             </If>
             <If when={result()}>
               <Text>{`${result()?.total} ${t(result()?.total === 1 ? "session" : "sessions", "个会话")}`}</Text>
               <If when={result()?.sessions.length === 0}><Text>{t("No sessions match these filters.", "没有符合筛选条件的会话。")}</Text></If>
               <Each of={result()?.sessions ?? []} key={(row) => row.session_id}>
-                {(row) => <View class="gap-1 rounded-md border border-border p-2">
+                {(row) => <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
                   <Text class={preview() === row().session_id ? "text-primary" : "text-foreground"}>{row().session_id}</Text>
-                  <Text class="text-sm text-muted-foreground">{new Date(row().started_at * 1000).toLocaleString()}</Text>
+                  <Text class="text-sm text-muted-foreground">{archiveDate(row().started_at, props.chinese?.() ?? false)}</Text>
                   <Text class="text-sm text-muted-foreground">{`${row().agent_id} · ${statusLabel(row().compression_status)}`}</Text>
                   <Text class="text-sm text-muted-foreground">{`${row().message_count} ${t("messages", "条消息")} · ${row().tool_call_count} ${t("tool calls", "次工具调用")}`}</Text>
                   <If when={row().ended_at != null}>
-                    <Text class="text-sm text-muted-foreground">{`${t("Ended", "结束于")} ${new Date((row().ended_at ?? 0) * 1000).toLocaleString()}`}</Text>
+                    <Text class="text-sm text-muted-foreground">{`${t("Ended", "结束于")} ${archiveDate(row().ended_at ?? 0, props.chinese?.() ?? false)}`}</Text>
                   </If>
                   <If when={row().duration_seconds != null}>
                     <Text class="text-sm text-muted-foreground">{`${row().duration_seconds} ${t("seconds", "秒")}`}</Text>
                   </If>
                   {row().workspace_id && <Text class="text-sm text-muted-foreground">{row().workspace_id}</Text>}
-                  <Button accessibilityLabel={t(`Preview archived session ${row().session_id}`, `预览归档会话 ${row().session_id}`)} onPress={() => select(row().session_id)}>
+                  <Button class={PANEL_CONTROL} accessibilityLabel={t(`Preview archived session ${row().session_id}`, `预览归档会话 ${row().session_id}`)} onPress={() => select(row().session_id)}>
                     <Text>{t("Preview transcript", "预览对话记录")}</Text>
                   </Button>
                 </View>}
               </Each>
               <View class="flex-row flex-wrap items-center gap-2">
-                <Button onPress={() => void load(offset() - pageSize)} disabled={offset() === 0}><Text>{t("Previous session history page", "上一页会话历史")}</Text></Button>
+                <Button class={PANEL_CONTROL} onPress={() => void load(offset() - pageSize)} disabled={offset() === 0}><Text>{t("Previous session history page", "上一页会话历史")}</Text></Button>
                 <Text class="text-sm text-muted-foreground">{t(`Page ${offset() / pageSize + 1}`, `第 ${offset() / pageSize + 1} 页`)}</Text>
-                <Button onPress={() => void load(offset() + pageSize)} disabled={!result()?.has_more}><Text>{t("Next session history page", "下一页会话历史")}</Text></Button>
+                <Button class={PANEL_CONTROL} onPress={() => void load(offset() + pageSize)} disabled={!result()?.has_more}><Text>{t("Next session history page", "下一页会话历史")}</Text></Button>
               </View>
             </If>
           </If>

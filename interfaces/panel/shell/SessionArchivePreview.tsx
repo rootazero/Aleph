@@ -1,7 +1,8 @@
 import { cleanup, computed, host, Image, platform, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Tab, Tabs } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { archiveImageSource, archiveImageSupported, archiveRecords, archiveToolFields } from "./SessionArchiveFormat";
+import { PANEL_CONTROL } from "./panelLook";
 import type { PanelSdk } from "./sdk";
 
 type Preview = { session_id: string; text: string; truncated: boolean };
@@ -129,11 +130,14 @@ export function SessionArchivePreview(props: {
         <Button onPress={openChat} disabled={!result() && !attachments()}><Text>{t("Open in Chat", "在聊天中打开")}</Text></Button>
       </View>
       <If when={navigationFailed()}><Text>{t("Chat is unavailable.", "无法打开聊天。")}</Text></If>
-      <View class="flex-row flex-wrap gap-2">
-        <Button onPress={() => void read("transcript")} disabled={section() === "transcript"}><Text>{t("Transcript", "对话记录")}</Text></Button>
-        <Button onPress={() => void read("tool_outputs")} disabled={section() === "tool_outputs"}><Text>{t("Tool outputs", "工具输出")}</Text></Button>
-        <Button onPress={() => void read("attachments")} disabled={section() === "attachments"}><Text>{t("Archived attachments", "归档附件")}</Text></Button>
-      </View>
+      <Tabs orientation="horizontal" accessibilityLabel={t("Archive details", "归档详情")} class="flex-row flex-wrap gap-2">
+        <Each of={[["transcript", "Transcript", "对话记录"], ["tool_outputs", "Tool outputs", "工具输出"], ["attachments", "Archived attachments", "归档附件"]] as const} key={(tab) => tab[0]}>
+          {(tab) => <Tab selected={section() === tab()[0]} class={`${PANEL_CONTROL} selected:bg-accent`}
+            onPress={() => { if (section() !== tab()[0]) void read(tab()[0]); }}>
+            <Text>{t(tab()[1], tab()[2])}</Text>
+          </Tab>}
+        </Each>
+      </Tabs>
       <Text class="text-lg text-foreground">{section() === "transcript" ? t("Archived transcript", "归档对话记录") : section() === "tool_outputs" ? t("Archived tool outputs", "归档工具输出") : t("Attachments", "附件")}</Text>
       <Text class="text-sm text-muted-foreground">{props.sessionId}</Text>
       <If when={busy()}><Text>{t("Loading archive preview…", "正在加载会话归档预览…")}</Text></If>

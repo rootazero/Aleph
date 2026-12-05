@@ -30,7 +30,7 @@ import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
-import { workbenchPalette } from "./workbenchPalette";
+import { PANEL_CONTENT, tabLabel, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
@@ -121,20 +121,28 @@ export function Shell() {
   let snapshot: unknown = null;
   let storageKey: string | null = null;
   const layoutSave = signal<LayoutSave>("idle");
-  const layoutWrites = new Map<string, Promise<boolean>>();
+  type LayoutDraft = { stored: string; pending: Promise<boolean>; state: "saving" | "failed" };
+  const layoutDrafts = new Map<string, LayoutDraft>();
+  let applyingLayout = false;
 
   function saveLayout(key: string, stored: string, feedback = false) {
-    if (layoutSave() === "unread") return;
-    const owner = generation();
-    if (feedback || layoutSave() === "failed" || layoutSave() === "saving") layoutSave.set("saving");
-    const previous = layoutWrites.get(key) ?? Promise.resolve(true);
-    const pending = previous.then(() => Storage.setItem(key, stored)).then(() => true, () => false);
-    layoutWrites.set(key, pending);
+    if (layoutSave() === "unread" || applyingLayout) return;
+    const durable = connection().durable_layout_storage;
+    if (feedback || layoutDrafts.has(key)) layoutSave.set("saving");
+    const previous = layoutDrafts.get(key)?.pending ?? Promise.resolve(true);
+    const pending = previous.then(async () => {
+      if (durable) await host.call("aleph.layout.write", { key, value: stored });
+      else await Storage.setItem(key, stored);
+    }).then(() => true, () => false);
+    const draft: LayoutDraft = { stored, pending, state: "saving" };
+    layoutDrafts.set(key, draft);
     void pending.then((saved) => {
-      if (layoutWrites.get(key) !== pending) return;
-      layoutWrites.delete(key);
-      if (generation() !== owner || storageKey !== key) return;
-      if (!saved || layoutSave() === "saving") layoutSave.set(saved ? "saved" : "failed");
+      if (layoutDrafts.get(key) !== draft) return;
+      if (saved) layoutDrafts.delete(key);
+      else draft.state = "failed";
+      if (storageKey === key && (!saved || layoutSave() === "saving")) {
+        layoutSave.set(saved ? "saved" : "failed");
+      }
     });
   }
 
@@ -206,12 +214,14 @@ export function Shell() {
     const readStorage = storageKey !== key || !view() || layoutSave() === "unread";
     let disk: string | null = null;
     let storageReadFailed = false;
-    if (readStorage) {
-      // Let an edit from before a reconnect reach storage before reading it.
-      await layoutWrites.get(key);
-      if (!current()) return;
+    const pendingDraft = readStorage ? layoutDrafts.get(key) : undefined;
+    if (readStorage && !pendingDraft) {
       try {
-        disk = await Storage.getItem(key) ?? null;
+        const value = state.durable_layout_storage
+          ? await host.call("aleph.layout.read", { key })
+          : await Storage.getItem(key);
+        if (value != null && typeof value !== "string") throw new Error("Invalid stored layout");
+        disk = value ?? null;
       } catch {
         storageReadFailed = true;
       }
@@ -221,20 +231,27 @@ export function Shell() {
     if (!current()) return;
     if (identity) initialRoute = null;
     // A layout edit may have happened during the snapshot or route read.
-    const stored = (!readStorage && storageKey === key ? view()?.stored : null) ?? disk;
+    const draft = layoutDrafts.get(key);
+    const stored = draft?.stored ?? pendingDraft?.stored ?? (!readStorage && storageKey === key ? view()?.stored : null) ?? disk;
     const made = PanelModel.view(next, stored) as PanelView;
     snapshot = next;
     storageKey = key;
-    if (storageReadFailed) layoutSave.set("unread");
-    else if (layoutSave() === "unread") layoutSave.set("idle");
-    const navigated = batch(() => {
-      view.set(made);
-      notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
-      return (route !== null && next !== null && !made.projectionError && applyWebRoute(route))
-        || (NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")
-          && access.navigate(CHAT));
-    });
-    if (!navigated && !storageReadFailed && made.stored !== stored) saveLayout(key, made.stored);
+    if (readStorage) layoutSave.set(draft?.state ?? (storageReadFailed ? "unread" : "idle"));
+    applyingLayout = true;
+    try {
+      batch(() => {
+        view.set(made);
+        notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
+        const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
+        if (!navigated && NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
+          access.navigate(CHAT);
+        }
+      });
+    } finally {
+      applyingLayout = false;
+    }
+    const projected = view();
+    if (projected && projected.stored !== stored) saveLayout(key, projected.stored);
   };
 
   function loadLanguage() {
@@ -643,7 +660,6 @@ export function Shell() {
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
   const desktopChatControls = {
     chinese,
-    material: themePicker.material,
     showSidebar: chatSidebarOpen,
     toggleSidebar: () => chatSidebarOpen.update((open) => !open),
     openAlerts: () => showPhoneOverlay("alerts"),
@@ -653,13 +669,15 @@ export function Shell() {
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
-    return active && active !== CHAT ? tabOf(active)?.label : undefined;
+    const tab = active && tabOf(active);
+    return tab && active !== CHAT ? tabLabel(tab.key, tab.label, chinese()) : undefined;
   };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
       const width = prefs() && !readerMode() && (!desktopWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
-      const colors = desktopWorkbench() ? workbenchPalette(themePicker.material())?.chrome : undefined;
-      void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark", colors }).catch(() => {});
+      const dark = colorScheme() === "dark";
+      const colors = windowTopColors(prefs()?.theme, dark);
+      void host.call("aleph.windowTop", { sidebarWidth: width, dark, colors }).catch(() => {});
     });
   }
   return (
@@ -702,7 +720,7 @@ export function Shell() {
               onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
-          <View class="flex-1">
+          <View class={PANEL_CONTENT}>
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -767,7 +785,7 @@ export function Shell() {
             </If>
           </View>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
+            <MoreDrawer view={view} chinese={chinese} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
               pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>

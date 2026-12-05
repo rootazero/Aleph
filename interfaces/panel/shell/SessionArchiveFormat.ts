@@ -1,3 +1,7 @@
+export function archiveDate(seconds: number, chinese: boolean): string {
+  return new Date(seconds * 1000).toLocaleString(chinese ? "zh-CN" : "en-US");
+}
+
 // The Gateway returns bounded Markdown snapshots. Preserve the snapshot verbatim
 // if a record uses an unknown format or the server cut it short.
 export type ArchiveRecord = { title: string; timestamp: string; body: string };
