@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
+import { modeLabel } from "./sessionModes";
 
 type Command = { name: string; hint: string; param_hint?: string };
 type CommandGroup = Command & { children?: Command[]; is_namespace: boolean };
@@ -12,6 +13,10 @@ export function ChatCommands(props: {
   agent: () => string | null;
   chinese: () => boolean;
   select: (text: string) => void;
+  /** The mode ids Core's catalogue offers, for the local `/mode` command. */
+  modeIds?: () => string[];
+  /** Asks for the mode catalogue when the command list is first read. */
+  ensureCatalog?: () => void;
 }) {
   const choices = signal<Choice[] | null>(null);
   const error = signal<string | null>(null);
@@ -35,13 +40,33 @@ export function ChatCommands(props: {
     }
   }
   void load();
+  props.ensureCatalog?.();
+
+  // The local `/mode` command sits next to Core's commands, never in place
+  // of them: Core's own entry wins the same syntax.
+  const modeChoices = (): Choice[] => [
+    { syntax: "/mode", hint: copy("设置会话模式", "Set the conversation mode") },
+    ...(props.modeIds?.() ?? []).map((id) => ({
+      syntax: `/mode ${id}`,
+      hint: copy(`使用${modeLabel(id, props.chinese())}模式`, `Use the ${modeLabel(id, props.chinese())} mode`),
+    })),
+    { syntax: "/mode default", hint: copy("跟随默认模式", "Follow the default mode") },
+  ];
 
   const matches = () => {
     const query = props.draft().trimStart().toLowerCase();
-    return choices()?.filter((choice) => {
+    const keep = (choice: Choice) => {
       const syntax = choice.syntax.toLowerCase();
       return syntax.startsWith(query) && !(syntax === query && props.draft().endsWith(" "));
-    }).slice(0, 12) ?? [];
+    };
+    const merged: Choice[] = [];
+    const seen = new Set<string>();
+    for (const choice of [...(choices() ?? []), ...modeChoices()]) {
+      if (!keep(choice) || seen.has(choice.syntax)) continue;
+      seen.add(choice.syntax);
+      merged.push(choice);
+    }
+    return merged.slice(0, 12);
   };
   return (
     <If when={!choices() || matches().length > 0}>
