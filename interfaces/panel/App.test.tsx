@@ -1250,11 +1250,12 @@ test("Settings sends only the changed execution limit and shows the Core restart
 
 test("Session history uses scoped summaries, pages, and submitted filters", async () => {
   const app = await openPanel({ host: { handlers: gateway({
-    "memory.sessions.preview": (params) => ({
-      session_id: (params as { session_id: string }).session_id,
-      text: "Scoped archived transcript contents",
-      truncated: true,
-    }),
+    "memory.sessions.preview": (params) => {
+      const { session_id, section } = params as { session_id: string; section?: string };
+      return section === "attachments"
+        ? { session_id, attachments: [{ attachment_id: "diagram", filename: "architecture.png", mime_type: "image/png", size_bytes: 3824 }] }
+        : { session_id, text: "Scoped archived transcript contents", truncated: true };
+    },
     "memory.sessions.summary": (params) => {
       const query = params as { offset: number; compression_status?: string };
       const row = {
@@ -1274,6 +1275,12 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   await app.waitFor("Scoped archived transcript contents");
   await app.waitFor("Showing the first 64 KiB of this transcript.");
   expect(rpcParams(app, "memory.sessions.preview")).toEqual([{ session_id: "agent:main:archive:first" }]);
+  await app.press("Archived attachments");
+  await app.waitFor("architecture.png");
+  expect(rpcParams(app, "memory.sessions.preview")).toEqual([
+    { session_id: "agent:main:archive:first" },
+    { session_id: "agent:main:archive:first", section: "attachments" },
+  ]);
   await app.press("Back to session history");
   expect(app.shows("Scoped archived transcript contents")).toBe(false);
   await app.press("Next session history page");
@@ -1298,6 +1305,14 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     { limit: 20, offset: 0 },
     { compression_status: "archived", start_date: 1699920000, end_date: 1700006399, limit: 20, offset: 0 },
   ]);
+  await app.press("Close session history");
+  await app.press("Open session history");
+  await app.waitFor("text:agent:main:archive:first");
+  await app.press("label:Preview archived session agent:main:archive:first");
+  await app.waitFor("Scoped archived transcript contents");
+  await app.press("Open in Chat");
+  await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === "agent:main:archive:first"));
+  expect(app.shows("Scoped archived transcript contents")).toBe(false);
 });
 
 test("Gateway skills confirm each administrator change from the current status", async () => {

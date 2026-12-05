@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Mutex;
 
 use crate::error::AlephError;
@@ -313,6 +313,87 @@ impl MarkdownSessionStore {
     async fn update_metadata(&self, metadata: &SessionMetadata) -> Result<(), AlephError> {
         self.write_metadata(metadata).await
     }
+
+    async fn resolve_attachment(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+    ) -> Result<(PathBuf, String), AlephError> {
+        let (file_path, mime_type): (String, String) = {
+            let db = self.db.lock().await;
+            db.query_row(
+                "SELECT file_path, mime_type FROM attachments WHERE session_id = ? AND attachment_id = ?",
+                [session_id, attachment_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|e| AlephError::other(format!("Failed to query attachment: {}", e)))?
+        };
+
+        // Attachment paths are portable relative paths under the storage root.
+        let relative_path = Path::new(&file_path);
+        if relative_path.is_absolute()
+            || relative_path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err(AlephError::other(format!(
+                "Attachment path escapes storage root: {}",
+                file_path
+            )));
+        }
+        let resolved_path = self.base_dir.join(relative_path);
+        let canonical_base = fs::canonicalize(&self.base_dir).await.map_err(|e| {
+            AlephError::other(format!("Failed to resolve attachment storage root: {}", e))
+        })?;
+        let canonical_path = fs::canonicalize(&resolved_path).await.map_err(|e| {
+            AlephError::other(format!(
+                "Failed to resolve attachment {:?}: {}",
+                resolved_path, e
+            ))
+        })?;
+        if !canonical_path.starts_with(&canonical_base) {
+            return Err(AlephError::other(format!(
+                "Attachment path escapes storage root: {}",
+                file_path
+            )));
+        }
+        Ok((canonical_path, mime_type))
+    }
+
+    pub(crate) async fn read_attachment_chunk(
+        &self,
+        session_id: &str,
+        attachment_id: &str,
+        offset: u64,
+    ) -> Result<(String, u64, Vec<u8>), AlephError> {
+        use aleph_protocol::artifact::{DOWNLOAD_CHUNK_BYTES, MAX_ARTIFACT_BYTES};
+        let (path, _) = self.resolve_attachment(session_id, attachment_id).await?;
+        let mut file = fs::File::open(&path).await.map_err(attachment_read_error)?;
+        let metadata = file.metadata().await.map_err(attachment_read_error)?;
+        let size = metadata.len();
+        if !metadata.is_file() || size > MAX_ARTIFACT_BYTES || offset > size {
+            return Err(AlephError::other(
+                "Invalid archived attachment size or offset",
+            ));
+        }
+        file.seek(std::io::SeekFrom::Start(offset))
+            .await
+            .map_err(attachment_read_error)?;
+        let mut bytes = vec![0; (size - offset).min(DOWNLOAD_CHUNK_BYTES) as usize];
+        file.read_exact(&mut bytes)
+            .await
+            .map_err(attachment_read_error)?;
+        let filename = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(attachment_id)
+            .to_owned();
+        Ok((filename, size, bytes))
+    }
+}
+
+fn attachment_read_error(error: std::io::Error) -> AlephError {
+    AlephError::other(format!("Failed to read archived attachment: {error}"))
 }
 
 #[async_trait]
@@ -828,53 +909,8 @@ impl RawSessionStore for MarkdownSessionStore {
         session_id: &str,
         attachment_id: &str,
     ) -> Result<Attachment, AlephError> {
-        // Query database for file path and MIME type
-        let (file_path, mime_type): (String, String) = {
-            let db = self.db.lock().await;
-
-            let mut stmt = db
-                .prepare(
-                    "SELECT file_path, mime_type FROM attachments WHERE session_id = ? AND attachment_id = ?",
-                )
-                .map_err(|e| AlephError::other(format!("Failed to prepare query: {}", e)))?;
-
-            stmt.query_row([session_id, attachment_id], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .map_err(|e| AlephError::other(format!("Failed to query attachment: {}", e)))?
-        }; // Drop db lock here
-
-        // Attachment paths are portable relative paths under ~/.aleph. Reject
-        // legacy absolute paths and traversal before resolving any file.
-        let relative_path = Path::new(&file_path);
-        if relative_path.is_absolute()
-            || relative_path
-                .components()
-                .any(|component| matches!(component, std::path::Component::ParentDir))
-        {
-            return Err(AlephError::other(format!(
-                "Attachment path escapes storage root: {}",
-                file_path
-            )));
-        }
-        let resolved_path = self.base_dir.join(relative_path);
-        let canonical_base = fs::canonicalize(&self.base_dir).await.map_err(|e| {
-            AlephError::other(format!("Failed to resolve attachment storage root: {}", e))
-        })?;
-        let canonical_path = fs::canonicalize(&resolved_path).await.map_err(|e| {
-            AlephError::other(format!(
-                "Failed to resolve attachment {:?}: {}",
-                resolved_path, e
-            ))
-        })?;
-        if !canonical_path.starts_with(&canonical_base) {
-            return Err(AlephError::other(format!(
-                "Attachment path escapes storage root: {}",
-                file_path
-            )));
-        }
-
-        // Now read file without holding the lock.
+        let (canonical_path, mime_type) =
+            self.resolve_attachment(session_id, attachment_id).await?;
         let data = fs::read(&canonical_path).await.map_err(|e| {
             AlephError::other(format!(
                 "Failed to read attachment {:?}: {}",

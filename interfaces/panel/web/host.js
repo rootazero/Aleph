@@ -279,6 +279,31 @@ export async function createHost(player, env = globalThis) {
   let pageHidden = false;
   const isVisible = () => !pageHidden && env.document?.visibilityState !== "hidden";
   const voice = createVoiceIo(player, env, () => state.state === "connected" && isVisible());
+  async function readArchiveAttachment(data, current) {
+    const chunkSize = 700 * 1024;
+    const chunks = [];
+    let filename;
+    let offset = 0;
+    do {
+      const { result } = await rpc({ method: "memory.sessions.preview", params: {
+        session_id: data.session_key, section: "attachment_chunk", attachment_id: data.id, offset,
+      } });
+      const expected = Math.min(chunkSize, data.size - offset);
+      if (!current() || result?.size !== data.size || result.offset !== offset ||
+          typeof result.filename !== "string" || !result.filename || /[\\/:\x00-\x1f]/.test(result.filename) ||
+          (filename !== undefined && filename !== result.filename) ||
+          typeof result.data !== "string" || result.data.length !== Math.ceil(expected / 3) * 4) {
+        throw new Error("Invalid archive download chunk");
+      }
+      filename = result.filename;
+      const bytes = Uint8Array.from(env.atob(result.data), (char) => char.charCodeAt(0));
+      if (bytes.byteLength !== expected) throw new Error("Invalid archive download length");
+      chunks.push(bytes);
+      offset += expected;
+    } while (offset < data.size);
+    return { blob: new Blob(chunks), filename };
+  }
+
   async function downloadArtifact(data) {
     const boundSocket = socket;
     const current = () => state.state === "connected" && socket === boundSocket && isVisible();
@@ -287,20 +312,26 @@ export async function createHost(player, env = globalThis) {
       return failure(HOST_UNAVAILABLE, "conversation download unavailable");
     }
     try {
-      const response = await env.fetch("/v1/artifacts/download", {
-        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ session_key: data.session_key, id: data.id }),
-      });
-      const disposition = response.headers.get("content-disposition");
-      const encodedName = /^attachment;.*; filename\*=UTF-8''([^;]+)$/.exec(disposition ?? "")?.[1];
-      if (!current() || !response.ok || !encodedName || response.headers.get("content-length") !== String(data.size)) {
-        await response.body?.cancel();
-        return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+      let blob, filename;
+      if (data.source === "archive") {
+        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "archive attachment is too large");
+        ({ blob, filename } = await readArchiveAttachment(data, current));
+      } else {
+        const response = await env.fetch("/v1/artifacts/download", {
+          method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_key: data.session_key, id: data.id }),
+        });
+        const disposition = response.headers.get("content-disposition");
+        const encodedName = /^attachment;.*; filename\*=UTF-8''([^;]+)$/.exec(disposition ?? "")?.[1];
+        if (!current() || !response.ok || !encodedName || response.headers.get("content-length") !== String(data.size)) {
+          await response.body?.cancel();
+          return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+        }
+        filename = decodeURIComponent(encodedName);
+        blob = await response.blob();
       }
-      const filename = decodeURIComponent(encodedName);
-      const blob = await response.blob();
-      if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+      if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, "file download unavailable");
       const url = env.URL.createObjectURL(blob);
       const link = env.document.createElement("a");
       try {

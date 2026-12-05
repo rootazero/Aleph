@@ -512,8 +512,21 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
 
 type ArtifactSaveFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
-type ArtifactSaver = fn(String, String) -> ArtifactSaveFuture;
+use aleph_protocol::artifact::ArtifactSource;
+
+type ArtifactSaver = fn(String, String, ArtifactSource) -> ArtifactSaveFuture;
 static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
+
+async fn save_artifact(
+    session_key: String,
+    id: String,
+    source: ArtifactSource,
+) -> Result<bool, String> {
+    let saver = ARTIFACT_SAVER
+        .get()
+        .ok_or("Native file saving is unavailable")?;
+    saver(session_key, id, source).await
+}
 
 /// Install the desktop host operation for a user-selected artifact destination.
 pub fn install_artifact_saver(saver: ArtifactSaver) {
@@ -681,10 +694,15 @@ impl PanelModel {
 
     /// Returns false if the user cancels the native save dialog.
     pub async fn save_native_artifact(session_key: String, id: String) -> Result<bool, String> {
-        let saver = ARTIFACT_SAVER
-            .get()
-            .ok_or("Native file saving is unavailable")?;
-        saver(session_key, id).await
+        save_artifact(session_key, id, ArtifactSource::Conversation).await
+    }
+
+    /// Save a file from the session archive through the native save dialog.
+    pub async fn save_native_archive_attachment(
+        session_key: String,
+        id: String,
+    ) -> Result<bool, String> {
+        save_artifact(session_key, id, ArtifactSource::Archive).await
     }
 
     /// Explain the Gateway policy for transcripts after an unbind.
