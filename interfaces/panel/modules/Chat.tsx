@@ -766,10 +766,16 @@ export function Chat(props: {
     return catalog ?? cached;
   };
 
+  let modeCommandRequest = 0;
   const runModeCommand = async (command: ModeCommand) => {
+    const request = ++modeCommandRequest;
+    const epoch = conversationEpoch;
+    const submittedDraft = draft();
+    const isCurrent = () => sdk.active() && request === modeCommandRequest &&
+      epoch === conversationEpoch && submittedDraft === draft();
     modeHelp.set(null);
     const catalog = await loadModeCatalog(true);
-    if (!sdk.active()) return;
+    if (!isCurrent()) return;
     if (command.kind === "help") {
       const ids = catalog?.ids ?? [];
       const current = sessionMode() ?? catalog?.defaultId ?? null;
@@ -779,6 +785,10 @@ export function Chat(props: {
           (chinese() ? "用法：/mode <id> 或 /mode default" : "Use /mode <id> or /mode default.")
         : (chinese() ? "无法读取模式目录。" : "Could not read the mode catalogue."));
       draft.set("");
+      return;
+    }
+    if (!catalog && !hasSessionRecord && command.value !== "default") {
+      notice.set(chinese() ? "无法读取模式目录。" : "Could not read the mode catalogue.");
       return;
     }
     const resolved = resolveModeValue(command.value, catalog);
@@ -791,8 +801,7 @@ export function Chat(props: {
       return;
     }
     // A refused patch keeps the draft, so the user can try again.
-    if (!await selectSessionOption("session_mode", resolved.value)) return;
-    draft.set("");
+    if (await selectSessionOption("session_mode", resolved.value) && isCurrent()) draft.set("");
   };
 
   const canSend = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
