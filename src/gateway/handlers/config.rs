@@ -11,7 +11,7 @@ use tracing::{debug, info};
 
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
-use crate::config::patcher::{ConfigPatcher, PatchRequest};
+use crate::config::patcher::{ChannelPatchTarget, ConfigPatcher, PatchRequest};
 use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
@@ -668,6 +668,42 @@ pub async fn handle_get_full_config(
     vault: Arc<crate::gateway::security::SharedTokenManager>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
 ) -> JsonRpcResponse {
+    let section = req
+        .params
+        .as_ref()
+        .and_then(|params| params.get("section"))
+        .and_then(Value::as_str);
+    if section == Some("channels") {
+        let text_ids = req
+            .params
+            .as_ref()
+            .and_then(|params| params.get("snowflake_ids"))
+            .and_then(Value::as_str)
+            == Some("string");
+        let mut channels = config.read().await.channels.clone();
+        super::channel::report_channels_secret_presence(
+            channels
+                .iter_mut()
+                .map(|(id, channel)| (id.as_str(), channel)),
+            &vault,
+        );
+        for (id, channel) in &mut channels {
+            if text_ids
+                && crate::ChannelInstanceConfig::declared_type(id, channel) == Some("discord")
+            {
+                for name in DISCORD_SNOWFLAKE_FIELDS {
+                    if let Some(ids) = channel.get_mut(name).and_then(Value::as_array_mut) {
+                        for id in ids {
+                            if let Some(number) = id.as_u64() {
+                                *id = Value::String(number.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return JsonRpcResponse::success(req.id, json!(channels));
+    }
     let config_snapshot = config.read().await.clone();
 
     // Convert Config to JSON
@@ -685,20 +721,17 @@ pub async fn handle_get_full_config(
     // Report channel secret *presence* (has_<field>) without echoing the stored
     // secret (3def857c6). Runtime channel construction still uses
     // inject_channel_secrets; config.get must never return plaintext to the Panel.
-    if let Some(channels) = config_json.get_mut("channels") {
-        if let Some(channels_map) = channels.as_object_mut() {
-            for (channel_id, channel_config) in channels_map.iter_mut() {
-                super::channel::report_channel_secret_presence(channel_id, channel_config, &vault);
-            }
-        }
+    if let Some(channels) = config_json
+        .get_mut("channels")
+        .and_then(Value::as_object_mut)
+    {
+        super::channel::report_channels_secret_presence(
+            channels
+                .iter_mut()
+                .map(|(id, channel)| (id.as_str(), channel)),
+            &vault,
+        );
     }
-
-    // If a specific section is requested, return just that section
-    let section = req
-        .params
-        .as_ref()
-        .and_then(|p| p.get("section"))
-        .and_then(|v| v.as_str());
 
     if let Some(section) = section {
         let section_value = config_json
@@ -720,6 +753,45 @@ pub async fn handle_get_full_config(
 // ============================================================================
 // Patch Handler
 // ============================================================================
+
+const DISCORD_SNOWFLAKE_FIELDS: [&str; 2] = ["allowed_guilds", "allowed_channels"];
+
+/// The exact channel write form used by v1, also checked by the RPC handler.
+pub(crate) fn exact_channel_patch_id(params: &Value) -> Option<&str> {
+    let id = params.get("channel_id")?.as_str()?;
+    let patch = params.get("patch")?.as_object()?;
+    if id.trim().is_empty() || params.get("path")?.as_str()? != "channels" || patch.is_empty() {
+        return None;
+    }
+    patch
+        .keys()
+        .all(|key| key != "type" && key != "enabled" && !key.starts_with("has_"))
+        .then_some(id)
+}
+
+fn normalize_discord_snowflakes(patch: &mut Value) -> std::result::Result<(), String> {
+    for name in DISCORD_SNOWFLAKE_FIELDS {
+        let Some(value) = patch.get_mut(name).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let invalid = || format!("{name} must contain decimal IDs in the TOML integer range");
+        let ids = value.as_array_mut().ok_or_else(invalid)?;
+        for value in ids {
+            let number = match value {
+                Value::String(text) if text.bytes().all(|byte| byte.is_ascii_digit()) => {
+                    text.parse::<i64>().ok()
+                }
+                Value::Number(number) => number
+                    .as_i64()
+                    .filter(|id| (0..=9_007_199_254_740_991).contains(id)),
+                _ => None,
+            }
+            .ok_or_else(invalid)?;
+            *value = json!(number);
+        }
+    }
+    Ok(())
+}
 
 /// Handle config.patch RPC method
 ///
@@ -786,6 +858,55 @@ pub async fn handle_patch_config(
 
     let path = patch_request.path.clone();
     let dry_run = patch_request.dry_run;
+    let exact = req
+        .params
+        .as_ref()
+        .filter(|params| params.get("channel_id").is_some());
+    let exact_channel = if let Some(params) = exact {
+        let Some(id) = exact_channel_patch_id(params) else {
+            return JsonRpcResponse::error(req.id, INVALID_PARAMS, "Invalid exact channel patch");
+        };
+        let channel_type = {
+            let config = patcher.config_for_settings().await;
+            config
+                .channels
+                .get(id)
+                .and_then(|value| crate::ChannelInstanceConfig::declared_type(id, value))
+                .map(str::to_owned)
+        };
+        let Some(channel_type) = channel_type else {
+            return JsonRpcResponse::error(req.id, INVALID_PARAMS, "Channel instance not found");
+        };
+        if channel_type == "discord" {
+            if let Err(error) = normalize_discord_snowflakes(&mut patch_request.patch) {
+                return JsonRpcResponse::error(req.id, INVALID_PARAMS, error);
+            }
+        }
+        if let Some(fields) = patch_request.patch.as_object_mut() {
+            for key in super::channel::CHANNEL_SECRET_FIELDS {
+                match fields.get(*key) {
+                    Some(Value::String(value)) if value.is_empty() => {
+                        fields.remove(*key);
+                    }
+                    Some(Value::String(_)) | None => {}
+                    Some(_) => {
+                        return JsonRpcResponse::error(
+                            req.id,
+                            INVALID_PARAMS,
+                            "Channel credentials must be strings",
+                        )
+                    }
+                }
+            }
+        }
+        Some((id, channel_type))
+    } else {
+        None
+    };
+    let target = exact_channel
+        .as_ref()
+        .map(|(id, channel_type)| ChannelPatchTarget { id, channel_type });
+    let legacy_target = path.strip_prefix("channels.");
 
     // A channel secret is the one part of a config patch that must not become
     // live before the patch it belongs to is known to be good. Persisting it
@@ -798,7 +919,7 @@ pub async fn handle_patch_config(
     // So the secret is extracted here (held in memory, never written) and
     // stored only after the patch has been applied.
     let mut pending_secrets: Vec<super::channel::ChannelSecret> = Vec::new();
-    if let Some(channel_id) = path.strip_prefix("channels.") {
+    if let Some(channel_id) = target.map(|target| target.id).or(legacy_target) {
         if patch_request.patch.is_object() {
             pending_secrets =
                 super::channel::extract_channel_secrets(channel_id, &mut patch_request.patch);
@@ -816,7 +937,7 @@ pub async fn handle_patch_config(
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
     let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
     let result = match patcher
-        .apply_with_channel_secrets(patch_request, secrets)
+        .apply_with_channel_secrets(patch_request, secrets, target)
         .await
     {
         Ok(r) => r,
@@ -834,9 +955,9 @@ pub async fn handle_patch_config(
             .settings_channels()
             .or_else(crate::gateway::event_emitter::origin_fanout::channel_registry)
         {
-            let target = path
-                .strip_prefix("channels.")
-                .and_then(|path| path.split('.').next());
+            let target = target
+                .map(|target| target.id)
+                .or_else(|| legacy_target.and_then(|path| path.split('.').next()));
             let mut channel_failures = registry.stop_disabled_legacy_channels().await;
             channel_failures.extend(
                 registry
@@ -1604,6 +1725,110 @@ model = "claude-opus-4-5"
         assert_eq!(event["data"]["type"], "config_changed");
         let result = response.result.unwrap();
         assert_eq!(result["success"], true);
+    }
+
+    #[tokio::test]
+    async fn channel_config_exact_instance_keeps_scope_secrets_and_snowflakes() {
+        use crate::gateway::security::{SecurityStore, SharedTokenManager};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut initial = Config::default();
+        initial.channels.insert(
+            "team".into(),
+            json!({
+                "type": "discord", "enabled": false, "allowed_channels": [42]
+            }),
+        );
+        initial.channels.insert(
+            "team.alpha".into(),
+            json!({
+                "type": "discord", "enabled": false, "allowed_channels": [43]
+            }),
+        );
+        std::fs::write(&path, toml::to_string_pretty(&initial).unwrap()).unwrap();
+        let config = Arc::new(RwLock::new(initial));
+        let backups = crate::config::backup::ConfigBackup::new(dir.path().join("backups"), 3);
+        let patcher = Arc::new(ConfigPatcher::new(config.clone(), path.clone(), backups));
+        let mut credential = json!({"bot_token": "test-stored-credential"});
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        assert_eq!(
+            super::super::channel::store_and_strip_channel_secrets(
+                "team.alpha",
+                &mut credential,
+                &vault,
+            ),
+            1,
+        );
+        let events = Arc::new(GatewayEventBus::new());
+        let patch = |id, patch| {
+            handle_patch_config(
+                JsonRpcRequest::with_id(
+                    "config.patch",
+                    Some(json!({
+                        "path": "channels", "channel_id": id, "patch": patch
+                    })),
+                    json!(1),
+                ),
+                patcher.clone(),
+                events.clone(),
+                vault.clone(),
+            )
+        };
+        let response = patch(
+            "team.alpha",
+            json!({
+                "allowed_channels": ["9007199254740993"], "bot_token": ""
+            }),
+        )
+        .await;
+        assert!(response.is_success(), "{:?}", response.error);
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["channels"]["team"]["allowed_channels"][0].as_integer(),
+            Some(42)
+        );
+        assert_eq!(
+            saved["channels"]["team.alpha"]["allowed_channels"][0].as_integer(),
+            Some(9007199254740993)
+        );
+        assert!(saved["channels"]["team.alpha"].get("bot_token").is_none());
+        let read = handle_get_full_config(
+            JsonRpcRequest::with_id(
+                "config.get",
+                Some(json!({"section": "channels", "snowflake_ids": "string"})),
+                json!(2),
+            ),
+            config.clone(),
+            vault.clone(),
+            None,
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(
+            read["team.alpha"]["allowed_channels"],
+            json!(["9007199254740993"])
+        );
+        assert_eq!(read["team.alpha"]["has_bot_token"], true);
+        assert!(read["team.alpha"].get("bot_token").is_none());
+        assert!(
+            !patch("team.alpha", json!({"allowed_channels": ["invalid"]}))
+                .await
+                .is_success()
+        );
+        assert!(!patch("missing", json!({"allowed_channels": []}))
+            .await
+            .is_success());
+        assert_eq!(config.read().await.channels.len(), 2);
+        assert_eq!(
+            config.read().await.channels["team.alpha"]["allowed_channels"],
+            json!([9007199254740993u64])
+        );
     }
 
     /// `path` is caller-supplied and `Config` does not `deny_unknown_fields`,
