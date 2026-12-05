@@ -25,13 +25,14 @@
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use shared_ui_logic::transcript::mermaid::{layout_flowchart, FlowchartFallback};
 use tracing::warn;
 
 use crate::artifacts::{ArtifactOrigin, ArtifactRecord, ArtifactStore};
 use crate::error::{AlephError, Result};
 use crate::export::{
-    collect_artifacts_with_drops, exported_document_bytes, render_document_html, ExportDocument,
-    MAX_EXPORTED_DOCUMENT_BYTES,
+    collect_artifacts_with_drops, exported_document_bytes, render_document_html_with_diagram,
+    ExportDocument, MAX_EXPORTED_DOCUMENT_BYTES,
 };
 use crate::gateway::event_emitter::artifact_ping::publish_artifact_ping;
 use crate::tools::turn_context::current_turn_context;
@@ -67,6 +68,11 @@ pub struct ArtifactPublishArgs {
     /// `_media_artifacts`.
     #[serde(default)]
     pub figures: Vec<String>,
+
+    /// Optional Mermaid flowchart (TD or LR, rectangular nodes and --> edges).
+    /// Invalid, unsafe, cyclic or oversized diagrams are rejected before publication.
+    #[serde(default)]
+    pub diagram: Option<String>,
 }
 
 /// Result of a successful publish.
@@ -121,7 +127,10 @@ impl AlephTool for ArtifactPublishTool {
          HTML is escaped, and the document loads no remote resources, so images must come from \
          `figures` (artifact ids already stored in this session, e.g. a chart a previous tool \
          produced) rather than from Markdown image links. Publishing again creates a new \
-         document; it never overwrites an earlier one.";
+         document; it never overwrites an earlier one. Optional `diagram` accepts a bounded, \
+         acyclic Mermaid flowchart (TD or LR, rectangular nodes and --> edges), rendered offline. \
+         Unsupported syntax, active markup, external references and oversized diagrams fail \
+         before publication; simplify the diagram and retry.";
     type Args = ArtifactPublishArgs;
     type Output = ArtifactPublishOutput;
 
@@ -152,60 +161,104 @@ impl AlephTool for ArtifactPublishTool {
             AlephError::tool("artifact_publish is unavailable: no artifact directory")
         })?;
 
-        let (figures, skipped_figures) = resolve_figures(store, &session_key, &args.figures).await;
+        publish_document(args, store, &session_key, run_id, &turn.channel_id).await
+    }
+}
 
-        let doc = ExportDocument {
-            title: title.to_string(),
-            provenance: provenance_line(),
-            markdown: args.content,
-        };
+/// Validate and render before the only artifact commit boundary.
+async fn publish_document(
+    args: ArtifactPublishArgs,
+    store: &ArtifactStore,
+    session_key: &str,
+    run_id: Option<&str>,
+    channel_id: &str,
+) -> Result<ArtifactPublishOutput> {
+    let title = args.title.trim();
+    let diagram = args
+        .diagram
+        .as_deref()
+        .map(layout_flowchart)
+        .transpose()
+        .map_err(|reason| {
+            AlephError::tool(format!(
+                "artifact_publish rejected diagram: {}",
+                diagram_error(reason)
+            ))
+        })?;
+    let (figures, skipped_figures) = resolve_figures(store, session_key, &args.figures).await;
 
-        // Refuse before the document is built: the store would reject it
-        // anyway, and the model is told why instead of watching a document
-        // that was rendered in full get refused at the store's door.
-        let projected = exported_document_bytes(doc.markdown.len() as u64, &figures);
-        if projected > MAX_EXPORTED_DOCUMENT_BYTES {
-            return Err(AlephError::tool(format!(
+    let doc = ExportDocument {
+        title: title.to_string(),
+        provenance: provenance_line(),
+        markdown: args.content,
+    };
+
+    // Refuse before the document is built: the store would reject it
+    // anyway, and the model is told why instead of watching a document
+    // that was rendered in full get refused at the store's door.
+    let projected = exported_document_bytes(doc.markdown.len() as u64, &figures);
+    if projected > MAX_EXPORTED_DOCUMENT_BYTES {
+        return Err(AlephError::tool(format!(
                 "failed to publish the deliverable: the document would be {projected} bytes, over the {} byte limit",
                 MAX_EXPORTED_DOCUMENT_BYTES
             )));
+    }
+
+    let html = render_document_html_with_diagram(&doc, &figures, diagram.as_ref());
+    // The projection above counts the body text; the rendered markup is
+    // larger, so the finished size is checked exactly here.
+    if html.len() as u64 > MAX_EXPORTED_DOCUMENT_BYTES {
+        return Err(AlephError::tool(format!(
+            "failed to publish the deliverable: the document is {} bytes, over the {} byte limit",
+            html.len(),
+            MAX_EXPORTED_DOCUMENT_BYTES
+        )));
+    }
+
+    let record = store
+        .put(
+            session_key,
+            run_id,
+            ArtifactOrigin::Deliverable,
+            &slug_filename(title),
+            "text/html",
+            html.as_bytes(),
+        )
+        .await
+        .map_err(|e| AlephError::tool(format!("failed to publish the deliverable: {e}")))?;
+
+    // Content-free invalidation ping: the pane re-reads the authoritative
+    // list. See `gateway::event_emitter::artifact_ping` for why the frame
+    // deliberately carries nothing else.
+    publish_artifact_ping(session_key);
+
+    Ok(ArtifactPublishOutput {
+        published: published_line(title, record.size, channel_id),
+        artifact_id: record.id,
+        filename: record.filename,
+        size: record.size,
+        skipped_figures,
+    })
+}
+
+fn diagram_error(reason: FlowchartFallback) -> &'static str {
+    match reason {
+        FlowchartFallback::SourceLimit => "source exceeds 8192 bytes; shorten the flowchart",
+        FlowchartFallback::NodeLimit => "more than 48 nodes; split the flowchart",
+        FlowchartFallback::EdgeLimit => "more than 96 edges; remove edges or split the flowchart",
+        FlowchartFallback::LabelLimit => "label exceeds 80 characters; shorten node labels",
+        FlowchartFallback::CanvasLimit => {
+            "layout exceeds canvas limits; split the flowchart or shorten labels"
         }
-
-        let html = render_document_html(&doc, &figures);
-        // The projection above counts the body text; the rendered markup is
-        // larger, so the finished size is checked exactly here.
-        if html.len() as u64 > MAX_EXPORTED_DOCUMENT_BYTES {
-            return Err(AlephError::tool(format!(
-                "failed to publish the deliverable: the document is {} bytes, over the {} byte limit",
-                html.len(),
-                MAX_EXPORTED_DOCUMENT_BYTES
-            )));
+        FlowchartFallback::Unsupported => {
+            "unsupported syntax; use flowchart TD or LR with rectangular nodes and --> edges"
         }
-
-        let record = store
-            .put(
-                &session_key,
-                run_id,
-                ArtifactOrigin::Deliverable,
-                &slug_filename(title),
-                "text/html",
-                html.as_bytes(),
-            )
-            .await
-            .map_err(|e| AlephError::tool(format!("failed to publish the deliverable: {e}")))?;
-
-        // Content-free invalidation ping: the pane re-reads the authoritative
-        // list. See `gateway::event_emitter::artifact_ping` for why the frame
-        // deliberately carries nothing else.
-        publish_artifact_ping(&session_key);
-
-        Ok(ArtifactPublishOutput {
-            published: published_line(title, record.size, &turn.channel_id),
-            artifact_id: record.id,
-            filename: record.filename,
-            size: record.size,
-            skipped_figures,
-        })
+        FlowchartFallback::Unsafe => {
+            "active markup or external references are not allowed; use plain text labels"
+        }
+        FlowchartFallback::Cycle => {
+            "cycle detected; remove back edges to make an acyclic flowchart"
+        }
     }
 }
 
@@ -339,6 +392,153 @@ fn human_size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn publication_args(diagram: Option<String>) -> ArtifactPublishArgs {
+        ArtifactPublishArgs {
+            title: "设计交付".to_string(),
+            content: "## Findings\n\n- 普通 Markdown\n- **ready**".to_string(),
+            figures: Vec::new(),
+            diagram,
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_diagram_is_rejected_before_artifact_commit() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = ArtifactStore::new(tmp.path().to_path_buf());
+        let session = "agent:main:diagram-rejection";
+        let mut cases = vec![
+            ("flowchart TD; A --> B --> A".to_string(), "cycle detected"),
+            (
+                "flowchart TD; A[<script>alert(1)</script>]".to_string(),
+                "active markup",
+            ),
+            (
+                "flowchart TD; A[https://example.com]".to_string(),
+                "external references",
+            ),
+            (
+                "flowchart TD; A[x]; click A bad".to_string(),
+                "active markup",
+            ),
+            ("sequenceDiagram\nA->>B".to_string(), "unsupported syntax"),
+            ("flowchart TD; A --> B[".to_string(), "unsupported syntax"),
+            (" ".repeat(8193), "8192 bytes"),
+            (
+                format!("flowchart TD; A[{}]", "字".repeat(81)),
+                "80 characters",
+            ),
+            (
+                format!(
+                    "flowchart TD; {}",
+                    (0..49)
+                        .map(|i| format!("N{i}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                "48 nodes",
+            ),
+            (
+                format!("flowchart TD; {}", "A --> B; ".repeat(97)),
+                "96 edges",
+            ),
+            (
+                format!(
+                    "flowchart TD; {}",
+                    (0..48)
+                        .map(|i| format!("N{i}[{}]", "x".repeat(80)))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                "canvas limits",
+            ),
+        ];
+        cases.push((String::new(), "unsupported syntax"));
+        for (source, diagnostic) in cases {
+            let err = publish_document(publication_args(Some(source)), &store, session, None, "")
+                .await
+                .expect_err("invalid diagram must fail");
+            assert!(
+                err.to_string().contains(diagnostic),
+                "expected {diagnostic}: {err}"
+            );
+            assert!(store.list(session).await.expect("list").is_empty());
+            assert_eq!(
+                std::fs::read_dir(tmp.path()).expect("root").count(),
+                0,
+                "rejected input must leave no blob, sidecar or temporary file"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn validated_unicode_diagram_is_published_offline() {
+        let tmp = TempDir::new().expect("tempdir");
+        let store = ArtifactStore::new(tmp.path().to_path_buf());
+        let session = "agent:main:diagram-publication";
+        let output = publish_document(
+            publication_args(Some("flowchart LR; A[开始] --> B[复查 😀]".to_string())),
+            &store,
+            session,
+            Some("diagram-run"),
+            "",
+        )
+        .await
+        .expect("publish");
+        let (record, bytes) = store
+            .read(session, &output.artifact_id)
+            .await
+            .expect("read");
+        let html = String::from_utf8(bytes).expect("HTML");
+        assert_eq!(record.origin, ArtifactOrigin::Deliverable);
+        assert_eq!(record.mime_type, "text/html");
+        assert_eq!(record.run_id.as_deref(), Some("diagram-run"));
+        assert_eq!(record.filename, "设计交付.html");
+        assert_eq!(record.size, html.len() as u64);
+        assert_eq!(output.size, record.size);
+        assert!(output.skipped_figures.is_empty());
+        assert_eq!(store.list(session).await.expect("list").len(), 1);
+        assert!(html.contains("<svg"));
+        assert!(html.contains("开始</text>"));
+        assert!(html.contains("复查 😀</text>"));
+        assert!(html.contains("<h2>Findings</h2>"));
+        assert!(html.contains(&crate::export::CONTENT_SECURITY_POLICY.replace('\'', "&#39;")));
+        assert!(!html.contains("<script"));
+        assert!(!html.contains("src=\"http"));
+        assert!(!html.contains("href=\"http"));
+    }
+
+    #[tokio::test]
+    async fn ordinary_markdown_publication_preserves_metadata() {
+        let args: ArtifactPublishArgs = serde_json::from_value(serde_json::json!({
+            "title": "Q3 Review", "content": "## Findings\n\n**ready**"
+        }))
+        .expect("legacy arguments");
+        assert!(args.diagram.is_none());
+        assert!(args.figures.is_empty());
+        let tmp = TempDir::new().expect("tempdir");
+        let store = ArtifactStore::new(tmp.path().to_path_buf());
+        let session = "agent:main:markdown-publication";
+        let output = publish_document(args, &store, session, Some("markdown-run"), "telegram")
+            .await
+            .expect("publish Markdown");
+        let (record, bytes) = store
+            .read(session, &output.artifact_id)
+            .await
+            .expect("read");
+        let html = String::from_utf8(bytes).expect("HTML");
+        assert_eq!(record.session_key, session);
+        assert_eq!(record.run_id.as_deref(), Some("markdown-run"));
+        assert_eq!(record.origin, ArtifactOrigin::Deliverable);
+        assert_eq!(record.mime_type, "text/html");
+        assert_eq!(record.filename, "q3-review.html");
+        assert_eq!(record.size, output.size);
+        assert!(html.contains("<h2>Findings</h2>"));
+        assert!(html.contains("<strong>ready</strong>"));
+        assert!(!html.contains("<svg"));
+        assert!(output.published.contains("has NOT seen it"));
+        assert!(output.skipped_figures.is_empty());
+    }
 
     #[test]
     fn a_title_becomes_a_readable_filename() {
@@ -479,6 +679,7 @@ mod tests {
                 title: "t".to_string(),
                 content: "body".to_string(),
                 figures: Vec::new(),
+                diagram: None,
             })
             .await
             .expect_err("expected a failure without a turn");
@@ -492,6 +693,7 @@ mod tests {
                 title: "t".to_string(),
                 content: "   \n".to_string(),
                 figures: Vec::new(),
+                diagram: None,
             })
             .await
             .expect_err("expected a failure on an empty body");
