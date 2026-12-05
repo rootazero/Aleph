@@ -1424,7 +1424,7 @@ test("Settings sends only the changed execution limit and shows the Core restart
 });
 
 test("Session history uses scoped summaries, pages, and submitted filters", async () => {
-  const app = await openPanel({ host: { handlers: gateway({
+  const app = await openPanel({ width: 1280, host: { handlers: gateway({
     "memory.sessions.preview": (params) => {
       const { session_id, section } = params as { session_id: string; section?: string };
       return section === "attachments"
@@ -1444,8 +1444,8 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Session history");
-  await app.press("Open session history");
   await app.waitFor("text:agent:main:archive:first");
+  expect(rpcParams(app, "memory.sessions.summary")).toEqual([{ limit: 20, offset: 0 }]);
   await app.press("label:Preview archived session agent:main:archive:first");
   await app.waitFor("Scoped archived transcript contents");
   await app.waitFor("Showing the first 64 KiB of this transcript.");
@@ -1456,18 +1456,17 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     { session_id: "agent:main:archive:first" },
     { session_id: "agent:main:archive:first", section: "attachments" },
   ]);
-  await app.press("Back to session history");
-  expect(app.shows("Scoped archived transcript contents")).toBe(false);
+  expect(app.shows("label:Preview archived session agent:main:archive:first")).toBe(true);
+  expect(app.shows("Back to session history")).toBe(false);
   await app.press("Next session history page");
   await app.waitFor("text:agent:main:archive:second");
-  expect(app.shows("text:agent:main:archive:first")).toBe(false);
+  expect(app.shows("label:Preview archived session agent:main:archive:first")).toBe(false);
   await app.press("Archived");
   await app.type("label:Session history end date", "2023-02-29");
   await app.press("Filter session history");
   await app.waitFor("Enter valid dates in YYYY-MM-DD order.");
   expect(rpcParams(app, "memory.sessions.summary")).toHaveLength(2);
-  await app.press("Close session history");
-  await app.press("Open session history");
+  await app.press("Clear session history filters");
   await app.waitFor("text:agent:main:archive:first");
   await app.press("Archived");
   await app.type("label:Session history start date", "2023-11-14");
@@ -1480,14 +1479,125 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     { limit: 20, offset: 0 },
     { compression_status: "archived", start_date: 1699920000, end_date: 1700006399, limit: 20, offset: 0 },
   ]);
-  await app.press("Close session history");
-  await app.press("Open session history");
+  await app.press("Clear session history filters");
   await app.waitFor("text:agent:main:archive:first");
   await app.press("label:Preview archived session agent:main:archive:first");
+  await app.press("Transcript");
   await app.waitFor("Scoped archived transcript contents");
   await app.press("Open in Chat");
   await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === "agent:main:archive:first"));
   expect(app.shows("Scoped archived transcript contents")).toBe(false);
+});
+
+test("Session history keeps the compact page and filters on Back and retries summaries", async () => {
+  let fail = true;
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "memory.sessions.summary": (params) => {
+      if (fail) {
+        fail = false;
+        return new FixtureRefusal("Archive unavailable");
+      }
+      const { offset } = params as { offset: number };
+      return { sessions: [{
+        session_id: offset ? "compact-second" : "compact-first", agent_id: "main",
+        started_at: 1_700_000_000, compression_status: "pending", message_count: 2, tool_call_count: 0,
+      }], total: 21, has_more: offset === 0 };
+    },
+    "memory.sessions.preview": () => ({ session_id: "compact-second", text: "Compact transcript", truncated: false }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
+  await app.waitFor("Session history is unavailable.");
+  await app.press("Retry session history");
+  await app.waitFor("compact-first");
+  await app.type("label:Session history agent", "main");
+  await app.press("Filter session history");
+  await app.press("Next session history page");
+  await app.waitFor("compact-second");
+  await app.press("label:Preview archived session compact-second");
+  await app.waitFor("Compact transcript");
+  expect(app.shows("label:Preview archived session compact-second")).toBe(false);
+  await app.press("Back to session history");
+  await app.waitFor("label:Preview archived session compact-second");
+  expect(rpcParams(app, "memory.sessions.summary")).toEqual([
+    { limit: 20, offset: 0 }, { limit: 20, offset: 0 },
+    { agent_id: "main", limit: 20, offset: 0 }, { agent_id: "main", limit: 20, offset: 20 },
+  ]);
+  await app.press("Previous session history page");
+  await app.waitFor("compact-first");
+  expect(rpcParams(app, "memory.sessions.summary").at(-1)).toEqual({ agent_id: "main", limit: 20, offset: 0 });
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitUntil(() => !app.shows("compact-first"));
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
+  await app.waitFor("compact-first");
+  expect(rpcParams(app, "memory.sessions.summary").at(-1)).toEqual({ limit: 20, offset: 0 });
+});
+
+test("Session history renders roles, tools and authorized image previews and discards late details", async () => {
+  let finishOld!: (value: unknown) => void;
+  const oldPreview = new Promise((resolve) => { finishOld = resolve; });
+  let toolReads = 0;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+  const app = await openPanel({ platform: "web", width: 1280, host: { handlers: gateway({
+    "memory.sessions.summary": () => ({ sessions: ["late-session", "visible-session"].map((session_id) => ({
+      session_id, agent_id: "main", started_at: 1_700_000_000, compression_status: "pending", message_count: 2, tool_call_count: 1,
+    })), total: 2, has_more: false }),
+    "memory.sessions.search_summary": () => ({ results: [{
+      session_id: "visible-session", agent_id: "main", started_at: 1_700_000_000, excerpt: "Matching archived text",
+    }] }),
+    "memory.sessions.preview": (params) => {
+      const { session_id, section, attachment_id } = params as { session_id: string; section?: string; attachment_id?: string };
+      if (session_id === "late-session") return oldPreview;
+      if (section === "attachments") return { session_id, attachments: [
+        { attachment_id: "allowed", filename: "allowed.png", mime_type: "image/png", size_bytes: 67 },
+        { attachment_id: "refused", filename: "refused.png", mime_type: "image/png", size_bytes: 67 },
+        { attachment_id: "large", filename: "large.png", mime_type: "image/png", size_bytes: 900_000 },
+      ] };
+      if (section === "attachment_chunk") return attachment_id === "allowed"
+        ? { filename: "allowed.png", size: 67, offset: 0, data: png }
+        : new FixtureRefusal("Archived attachment refused");
+      if (section === "tool_outputs") return { session_id, truncated: false, text: toolReads++ === 0
+        ? "## bash - 00:00:00\n\n**Args**: pwd\n\n**Stdout**:\n```\n/tmp\n```"
+        : "Unrecognized tool preview" };
+      return { session_id, truncated: false, text: "## USER - 2023-11-14T00:00:00Z\n\nFixture question\n\n## ASSISTANT - 2023-11-14T00:00:01Z\n\nFixture answer" };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
+  const oldSelection = app.press("label:Preview archived session late-session");
+  let newSelection: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "memory.sessions.preview") === 1);
+    newSelection = app.press("label:Preview archived session visible-session");
+    await app.waitUntil(() => rpcCalls(app, "memory.sessions.preview") === 2);
+  } finally {
+    finishOld({ session_id: "late-session", text: "Stale archive preview", truncated: false });
+    await Promise.all([oldSelection, newSelection]);
+  }
+  await app.waitFor("Fixture answer");
+  await app.press("Tool outputs");
+  await app.waitFor("Stdout");
+  expect(app.shows("Stale archive preview")).toBe(false);
+  await app.press("Archived attachments");
+  await app.waitFor("Inline preview unavailable.");
+  expect(rpcParams(app, "memory.sessions.preview").filter((params) => params.section === "attachment_chunk")).toHaveLength(0);
+  await app.press("label:Preview allowed.png");
+  await app.waitFor("label:allowed.png");
+  await app.press("label:Preview refused.png");
+  await app.waitFor("Could not read this archived image.");
+  expect(rpcParams(app, "memory.sessions.preview").filter((params) => params.section === "attachment_chunk")).toEqual([
+    { session_id: "visible-session", section: "attachment_chunk", attachment_id: "allowed", offset: 0 },
+    { session_id: "visible-session", section: "attachment_chunk", attachment_id: "refused", offset: 0 },
+  ]);
+  await app.press("Tool outputs");
+  await app.waitFor("Unrecognized tool preview");
+  await app.press("Search session history");
+  await app.type("label:Archive search query", "matching");
+  await app.press("Search transcripts");
+  await app.waitFor("Matching archived text");
+  expect(rpcParams(app, "memory.sessions.search_summary")).toEqual([{ query: "matching", limit: 20 }]);
 });
 
 test("Gateway ACP shows test refusal without changing the saved harness", async () => {
