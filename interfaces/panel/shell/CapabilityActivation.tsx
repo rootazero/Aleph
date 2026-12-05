@@ -54,10 +54,10 @@ export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean =
     } catch (error) {
       if (active) {
         const conflict = capabilityRevisionConflict(error);
-        const methodUnsupported = error instanceof RpcError && error.code === -32601;
-        if (methodUnsupported) unsupported.set(true);
         notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
-        reloadPending = !methodUnsupported;
+        // Only a list response can establish legacy-protocol support. A failed
+        // write always reloads the authoritative modern row when available.
+        reloadPending = true;
       }
       throw error;
     } finally {
