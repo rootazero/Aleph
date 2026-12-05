@@ -1,6 +1,6 @@
 import { Overlay, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { SidebarAction, SidebarLabel, tabLabel } from "./panelLook";
+import { PanelOverlaySurface, SidebarAction, SidebarLabel, tabLabel } from "./panelLook";
 import type { PanelView } from "./view";
 
 export type MoreModulesProps = {
@@ -48,7 +48,7 @@ export function MoreModules(props: MoreModulesProps & { settingsOpen?: () => boo
 export function MoreDrawer(props: MoreModulesProps & { close: () => void }) {
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
-      <View class="w-full max-w-sm gap-3 rounded-xl border border-border bg-card p-5 shadow-xl">
+      <PanelOverlaySurface class="w-full max-w-sm gap-3 p-5">
         <View class="flex-row items-center justify-between">
           <Text class="text-lg font-semibold">{props.chinese() ? "更多模块" : "More modules"}</Text>
           <Button accessibilityLabel={props.chinese() ? "关闭更多模块" : "Close more"} onPress={props.close}>
@@ -59,7 +59,7 @@ export function MoreDrawer(props: MoreModulesProps & { close: () => void }) {
           <MoreModules view={props.view} chinese={props.chinese} pendingApprovals={props.pendingApprovals} alertCount={props.alertCount}
             openAlerts={props.openAlerts} navigate={(key) => { props.navigate(key); props.close(); }} />
         </Scroll>
-      </View>
+      </PanelOverlaySurface>
     </Overlay>
   );
 }

@@ -31,7 +31,7 @@ import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
-import { PANEL_CONTENT, tabLabel, windowTopColors } from "./panelLook";
+import { PANEL_CONTENT, PanelWorkspace, tabLabel, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
@@ -356,9 +356,8 @@ export function Shell() {
     intent(key) {
       if (connection().state !== "connected") return null;
       const intent = intents.get(key) ?? null;
-      // Overview consumes its initial section once and Sessions its handed-over
-      // selection, so a later visit starts plain. Chat retains its session target.
-      if (key === OVERVIEW || key === "aleph:sessions") intents.delete(key);
+      // Landing intents are consumed once. Chat retains its session target.
+      if (key === OVERVIEW || key === "aleph:sessions" || key === "aleph:projects") intents.delete(key);
       return intent;
     },
     rememberChat(sessionKey) {
@@ -743,7 +742,7 @@ export function Shell() {
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -822,6 +821,7 @@ export function Shell() {
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   revision: number; projectGeneration: number;
+  chinese: () => boolean;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
   fontFactor: () => number;
@@ -842,31 +842,34 @@ function ModuleSlot(props: {
       <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
     </View>;
   }
+  const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
+    ? <PanelWorkspace title={() => tabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
+    : content;
   switch (slot.key) {
     case OVERVIEW:
-      return <Overview sdk={sdk} route={props.route} />;
+      return workspace(<Overview sdk={sdk} route={props.route} />);
     case "aleph:sessions":
-      return <Sessions sdk={sdk} />;
+      return workspace(<Sessions sdk={sdk} chinese={props.chinese} />);
     case "aleph:chat":
-      return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
+      return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return <Agents sdk={sdk} />;
+      return workspace(<Agents sdk={sdk} chinese={props.chinese} />);
     case "aleph:teams":
-      return <Teams sdk={sdk} />;
+      return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
     case "aleph:projects":
-      return <Projects sdk={sdk} />;
+      return workspace(<Projects sdk={sdk} />);
     case "aleph:terminal":
-      return <Terminal sdk={sdk} />;
+      return workspace(<Terminal sdk={sdk} />);
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":
-      return <Capabilities tabs={props.tabs} />;
+      return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
-      return <MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />;
+      return workspace(<MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />);
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }

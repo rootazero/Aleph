@@ -1,5 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_DIVIDER, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { DashboardSection, PanelRoute, PanelSdk } from "../shell/sdk";
 import { AgentTrace } from "./AgentTrace";
 import { Extensions } from "./Extensions";
@@ -18,26 +19,12 @@ function Tasks(props: { sdk: PanelSdk; onClose: () => void }) {
   const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
   return (
     <View class="flex-1">
-      <View class="flex-row gap-2 border-b border-border p-3">
-        <Button
-          class="rounded-md border border-border px-3 py-2 selected:bg-accent"
-          role="tab" selected={tab() === "cron"} onPress={() => tab.set("cron")}
-        >
-          <Text>Cron</Text>
-        </Button>
-        <Button
-          class="rounded-md border border-border px-3 py-2 selected:bg-accent"
-          accessibilityLabel="Session wakeups tab"
-          role="tab" selected={tab() === "wakeups"} onPress={() => tab.set("wakeups")}
-        >
-          <Text>Session wakeups</Text>
-        </Button>
-        <Button
-          class="rounded-md border border-border px-3 py-2 selected:bg-accent"
-          role="tab" selected={tab() === "heartbeat"} onPress={() => tab.set("heartbeat")}
-        >
-          <Text>Heartbeat</Text>
-        </Button>
+      <View class={`border-b ${PANEL_DIVIDER} px-3`}>
+        <PanelTabs label="Tasks" selected={tab()} select={tab.set} items={[
+          { key: "cron", label: "Cron" },
+          { key: "wakeups", label: "Session wakeups", accessibilityLabel: "Session wakeups tab" },
+          { key: "heartbeat", label: "Heartbeat" },
+        ]} />
       </View>
       <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} onClose={props.onClose} /></If>
       <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} onClose={props.onClose} /></If>
@@ -99,7 +86,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
     <View class="flex-1">
       <If when={section() === "overview"}>
         <Scroll class="flex-1" scrollbar>
-          <View class="gap-3 p-4">
+          <View class={PANEL_PAGE_BODY}>
             <View class="gap-1">
               <Text class="text-foreground">Gateway: {health()?.status ?? (unreachable() ? "unreachable" : "checking…")}</Text>
               <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>

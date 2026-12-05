@@ -5177,10 +5177,35 @@ The single `--execute` under the explicit 120-second authorization ran as `dd6f8
 
 原生与 Gateway Web 共用 [NSH Chat](../../interfaces/panel/modules/Chat.tsx)。主题、字体与转录显示入口见[流式回显与工作区面板](#61-流式回显与工作区面板-streaming-echo--workspace-panel)。 / The native and Gateway Web surfaces share NSH Chat. See the streaming and workspace section for appearance and transcript settings.
 
-- Core 提供实测上下文占用和模型容量。[ContextSheet](../../interfaces/panel/modules/chat/ContextSheet.tsx) 通过 `context.breakdown` 读取最近一次实测请求的明细，[共享上下文投影](../../shared/ui_logic/src/transcript/context.rs) 区分容量和占用。 / Core provides measured context usage and model capacity. The context sheet requests the latest measured breakdown, and the shared projection distinguishes capacity from usage.
-- [ThoughtReader](../../interfaces/panel/modules/chat/ThoughtReader.tsx) 读取已完成的思考块，允许按块发起翻译并选择英语或中文。Core 通过[已授权的持久化思考引用](../../src/gateway/handlers/trace_replay/thought_source.rs) 取原文，[翻译处理器](../../src/gateway/handlers/thought_translation.rs) 复核目标和权限，将结果交给发起连接。 / The reader loads settled thought blocks and lets users request per-block translation into English or Chinese. Core resolves the authorized source, validates the target and permissions, and delivers the result to the requesting connection.
+- [ContextVial](../../interfaces/panel/modules/chat/ContextVial.tsx) 使用 NSH Canvas 呈现实测用量。水面以 16 个采样点计算阻尼浅水波，变化后最多更新两秒，减少动态效果时即刻更新静态水位。Core 提供实测占用和模型容量，512,000 是验收夹具的容量。 / NSH Canvas draws measured usage with a 16-point damped shallow-water surface. Each change animates for at most two seconds, and reduced motion applies a still level immediately. Core supplies usage and model capacity. The acceptance fixture uses a 512,000-token window.
+- [ContextSheet](../../interfaces/panel/modules/chat/ContextSheet.tsx) 通过 `context.breakdown` 读取最近一次实测请求的明细，[共享上下文投影](../../shared/ui_logic/src/transcript/context.rs) 区分容量和占用。 / Core provides measured context usage and model capacity. The context sheet requests the latest measured breakdown, and the shared projection distinguishes capacity from usage.
+- [ThoughtReader](../../interfaces/panel/modules/chat/ThoughtReader.tsx) 读取已完成的思考块，按块翻译为中文或英文，默认跟随界面语言。原文、译文和双语页签共享 NSH 键盘与焦点交互，双语在宽屏并排、窄屏堆叠。离开阅读器或更改目标语言会取消匹配的翻译请求。Core 解析[已授权的思考引用](../../src/gateway/handlers/trace_replay/thought_source.rs)，并由[翻译处理器](../../src/gateway/handlers/thought_translation.rs)复核目标、权限及结果的接收连接。 / The reader loads settled blocks and translates each block into the selected language, English or Chinese, defaulting to the interface language. Native tabs expose the original, translation, and bilingual views. Bilingual columns stack on compact screens. Leaving the reader or changing the target language cancels the matching request. Core resolves the authorized source and validates the destination, permissions, and receiving connection.
 - Leptos 的上下文水瓶、光学样式和像素伙伴见[历史设计](../superpowers/specs/2026-11-27-panel-optical-thought-design.md)与[退役归档](../../archive/removed-leptos-panel/README.md)。 / The historical design and retired source describe the Leptos context vial, optical styling and pixel companion.
 - 运维可在 `[thought_translation]` 独立配置 `machine_tool`（精确的 MCP Tool Capability 名称）与 `ai_model`（已启用的 `provider/model`）。MCP 工具接收 `text` 和 `target_language`，返回单个文本内容块，文本内含 `{"text":"…"}` JSON。两个配置默认留空，可实时更新。 / Machine translation uses the designated MCP Tool Capability. AI translation uses the exact configured provider and model with tools disabled. Readers can use the original text while engines are unavailable.
+
+### 6.12.1 NSH 工作台视觉与历史交互 / NSH workbench styling and historical interactions
+
+历史验收基点为 Capability 重构前的 `4cc118298a232ae0f442c85806f3aec70f9b0106`，查看该提交的 `interfaces/webchat/src/app.rs` 和 `interfaces/webchat/src/appearance.rs` 可定位当时的工作区、导航和外观。现行实现由 [NSH Shell](../../interfaces/panel/shell/Shell.tsx) 挂载，共享 [Panel 样式和组件](../../interfaces/panel/shell/panelLook.tsx)，使用 [Rust 外观令牌](../../shared/ui_logic/src/prefs/appearance.rs)。 / The pre-Capability revision is the reference for historical workspaces, navigation and appearance. The current NSH shell mounts the modules, shared components and Rust-projected appearance tokens.
+
+| 区域 / Area | 历史交互与现行入口 / Historical interaction and current entry point |
+| --- | --- |
+| 外观 / Appearance | 系统、浅色、深色和玻璃，另有强调色、材质、字体大小、圆角和密度。当前 NSH 使用独立的材质和主题偏好、暖白与蓝黑中性色、低对比边线。 / System, Light, Dark and Glass, with accent, material, font scale, corners and density. The current palette uses independent theme and material preferences, warm white, blue-black and subtle dividers. [Appearance](../../interfaces/panel/shell/Settings.tsx) · [Preferences](../../interfaces/panel/shell/prefs.ts) |
+| 导航与窗格 / Navigation and panes | 桌面左下方页签菜单保留锚点。统一工作区标题，原生子页签支持方向键，记忆详情在宽屏靠右，窄屏打开可滚动的独立详情。 / The desktop switcher retains its lower-left anchor. Shared workspace headers, native keyboard tabs, and a memory inspector that opens as a scrollable detail on compact screens. [Chat sidebar](../../interfaces/panel/shell/ChatSidebar.tsx) · [Memory](../../interfaces/panel/modules/MemoryNebula.tsx) |
+| 项目房间 / Project room | 历史版在项目内并排开展房间对话。当前通过 Core 分配的房间打开 Chat，使用返回操作重新进入同一项目。 / The former workspace embedded the chat. The current route opens the Core-assigned room in Chat and provides a return to the same project. [Projects](../../interfaces/panel/modules/Projects.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) |
+| 动效 / Motion | 命令面板、窄屏更多菜单使用原生阻尼弹簧；子页签指示器由 NSH 推进。减少动态效果时直接显示目标位置。 / A native damped spring moves the command palette and compact More surface. NSH drives the tab indicator. Reduced motion applies the destination position immediately. [Panel 样式和组件 / Panel styling and components](../../interfaces/panel/shell/panelLook.tsx) |
+
+桌面验收使用 macOS 原生 NSH 宿主。Web 对照使用同一隔离 Gateway、Chrome 和脚本化提供器，基线为 `be97f35226`。Context 展开从点击计时到用量和请求分项同时可见，三个独立样本均使用 390px 视口。 / Desktop checks use the native macOS NSH host. The Web comparison uses the same isolated Gateway, Chrome and scripted provider against baseline `be97f35226`. Context opening is timed from click until usage and request details are both visible in three independent 390px runs. [外观验收 / Preferences QA](../../qa/nsh_prefs/README.md) · [Gateway Web 验收 / Gateway Web QA](../../qa/nsh_s2_shell/README.md)
+
+| 指标 / Metric | 基线 / Baseline | 候选 / Candidate |
+| --- | ---: | ---: |
+| NSH 测试通过 / NSH tests passed | 284 | 291 |
+| Web 宿主测试通过 / Web host tests passed | 51 | 51 |
+| Context 展开 / Context opening | 62–64 ms · 中位数 / median 64 ms | 62–65 ms · 中位数 / median 64 ms |
+| 历史回读 / Usage restored from history | 112 / 512,000 tokens | 112 / 512,000 tokens |
+| Web 打包 JS / Bundled Web JS | 668.5 KB | 674.0 KB |
+| 生产源码物理行数 / Production source lines | 28,151 | 28,519 |
+
+源码统计含 Panel 的 TS、TSX、JS、MJS、Rust 和共享 Rust 外观文件，排除测试与生成物。真实 Gateway 验收还覆盖外观和快捷键持久化、离线设置、房间会话返回与回读、已结算思考翻译、星图缩放后刷新，以及 390px 上的笔记来源、Vault 分页和编辑。跨平台帧率、全量历史交互和整机性能仍缺少测量。 / Source counts cover Panel TS, TSX, JS, MJS and Rust plus the shared Rust appearance file, excluding tests and generated outputs. Live Gateway checks also cover appearance and shortcut persistence, offline settings, project room return and history, settled thought translation, graph refresh after zoom, and note provenance, Vault pagination and editing at 390px. Cross-platform frame rates, exhaustive historical interactions and overall application performance remain unmeasured.
 
 ## 7. Desktop（桌面端）
 
