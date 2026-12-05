@@ -1343,7 +1343,7 @@ mod tests {
             "density": "1.25",
         }));
         let imported = PanelModel::prefs(Some(stored));
-        assert_eq!(imported["appearance"]["mode"], "dark");
+        assert_eq!(imported["appearance"]["mode"], "glass");
         assert_eq!(imported["appearance"]["accent"], "ocean");
         assert_eq!(imported["appearance"]["roundness"], "sharp");
         assert_eq!(imported["density"], "spacious");

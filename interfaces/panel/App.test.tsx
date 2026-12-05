@@ -857,6 +857,7 @@ test("layout round-trips through storage", async () => {
   const first = await openPanel({ host: { handlers: gateway() } });
   await first.waitFor("Gateway: healthy");
   await first.press("label:Settings");
+  await first.press("label:Settings page: Tab layout");
   await first.press("label:Move Sessions up");
   await first.press("label:Hide Capabilities");
   const saved = (await first.storage())[LAYOUT_KEY];
@@ -960,13 +961,64 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
     expect(app.layout(trigger)).toEqual(footerFrame);
     expect(app.shows(`label:More: ${tab}`)).toBe(false);
   }
-  await app.press("label:Settings");
+  await app.press(trigger);
+  const settings = "label:More: Settings";
+  await app.waitFor(settings);
+  const settingsFrame = app.layout(settings)!;
+  expect(settingsFrame.y + settingsFrame.height).toBeLessThanOrEqual(footerFrame!.y);
+  await app.press(settings);
+  await app.waitFor("label:Search settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.waitFor("label:Shortcut for Settings");
+  expect(app.shows(settings)).toBe(false);
   expect(app.layout(trigger)).toEqual(footerFrame);
+  await app.press(trigger);
+  await app.press(settings);
+  expect(app.shows("label:Shortcut for Settings")).toBe(true);
   await app.press(trigger);
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
   expect(app.shows("label:Shortcut for Settings")).toBe(false);
+});
+
+test("desktop Settings routes within its own sidebar", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Open Chat");
+  const switcher = "label:Chat tools and pages";
+  await app.press(switcher);
+  await app.press("label:More: Settings");
+  await app.waitFor("label:Search settings");
+  expect(app.shows("label:Open Overview")).toBe(false);
+  expect(app.shows("label:Mode light")).toBe(false);
+  expect(rpcCalls(app, "security_config.get")).toBe(0);
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("label:Mode light");
+  await app.type("label:Search settings", "secur");
+  expect(app.shows("label:Settings page: Appearance")).toBe(false);
+  await app.press("label:Settings page: Security");
+  await app.waitFor("Refresh security settings");
+  expect(app.shows("label:Mode light")).toBe(false);
+  await app.press(switcher);
+  await app.press("label:More: Chat");
+  await app.waitFor("Open Canvas library");
+  expect(app.shows("label:Search settings")).toBe(false);
+});
+
+test("theme picker and Appearance apply one Panel theme", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Open Chat");
+  await app.press("label:Panel theme");
+  await app.press("label:Panel theme Glass");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("text:Glass ✓");
+  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["glass", "Glass"]]) {
+    await app.press(`label:Mode ${id}`);
+    await app.press("label:Panel theme");
+    await app.waitFor(`label:Panel theme ${title}`);
+    expect(app.shows(`text:${title} ✓`)).toBe(true);
+    await app.keyboard.press("Escape");
+  }
 });
 
 test("Desktop opens Canvas HTML in the browser without reading the HTML asset", async () => {
@@ -1012,6 +1064,7 @@ test("Settings confirms Gateway reply delivery and clears the value on denied re
     },
   } } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Behavior");
   await app.press("Configure reply delivery");
   await app.waitFor("Current mode: Progressive");
   await app.press("Complete reply");
@@ -1040,6 +1093,7 @@ test("Settings confirms the default provider against the Gateway directory and s
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Model providers");
   await app.press("Open model providers");
   await app.waitFor("Primary provider · Default");
   await app.press("Secondary provider");
@@ -1068,6 +1122,7 @@ test("Settings confirms the active embedding provider against the current Core d
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
   await app.press("Open embedding providers");
   await app.waitFor("Primary embedder");
   await app.waitFor("API key configured");
@@ -1088,6 +1143,7 @@ test("Settings sends only the changed execution limit and shows the Core restart
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Execution");
   await app.press("Configure execution limits");
   await app.waitFor("label:Timeout in seconds");
   await app.type("label:Timeout in seconds", "5");
@@ -1116,6 +1172,7 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
   await app.press("Open session history");
   await app.waitFor("text:agent:main:archive:first");
   await app.press("label:Preview archived session agent:main:archive:first");
@@ -1163,6 +1220,7 @@ test("Gateway skills confirm each administrator change from the current status",
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
   await app.press("Open skill settings");
   await app.press("label:Open skill fixture-skill");
   await app.press("Disable skill");
@@ -1189,6 +1247,7 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
     "skills.status": () => ({ skills: [], catalog: "unavailable" }),
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
   await app.press("Open skill settings");
   await app.waitFor("Fixture skill");
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "other" } });
@@ -1210,6 +1269,7 @@ test("Gateway memory persists enablement and confirms the saved configuration", 
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
   await app.press("Open Gateway memory settings");
   await app.waitFor("Memory is configured off.");
   await app.press("Turn memory on");
@@ -1227,6 +1287,7 @@ test("a hidden module releases its subscriptions", async () => {
   await app.waitUntil(() => rpcCalls(app, "health") === mounted + 1);
 
   await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.press("label:Hide Overview");
   await app.press("label:Settings");
   await app.waitFor("Appearance", { state: "gone" });
@@ -1260,6 +1321,7 @@ test("appearance survives a restart", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.waitFor("Rose ✓");
   await app.waitFor("Dark ✓");
   expect(app.shows("Mauve ✓")).toBe(false);
@@ -1278,6 +1340,7 @@ test("font size reaches the host", async () => {
   const app = await openPanel({ host: { handlers } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.press("label:Text size large");
   const fontCalls = () => app.host.calls().filter((call) => call.name === "aleph.fontScale");
   await app.waitUntil(() => fontCalls().at(-1)?.data === 1.25);
@@ -1288,6 +1351,7 @@ test("a host without text size says so", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.waitFor("Not supported here");
 });
 
@@ -1435,11 +1499,18 @@ test("Phone More opens secondary modules and closes after navigation", async () 
 
 test("Web Settings bookmarks render only their matching shared section", async () => {
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
-    ...gateway({}),
+    ...gateway({
+      "channels.list": () => ({ channels: [] }),
+      "config.get": () => ({}),
+    }),
     "aleph.initialRoute": () => ({ settings: "appearance" }),
   } } });
   await app.waitFor("Appearance");
   expect(app.shows("Shortcuts")).toBe(false);
+  await app.host.send("aleph.route.changed", { settings: "channels/telegram" });
+  await app.waitFor("label:Channel ID");
+  expect(app.shows("label:Mode light")).toBe(false);
+  expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("Shortcuts");
   await app.host.send("aleph.route.changed", null);
@@ -1510,6 +1581,7 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
   } } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Built-in commands");
   await app.waitFor("Scheduled jobs");
   const pendingEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
   await app.waitUntil(() => rpcCalls(app, "capabilities.settings.list") === 2);
@@ -3256,12 +3328,14 @@ test("hidden Chat does not accept or save a Sessions target", async () => {
   const app = await openPanel({ host: { handlers } });
   await app.waitFor("label:Open Sessions");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.press("label:Hide Chat");
   await app.press("label:Settings");
   await app.press("label:Open Sessions");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Chat is hidden. Show it in Settings to open this conversation.");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.press("label:Show Chat");
   await app.press("label:Settings");
   await app.press("label:Open Chat");
@@ -4428,6 +4502,7 @@ test("a rebound shortcut fires", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.type("label:Shortcut for Command palette", "mod+j");
   await app.submit("label:Shortcut for Command palette");
   await app.waitFor("⌘J");
@@ -4444,6 +4519,7 @@ test("a reserved override disables only itself", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Reserved by the system")));
   await app.press("label:Settings");
   await app.keyboard.press("mod+k");
@@ -4454,6 +4530,7 @@ test("conflicting shortcuts are shown", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.type("label:Shortcut for Settings", "mod+k");
   await app.submit("label:Shortcut for Settings");
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Conflicts with")));
@@ -4487,11 +4564,13 @@ test("a module command can be rebound in Settings, which unmounts the module", a
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.type("label:Shortcut for Stop reply", "mod+j");
   await app.submit("label:Shortcut for Stop reply");
   await app.waitFor("⌘J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["aleph:chat/stop"]).toEqual({ key: "mod+j" });
-  await app.press("label:Open Sessions");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Sessions");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
   await app.type("label:Message", "long task");
