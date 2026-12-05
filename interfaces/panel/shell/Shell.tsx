@@ -693,6 +693,10 @@ export function Shell() {
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
                 onGatewayLanguage={(language) => gatewayLanguage.set(language)}
+                onArchiveChatOpened={() => {
+                  settingsSection.set(null);
+                  if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
+                }}
               />}
               </Each>
             </If>

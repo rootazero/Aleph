@@ -9,6 +9,7 @@ export function SessionArchiveSearch(props: {
   sdk: PanelSdk;
   agentId: string;
   onClose: () => void;
+  onChatOpened: () => void;
 }) {
   const query = signal("");
   const matches = signal<Match[] | null>(null);
@@ -40,7 +41,8 @@ export function SessionArchiveSearch(props: {
 
   return (
     <If when={!selected()} else={
-      <SessionArchivePreview sdk={props.sdk} sessionId={selected() ?? ""} onClose={() => selected.set(null)} />
+      <SessionArchivePreview sdk={props.sdk} sessionId={selected() ?? ""} onClose={() => selected.set(null)}
+        onChatOpened={props.onChatOpened} />
     }>
       <View class="gap-2">
         <Button onPress={props.onClose}><Text>Back to session filters</Text></Button>
