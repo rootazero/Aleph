@@ -105,7 +105,7 @@ def main():
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
-        if args.general_settings:
+        if args.general_settings or args.reranking_settings or args.generation_settings:
             config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
         if args.acp_settings or args.bookmark_inventory:
             config.write_text(config.read_text().replace('[acp]\nenabled = false',
@@ -182,7 +182,7 @@ def main():
                     assert persisted_reranking['api_base'] == provider_url
                     assert persisted_reranking['timeout_ms'] == 1234
                     assert persisted_reranking['verified'] is True
-                    assert provider_requests == [('/v1/rerank', 'fixture-ranker', 3)]
+                    assert provider_requests == [('/v1/rerank', 'fixture-ranker', 3)] * 2, provider_requests
                 if args.generation_settings:
                     with config.open('rb') as saved:
                         persisted_generation = tomllib.load(saved)['generation']

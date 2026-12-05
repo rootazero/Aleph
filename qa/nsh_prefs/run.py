@@ -140,11 +140,12 @@ def offline_settings(desktop, shots):
     return action
 
 
-def type_in_chat(desktop, shots):
-    """Letters typed into the focused composer stay text; under an input
-    method they compose first. mod+k still opens the palette from the field."""
+def type_in_chat(desktop, ax, shots):
+    """Open Chat from the palette and type into the focused composer."""
 
     def action(pid):
+        command(pid, 'k')
+        press(ax, pid, 'Open Chat', '打开聊天')
         system_events(pid, '  keystroke "kkjj"')
         time.sleep(1)
         shots.append(capture(desktop, pid, 'chat-typed'))
@@ -193,10 +194,8 @@ def desktop_phase(desktop, ax, gateway, report):
     gateway.start('gw-2.sock')
     ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
 
-    key, layout = desktop.layout()
-    desktop.write_layout(key, {**layout, 'active': s2.tabs('chat')[0]})
     write_prefs(desktop, {**stored_prefs(desktop), 'keybindings': {}})
-    phases.append(desktop.run('chat', ipc, settle=6, action=type_in_chat(desktop, shots)))
+    phases.append(desktop.run('chat', ipc, settle=6, action=type_in_chat(desktop, ax, shots)))
     report['desktop'] = {'phases': phases, 'shots': shots, 'edited_prefs': edited, 'final_prefs': stored_prefs(desktop)}
     print('PASS desktop: restore, rebinding, offline Settings and Chat typing captured (see screenshots)',
           flush=True)
@@ -246,6 +245,8 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = s2.fixture_port()
         s2.write_config(aleph, port, args.web)
+        with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+            config.write('\n[general]\nlanguage = "en"\n')
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),

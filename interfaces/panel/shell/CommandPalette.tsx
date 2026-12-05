@@ -1,9 +1,10 @@
 // The command palette: a search box over every command the shell knows,
 // ranked by `PanelModel.rankCommands`. Running a command closes the palette first.
-import { cleanup, computed, keymap, Overlay, Scroll, type ScrollRef, signal, Text, View } from "nsh";
+import { cleanup, computed, keymap, Overlay, Scroll, type ScrollRef, signal, Text } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import type { Command } from "./commands";
+import { PANEL_FIELD, PanelOverlaySurface } from "./panelLook";
 
 export function CommandPalette(props: { commands: () => Command[]; keyOf: (id: string) => string | null; onClose: () => void }) {
   const query = signal("");
@@ -46,7 +47,7 @@ export function CommandPalette(props: { commands: () => Command[]; keyOf: (id: s
 
   return (
     <Overlay class="inset-0 items-center bg-black/30 pt-16" onPressOutside={props.onClose} onCancel={props.onClose}>
-      <View class="w-[32rem] max-w-full gap-1 rounded-(--radius) border border-border bg-popover p-2">
+      <PanelOverlaySurface class="w-[32rem] max-w-full gap-1 p-2">
         <Input
           value={query()}
           onChange={({ value }) => {
@@ -57,7 +58,7 @@ export function CommandPalette(props: { commands: () => Command[]; keyOf: (id: s
           placeholder="Type a command"
           accessibilityLabel="Command search"
           autoFocus
-          class="rounded-(--radius) border border-input px-3 py-2 text-foreground"
+          class={PANEL_FIELD}
         />
         <Scroll
           class="max-h-80"
@@ -84,7 +85,7 @@ export function CommandPalette(props: { commands: () => Command[]; keyOf: (id: s
         <If when={rows().length === 0}>
           <Text class="px-3 py-1.5 text-muted-foreground">No matching command</Text>
         </If>
-      </View>
+      </PanelOverlaySurface>
     </Overlay>
   );
 }

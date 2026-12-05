@@ -9,6 +9,7 @@ import { channelFieldHelp } from "./channelFieldHelp";
 import { ChannelAgentBinding } from "./ChannelAgentBinding";
 import { ChannelPairingSettings } from "./ChannelPairingSettings";
 import { DiscordChannelSettings } from "./DiscordChannelSettings";
+import { PANEL_CARD, PANEL_CONTENT, PANEL_HEADING, PANEL_NAVIGATION, SidebarAction, SidebarLabel } from "./panelLook";
 import { SettingsSelect } from "./SettingsSelect";
 import type { SettingsSection } from "./settingsSections";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
@@ -30,7 +31,7 @@ type Channel = { id: string; name: string; channel_type: string; status: string;
 type Config = Record<string, unknown>;
 type Draft = Record<string, string>;
 
-const card = "gap-3 rounded-(--radius) border border-border bg-card p-4";
+const card = `gap-3 p-4 ${PANEL_CARD}`;
 const splitTags = (value: string) => value.split(/[\n,]/).map(item => item.trim()).filter(Boolean);
 
 function PlatformIcon(props: { platform: Platform }) {
@@ -223,12 +224,12 @@ export function GatewayChannels(props: {
   return <View class="gap-3">
     <If when={!overview}><SettingsButton class="self-start" onPress={() => props.onNavigate("channels")} label={t("Back to channels", "返回频道管理")} /></If>
     <If when={overview}>
-      <Text role="header" class="text-2xl font-bold text-foreground">{t("Channels", "频道管理")}</Text>
+      <Text role="header" class={PANEL_HEADING}>{t("Channels", "频道管理")}</Text>
       <Text class="text-muted-foreground">{t("Connect Aleph to a messaging platform and manage its configured instances.", "连接消息平台并管理已配置的频道实例。")}</Text>
     </If>
-    <If when={!overview && !platform}><Text role="header" class="text-2xl font-bold text-foreground">{t("Channel platform unavailable", "频道平台不可用")}</Text></If>
+    <If when={!overview && !platform}><Text role="header" class={PANEL_HEADING}>{t("Channel platform unavailable", "频道平台不可用")}</Text></If>
     <If when={platform}>{entry => <View class="gap-2">
-      <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><Text role="header" class="text-2xl font-bold text-foreground">{entry().name}</Text></View>
+      <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><Text role="header" class={PANEL_HEADING}>{entry().name}</Text></View>
       <Text class="text-muted-foreground">{describe(entry())}</Text>
       <If when={entry().docs_url}><SettingsButton class="self-start" onPress={() => showDocs(entry().docs_url)} label={t("Open setup guide", "打开配置指南")} /></If>
     </View>}</If>
@@ -244,7 +245,7 @@ export function GatewayChannels(props: {
         <Each of={row()} key={entry => entry.id}>{entry => {
           const instances = () => rowsFor(entry().id);
           const online = () => instances().filter(channel => isChannelOnline(channel.status)).length;
-          return <Button class="min-w-0 flex-1 items-start rounded-(--radius) border border-border bg-card p-4" accessibilityLabel={entry().name} onPress={() => props.onNavigate(`channels/${entry().id}`)}>
+          return <Button class={`min-w-0 flex-1 items-start p-4 hover:bg-accent focus-visible:border-ring ${PANEL_CARD}`} accessibilityLabel={entry().name} onPress={() => props.onNavigate(`channels/${entry().id}`)}>
             <View class="gap-2">
               <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><Text class="font-semibold text-foreground">{entry().name}</Text></View>
               <Text class="text-muted-foreground">{describe(entry())}</Text>
@@ -256,18 +257,19 @@ export function GatewayChannels(props: {
       </View>}</Each>
     </If>
     <If when={platform && rows() !== null}><View class={bodyWidth() >= 640 ? "flex-row items-start gap-4" : "gap-4"}>
-      <View class={`${card} ${bodyWidth() >= 640 ? "w-56" : ""}`}>
-        <Text role="header" class="font-semibold text-foreground">{t("Instances", "实例")}</Text>
+      <View class={`gap-3 p-4 ${PANEL_NAVIGATION} ${bodyWidth() >= 640 ? "w-56" : ""}`}>
+        <Text role="header" class="font-semibold text-sidebar-foreground">{t("Instances", "实例")}</Text>
         <If when={rowsFor(platform?.id ?? "").length === 0}><Text class="text-muted-foreground">{t("No configured instances.", "暂无已配置的实例。")}</Text></If>
-        <Each of={rowsFor(platform?.id ?? "")} key={row => row.id}>{row => <Button
-          class={selection() === row().id ? "justify-start bg-muted" : "justify-start"}
-          accessibilityLabel={`${row().id} · ${channelStatus(row().status, props.chinese())}`}
-          disabled={busy()} onPress={() => { selection.set(row().id); status.set(""); }}>
-          <View class="flex-row items-center gap-2">
-            <View class={isChannelOnline(row().status) ? "h-2 w-2 rounded-full bg-primary" : "h-2 w-2 rounded-full bg-muted-foreground"} />
-            <Text class="text-foreground">{`${row().id} · ${channelStatus(row().status, props.chinese())}`}</Text>
-          </View>
-        </Button>}</Each>
+        <Each of={rowsFor(platform?.id ?? "")} key={row => row.id}>{row => {
+          const label = () => `${row().id} · ${channelStatus(row().status, props.chinese())}`;
+          return <SidebarAction label={label()} selected={selection() === row().id}
+            disabled={busy()} onPress={() => { selection.set(row().id); status.set(""); }}>
+            <View class="flex-row items-center gap-2">
+              <View class={isChannelOnline(row().status) ? "h-2 w-2 rounded-full bg-primary" : "h-2 w-2 rounded-full bg-muted-foreground"} />
+              <SidebarLabel>{label()}</SidebarLabel>
+            </View>
+          </SidebarAction>;
+        }}</Each>
         <If when={!creating()}><SettingsButton disabled={disabled()} onPress={() => creating.set(true)} label={t("Add instance", "添加实例")} /></If>
         <If when={creating()}>
           <SettingsInput accessibilityLabel={t("Channel ID", "频道 ID")} placeholder={t("Channel ID", "频道 ID")} value={newId()} disabled={disabled()} onChange={({ value }) => newId.set(value)} />
@@ -277,7 +279,7 @@ export function GatewayChannels(props: {
           </View>
         </If>
       </View>
-      <View class="min-w-0 flex-1 gap-3">
+      <View class={`gap-3 ${PANEL_CONTENT}`}>
         <Each of={instance() ? [instance()!] : []} key={row => row.id}>{row => <View class="gap-3">
           <View class={card}>
             <Text role="header" class="text-lg font-semibold text-foreground">{row().name || row().id}</Text>

@@ -36,7 +36,11 @@ async function sample(action, ready, readCalls, state = 'visible') {
   readCalls();
   const started = performance.now();
   await action();
-  await ready.waitFor({ state, timeout: 15000 });
+  try {
+    await ready.waitFor({ state, timeout: 15000 });
+  } catch (error) {
+    throw new Error(`${error.message}\nGateway methods sent: ${readCalls().join(', ')}`);
+  }
   const milliseconds = performance.now() - started;
   await new Promise((resolve) => setTimeout(resolve, 250));
   return { milliseconds, methods: readCalls() };
@@ -52,7 +56,7 @@ async function pair(page, base, ticket) {
 
 async function verifyEffects(browser, page, base, fixture, receipts) {
   const click = (label) => text(page, label).click();
-  const fill = (label, value) => page.getByLabel(label, { exact: true }).fill(value);
+  const fill = (label, value) => page.getByLabel(label, { exact: true }).and(page.locator('input, textarea')).fill(value);
   const show = async (section, label) => {
     await route(page, `#/settings/${section}`);
     await wait(text(page, label));
@@ -85,7 +89,9 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     const body = [];
     request.on('data', (chunk) => body.push(chunk));
     request.on('end', () => {
-      if (request.headers.authorization !== `Bearer ${token}`) {
+      seen.add(`${request.method} ${request.url}`);
+      if (request.url !== '/v1/rerank' && request.headers.authorization !== `Bearer ${token}`) {
+        seen.add(`unauthenticated ${request.url}`);
         response.writeHead(401).end();
         return;
       }
@@ -105,6 +111,10 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
         }
       } else if (request.url === '/v1/embeddings') {
         response.end(JSON.stringify({ object: 'list', model: 'fixture-model', data: [{ index: 0, embedding: [1, 0, 0] }] }));
+      } else if (request.url === '/v1/models') {
+        response.end(JSON.stringify({ object: 'list', data: [{ id: 'fixture-model', object: 'model' }] }));
+      } else if (request.url === '/v1/rerank') {
+        response.end(JSON.stringify({ results: [{ index: 0, relevance_score: 0.9 }] }));
       } else {
         response.writeHead(404).end();
       }
@@ -116,6 +126,10 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     await show('providers', 'Add model provider');
     await click('Add model provider');
     await fill('Provider name', 'settings-model');
+    await page.getByRole('button', { name: 'Choose provider protocol', exact: true }).click();
+    await wait(page.getByRole('button', { name: 'Use OpenAI Responses protocol' }));
+    await page.screenshot({ path: path.join(fixture.out, 'web-model-providers-protocol.png') });
+    await page.getByRole('button', { name: 'Use OpenAI Chat Completions protocol' }).click();
     await fill('Provider models', 'fixture-model');
     await fill('Provider base URL', address);
     await fill('Provider API key', token);
@@ -126,30 +140,68 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     await click('Save model provider');
     await wait(text(page, 'fixture-model, fallback-model'));
     await click('Test model provider connection');
-    await wait(text(page, 'Connection test succeeded.'));
+    try {
+      await wait(text(page, 'Connection test succeeded.'));
+    } catch (error) {
+      const messages = await page.locator('[aria-live]').allTextContents();
+      throw new Error(`${error.message}\nProvider test messages: ${messages.join(' ')}`);
+    }
     assert(seen.has('/v1/chat/completions'));
     await click('Delete model provider');
     await click('Confirm provider deletion');
     await wait(text(page, 'Model provider deleted.'));
     receipts.push('model provider create, update, masked credential probe and deletion');
 
-    await show('embedding-providers', 'Add embedding provider');
-    await click('Add embedding provider');
+    await show('embedding-providers', 'Ollama');
+    await click('Ollama');
     await fill('Embedding provider id', 'settings-embedding');
     await fill('Embedding provider name', 'Settings embedding fixture');
-    await fill('Embedding provider preset', 'ollama');
     await fill('Embedding API base URL', `${address}/v1`);
-    await fill('Embedding models', 'fixture-model');
+    await fill('Embedding provider models', 'fixture-model');
     await fill('Embedding dimensions', '3');
     await fill('Embedding API key', token);
     await click('Save embedding provider');
     await wait(text(page, 'Embedding provider saved.'));
-    await click('Test Settings embedding fixture embedding connection');
-    await wait(text(page, 'Enabled · Verified'));
+    await click('Test embedding provider connection');
+    await wait(text(page, 'Verified'));
     assert(seen.has('/v1/embeddings'));
     await click('Delete Settings embedding fixture embedding provider');
+    await click('Confirm embedding provider deletion');
     await wait(text(page, 'Embedding provider deleted.'));
     receipts.push('embedding provider create, masked credential probe and deletion');
+
+    await show('generation-providers', 'Add custom generation provider');
+    await click('Add custom generation provider');
+    await fill('Generation provider name', 'settings-generation');
+    await fill('Generation provider type', 'openai');
+    await fill('Generation API base URL', address);
+    await fill('Generation models', 'fixture-model');
+    await fill('Generation API key', token);
+    await click('Save generation provider');
+    await wait(text(page, 'Generation provider saved.'));
+    await click('Test generation connection');
+    await wait(text(page, 'Generation connection test succeeded.'));
+    await wait(text(page, 'Verified'));
+    assert(seen.has('/v1/models'));
+    await click('Set default generation provider');
+    await wait(text(page, 'Default generation provider saved.'));
+    await click('Remove generation provider');
+    await click('Confirm generation provider removal');
+    await wait(page.getByText(/Cannot delete provider 'settings-generation'.*set as default/));
+    receipts.push('generation provider create, masked credential probe, typed default and protected deletion');
+
+    await show('reranking-providers', 'Test reranking connection');
+    await page.getByRole('button', { name: 'Custom', exact: true }).click();
+    await fill('Reranking endpoint', address);
+    await fill('Reranking models', 'fixture-model');
+    await click('Test reranking connection');
+    await wait(text(page, 'Reranking connection test succeeded. Save and retest to verify the stored configuration.'));
+    await click('Save reranking settings');
+    await wait(text(page, 'Reranking settings saved.'));
+    await click('Test reranking connection');
+    await wait(text(page, 'Reranking connection verified.'));
+    assert(seen.has('/v1/rerank'));
+    receipts.push('reranking draft probe, save and verification against a local vLLM-compatible endpoint');
   } finally {
     await fs.writeFile(path.join(fixture.out, 'loopback-methods.json'), JSON.stringify([...seen]));
     endpoint.closeAllConnections();
@@ -166,10 +218,26 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     await page.setViewportSize({ width: 1100, height: 760 });
   };
   await showPolicies('en');
+  await route(page, '#/settings/appearance');
+  await page.getByLabel('Mode dark', { exact: true }).click();
   await show('general', 'Chinese');
   await click('Chinese');
   await wait(text(page, '语言已保存'));
   await showPolicies('zh');
+  for (const [section, heading] of [
+    ['providers', 'AI 提供商'], ['generation-providers', '生成提供商'],
+    ['reranking-providers', '重排序提供商'], ['embedding-providers', '嵌入提供商'],
+  ]) {
+    await show(section, heading);
+    await page.screenshot({ path: path.join(fixture.out, `web-model-${section}-zh.png`) });
+  }
+  await page.setViewportSize({ width: 390, height: 780 });
+  await show('reranking-providers', '重排序提供商');
+  await page.getByRole('button', { name: /^(vLLM|自定义)( · 当前启用)?$/ }).first().click();
+  await wait(page.getByRole('textbox', { name: '重排序超时', exact: true }));
+  await page.screenshot({ path: path.join(fixture.out, 'web-model-reranking-zh-dark-compact.png') });
+  await page.setViewportSize({ width: 1100, height: 760 });
+  receipts.push('Chinese dark model settings on all four bookmarked routes and a compact reranking detail');
   await show('general', '英语');
   await click('英语');
   await wait(text(page, 'Language saved'));
@@ -234,6 +302,62 @@ async function measureLanguageSaves(page, readCalls) {
   return receipts;
 }
 
+async function measureModels(page, fixture, readCalls, report) {
+  report.saves = [];
+  const reset = async () => {
+    await route(page, '#/settings');
+    await wait(either(page, 'Settings overview', '设置概览'));
+  };
+  for (const [section, , , marker, load] of fixture.modelRoutes) {
+    const labels = new RegExp(`^(Edit generation provider )?${marker}( · (Active|Default))?$`);
+    const entry = page.getByRole('button', { name: labels });
+    const ready = section === 'reranking-providers' ? page.getByRole('textbox', { name: marker, exact: true })
+      : page.getByText(labels).first();
+    const open = async () => {
+      await route(page, `#/settings/${section}`);
+      if (fixture.modelBaseline && load) await text(page, load).click();
+    };
+    for (let index = 0; index < fixture.samples; index++) {
+      await reset();
+      report.routes.push({ section, ...await sample(open, ready, readCalls) });
+      assert.equal(new URL(page.url()).hash, `#/settings/${section}`);
+    }
+    await page.screenshot({ path: path.join(fixture.out, `web-model-${section}.png`) });
+
+    const workload = fixture.modelSaves[section];
+    const fieldLabel = (fixture.modelBaseline && workload.baselineField) || workload.field;
+    const field = page.getByRole('textbox', { name: fieldLabel, exact: true });
+    const edit = async () => {
+      await open();
+      await wait(ready);
+      if (section === 'providers' || section === 'generation-providers' ||
+          (section === 'embedding-providers' && !fixture.modelBaseline)) await entry.click();
+      if (workload.edit) await text(page, workload.edit).click();
+      await wait(field);
+    };
+    await reset();
+    await edit();
+    await page.screenshot({ path: path.join(fixture.out, `web-model-${section}-detail.png`) });
+    for (let index = 0; index < fixture.samples; index++) {
+      const value = workload.value ? `${workload.value}web-${index}` : String(3200 + index);
+      await field.fill(value);
+      report.saves.push({ section, ...await sample(
+        () => text(page, workload.save).click(), text(page, workload.receipt), readCalls,
+      ) });
+      await reset();
+      await edit();
+      assert.equal(await field.inputValue(), value);
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 780 });
+  await reset();
+  await route(page, '#/settings/embedding-providers');
+  if (fixture.modelBaseline) await text(page, 'Open embedding providers').click();
+  await wait(page.getByText(/^Settings QA embedder( · Active)?$/).first());
+  await page.screenshot({ path: path.join(fixture.out, 'web-model-embedding-compact.png') });
+  console.log(`PASS Web ${report.routes.length} populated routes and ${report.saves.length} saves confirmed by reload`);
+}
+
 async function run(filename) {
   const fixture = JSON.parse(await fs.readFile(filename, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -257,6 +381,10 @@ async function run(filename) {
     page = await context.newPage();
     const readCalls = recordCalls(page);
     await pair(page, base, fixture.ticket);
+    if (fixture.models) {
+      await measureModels(page, fixture, readCalls, report);
+      return;
+    }
     if (fixture.memberTicket) {
       report.effects = [];
       await verifyEffects(browser, page, base, fixture, report.effects);
