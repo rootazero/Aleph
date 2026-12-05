@@ -1231,6 +1231,61 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   ]);
 });
 
+test("Gateway ACP shows test refusal without changing the saved harness", async () => {
+  const harness = { id: "fixture-acp", display_name: "Fixture ACP", available: true, enabled: true,
+    config: { executable: "fixture-acp", args: [], timeout_seconds: 30 } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "capabilities.settings.list": () => ({ items: [] }),
+    "config.get": () => ({ enabled: true }),
+    "acp.list": () => [harness],
+    "acp.get": () => harness,
+    "acp.test": () => ({ error: { code: -32000, message: "Fixture ACP test refused" } }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: ACP");
+  await app.press("label:Open ACP harness fixture-acp");
+  await app.press("Test saved harness");
+  await app.waitFor("Fixture ACP test refused");
+  expect(rpcParams(app, "acp.test")).toHaveLength(1);
+  expect(app.shows("Fixture ACP" )).toBe(true);
+});
+
+test("Gateway Browser reports live driver runtime availability", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "capabilities.settings.list": () => ({ items: [] }),
+    "browser_config.get": () => ({ default_driver: "managed", headless: true, devtools_profile: "managed",
+      block_private: true, blocked_domains: [], allowed_domains: [], nav_timeout_secs: 30, action_timeout_secs: 15 }),
+    "runtimes.list": () => ({ runtimes: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.press("Load browser settings");
+  await app.waitFor("Browser runtimes unavailable:");
+  expect(rpcParams(app, "runtimes.list")).toHaveLength(1);
+  expect(app.shows("Browser runtimes are ready.")).toBe(false);
+});
+
+test("Gateway channels surface a refused pairing rejection", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
+    "config.get": () => ({ telegram: { enabled: false } }),
+    "channel.pairing.list": () => ({ requests: [{ code: "pair-code", sender_id: "sender-1" }] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "channel.pairing.reject": () => ({ error: { code: -32000, message: "Fixture pairing refusal" } }),
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:telegram · stopped");
+  await app.waitFor("sender-1");
+  await app.press("Reject");
+  await app.waitFor("Fixture pairing refusal");
+  expect(rpcParams(app, "channel.pairing.reject").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { channel: "telegram", code: "pair-code" },
+  ]);
+  expect(app.shows("sender-1")).toBe(true);
+});
+
 test("Gateway skills confirm each administrator change from the current status", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
@@ -1265,7 +1320,65 @@ test("Gateway skills confirm each administrator change from the current status",
   expect(rpcParams(app, "skills.refresh")).toHaveLength(3);
 });
 
-test("Gateway Skills refreshes the provider and rereads a scoped invalidation", async () => {
+test("Gateway plugins keep inventory after install and uninstall refusals", async () => {
+  const plugin = { name: "fixture-plugin", selector: "fixture/fixture-plugin", version: "1.0.0", enabled: true,
+    origin: "marketplace", status: "ready" };
+  const app = await openPanel({ host: { handlers: gateway({
+    "capabilities.settings.list": () => ({ items: [] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [{ name: "fixture", source: "fixture://market", removable: true }] }),
+    "plugins.list": () => ({ plugins: [plugin] }),
+    "plugin.marketplace.browse": () => ({ plugins: [{ marketplace: "fixture", name: plugin.name, version: "1.0.0",
+      description: "Fixture plugin", installable: true }], problems: [] }),
+    "plugin.marketplace.install": () => ({ error: { code: -32000, message: "Fixture installation refused" } }),
+    "plugins.uninstall": () => ({ error: { code: -32000, message: "Fixture uninstall refused" } }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Plugins");
+  await app.waitFor("fixture-plugin");
+  await app.press("Search marketplaces");
+  await app.waitFor("Install plugin");
+  await app.press("Install plugin");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Fixture installation refused");
+  expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
+  await app.press("Remove");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Fixture uninstall refused");
+  expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
+});
+
+test("Gateway Skills keeps inventory after install and removal refusals", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
+    source_label: "Fixture", scope: "system", disabled: false, eligible: true,
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.refresh": () => ({ skills: [{ ...skill }] }),
+    "skills.install": () => ({ error: { code: -32000, message: "Fixture install refused" } }),
+    "skills.remove": () => ({ error: { code: -32000, message: "Fixture removal refused" } }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("Open skill settings");
+  await app.waitFor("Fixture skill");
+  await app.type("label:Skill source URL or path", "https://skills.invalid/repository.git");
+  await app.press("Install skills");
+  await app.waitFor("Fixture install refused");
+  expect(app.shows("Fixture skill")).toBe(true);
+  await app.press("label:Open skill fixture-skill");
+  await app.press("Remove skill");
+  await app.press("Confirm skill removal");
+  await app.waitFor("Fixture removal refused");
+  expect(app.shows("Fixture skill")).toBe(true);
+  expect(rpcParams(app, "skills.install").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { url: "https://skills.invalid/repository.git" },
+  ]);
+  expect(rpcParams(app, "skills.remove").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { skill_id: "fixture-skill" },
+  ]);
+});
+
+ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", async () => {
   const skill = { id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
     source_label: "Aleph", scope: "system", disabled: false, eligible: true };
   const app = await openPanel({ host: { handlers: gateway({
