@@ -1987,92 +1987,236 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
   expect(rpcCalls(app, "skills.status")).toBe(1);
 });
 
-test("Gateway memory persists enablement and keeps configured and effective state distinct", async () => {
-  let configured = false;
+function memorySettingsFixture() {
+  return {
+    enabled: true,
+    compression: { turn_threshold: 20, background_interval_seconds: 3600 },
+    rrf_k: 60, bm25_bonus_weight: 0.15,
+    retrieval_scoring: { recency_enabled: true, recency_half_life_days: 90, recency_weight: 0.3,
+      reinforcement_enabled: true, reinforcement_weight: 0.3, mmr_enabled: false, mmr_lambda: 0.7 },
+    memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
+    dreaming: { enabled: true, window_start_local: "02:00", window_end_local: "05:00", max_duration_seconds: 600 },
+    reflection: { enabled: false, min_turns: 5, min_user_chars: 200, cooldown_minutes: 30,
+      open_loop_tracking: true, open_loop_inject_prompt: true },
+    curated: { open_loops_max_age_days: 14, open_loops_char_limit: 2000, memory_char_limit: 2200,
+      user_char_limit: 1375, legacy_warn_threshold: 0.95 },
+    embedding: { providers: [{ name: "preserve-me" }] },
+  };
+}
+
+test("Gateway memory uses one activation contract and shows capability group blocking", async () => {
+  const memory = { ...memorySettingsFixture(), enabled: false };
+  const item = { id: "memory:memory", kind: "memory", category: "memory", label: "Memory and Nebula",
+    origin: "Aleph", aliases: [], configured_enabled: false, effective_enabled: false,
+    runtime_state: "disabled", editable: true, revision: "memory-1" };
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.get": () => ({ enabled: configured, compression: { turn_threshold: 20, background_interval_seconds: 3600 },
-      memory_decay: { half_life_days: 90, min_strength: 0.1, protected_types: [] } }),
+    "memory_config.get": () => memory,
     "memory_config.summary": () => ({ enabled: false }),
-    "memory_config.update": (params) => {
-      configured = (params as { enabled: boolean }).enabled;
-      return { success: true };
-    },
+    "capabilities.settings.list": () => ({ items: [item] }),
+    "capabilities.settings.set": () => ({ item: { ...item, configured_enabled: true,
+      blocked_reason: "The memory capability group is disabled", revision: "memory-2" }, outcome: "applied" }),
   }) } });
   await app.press("label:Settings");
   const overviewReads = rpcCalls(app, "memory_config.summary");
   await app.press("label:Settings page: Memory");
-  await app.press("Open Gateway memory settings");
-  await app.waitFor("Memory is configured off.");
-  await app.press("Turn memory on");
-  await app.waitFor("Memory configuration saved. Its capability group keeps memory disabled.");
-  expect(app.shows("Memory is configured on.")).toBe(true);
-  expect(app.shows("Effective memory configuration is off.")).toBe(true);
-  expect(rpcParams(app, "memory_config.update")).toEqual([{ enabled: true }]);
-  expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(2);
+  await app.waitFor("sqlite-vec");
+  await app.press("Memory and Nebula");
+  await app.waitFor("Aleph · disabled · Currently disabled · The memory capability group is disabled");
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+    { id: "memory:memory", enabled: true, revision: "memory-1" },
+  ]);
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  expect(rpcCalls(app, "memory_config.get")).toBe(1);
+  expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(0);
 });
 
-test("Gateway memory saves current compression and decay settings without replacing other memory fields", async () => {
-  const memory = {
-    enabled: true,
-    compression: { turn_threshold: 20, background_interval_seconds: 3600 },
-    memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
-    embedding: { providers: [{ name: "preserve-me" }] },
-  };
-  const updates: unknown[] = [];
+test("Gateway memory validates edited values and saves a sparse patch at Core precision", async () => {
+  const memory = memorySettingsFixture();
+  memory.retrieval_scoring.recency_weight = 1.5;
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.get": () => ({ ...memory, compression: { ...memory.compression },
-      memory_decay: { ...memory.memory_decay }, embedding: { ...memory.embedding } }),
-    "memory_config.summary": () => ({ enabled: true }),
+    "memory_config.get": () => JSON.parse(JSON.stringify(memory)),
     "memory_config.update": (params) => {
-      updates.push(params);
-      const patch = params as { compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay> };
-      Object.assign(memory.compression, patch.compression);
-      Object.assign(memory.memory_decay, patch.memory_decay);
+      const patch = params as { compression: { turn_threshold: number }; retrieval_scoring: { mmr_lambda: number } };
+      memory.compression.turn_threshold = patch.compression.turn_threshold;
+      memory.retrieval_scoring.mmr_lambda = Math.fround(patch.retrieval_scoring.mmr_lambda);
       return { success: true };
     },
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Memory");
-  await app.press("Open Gateway memory settings");
+  await app.waitFor("Compression turn threshold");
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "020");
+  await app.press("Save memory settings");
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "-1");
+  await app.press("Save memory settings");
+  await app.waitFor("Compression turn threshold: enter a whole number from 0 to 4294967295.");
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "0");
+  await app.clear("label:MMR diversity weight");
+  await app.type("label:MMR diversity weight", "0.35");
+  await app.press("Save memory settings");
+  await app.waitFor("Memory settings saved.");
+  expect(rpcParams(app, "memory_config.update")).toEqual([
+    { compression: { turn_threshold: 0 }, retrieval_scoring: { mmr_lambda: Math.fround(0.35) } },
+  ]);
+  expect(app.value("label:Recency weight")).toBe("1.5");
+  expect(app.value("label:MMR diversity weight")).toBe("0.35");
+  expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
+  expect(rpcCalls(app, "memory_config.get")).toBe(2);
+});
+
+test("Gateway memory retries readback without repeating an acknowledged write", async () => {
+  const memory = memorySettingsFixture();
+  let reads = 0;
+  let finishWrite!: (receipt: { success: boolean }) => void;
+  const write = new Promise<{ success: boolean }>((resolve) => { finishWrite = resolve; });
+  const base = gateway({ "memory_config.get": () => {
+    reads += 1;
+    return reads === 2 ? new FixtureRefusal("Readback unavailable") : JSON.parse(JSON.stringify(memory));
+  } });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      if (call.method !== "memory_config.update") return base["aleph.rpc"](call);
+      return { result: await write };
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
   await app.waitFor("Compression turn threshold");
   await app.clear("label:Compression turn threshold");
   await app.type("label:Compression turn threshold", "25");
-  await app.clear("label:Memory decay half-life (days)");
-  await app.type("label:Memory decay half-life (days)", "60");
-  await app.press("Save memory settings");
-  await app.waitFor("Memory settings saved.");
-  expect(updates).toEqual([{
-    compression: { turn_threshold: 25, background_interval_seconds: 3600 },
-    memory_decay: { half_life_days: 60, min_strength: 0.1 },
-  }]);
-  expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
-  expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
+  const saving = app.press("Save memory settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "memory_config.update") === 1);
+    await app.press("Save memory settings").catch((error: Error) => expect(error.message.includes("disabled")).toBe(true));
+    expect(rpcCalls(app, "memory_config.update")).toBe(1);
+  } finally {
+    finishWrite({ success: true });
+    await saving;
+  }
+  await app.waitFor("The Gateway accepted the save, but its values could not be read back.");
+  expect(app.value("label:Compression turn threshold")).toBe("25");
+  memory.compression.background_interval_seconds = 1800;
+  await app.press("Retry saved settings readback");
+  await app.waitFor("Saved values changed on the Gateway. Review your edits and save again.");
+  expect(app.value("label:Compression turn threshold")).toBe("25");
+  expect(app.value("label:Compression interval in seconds")).toBe("1800");
+  expect(rpcCalls(app, "memory_config.update")).toBe(1);
 });
 
-test("Gateway memory diagnostics report scoped results independently of administrator settings", async () => {
-  const app = await openPanel({ host: { handlers: gateway({
+test("Gateway memory refreshes after lost events and coalesces changes during a read", async () => {
+  const memory = memorySettingsFixture();
+  let finishRead: ((result: { result: typeof memory }) => void) | undefined;
+  let delayRead = false;
+  const base = gateway({ "memory_config.get": () => JSON.parse(JSON.stringify(memory)) });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "memory_config.get" || !delayRead) return base["aleph.rpc"](call);
+      delayRead = false;
+      return new Promise<{ result: typeof memory }>((resolve) => { finishRead = resolve; });
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.waitFor("Compression turn threshold");
+  delayRead = true;
+  const stale = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 2 } });
+  try {
+    await app.waitUntil(() => finishRead !== undefined);
+    await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+    await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+    expect(rpcCalls(app, "memory_config.get")).toBe(2);
+  } finally {
+    const earlier = JSON.parse(JSON.stringify(memory));
+    memory.compression.turn_threshold = 47;
+    finishRead?.({ result: earlier });
+    await stale;
+  }
+  await app.waitUntil(() => app.value("label:Compression turn threshold") === "47");
+  expect(rpcCalls(app, "memory_config.get")).toBe(3);
+
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "48");
+  memory.compression.turn_threshold = 49;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  expect(app.value("label:Compression turn threshold")).toBe("48");
+  expect(rpcCalls(app, "memory_config.get")).toBe(3);
+});
+
+test("Gateway memory diagnostics stay available to members and keep their own scoped results", async () => {
+  const memberCorpus = "main__u-qa-member";
+  const slowCorpus = "another-visible-corpus";
+  const dreamReport = (corpus: string) => ({
+    agent_id: corpus,
+    daily: [{ date: "2026-12-01", content: "Daily memory digest" }],
+    synthesis: corpus === memberCorpus ? [{ path: "memory/weekly.md", title: "Scoped weekly synthesis", tags: [] }] : [],
+    runs: corpus === memberCorpus ? [{ id: "legacy-run", namespace: corpus, pipeline_type: "weekly", duration_ms: 17 }] : [],
+    namespaces: [{ namespace: memberCorpus, runs: 1 }, { namespace: slowCorpus, runs: 1 }],
+  });
+  let finishSlowDream: (() => void) | undefined;
+  const base = gateway({
     "memory_config.get": () => new FixtureRefusal("Administrator required"),
     "memory.retrieve_with_trace": () => ({
       trace: { stages: [{ name: "keyword", duration_ms: 3, input_count: 8, output_count: 1 }] },
-      results: [{ id: "fact-1" }],
+      results: [{ id: "fact-1", content: "Scoped retrieval evidence", score: 0.6 }],
     }),
-    "dreaming.list_insights": (params) => ({
-      daily: [], synthesis: [], runs: [],
-      namespaces: (params as { agent_id?: string }).agent_id ? [] : [{ namespace: "project:example" }],
-    }),
-    "memory.list_corrections": () => ({ corrections: [{ id: "c1", content: "Use the project name", status: "pending" }] }),
-  }) } });
+    "dreaming.list_insights": (params) => dreamReport((params as { agent_id: string }).agent_id),
+    "memory.list_corrections": (params) => ({ corrections: [
+      { id: "c1", content: "Use the project name", severity: "high", status: "pending", suggested_rule: "Keep project names" },
+      ...((params as { include_distilled: boolean }).include_distilled
+        ? [{ id: "c2", content: "Already distilled evidence", severity: "low", status: "distilled" }] : []),
+    ] }),
+  });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "dreaming.list_insights" || (call.params as { agent_id: string }).agent_id !== slowCorpus) {
+        return base["aleph.rpc"](call);
+      }
+      return new Promise<{ result: ReturnType<typeof dreamReport> }>((resolve) => {
+        finishSlowDream = () => resolve({ result: dreamReport(slowCorpus) });
+      });
+    },
+  } } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Memory");
-  await app.type("label:Memory trace query", "example");
-  await app.press("Run retrieval trace");
-  await app.waitFor("keyword · 8 → 1 · 3 ms");
-  await app.press("Load Dream insights");
-  await app.press("text:project:example");
-  expect(rpcParams(app, "dreaming.list_insights")).toEqual([{ limit: 20 }, { limit: 20, agent_id: "project:example" }]);
-  await app.press("Load corrections");
-  await app.waitFor("pending · Use the project name");
-  expect(rpcCalls(app, "memory_config.get")).toBe(0);
+  await app.waitFor("Memory settings require administrator permission.");
+  expect(rpcCalls(app, "dreaming.list_insights")).toBe(0);
+  expect(rpcCalls(app, "memory.list_corrections")).toBe(0);
+  await app.press("label:Retrieval Debug");
+  await app.type("label:Memory retrieval query", "  example  ");
+  await app.press("label:Run retrieval trace");
+  await app.waitFor("Scoped retrieval evidence");
+  expect(rpcParams(app, "memory.retrieve_with_trace")).toEqual([{ query: "example", limit: 10 }]);
+  await app.press("label:Dream Insights");
+  await app.waitFor("Scoped weekly synthesis");
+  expect(rpcParams(app, "dreaming.list_insights").map((params) => (params as { agent_id: string }).agent_id)).toEqual(["main", memberCorpus]);
+  await app.press("label:Corrections");
+  await app.waitFor("Already distilled evidence");
+  await app.press("label:Include distilled corrections");
+  await app.waitFor("Already distilled evidence", { state: "gone" });
+  await app.waitFor("Use the project name");
+  expect(rpcParams(app, "memory.list_corrections")).toEqual([
+    { limit: 25, include_distilled: true }, { limit: 25, include_distilled: false },
+  ]);
+  expect(app.shows("Scoped retrieval evidence")).toBe(true);
+  expect(app.shows("Scoped weekly synthesis")).toBe(true);
+  expect(app.shows("Daily memory digest")).toBe(true);
+  const switching = app.press(`label:${slowCorpus}`);
+  try {
+    await app.waitUntil(() => finishSlowDream !== undefined);
+    await app.press(`label:${memberCorpus}`);
+    await app.waitFor("Scoped weekly synthesis");
+  } finally {
+    finishSlowDream?.();
+    await switching;
+  }
+  expect(app.shows("Scoped weekly synthesis")).toBe(true);
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
 });
 
 test("a hidden module releases its subscriptions", async () => {

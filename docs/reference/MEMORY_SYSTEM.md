@@ -261,7 +261,6 @@ synthesis_max_insights = 10
 
 [memory.memory_decay]
 half_life_days = 30.0                   # note-strength half-life
-access_boost = 0.2                      # bump on successful recall
 min_strength = 0.1                      # prune threshold
 protected_types = ["personal"]          # never decayed
 
@@ -314,24 +313,39 @@ start. The factory now takes the section as a **parameter with no default**, so
 a construction site that omits it fails to compile. Do not reintroduce a default
 to shorten the signature.
 
-All five keys are reachable from the Panel (Settings → Memory & Knowledge). They
-render in two places, matching the split above rather than the TOML table: the two
-`open_loops_*` budgets sit indented under the **Reflection** toggles that decide
-whether the block they bound is produced at all, the three envelope budgets get
-their own **Curated Envelope Budgets** section. `memory_config.get` serializes the
-whole backend `[memory]` section, so the panel DTO
-(`interfaces/webchat/src/api/memory_config.rs::CuratedSettings`) must carry one
-field per key — a key the DTO cannot express is a knob the operator can never
-reach, and on the write path it survives only because `handle_update`'s merge is
-recursive. The same DTO deliberately carries **no** `rerank` field: reranking is
-owned by `rerank_config.get`/`update` and edited on its own page, and mirroring
-it here spelled `model` against the backend's `models` (which carries
-`alias = "model"`), so every save from this page merged both spellings of one
-aliased field and died on `duplicate field 'models'`. Do not re-add a mirror of a
-section this page does not own. **`[memory]` is `ReloadImpact::Restart`** (`src/config/reload_impact.rs` —
-`LIVE_SECTIONS` is route/behavior/execution only): saving persists to `config.toml`
-but nothing rebuilds the boot-captured `CuratedConfig`, which is why the page
-carries a restart note under its save button.
+### Panel 记忆设置 / Panel Memory settings
+
+设置 → 记忆在桌面和 Web 共用同一 NSH 页面。**会话反思**包含两个 `open_loops_*`
+预算，其余三个预算位于**精选上下文预算**。事实衰减与召回强化分别在**事实衰减**
+和**显著性**调整。召回强化使用 `memory.retrieval_scoring.reinforcement_enabled`
+和 `reinforcement_weight`。重排由设置 → 重排维护。
+
+Desktop and Web share the NSH Settings → Memory page. **Session Reflection**
+contains the two `open_loops_*` budgets. **Curated Context Budget** contains the
+other three. **Fact Decay** and **Salience** control decay and recall reinforcement,
+respectively. Recall reinforcement uses `memory.retrieval_scoring.reinforcement_enabled`
+and `reinforcement_weight`. Settings → Reranking owns reranking.
+
+启用记忆使用 `capabilities.settings.*`。其余表单由管理员通过
+`memory_config.get` 读取、通过 `memory_config.update` 仅写改动字段，再回读确认。
+Core 递归合并配置，并把 `compression` 投影到 `[policies.memory.compression]`。
+`[memory]` 的重载影响为 `ReloadImpact::Restart`。包含 `CuratedConfig` 在内的启动期
+配置在下次 Gateway 启动时生效。检索调试、梦境洞察、纠正记录各自调用有范围限制的
+诊断接口，数据可见性由 Core 决定。
+
+Memory activation uses `capabilities.settings.*`. Administrators load the form
+with `memory_config.get`, send edited fields with `memory_config.update`, and
+verify them by reading back. Core merges the configuration recursively and maps
+`compression` to `[policies.memory.compression]`. `[memory]` has
+`ReloadImpact::Restart`. Startup configuration such as `CuratedConfig` takes
+effect on the next Gateway start. Retrieval Debug, Dream Insights and Corrections
+use scoped diagnostics whose data visibility is determined by Core.
+
+[NSH form](../../interfaces/panel/shell/GatewayMemory.tsx) ·
+[Field schema](../../interfaces/panel/shell/memorySettings.ts) ·
+[Diagnostics](../../interfaces/panel/shell/MemoryDiagnostics.tsx) ·
+[Gateway handlers](../../src/gateway/handlers/memory_config.rs) ·
+[Reload impact](../../src/config/reload_impact.rs)
 
 Compression **scheduling** lives under `[policies]`, not `[memory]` (`src/config/types/policies/memory.rs`):
 

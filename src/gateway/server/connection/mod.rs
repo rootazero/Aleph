@@ -108,6 +108,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "system.info",
     "memory.stats",
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     "memory_config.summary",
     "memory_config.get",
     "memory_config.update",

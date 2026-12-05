@@ -75,38 +75,64 @@ export function createCapabilitySettings(sdk: PanelSdk) {
 
 export type CapabilitySettingsModel = ReturnType<typeof createCapabilitySettings>;
 
+const runtimeChinese: Record<string, string> = {
+  available: "可用", disabled: "已停用", failed: "失败", ready: "就绪", starting: "启动中", stopping: "停止中",
+  "restart required": "需要重启",
+};
+const noticeChinese: Record<string, string> = {
+  "Saved.": "已保存。",
+  "Already saved.": "已保存，无需更改。",
+  "Saved. Restart the Gateway to apply this change.": "已保存。重启网关后生效。",
+  "Saved. The Gateway could not apply this change.": "已保存。网关无法应用此更改。",
+};
+
 export function CapabilityActivation(props: {
   model: CapabilitySettingsModel;
   kinds: readonly string[];
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
+  chinese?: () => boolean;
 }) {
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
+  const text = (en: string, zh: string) => props.chinese?.() ? zh : en;
+  const label = (item: CapabilitySetting) => item.kind === "memory" ? text(item.label, "记忆与 Nebula") : item.label;
   const state = (item: CapabilitySetting) => {
     const observed = item.configured_enabled !== item.effective_enabled
-      ? (item.effective_enabled ? "Currently enabled" : "Currently disabled")
+      ? (item.effective_enabled ? text("Currently enabled", "当前已启用") : text("Currently disabled", "当前已停用"))
       : undefined;
-    return [item.origin, ...item.aliases, item.runtime_state.replaceAll("_", " "), observed, item.blocked_reason].filter(Boolean).join(" · ");
+    const runtime = item.runtime_state.replaceAll("_", " ");
+    return [item.origin, ...item.aliases, props.chinese?.() ? (runtimeChinese[runtime] ?? runtime) : runtime,
+      observed, item.blocked_reason].filter(Boolean).join(" · ");
   };
   return (
     <View class="gap-2">
       <If when={props.title}><Text class="text-lg text-foreground">{props.title}</Text></If>
-      <If when={props.model.loading()}><Text class="text-muted-foreground">Loading capability settings…</Text></If>
+      <If when={props.model.loading()}><Text class="text-muted-foreground">{text("Loading capability settings…", "正在加载能力设置…")}</Text></If>
+      <If when={props.model.unsupported() && props.chinese}>
+        <Text class="text-muted-foreground">{text("This Gateway does not expose capability settings.", "此网关未提供能力设置。")}</Text>
+      </If>
       <If when={props.model.loadError() && !props.model.unsupported()}>
         <View class="gap-1">
           <Text class="text-muted-foreground">{props.model.loadError()}</Text>
-          <Button onPress={() => void props.model.refresh()}><Text>Retry capability settings</Text></Button>
+          <Button onPress={() => void props.model.refresh()}><Text>{text("Retry capability settings", "重试加载能力设置")}</Text></Button>
         </View>
       </If>
       <Each of={selected()} key={(item) => item.id}>
         {(item) => (
           <View class="gap-1">
-            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
-              <Text>{item().label}</Text>
+            <Checkbox class="flex-row items-center gap-2 py-1 disabled:opacity-50"
+              indicatorClass="size-4 shrink-0 rounded border border-border bg-background checked:border-primary checked:bg-primary"
+              accessibilityLabel={label(item())} checked={item().configured_enabled}
+              disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()}
+              onChange={({ checked }) => void props.model.set(item(), checked)}>
+              <Text>{label(item())}</Text>
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>
             <If when={props.model.notice()?.id === item().id}>
-              <Text class="text-muted-foreground">{props.model.notice()?.text}</Text>
+              {() => {
+                const notice = props.model.notice()?.text ?? "";
+                return <Text class="text-muted-foreground">{props.chinese?.() ? (noticeChinese[notice] ?? notice) : notice}</Text>;
+              }}
             </If>
           </View>
         )}
