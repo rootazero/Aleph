@@ -18,6 +18,8 @@ export type Slot = {
   renderer: "tsx" | "dom";
 };
 
+export type LayoutSave = "idle" | "saving" | "saved" | "failed" | "unread";
+
 export type PanelView = {
   revision: number;
   projectGeneration: number;
@@ -42,6 +44,10 @@ export const CHINESE_TABS: Record<string, string> = {
   "aleph:voice": "语音",
 };
 
+export function localizedTabLabel(key: string, label: string, chinese: boolean): string {
+  return (chinese ? CHINESE_TABS[key] : undefined) ?? label;
+}
+
 export function tabLabel(view: PanelView | null, key: string, chinese: boolean): string {
-  return (chinese ? CHINESE_TABS[key] : undefined) ?? view?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  return localizedTabLabel(key, view?.tabs.find((tab) => tab.key === key)?.label ?? key, chinese);
 }

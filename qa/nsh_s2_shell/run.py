@@ -657,6 +657,9 @@ def receipt(args):
                                                 cache_read_tokens=300 if args.chat_cache else 0)
             resources.callback(provider.server_close)
             resources.callback(provider.shutdown)
+        if args.chat_model:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[[providers.qa-s3.model_defs]]\nid = "qa-s5-alternate"\ncontext_window = 512000\n')
         if args.settled_thoughts:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[thought_translation]\nai_model = "qa-s3/qa-s3-model"\n')

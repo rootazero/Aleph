@@ -602,6 +602,31 @@ fn authorization_error(method: &str, id: Option<serde_json::Value>) -> Option<St
     )
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn v1_channel_agent_binding_respects_admin_authority() {
+    use crate::gateway::caller_identity::with_caller_identity;
+    use crate::gateway::protocol::JsonRpcRequest;
+    use serde_json::json;
+
+    let request = JsonRpcRequest::with_id(
+        "channels.set_agent",
+        Some(json!({"channel_id": "team.alpha", "agent_id": "trader"})),
+        json!(1),
+    );
+    assert!(super::v1_request_mounted(&request));
+    for (role, should_deny) in [("member", true), ("operator", false)] {
+        let error = with_caller_identity(Some(role.into()), None, false, None, async {
+            authorization_error(&request.method, request.id.clone())
+        })
+        .await;
+        assert_eq!(error.is_some(), should_deny, "role: {role}");
+        if let Some(error) = error {
+            assert!(error.contains(ADMIN_REQUIRED_MESSAGE));
+        }
+    }
+}
+
 /// Re-validate login, admin authority and identity against LIVE connection state.
 /// Used before cached/waiting results return and after a lane permit is granted.
 /// Viewer methods additionally require the same handshake-verified principal.

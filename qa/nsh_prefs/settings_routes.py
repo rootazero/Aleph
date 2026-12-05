@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 from run import HERE, KEY_COMMA, capture, press, s2, stored_prefs, system_events
 
@@ -96,6 +97,170 @@ def native(args, desktop, gateway, pages, report):
     print(f"PASS Desktop {len(report['warm'])} warm cycles, {len(report['cold'])} cold launches and {len(report['routes'])} page routes", flush=True)
 
 
+MODEL_ROUTES = (
+    ('providers', 'Model providers', '模型提供商', 'Settings QA provider', 'Open model providers'),
+    ('generation-providers', 'Generation', '生成', 'Settings QA generation', None),
+    ('reranking-providers', 'Reranking', '重排序', 'Reranking timeout', None),
+    ('embedding-providers', 'Embedding', '嵌入', 'Settings QA embedder', 'Open embedding providers'),
+)
+
+
+# One editable field per route, using values independent of any vendor service.
+MODEL_SAVES = {
+    'providers': dict(field='Provider models', save='Save model provider', receipt='Model provider saved.',
+                      edit='Edit model provider', value='fixture-model-'),
+    'generation-providers': dict(field='Generation models', save='Save generation provider',
+                                 receipt='Generation provider saved.', value='fixture-image-'),
+    'reranking-providers': dict(field='Reranking timeout', save='Save reranking settings',
+                                receipt='Reranking settings saved.'),
+    'embedding-providers': dict(field='Embedding provider models', baselineField='Embedding models',
+                                save='Save embedding provider', receipt='Embedding provider saved.',
+                                edit='Edit embedding provider', value='fixture-embedding-'),
+}
+
+
+def saved_model_value(config_path, section):
+    config = tomllib.loads(config_path.read_text(encoding='utf-8'))
+    if section == 'providers':
+        return config['providers']['Settings QA provider']['models'][0]
+    if section == 'generation-providers':
+        return config['generation']['image_providers']['Settings QA generation']['models'][0]
+    if section == 'embedding-providers':
+        rows = config['memory']['embedding']['providers']
+        return next(provider['models'][0] for provider in rows if provider['id'] == 'qa-embedding')
+    return str(config['memory']['rerank']['timeout_ms'])
+
+
+def seed_model_settings(config_path):
+    config = config_path.read_text(encoding='utf-8')
+    config = config.replace('providers = []\nactive_provider_id = ""', '''active_provider_id = "qa-embedding"
+[[memory.embedding.providers]]
+id = "qa-embedding"
+name = "Settings QA embedder"
+preset = "ollama"
+api_base = "http://127.0.0.1:1/v1"
+models = ["fixture-embedding"]
+dimensions = 3
+enabled = true
+verified = true''', 1)
+    config += '''
+[general]
+language = "en"
+
+[providers."Settings QA provider"]
+protocol = "openai"
+base_url = "http://127.0.0.1:1"
+models = ["fixture-model"]
+enabled = true
+top_p = 0.75
+top_k = 20
+
+[generation]
+default_image_provider = "Settings QA generation"
+[generation.image_providers."Settings QA generation"]
+provider_type = "openai"
+base_url = "http://127.0.0.1:1/v1"
+models = ["fixture-image"]
+capabilities = ["image"]
+enabled = true
+
+[memory.rerank]
+enabled = true
+provider = "vllm"
+api_base = "http://127.0.0.1:1/v1"
+models = ["fixture-reranker"]
+timeout_ms = 3000
+'''
+    config_path.write_text(config, encoding='utf-8')
+
+
+def native_models(args, desktop, gateway, pages, config_path, report):
+    ax = args.ax
+    titles = {key: (f'Settings page: {en}', f'设置页：{zh}') for key, en, zh in pages}
+    titles['overview'] = ('Settings page: Overview', '设置页：概览')
+    report.update(routes=[], saves=[], screenshots=[])
+
+    def exercise(pid):
+        wait_label(ax, pid, ('Chat tools and pages', '聊天工具与页面'))
+        subprocess.run([str(ax), 'size', str(pid), '1100', '760'], check=True, timeout=5)
+        toggle_settings(pid)
+        press(ax, pid, *titles['general'])
+        wait_label(ax, pid, ('System language', '系统语言'))
+        wait_label(ax, pid, 'Settings page: Model providers')
+        for section, _, _, marker, initial in MODEL_ROUTES:
+            is_baseline = args.model_baseline
+            options = (marker, f'{marker} · Default', f'{marker} · Active', f'Edit generation provider {marker}')
+
+            def open_models():
+                press(ax, pid, *titles['overview'])
+                wait_label(ax, pid, ('Settings overview', '设置概览'))
+                started = time.perf_counter()
+                press(ax, pid, *titles[section])
+                if is_baseline and initial:
+                    press(ax, pid, initial)
+                wait_label(ax, pid, options)
+                return elapsed_ms(started)
+
+            for _ in range(args.samples):
+                report['routes'].append(dict(section=section, milliseconds=open_models()))
+            report['screenshots'].append(str(capture(desktop, pid, f'model-{section}')))
+
+            if not is_baseline:
+                snapshot = subprocess.run([str(ax), 'list', str(pid)], capture_output=True, text=True, check=True, timeout=5)
+                (Path(args.out) / f'desktop-model-{section}-ax.json').write_text(snapshot.stdout, encoding='utf-8')
+            workload = MODEL_SAVES[section]
+            field = workload.get('baselineField', workload['field']) if is_baseline else workload['field']
+            for index in range(args.samples):
+                open_models()
+                if section in ('providers', 'generation-providers') or (section == 'embedding-providers' and not is_baseline):
+                    press(ax, pid, *options)
+                if 'edit' in workload:
+                    press(ax, pid, workload['edit'])
+                if index == 0:
+                    wait_label(ax, pid, field)
+                    report['screenshots'].append(str(capture(desktop, pid, f'model-{section}-detail')))
+                    if section == 'providers' and not is_baseline:
+                        press(ax, pid, 'Choose provider protocol')
+                        report['screenshots'].append(str(capture(desktop, pid, 'model-providers-protocol')))
+                        wait_label(ax, pid, 'Use OpenAI Responses protocol')
+                        press(ax, pid, 'Use OpenAI Chat Completions protocol')
+                value = f"{workload['value']}desktop-{index}" if 'value' in workload else str(3100 + index)
+                subprocess.run([str(ax), 'replace-text', str(pid), field, value], check=True, timeout=8)
+                wait_label(ax, pid, workload['receipt'], visible=False)
+                started = time.perf_counter()
+                press(ax, pid, workload['save'])
+                wait_label(ax, pid, workload['receipt'])
+                duration = elapsed_ms(started)
+                s2.require(saved_model_value(config_path, section) == value,
+                           f'Desktop {section} save receipt disagrees with persisted field')
+                report['saves'].append(dict(section=section, milliseconds=duration))
+
+        if not args.model_baseline:
+            press(ax, pid, *titles['appearance'])
+            press(ax, pid, 'Mode dark')
+            wait_label(ax, pid, 'Mode dark')
+            s2.require(stored_prefs(desktop)['appearance']['mode'] == 'dark', 'Desktop did not persist Dark appearance')
+            press(ax, pid, *titles['general'])
+            press(ax, pid, 'Chinese')
+            wait_label(ax, pid, '设置页：模型提供商')
+            headings = ('AI 提供商', '生成提供商', '重排序提供商', '嵌入提供商')
+            for (section, *_), heading in zip(MODEL_ROUTES, headings, strict=True):
+                press(ax, pid, *titles[section])
+                wait_label(ax, pid, heading)
+                report['screenshots'].append(str(capture(desktop, pid, f'model-{section}-zh-dark')))
+            subprocess.run([str(ax), 'size', str(pid), '760', '760'], check=True, timeout=5)
+            press(ax, pid, *titles['reranking-providers'])
+            wait_label(ax, pid, '重排序提供商')
+            press(ax, pid, 'vLLM · 当前启用', 'vLLM')
+            wait_label(ax, pid, '返回重排序服务商')
+            report['screenshots'].append(str(capture(desktop, pid, 'model-reranking-zh-dark-compact')))
+            press(ax, pid, '返回重排序服务商')
+            wait_label(ax, pid, '重排序提供商')
+
+    report['host'] = desktop.run('model-settings', {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}, 0, exercise)
+    print(f"PASS Desktop {len(report['routes'])} populated routes and {len(report['saves'])} persisted saves", flush=True)
+
+
 def native_effects(args, desktop, gateway, report):
     settings = ('Settings overview', '设置概览')
     appearance = ('Settings page: Appearance', '设置页：外观')
@@ -143,7 +308,8 @@ def run(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     pages = read_pages()
-    report = {'platform': sys.platform, 'baseline': args.baseline, 'server_sha256': s2.sha256(args.server),
+    report = {'platform': sys.platform, 'baseline': args.baseline, 'model_baseline': args.model_baseline,
+              'server_sha256': s2.sha256(args.server),
               'shell_sha256': s2.sha256(args.shell), 'web_index_sha256': s2.sha256(args.web / 'index.html')}
     try:
         with tempfile.TemporaryDirectory(prefix='aleph-settings-', dir='/tmp') as directory:
@@ -153,6 +319,9 @@ def run(args):
             aleph.mkdir(mode=0o700)
             port = s2.fixture_port()
             s2.write_config(aleph, port, args.web)
+            config_path = aleph / 'config.toml'
+            if args.models:
+                seed_model_settings(config_path)
             grants_path = aleph / 'approval-grants.json'
             if args.effects:
                 grants_path.write_text(json.dumps({'version': 1, 'grants': [{
@@ -177,6 +346,9 @@ def run(args):
                             'baseline': args.baseline, 'pages': pages, 'origin': f'https://127.0.0.1:{port}',
                             'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                             'ticket': s2.pairing_ticket(args.server, root, env), 'out': str(out),
+                            'models': args.models, 'modelBaseline': args.model_baseline,
+                            'modelRoutes': MODEL_ROUTES, 'modelSaves': MODEL_SAVES, 'samples': args.samples,
+                            'configPath': str(config_path),
                         }
                         if args.effects:
                             with sqlite3.connect(aleph / 'data' / 'security.db') as db:
@@ -186,11 +358,20 @@ def run(args):
                         fixture_path = root / 'settings.json'
                         fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
                         subprocess.run(['node', str(HERE / 'web-settings.cjs'), str(fixture_path)],
-                                       env={**os.environ, 'NODE_PATH': str(args.node_modules)}, check=True, timeout=240)
+                                       env={**os.environ, 'NODE_PATH': str(args.node_modules)}, check=True,
+                                       timeout=600 if args.models else 240)
+                        if args.models:
+                            for section, workload in MODEL_SAVES.items():
+                                expected = f"{workload['value']}web-{args.samples - 1}" if 'value' in workload else str(3199 + args.samples)
+                                s2.require(saved_model_value(config_path, section) == expected,
+                                           f'Web {section} save receipt disagrees with persisted field')
                         if args.effects:
                             grants = json.loads(grants_path.read_text(encoding='utf-8'))
                             s2.require(grants['grants'] == [], 'Core did not persist the grant revocation')
-                    if args.desktop_effects:
+                    if args.models and not args.web_only:
+                        report['desktop'] = {}
+                        native_models(args, desktop, gateway, pages, config_path, report['desktop'])
+                    elif args.desktop_effects:
                         report['desktop'] = {}
                         native_effects(args, desktop, gateway, report['desktop'])
                     elif not args.web_only and not args.effects:
@@ -208,12 +389,17 @@ if __name__ == '__main__':
     for name in ('server', 'shell', 'web', 'winlist', 'ax', 'node-modules', 'out'):
         parser.add_argument(f'--{name}', type=Path, required=True)
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--models', action='store_true', help='measure populated model routes and persisted saves')
+    parser.add_argument('--model-baseline', action='store_true', help='allow explicit directory loads on the old model pages')
+    parser.add_argument('--samples', type=int, default=20, choices=range(1, 21), metavar='1..20')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--desktop-only', action='store_true')
     mode.add_argument('--web-only', action='store_true')
     mode.add_argument('--effects', action='store_true', help='run the candidate Web mutation and role checks')
     mode.add_argument('--desktop-effects', action='store_true', help='run candidate Desktop settings effects')
     options = parser.parse_args()
+    if options.model_baseline and not options.models:
+        parser.error('--model-baseline requires --models')
     if options.baseline and (options.effects or options.desktop_effects):
         parser.error('effect checks require the candidate build')
     for name in ('server', 'shell', 'web', 'winlist', 'ax', 'node_modules'):

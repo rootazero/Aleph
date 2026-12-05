@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { PANEL_CARD, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ProjectChannels } from "./ProjectChannels";
 import { ProjectMembers } from "./ProjectMembers";
@@ -171,7 +172,7 @@ export function Projects(props: { sdk: PanelSdk }) {
   void show(typeof requestedProject === "string" && requestedProject ? requestedProject : null);
 
   return (
-    <View class="flex-1 gap-3 p-4">
+    <View class={PANEL_PAGE_BODY}>
       <View class="flex-row flex-wrap gap-2">
         <If when={projectId()}><Button disabled={writing()} onPress={() => void show(null)}><Text>All projects</Text></Button></If>
         <Button onPress={() => void show(projectId())} disabled={loading() || writing()}><Text>Refresh projects</Text></Button>
@@ -184,7 +185,7 @@ export function Projects(props: { sdk: PanelSdk }) {
           <View class="gap-2">
             <If when={!projectId()}>
               <If when={createDraft() === null} else={
-                <View class="gap-2 rounded-md border border-border p-3">
+                <View class={`${PANEL_CARD} gap-2 p-3`}>
                   <Input accessibilityLabel="New project name" value={createDraft() ?? ""} readonly={writing()}
                     onChange={({ value }) => createDraft.set(value)} />
                   <View class="flex-row flex-wrap gap-2">
@@ -207,7 +208,7 @@ export function Projects(props: { sdk: PanelSdk }) {
               </Each>
             </If>
             <If when={overview()}>
-              {(project) => <View class="gap-2 rounded-md border border-border p-3">
+              {(project) => <View class={`${PANEL_CARD} gap-2 p-3`}>
                 <Text class="font-semibold text-foreground">{project().name}</Text>
                 <Text class="text-muted-foreground">Status · {project().status}</Text>
                 <Text class="text-muted-foreground">Members · {project().member_ids.length}</Text>

@@ -1,5 +1,6 @@
 import { Text, View, type JSX } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input, type InputProps } from "nsh/base";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
 
 export type SettingChoice = {
   value: string;
@@ -9,7 +10,7 @@ export type SettingChoice = {
 
 export function SettingsGroup(props: { children: JSX.Element; title?: string; gap?: string }) {
   return (
-    <View class={`rounded-(--radius) border border-border bg-card p-3 ${props.gap ?? "gap-2"}`}>
+    <View class={`${PANEL_CARD} p-3 ${props.gap ?? "gap-2"}`}>
       <If when={props.title}>
         <Text class="font-medium text-card-foreground">{props.title}</Text>
       </If>
@@ -43,7 +44,7 @@ export function SettingsChoices(props: {
             <Button accessibilityLabel={props.chinese() ? `${props.chineseTitle} ${label()}` : `${props.title} ${choice().value}`}
               accessibilityState={{ selected: chosen() }}
               onPress={() => props.change(choice().value)}
-              class={`flex-row items-center gap-2 rounded-(--radius) border px-3 py-1 focus-visible:border-primary ${chosen() ? "border-primary" : "border-border"}`}>
+              class={`flex-row items-center gap-2 ${PANEL_CONTROL} px-3 ${chosen() ? "border-primary" : ""}`}>
               <If when={colors().length > 0}>
                 <View testID={`swatch-${choice().value}`} class="h-4 w-5 flex-row overflow-hidden rounded-sm border border-border" accessibilityElementsHidden>
                   <Each of={colors()} key={(color) => color}>
@@ -60,4 +61,27 @@ export function SettingsChoices(props: {
       </Each>
     </SettingsRow>
   );
+}
+
+type SettingsButtonProps = {
+  label: string;
+  tone?: "primary" | "danger";
+  class?: string;
+  disabled?: boolean;
+  onPress?: () => void;
+};
+
+export function SettingsButton(props: SettingsButtonProps) {
+  return <Button accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
+    class={`min-h-8 items-center justify-center ${props.tone === "primary"
+      ? "rounded-(--radius) border border-primary bg-primary px-2 py-1 focus-visible:border-ring disabled:opacity-40"
+      : PANEL_CONTROL} ${props.class ?? ""}`}>
+    <Text class={props.tone === "primary" ? "text-primary-foreground" : props.tone === "danger" ? "text-destructive" : "text-foreground"}>{props.label}</Text>
+  </Button>;
+}
+
+export function SettingsInput(props: Pick<InputProps, "accessibilityLabel" | "placeholder" | "value" | "onChange" | "disabled" | "masked" | "autoComplete">) {
+  return <Input accessibilityLabel={props.accessibilityLabel} placeholder={props.placeholder} value={props.value}
+    onChange={props.onChange} disabled={props.disabled} masked={props.masked} autoComplete={props.autoComplete}
+    class={`min-h-8 min-w-0 disabled:opacity-40 ${PANEL_FIELD}`} />;
 }

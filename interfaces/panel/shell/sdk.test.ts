@@ -2,6 +2,7 @@
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
+import { createReembedJob } from "./reembedJob";
 import { capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting, type CapabilitySetting } from "./capabilitySettings";
 
 const BINDING = "real-socket-1";
@@ -97,6 +98,22 @@ function standIn() {
     },
   };
 }
+
+test("re-embedding retains an early terminal event for the matching start receipt across route disposal", async () => {
+  const fake = standIn();
+  const sdk = createSdk("aleph:settings", 1, fake.shell);
+  const reembed = createReembedJob();
+  const start = reembed.start(sdk);
+  expect(reembed.pending()).toBe("start");
+  sdk.dispose();
+  reembed.receive({ topic: "memory.reembed.completed", data: { task_id: "job-fast", facts_updated: 4 } });
+  reembed.receive({ topic: "memory.reembed.completed", data: { task_id: "job-other", facts_updated: 99 } });
+  reembed.receive({ topic: "memory.reembed.progress", data: { task_id: "job-fast", phase: "notes", completed: 3 } });
+  fake.answer({ status: "started", task_id: "job-fast" });
+  await start;
+  expect(reembed.job()).toEqual({ kind: "finished", outcome: { task_id: "job-fast", facts_updated: 4 } });
+  expect(reembed.pending()).toBe(null);
+});
 
 test("capability settings preserve distinct source rows and use the observed revision for a write", async () => {
   const fake = standIn();

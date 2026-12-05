@@ -4,14 +4,13 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, t
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
+import { PANEL_CARD, PANEL_CONTROL } from "../shell/panelLook";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
-import type { Appearance } from "../shell/prefs";
-import { workbenchPalette } from "../shell/workbenchPalette";
 import { PaneFrame } from "../shell/PanelChrome";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
@@ -20,6 +19,8 @@ import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions, title, type SessionRow } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
+import { ContextVial } from "./chat/ContextVial";
+import { vialLevel, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
@@ -111,12 +112,12 @@ type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 export function Chat(props: {
   sdk: PanelSdk;
   registerFilterFocus?: import("../shell/ListFilter").FilterFocusRegistration;
+  chinese: () => boolean;
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   showPixelCompanion: () => boolean;
   desktop?: {
     chinese: () => boolean;
-    material: () => Appearance["material"];
     showSidebar: () => boolean;
     toggleSidebar: () => void;
     openAlerts: () => void;
@@ -1080,16 +1081,13 @@ export function Chat(props: {
 
   const showBrowser = signal(false);
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
-  const contextFill = () => {
-    const measure = occupancy();
-    if (measure?.used === undefined || measure.window <= 0) return 0;
-    return Math.max(0, Math.min(16, 16 * measure.used / measure.window));
-  };
+  const contextLevel = () => vialLevel(occupancy());
+  const contextStatus = () => vialStatus(occupancy());
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const showCommands = () => desktop() && !fullscreen() && !showFiles() && !sending()
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
-  const chinese = () => props.desktop?.chinese() ?? false;
+  const chinese = props.chinese;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
     registerFilterFocus={props.registerFilterFocus}
     teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
@@ -1196,7 +1194,7 @@ export function Chat(props: {
   }
 
   return (
-    <View class="flex-1 flex-row" style={desktop() ? workbenchPalette(props.desktop?.material())?.background : undefined}>
+    <View class="flex-1 flex-row bg-background">
       <If when={showBrowser() && sdk.connection().native_browser_workspace}>
         <BrowserWorkspace sdk={sdk} close={() => showBrowser.set(false)} />
       </If>
@@ -1213,7 +1211,7 @@ export function Chat(props: {
           }} />}</Each>
       </If>
       <If when={thoughtTarget()}>
-        {(target) => <ThoughtReader sdk={sdk} target={target()} close={() => thoughtTarget.set(null)} />}
+        {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
       </If>
       <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : desktop()
         ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
@@ -1221,7 +1219,13 @@ export function Chat(props: {
           <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
             <View class="flex-row items-center gap-2">
               <If when={desktop()}>{sidebarToggle}</If>
-              <If when={horizontalSizeClass() === "compact"}>
+              <If when={roomProjectId()}>{(id) =>
+                <Button class={PANEL_CONTROL} disabled={!canChangeConversation()}
+                  onPress={() => sdk.navigate("aleph:projects", { project_id: id() })}>
+                  <Text>{chinese() ? "返回项目" : "Back to project"}</Text>
+                </Button>
+              }</If>
+              <If when={horizontalSizeClass() === "compact" && !roomProjectId()}>
                 <Button accessibilityLabel="Back to sessions" disabled={!canChangeConversation()}
                   onPress={() => sdk.navigate("aleph:sessions", sessionKey() ? { session_key: sessionKey() } : undefined)}><Text>Sessions</Text></Button>
               </If>
@@ -1267,10 +1271,9 @@ export function Chat(props: {
                 </If>
                 <If when={historyReady() && !waitingForAdmission() && !showFiles()}>
                   <Button class="shrink-0 flex-row items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted"
-                    accessibilityLabel="Context" onPress={() => showContext.set(!showContext())}>
-                    <View class="h-5 w-3 justify-end rounded border border-primary/60 p-px" accessibilityElementsHidden>
-                      <View class="rounded-sm bg-primary/60" style={{ height: contextFill() }} />
-                    </View>
+                    accessibilityLabel="Context" accessibilityDescription={contextStatus()} tooltip={contextStatus()}
+                    expanded={showContext()} onPress={() => showContext.set(!showContext())}>
+                    <ContextVial level={contextLevel} />
                     <Text>Context</Text>
                   </Button>
                   <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
@@ -1356,9 +1359,9 @@ export function Chat(props: {
         </If>
         <If when={missingPrefix()}><Text class="text-muted-foreground">Earlier live updates may be missing.</Text></If>
         <If when={unconfirmed()}>
-          <View class="flex-row items-center gap-2">
-            <Text class="text-muted-foreground">Some turns are not yet confirmed in history.</Text>
-            <Button onPress={() => void load()} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="min-w-0 text-muted-foreground">Some turns are not yet confirmed in history.</Text>
+            <Button onPress={() => void load()} class={`${PANEL_CONTROL} shrink-0`}>
               <Text>Refresh history</Text>
             </Button>
           </View>
@@ -1418,8 +1421,7 @@ export function Chat(props: {
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : desktop()
-          ? "gap-2 rounded-xl border border-input bg-sidebar p-2" : "flex-row items-end gap-2"}
-          style={desktop() ? { ...workbenchPalette(props.desktop?.material())?.composer, boxShadow: "0 2px 5px #00000018" } : undefined}>
+          ? `${PANEL_CARD} gap-2 p-2 shadow-sm` : "flex-row items-end gap-2"}>
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}

@@ -105,6 +105,10 @@ impl DiscordChannel {
         }
     }
 
+    pub(crate) fn management_http(&self) -> Option<Arc<serenity::http::Http>> {
+        self.http.clone()
+    }
+
     pub fn for_test(id: impl Into<String>, config: DiscordConfig) -> Self {
         let mut channel = Self::new(id, config);
         channel.test_mode = true;
@@ -683,6 +687,10 @@ impl EventHandler for Handler {
 
 #[async_trait]
 impl Channel for DiscordChannel {
+    fn as_any(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        Some(self)
+    }
+
     fn info(&self) -> &ChannelInfo {
         &self.info
     }

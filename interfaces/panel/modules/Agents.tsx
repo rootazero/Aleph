@@ -1,5 +1,6 @@
 import { List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentLinks, readAgentBindings } from "./AgentLinks";
@@ -27,7 +28,8 @@ function modelLabel(model: AgentDetail["definition"]["model"]) {
   return model ? `${model.provider} / ${model.model}` : "System default";
 }
 
-export function Agents(props: { sdk: PanelSdk }) {
+export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const { sdk } = props;
   const agents = signal<AgentSummary[] | null>(null);
   const bindings = signal<Map<string, string[]> | null>(null);
@@ -94,11 +96,10 @@ export function Agents(props: { sdk: PanelSdk }) {
   void refresh();
 
   const directory = (
-    <View class="flex-1 gap-3 p-4">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-lg font-semibold text-foreground">Agents</Text>
-        <Button onPress={refresh} disabled={loading()} accessibilityLabel="Refresh agents">
-          <Text>Refresh</Text>
+    <View class={PANEL_PAGE_BODY}>
+      <View class="flex-row items-center gap-2">
+        <Button onPress={refresh} disabled={loading()} accessibilityLabel={label("刷新智能体", "Refresh agents")}>
+          <Text>{label("刷新", "Refresh")}</Text>
         </Button>
       </View>
       <AgentManage sdk={sdk} onChanged={() => void refresh()} />
@@ -149,20 +150,20 @@ export function Agents(props: { sdk: PanelSdk }) {
   );
 
   return <If when={selected()} else={directory}>
-    {(agent) => <View class="flex-1 gap-3 p-4">
+    {(agent) => <View class={PANEL_PAGE_BODY}>
       <View class="flex-row items-center gap-3">
-        <Button onPress={() => void open(null)}><Text>All agents</Text></Button>
+        <Button onPress={() => void open(null)}><Text>{label("全部智能体", "All agents")}</Text></Button>
         <Text class="flex-1 text-lg font-semibold text-foreground">
           {detail()?.definition.name || agent().name || agent().id}
         </Text>
       </View>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Button onPress={() => page.set("overview")} accessibilityLabel="Agent overview"><Text>Overview</Text></Button>
-        <Button onPress={() => page.set("files")} accessibilityLabel="Agent workspace files"><Text>Files</Text></Button>
-        <Button onPress={() => page.set("skills")} accessibilityLabel="Agent skills"><Text>Skills</Text></Button>
-        <Button onPress={() => page.set("channels")} accessibilityLabel="Agent channels"><Text>Channels</Text></Button>
-        <Button onPress={() => page.set("teams")} accessibilityLabel="Agent teams"><Text>Teams</Text></Button>
-      </View>
+      <PanelTabs label={label("智能体详情", "Agent details")} select={page.set} selected={page() === "settings" ? "overview" : page()} items={[
+        { key: "overview", label: label("概览", "Overview"), accessibilityLabel: label("智能体概览", "Agent overview") },
+        { key: "files", label: label("文件", "Files"), accessibilityLabel: label("智能体工作区文件", "Agent workspace files") },
+        { key: "skills", label: label("技能", "Skills"), accessibilityLabel: label("智能体技能", "Agent skills") },
+        { key: "channels", label: label("通道", "Channels"), accessibilityLabel: label("智能体通道", "Agent channels") },
+        { key: "teams", label: label("团队", "Teams"), accessibilityLabel: label("智能体团队", "Agent teams") },
+      ]} />
       <If when={page() === "overview"}>
         <View class="gap-2">
           <AgentManage sdk={sdk} agent={agent()} onChanged={() => { void open(null); void refresh(); }} />

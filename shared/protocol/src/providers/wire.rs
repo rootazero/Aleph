@@ -38,7 +38,7 @@
 //! over-sending a compile-time impossibility rather than a test someone has to
 //! remember to write.
 
-use serde::{de, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
 use super::catalog::{DiscoveredModel, RosterModel};
 
@@ -242,6 +242,10 @@ pub struct ProviderInfo {
     pub context_window: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u32>,
     #[serde(default)]
     pub is_default: bool,
     #[serde(default)]
@@ -1013,6 +1017,27 @@ mod tests {
     }
 
     #[test]
+    fn provider_sampling_round_trips_without_exposing_the_api_key() {
+        let info: ProviderInfo = serde_json::from_value(serde_json::json!({
+            "name": "sample", "enabled": true, "top_p": 0.75, "top_k": 32,
+            "api_key": "fixture"
+        }))
+        .unwrap();
+        let value = serde_json::to_value(info).unwrap();
+        assert_eq!(value["top_p"], 0.75);
+        assert_eq!(value["top_k"], 32);
+        assert!(value.get("api_key").is_none());
+
+        let old: ProviderInfo = serde_json::from_value(serde_json::json!({
+            "name": "sample", "enabled": true
+        }))
+        .unwrap();
+        let value = serde_json::to_value(old).unwrap();
+        assert!(value.get("top_p").is_none());
+        assert!(value.get("top_k").is_none());
+    }
+
+    #[test]
     fn the_legacy_model_projection_is_the_first_rung() {
         let info = ProviderInfo {
             name: "openai".into(),
@@ -1028,6 +1053,8 @@ mod tests {
             max_tokens: None,
             context_window: None,
             temperature: None,
+            top_p: None,
+            top_k: None,
             is_default: false,
             verified: false,
             model_defs: Vec::new(),

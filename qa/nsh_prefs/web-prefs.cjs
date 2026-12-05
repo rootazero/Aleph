@@ -50,7 +50,7 @@ async function run(fixturePath) {
     console.log(`step ${name}`);
   };
   try {
-    const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1100, height: 760 } });
     const page = await context.newPage();
     page.on('console', (message) => {
       if (message.type() === 'error' || message.type() === 'warning') {

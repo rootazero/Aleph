@@ -177,7 +177,28 @@ static TELEGRAM_FIELDS: &[FieldDef] = &[
 ];
 
 // Discord uses its own complex DiscordChannelView; no generic fields.
-static DISCORD_FIELDS: &[FieldDef] = &[];
+static DISCORD_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        key: "bot_token",
+        label: "Bot Token",
+        kind: FieldKind::Secret,
+        placeholder: "Enter bot token...",
+        help: "Obtain from the Discord Developer Portal",
+        required: true,
+        default_value: "",
+        options: &[],
+    },
+    FieldDef {
+        key: "allowed_guilds",
+        label: "Allowed Servers",
+        kind: FieldKind::TagList,
+        placeholder: "Discord server IDs",
+        help: "Discord server IDs allowed to interact (empty = all)",
+        required: false,
+        default_value: "",
+        options: &[],
+    },
+];
 
 static WHATSAPP_FIELDS: &[FieldDef] = &[
     FieldDef {

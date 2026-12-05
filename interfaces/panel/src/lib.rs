@@ -639,8 +639,9 @@ impl PanelModel {
                     "options": field.options, "min": min, "max": max})
                     })
                     .collect();
-                json!({"id": channel.id, "name": channel.name,
-                "description": channel.description, "fields": fields})
+                json!({"id": channel.id, "name": channel.name, "description": channel.description,
+                    "brand_color": channel.brand_color, "icon_svg": channel.icon_svg,
+                    "docs_url": channel.docs_url, "fields": fields})
             })
             .collect();
         json!(platforms)
@@ -1376,6 +1377,10 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(notes["state"], "unavailable");
+        assert_eq!(
+            view["layout"]["order"].as_array().unwrap().last(),
+            Some(&notes["key"])
+        );
     }
 
     #[test]
@@ -1397,6 +1402,14 @@ mod tests {
         );
         assert_eq!(view["layout"]["hidden"], json!(["aleph:overview"]));
         assert_eq!(view["layout"]["active"], "aleph:sessions");
+        assert_eq!(
+            PanelModel::move_tab(hidden.clone(), "aleph:overview".into(), true),
+            None
+        );
+        assert_eq!(
+            PanelModel::move_tab(hidden.clone(), "aleph:chat".into(), false),
+            None
+        );
 
         assert_eq!(
             PanelModel::select(hidden.clone(), "aleph:overview".into()),

@@ -1,6 +1,7 @@
 import { Overlay, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { NavigationRow } from "./PanelChrome";
+import { PanelOverlaySurface } from "./panelLook";
 import type { Density } from "./prefs";
 import { tabLabel, type PanelView } from "./view";
 
@@ -52,7 +53,7 @@ export function MoreModules(props: MoreModulesProps) {
 export function MoreDrawer(props: MoreModulesProps & { close: () => void }) {
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
-      <View class="w-full max-w-sm gap-3 rounded-(--radius) border border-border bg-popover p-5 shadow-xl">
+      <PanelOverlaySurface class="w-full max-w-sm gap-3 p-5">
         <View class="flex-row items-center justify-between">
           <Text class="text-lg font-semibold">{props.chinese() ? "更多模块" : "More modules"}</Text>
           <Button accessibilityLabel={props.chinese() ? "关闭更多" : "Close more"} onPress={props.close}>
@@ -62,7 +63,7 @@ export function MoreDrawer(props: MoreModulesProps & { close: () => void }) {
         <Scroll class="max-h-80" scrollbar>
           <MoreModules {...props} />
         </Scroll>
-      </View>
+      </PanelOverlaySurface>
     </Overlay>
   );
 }
