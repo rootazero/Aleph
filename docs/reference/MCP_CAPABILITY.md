@@ -26,6 +26,18 @@ On Linux, each stdio process tree has a separate guardian that can reap its desc
 
 - [Linux guardian](../../crates/aleph-mcp-provider/src/transport/process/linux.rs) · [Gateway cleanup receipts](../../src/gateway/provider_process/guardian_linux.rs) · [Production QA](../../qa/mcp_provider/README.md)
 
+## Panel settings / Panel 设置
+
+共享 NSH Panel 的「设置 → MCP」按稳定服务 ID 展示持久定义、调用用量和 Capability 可用性。定义读写使用 `mcp_config.list`、`get`、`create`、`update` 和 `delete`，由 Core 执行管理员权限检查。`mcp:<id>` 的可用性使用 `capabilities.settings.list` 和 `capabilities.settings.set`。服务定义中的 `enabled` 字段沿用自动发现的含义。读取列表、详情和可用性保持冷态。
+
+The shared NSH Panel lists persisted definitions, usage, and Capability availability by stable server ID under Settings → MCP. Definition reads and writes use the administrator-only `mcp_config.list`, `get`, `create`, `update`, and `delete` methods. The `mcp:<id>` availability controls use `capabilities.settings.list` and `capabilities.settings.set`. The definition field `enabled` retains its automatic-discovery meaning. Inventory, detail, and availability reads keep the provider cold.
+
+编辑在 Core 中替换持久定义并保留旧用量。删除确认后的实际移除清理该服务的用量。Core 遮蔽读取结果中的凭据值，空白凭据字段保留原值。Core 在写入凭据前验证配置，配置写入失败时按本次凭据写入的身份回滚。新连接在本次写入或回滚完成后读取凭据。如果无法确认回滚，RPC 返回 `mcp_config_outcome_unknown`，Panel 提示刷新核对。
+
+Core replaces the persisted definition on edit and preserves usage. Confirmed removal clears the server’s usage. Core redacts credential values from reads and treats a blank credential field as retaining its existing value. It validates the definition before storing credentials and uses the identity of the credential write to roll it back if the definition write fails. New connections read credentials after the write or rollback settles. If recovery cannot be confirmed, the RPC returns `mcp_config_outcome_unknown` and the Panel asks the operator to refresh.
+
+- [Panel](../../interfaces/panel/shell/GatewayMcp.tsx) · [Definition RPCs](../../src/gateway/handlers/mcp_config.rs) · [Capability settings](CAPABILITY_SETTINGS.md) · [回放及性能实测 / Replay and measurements](../superpowers/runs/2026-12-05-nsh-panel-mcp-settings-verification.md)
+
 ## 目录、调用和退役 / Catalog, dispatch, and retirement
 
 出站连接提交完整的目录版本，覆盖 Tools、Resources、Resource templates、Prompts 与 instructions。工具进入既有 Tool Registry，后三类可读取对象作为 Resource 进入 Capability 视图。项目、插件、Provider 代际和连接代际限制绑定的生命周期。目录更新、连接关闭和代际退役会撤销对应的旧绑定。Core 托管 OAuth 刷新和 Sampling 的授权与模型调用。断线后无法确认已派发调用的结果时，Core 将其标记为 outcome unknown，以防自动重放副作用。
