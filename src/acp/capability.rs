@@ -153,17 +153,30 @@ async fn dispatch(
     let cwd = resolve_cwd(args.cwd.as_deref());
     let mode = args.mode.as_deref().map(parse_mode).transpose()?;
     let on_chunk = Arc::new(|chunk: &str| notify_tool_streaming_chunk("acp_delegate", chunk));
-    let result = manager
-        .prompt_registered(
-            adapter,
-            &args.prompt,
-            &cwd,
-            args.session_name.as_deref(),
-            mode,
-            args.reuse_session.unwrap_or(true),
-            Some(on_chunk),
-        )
-        .await?;
+    let prompt = manager.prompt_registered(
+        adapter.clone(),
+        &args.prompt,
+        &cwd,
+        args.session_name.as_deref(),
+        mode,
+        args.reuse_session.unwrap_or(true),
+        Some(on_chunk),
+    );
+    let result = if let Some(cancel) = crate::tools::scoped::pinned_acp_worker_cancel() {
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(AlephError::tool("Code worker was cancelled")),
+            result = prompt => result,
+        };
+        if mode.unwrap_or_else(|| adapter.mode()) == AdapterMode::NativeAcp {
+            manager
+                .shutdown_named(&args.harness, &cwd, args.session_name.as_deref())
+                .await?;
+        }
+        result?
+    } else {
+        prompt.await?
+    };
     Ok(AcpDelegateOutput {
         harness: args.harness,
         result,

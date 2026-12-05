@@ -90,6 +90,7 @@ struct RegistryToolAdapter<R: ToolRegistry + ?Sized + 'static> {
 /// they resolve per-argument in [`RegistryToolAdapter::concurrency_claim`]
 /// and stay non-idempotent (their write arm is what the Ask tier must gate).
 pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
+    crate::capability::code_workers::STATUS,
     // Introspection / catalog (pure reads). (`a2a_agents` is NOT one: its
     // `add`/`remove` actions mutate the remote-agent trust surface — it
     // resolves per-argument in `a2a_agents_claim`.)
@@ -205,6 +206,7 @@ pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
 /// `AlephTool::requires_confirmation()` overrides on these tools (which feed
 /// the metadata/describe path); keep the two in sync.
 pub(crate) const CONFIRMATION_REQUIRED_TOOLS: &[&str] = &[
+    crate::capability::code_workers::APPLY,
     "vault_store",
     "agent_delete",
     "team_disband",

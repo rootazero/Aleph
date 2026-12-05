@@ -1199,11 +1199,23 @@ impl LoopTool for SubagentTool {
         // 2. Resolve agent definition (per-run project overlay first).
         let project_root = crate::projects::current_project_root();
         let project_root_ref = project_root.as_deref();
-        let agent_def =
+        let mut agent_def =
             match self.resolve_agent_or_error(args.agent_type.as_deref(), "", project_root_ref) {
                 Ok(def) => def,
                 Err(err) => return err,
             };
+        if crate::tools::scoped::is_pinned_worker_launch() {
+            if !crate::sandbox::context::current_exec_workspace_binding()
+                .is_some_and(|binding| binding.is_owned_worktree())
+            {
+                return ToolResult::Error {
+                    error: "Code worker checkout is unavailable".into(),
+                    retryable: false,
+                };
+            }
+            // The batch owns the pinned worktree that will be captured for review.
+            agent_def.isolation = None;
+        }
 
         // 3. Check nesting depth
         let child_chain = match self.tools.chain.child() {

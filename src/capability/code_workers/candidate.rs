@@ -64,13 +64,12 @@ pub(super) async fn snapshot(
     }
     let temp = tempfile::tempdir()?;
     let index = temp.path().join("index");
-    git_bytes(
+    let source_index = git_path(
         &worker.root,
-        Some(&index),
-        &["read-tree", &base.head],
-        GIT_METADATA_LIMIT,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
     )
     .await?;
+    tokio::fs::copy(source_index, &index).await?;
     git_bytes(
         &worker.root,
         Some(&index),

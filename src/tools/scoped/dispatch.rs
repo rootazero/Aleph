@@ -931,6 +931,20 @@ impl ScopedToolService {
         // Authorization on old bytes never applies to a rewrite. Re-run the
         // policy/tier, operator and confirmation gates on the effective tuple.
         if effective_input != input {
+            if super::PINNED_CODE_WORKER_INPUT
+                .try_with(|pinned_name| pinned_name == name)
+                .unwrap_or(false)
+            {
+                let reason =
+                    "a Code worker launch cannot be rewritten after its checkout is assigned";
+                if let Some(ledger) = &ledger {
+                    ledger.commit_refusal(&effective_input, reason).await;
+                }
+                return Err(ToolError::PermissionDenied {
+                    name: name.into(),
+                    reason: reason.into(),
+                });
+            }
             if let Some(rule) = self.deny_rule_for_descriptor(name, descriptor) {
                 self.refuse_denied_call(
                     name,
@@ -1856,7 +1870,12 @@ impl ScopedToolService {
                     },
                 )
             });
-            let mode = (entry.descriptor.name == crate::capability::codemode::NAME)
+            let acp_worker = (entry.descriptor.name == "acp_delegate"
+                && super::PINNED_CODE_WORKER_INPUT
+                    .try_with(|name| name == "acp_delegate")
+                    .unwrap_or(false))
+            .then(|| settlement_cancel.clone());
+            let mode = crate::capability::codemode::is_code_only_tool(&entry.descriptor.name)
                 .then(|| self.code_mode_service.upgrade())
                 .flatten()
                 .map(|tools| crate::capability::codemode::Invocation {
@@ -1918,6 +1937,12 @@ impl ScopedToolService {
                             )),
                         );
                         let invocation = crate::capability::codemode::with_invocation(mode, invocation);
+                        let invocation = async move {
+                            match acp_worker {
+                                Some(cancel) => super::PINNED_ACP_WORKER_CANCEL.scope(cancel, invocation).await,
+                                None => invocation.await,
+                            }
+                        };
                         let invocation = async move {
                             match remote_clarification {
                                 Some(run) => crate::builtin_tools::ask_user::REMOTE_CLARIFICATION
@@ -2004,6 +2029,7 @@ impl ScopedToolService {
             let recovery = self.recovery_tools();
             let policy = self.capability_policy.clone();
             let invoked_name = name.clone();
+            let pinned_worker = super::is_pinned_worker_launch() && name == "subagent";
             let invoke = async move {
                 ExecutionJournal::invoke(
                     journal,
@@ -2033,7 +2059,14 @@ impl ScopedToolService {
                                 let agent = subagent_tool.ok_or_else(|| ToolError::NotFound {
                                     name: invoked_name.clone(),
                                 })?;
-                                agent.execute(input, effect_cancel.clone()).await
+                                let execution = agent.execute(input, effect_cancel.clone());
+                                if pinned_worker {
+                                    super::PINNED_CODE_WORKER_INPUT
+                                        .scope(invoked_name.clone(), execution)
+                                        .await
+                                } else {
+                                    execution.await
+                                }
                             }
                             RoutingTarget::Inner => {
                                 crate::tools::result_processing::with_recovery_tools(
