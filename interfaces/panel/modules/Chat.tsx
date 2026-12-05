@@ -44,7 +44,7 @@ type History = {
   session_key: string;
   messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
-  session?: { think_level?: string | null; mode?: string | null; exec_tier?: string | null; memory_mode?: string | null };
+  session?: { think_level?: string | null; mode?: string | null; exec_tier?: string | null; memory_mode?: string | null; project_id?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -162,6 +162,11 @@ export function Chat(props: {
     if (sdk.active() && !team() && !thoughtTarget() && !canvasOpen()) composer?.focus();
   });
   const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
+  const projectScope = signal<{ key: string; id: string } | null>(null);
+  const activeProjectId = () => {
+    const scope = projectScope();
+    return scope && scope.key === sessionKey() ? scope.id : null;
+  };
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
@@ -329,6 +334,7 @@ export function Chat(props: {
     ++childNavigation;
     sdk.rememberObservation(null);
     model.reset(key);
+    projectScope.set(null);
     hasSessionRecord = false;
     batch(() => {
       clearActivity();
@@ -428,6 +434,8 @@ export function Chat(props: {
         sessionMemory.set(history.session.memory_mode ?? null);
       }
       batch(() => {
+        const projectId = history.session?.project_id ?? room;
+        projectScope.set(projectId ? { key, id: projectId } : null);
         if (liveRevision === revision) {
           const measured = messages.findLast((row) =>
             row.role === "assistant" && row.context_window !== undefined && row.context_window > 0);
@@ -1074,7 +1082,7 @@ export function Chat(props: {
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
         <If when={showFiles() ? sessionKey() : null}>
-          {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}

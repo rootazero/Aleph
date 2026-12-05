@@ -81,8 +81,13 @@ impl AlephTool for SessionSetModeTool {
         // id must not silently persist as a junk override.
         let mode = SessionMode::from_id(args.mode.trim()).ok_or_else(|| {
             crate::error::AlephError::tool(format!(
-                "session_set_mode: unknown mode '{}' (expected chat / work / code)",
-                args.mode
+                "session_set_mode: unknown mode '{}' (expected {})",
+                args.mode,
+                crate::config::types::policies::builtin_modes()
+                    .iter()
+                    .map(|preset| preset.id)
+                    .collect::<Vec<_>>()
+                    .join(" / ")
             ))
         })?;
 

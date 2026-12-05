@@ -363,7 +363,12 @@ pub struct SessionSnapshot {
     #[serde(default)]
     pub agent_id: String,
 
-    /// Per-session usage mode override (`"chat"` / `"work"` / `"code"`).
+    /// Project scope this conversation belongs to, when present. Workspace
+    /// access is separately checked by the project workspace RPCs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+
+    /// Per-session usage mode override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 
