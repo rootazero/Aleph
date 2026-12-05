@@ -14,11 +14,14 @@ Core applies the skill's invocation and eligibility policy, prompt budget and op
 
 | Entry / 入口 | Behavior / 行为 |
 | --- | --- |
-| `skills.status` | Passive observation of provider state and any available management catalog. / 被动读取提供者状态及可用的管理目录。 |
+| `skills.status` | Observe provider state and the available management catalog without starting a companion. A running, ready provider can rebuild an invalidated catalog. Ready responses include the observed `catalog_revision`. / 读取提供者状态及可用管理目录，保持休眠进程状态不变。已经就绪的提供者可重建失效目录。就绪响应携带观测到的 `catalog_revision`。 |
 | `skills.refresh` | Authorized administration request to observe the installed catalog. / 已授权管理员显式刷新安装目录。 |
-| `skills.update` | Persist enabled and scope settings or store the declared credential in the local Vault. Core supplies the credential only to consented inline commands for the selected skill source. / 保存启用和作用域设置，或把声明的凭证写入本地 Vault。Core 仅向选中技能来源下经过同意的内联命令提供该凭证。 |
-| `skills.install`, `skills.install_dep`, `skills.remove` | Use the existing install and dependency authorization; removal checks the selected source and revokes its published view. / 沿用安装及依赖授权，删除时校验选中来源并撤销对应目录。 |
-| `tools.changed` with `scope=skills` | Reports a lifecycle or catalog revision change for passive re-query. / 通知生命周期或目录修订变更，供被动重查。 |
+| `capabilities.settings.list` · `capabilities.settings.set` | Read and change the configured activation of `skill:<id>` through the shared Capability contract. Core checks the revision, editability and authorization. / 通过共享 Capability 契约读取与修改 `skill:<id>` 的启用配置。Core 校验修订、可编辑性及授权。 |
+| `skills.update` | Persist scope or store the declared credential in the local Vault. Older clients can still persist enabled settings here. Replies expose `api_key_set`. Core supplies the credential only to consented inline commands for the selected skill source. / 保存作用域或把声明的凭证写入本地 Vault。旧客户端仍可通过此入口保存启用配置。回执提供 `api_key_set`。Core 仅向选中技能来源下经过同意的内联命令提供该凭证。 |
+| `skills.install`, `skills.install_dep`, `skills.remove` | Use the existing install and dependency authorization. Removal checks for a removable global or workspace source and revokes its published view. / 沿用安装及依赖授权。删除验证来源是否属于可移除的全局或工作区目录，并撤销对应发布视图。 |
+| `tools.changed` with `scope=skills` | Report lifecycle and catalog revision changes. The Panel coalesces these events against the revision it has already observed. / 通知生命周期与目录修订变更。Panel 根据已观测到的修订合并重查。 |
+
+Desktop IPC and Web mount the same administrative methods under Panel v1. The Skills page loads the activation settings after the catalog becomes ready and contains skills. If the activation list endpoint returns method unavailable (`-32601`), the page uses `skills.update` for activation. Changing effective scope to `disabled` retains the configured activation setting as a separate value. / Desktop IPC 与 Web 通过 Panel v1 挂载同一组管理员方法。技能页在目录就绪且有技能后读取启用配置。启用列表端点返回方法不可用（`-32601`）时，页面通过 `skills.update` 管理启用。有效作用域设为 `disabled` 时，启用配置仍作为独立值保留。 [Panel / 设置页](../../interfaces/panel/shell/GatewaySkills.tsx) · [Verification / 验收](../superpowers/runs/2026-12-05-nsh-skills-settings-verification.md)
 
 Older `config.toml` files may still carry `auto_match_enabled`, `enabled`, or `skills_dir` directly under `[skills]`. Aleph accepts these retired keys without using them to configure the provider. Use `[skills.provider].enabled` to control the companion. / 旧版 `config.toml` 的 `[skills]` 下可能仍有 `auto_match_enabled`、`enabled` 或 `skills_dir`。Aleph 可以读取这些已退役的键，Skills companion 的启停由 `[skills.provider].enabled` 控制。
 

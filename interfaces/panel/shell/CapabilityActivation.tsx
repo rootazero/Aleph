@@ -8,11 +8,11 @@ import {
 
 export type CapabilityWriteResult =
   | { kind: "ignored" }
-  | { kind: "unknown" }
+  | { kind: "unknown"; error: string }
   | { kind: "rejected"; error: string; conflict: boolean }
   | { kind: "confirmed"; receipt: CapabilitySettingReceipt };
 
-export function createCapabilitySettings(sdk: PanelSdk) {
+export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean = () => true, observeChanges = true) {
   const items = signal<CapabilitySetting[]>([]);
   const loading = signal(true);
   const loadError = signal("");
@@ -24,7 +24,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   let revision = 0;
   let reloadPending = false;
   const refresh = async () => {
-    if (!active()) return false;
+    if (!active() || !canLoad()) return false;
     if (writing()) {
       reloadPending = true;
       return false;
@@ -48,7 +48,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
     }
   };
   const set = async (item: CapabilitySetting, enabled: boolean): Promise<CapabilityWriteResult> => {
-    if (!active() || !item.editable || writing() || loadError()) return { kind: "ignored" };
+    if (!active() || !canLoad() || !item.editable || writing() || loadError()) return { kind: "ignored" };
     writing.set(item.id);
     notice.set(null);
     ++revision;
@@ -66,7 +66,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       notice.set({ id: item.id, text: (chinese) => conflict && chinese ? "此设置已变更。请核对当前值后重试。" : text });
       reloadPending = true;
       return !(error instanceof RpcError) || error.code === HOST_UNAVAILABLE
-        ? { kind: "unknown" } : { kind: "rejected", error: text, conflict };
+        ? { kind: "unknown", error: text } : { kind: "rejected", error: text, conflict };
     } finally {
       if (active()) {
         writing.set(null);
@@ -77,12 +77,12 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       }
     }
   };
-  const unsubscribe = sdk.on("config.changed", () => void refresh());
-  const unsubscribeStale = sdk.on("connection.stale", () => void refresh());
+  const unsubscribe = observeChanges ? sdk.on("config.changed", () => void refresh()) : undefined;
+  const unsubscribeStale = observeChanges ? sdk.on("connection.stale", () => void refresh()) : undefined;
   cleanup(() => {
     mounted = false;
-    unsubscribe();
-    unsubscribeStale();
+    unsubscribe?.();
+    unsubscribeStale?.();
   });
   void refresh();
   return { items, loading, loadError, unsupported, writing, notice, refresh, set };
@@ -95,6 +95,7 @@ export function CapabilityActivation(props: {
   kinds: readonly string[];
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
+  onSet?: (item: CapabilitySetting, enabled: boolean) => void | Promise<unknown>;
 }) {
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
   const state = (item: CapabilitySetting) => {
@@ -116,7 +117,7 @@ export function CapabilityActivation(props: {
       <Each of={selected()} key={(item) => item.id}>
         {(item) => (
           <View class="gap-1">
-            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
+            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => { if (props.onSet) void props.onSet(item(), checked); else void props.model.set(item(), checked); }}>
               <Text>{item().label}</Text>
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>

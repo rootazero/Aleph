@@ -117,7 +117,7 @@ const AXES: Axis[] = [
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
-import { PANEL_HEADING } from "./panelLook";
+import { PANEL_CONTROL, PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
@@ -149,7 +149,7 @@ export function Settings(props: {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
-  const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
+  const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels") && props.section() !== "skills"
     ? createCapabilitySettings(sdk) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
   const showsChannels = () => shows("channels") || channelPlatform() !== "";
@@ -184,12 +184,12 @@ export function Settings(props: {
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <Button class="self-start" accessibilityLabel={props.chinese() ? "返回设置" : "Back to Settings"}
+          <Button class={`${PANEL_CONTROL} self-start`} accessibilityLabel={props.chinese() ? "返回设置" : "Back to Settings"}
             onPress={() => props.openSection("all")}>
-            <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
+            <Text class="text-foreground">{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
           </Button>
         </If>
-        <If when={page}>
+        <If when={page && !(sdk && shows("skills"))}>
           <Text class={`mb-2 ${PANEL_HEADING}`}>
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
@@ -319,7 +319,7 @@ export function Settings(props: {
         <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
-        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("plugins")}>
           {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
         </If>
