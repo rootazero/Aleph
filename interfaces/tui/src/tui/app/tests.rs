@@ -571,6 +571,30 @@ fn switch_session_clears_messages() {
 }
 
 #[test]
+fn history_confirms_and_clears_a_matching_draft_mode() {
+    let mut state = AppState::new("s1".into(), "m".into());
+    state.draft_mode = Some("code".into());
+
+    state.apply_session_snapshot(SessionSnapshot {
+        session_key: "s1".into(),
+        mode: Some("code".into()),
+        ..SessionSnapshot::default()
+    });
+
+    assert_eq!(state.draft_mode, None);
+}
+
+#[test]
+fn switch_session_clears_draft_mode() {
+    let mut state = AppState::new(String::new(), "m".into());
+    state.draft_mode = Some("code".into());
+
+    state.switch_session("s2");
+
+    assert_eq!(state.draft_mode, None);
+}
+
+#[test]
 fn switch_session_drops_stale_cache_stat() {
     // The old session's cache hit% is meaningless for a different prefix; a
     // cache-less provider in the new session would otherwise display it
