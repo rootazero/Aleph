@@ -80,9 +80,14 @@ impl AlephTool for SessionSetModeTool {
         // Same fail-loud contract as chat.send / sessions.patch: an unknown
         // id must not silently persist as a junk override.
         let mode = SessionMode::from_id(args.mode.trim()).ok_or_else(|| {
+            let choices = SessionMode::ALL
+                .iter()
+                .map(|mode| mode.id())
+                .collect::<Vec<_>>();
             crate::error::AlephError::tool(format!(
-                "session_set_mode: unknown mode '{}' (expected chat / work / code)",
-                args.mode
+                "session_set_mode: unknown mode '{}' (expected {})",
+                args.mode,
+                choices.join(" / "),
             ))
         })?;
 

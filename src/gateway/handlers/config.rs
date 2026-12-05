@@ -1178,10 +1178,14 @@ pub async fn handle_update_tool_permissions(
         Some(id) => match crate::config::types::policies::SessionMode::from_id(id) {
             Some(m) => Some(m),
             None => {
+                let choices = crate::config::types::policies::SessionMode::ALL
+                    .iter()
+                    .map(|mode| mode.id())
+                    .collect::<Vec<_>>();
                 return JsonRpcResponse::error(
                     request.id,
                     INVALID_PARAMS,
-                    format!("Unknown mode '{id}' (expected chat / work / code)"),
+                    format!("Unknown mode '{id}' (expected {})", choices.join(" / ")),
                 );
             }
         },
