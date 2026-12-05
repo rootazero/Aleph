@@ -207,7 +207,8 @@ impl SessionKnob {
     pub const fn choices(self) -> &'static str {
         match self {
             Self::ExecTier => "plan|ask|auto|full",
-            Self::Mode => "chat|work|code",
+            // Loaded from config.get_tool_permissions at command time.
+            Self::Mode => "",
             Self::Think => "off|minimal|low|medium|high|xhigh",
             Self::Memory => "on|off",
         }
@@ -255,7 +256,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
     ),
     (
         "/mode",
-        "Set session mode (tool surface): chat|work|code|default",
+        "Set session mode (tool surface; choices loaded from the Gateway)",
     ),
     (
         "/think",
@@ -376,12 +377,10 @@ pub fn parse_input(input: &str) -> ParsedInput {
                 "/think" => SessionKnob::Think,
                 _ => SessionKnob::Memory,
             };
-            // A blank arg → `None` (the handler prints the current value plus
-            // usage), mirroring the `/tools` convention. Any non-blank value is
-            // forwarded verbatim and lowercased: the SERVER validates it, and a
-            // client-side allowlist would silently refuse ids the server has
-            // learned about since this binary was built — the same failure mode
-            // `select_model`'s catalog carve-out avoids.
+            // A blank arg → `None` (the handler prints current value + usage).
+            // A value is forwarded and lowercased; the mode handler checks it
+            // against the live gateway catalog and other knobs are validated
+            // by the server. This avoids a stale hard-coded mode list.
             let value = (!args.is_empty()).then(|| args.to_lowercase());
             ParsedInput::Local(LocalCommand::Knob { knob, value })
         }
@@ -722,6 +721,39 @@ mod tests {
             ParsedInput::Local(LocalCommand::Knob {
                 knob: SessionKnob::Mode,
                 value: Some("default".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn mode_command_matches_exact_word_and_keeps_argument_boundaries() {
+        assert_eq!(parse_input("/modeX"), ParsedInput::Gateway("/modeX".into()));
+        assert_eq!(
+            parse_input("/mode"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: None,
+            })
+        );
+        assert_eq!(
+            parse_input("/mode code"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("code".into()),
+            })
+        );
+        assert_eq!(
+            parse_input("/mode code extra"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("code extra".into()),
+            })
+        );
+        assert_eq!(
+            parse_input("/mode default"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("default".into()),
             })
         );
     }

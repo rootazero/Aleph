@@ -811,6 +811,10 @@ pub struct AppState {
     /// one fact with one producer, and six copies of it are six chances for a
     /// `switch_session` to reset five of them.
     pub session_snapshot: Option<SessionSnapshot>,
+    /// Session mode selected before the first turn creates a canonical session.
+    /// Sent with the next `agent.run`, kept after a refusal, and cleared only
+    /// after the gateway accepts that run or the user switches sessions.
+    pub draft_mode: Option<String>,
     /// Priced spend on this conversation: the server's number at the last
     /// attach plus the runs watched since. See [`CostTally`] for why the base
     /// and the accumulator are one type.
@@ -1075,6 +1079,7 @@ impl AppState {
             model_name,
             total_tokens: 0,
             session_snapshot: None,
+            draft_mode: None,
             cost: CostTally::default(),
             project_branch: None,
             context_gauge: None,
@@ -2116,6 +2121,9 @@ impl AppState {
     /// the `sessions` row rather than from this process's own tally, which is
     /// why reopening a terminal mid-task no longer restarts the counter at 0.
     pub fn apply_session_snapshot(&mut self, snapshot: SessionSnapshot) {
+        if self.draft_mode.is_some() && snapshot.mode == self.draft_mode {
+            self.draft_mode = None;
+        }
         self.session_key = snapshot.session_key.clone();
         self.total_tokens = u64::try_from(snapshot.total_tokens).unwrap_or(0);
         self.model_name = snapshot
@@ -2276,6 +2284,7 @@ impl AppState {
         // the incoming snapshot immediately after.
         self.total_tokens = 0;
         self.session_snapshot = None;
+        self.draft_mode = None;
         // Same argument, same sentence, for the money: an unrebased tally
         // would bill the outgoing conversation's spend to the incoming one.
         self.cost.rebase(None);
