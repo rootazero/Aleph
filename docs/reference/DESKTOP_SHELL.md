@@ -49,6 +49,8 @@ Terminal 和 Viewer 使用各自的 NSH 呈现入口。Canvas HTML 与社区 DOM
 
 桌面与 Web 的 [Chat](../../interfaces/panel/modules/Chat.tsx) 共用 [ExecutionApprovals](../../interfaces/panel/modules/chat/ExecutionApprovals.tsx)。组件读取 Core 分配给当前会话的待审项，订阅 `approval.` 变更，并通过 `exec.approval.resolve` 回传操作。 / Desktop and Web Chat share the approval component. It reads scoped pending approvals, responds to approval events and submits the user's decision to Core. [Desktop Bridge](DESKTOP_BRIDGE.md#paired-desktop-cli--配对桌面-cli)
 
+桌面和浏览器共用「设置 → MCP」的服务列表、编辑对话框与删除确认。外观和语言继承共享设置页，定义、用量和 Capability 可用性均由连接的 Core 提供。 / Native and browser Panels share the server list, editor, and removal confirmation under Settings → MCP. The page inherits Settings appearance and language and reads definitions, usage, and Capability availability from the connected Core. [MCP 配置 / MCP configuration](MCP_CAPABILITY.md#panel-settings--panel-设置)
+
 下列条目记录各迁移切片当时的验收范围和实现。桌面与 Web 的现役 Panel 共用 `interfaces/panel` 中的 NSH 源码。Tauri、Leptos 及原 Leptos/WASM 前端已经退役。NSH Web 发行包中的 WebAssembly 文件由 NSH 运行时使用。 / The entries below record the acceptance scope and implementation of each migration milestone. Desktop and Web now share the NSH sources in `interfaces/panel`. Tauri, Leptos, and the original Leptos/WASM frontend are retired. The NSH runtime uses the WebAssembly assets in its Web package.
 
 NSH 0.8.0 的 macOS 发布包已包含嵌入式 `AppView` 内联挂载修复。Aleph 为 Linux 和 Windows 保留回补，并为 Windows 保留原生子窗口和 UI 线程接口。 / The NSH 0.8.0 macOS release includes inline mounting for embedded `AppView`. Aleph carries the fix for Linux and Windows and preserves the native child-window and UI dispatch APIs on Windows. [Linux backport](../../vendor/nsh-platform-linux/ALEPH.md) · [Windows backport](../../vendor/nsh-platform-windows/ALEPH.md)

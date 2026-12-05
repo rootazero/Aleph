@@ -370,38 +370,62 @@ async function verifyMcpSettings(page, browser, options) {
   const route = '/settings/mcp/';
   const canonical = `${fixture.origin}/v1/panel/#/settings/mcp`;
   const paths = [];
+  const calls = [];
   page.on('request', request => paths.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const { method } = JSON.parse(payload.subarray(4));
+      if (method?.startsWith('mcp_config.') || method === 'capabilities.settings.list') calls.push(method);
+    });
+  });
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(canonical);
   const button = name => page.getByRole('button', { name, exact: true });
-  const field = name => page.getByLabel(name, { exact: true });
+  const field = name => page.getByLabel(name, { exact: true }).and(page.locator('input, textarea'));
   const id = 'nsh-mcp-fixture';
   const row = button(`Open MCP server ${id}`);
   await button('New MCP server').click();
-  await field('Server name').fill(id);
-  await field('Command').fill('/usr/bin/true');
+  await expect(page.getByRole('dialog', { name: 'Create MCP server' })).toBeVisible();
+  const serverName = field('Server name');
+  await serverName.pressSequentially(id);
+  await expect(serverName).toHaveValue(id);
+  await expect(serverName).toBeFocused();
+  await expect(page.getByRole('dialog', { name: 'Create MCP server' })).toHaveCount(1);
+  await field('Command').fill('fixture');
   await field('Arguments').fill('--initial');
-  await button('Start automatically').click();
+  await page.getByRole('checkbox', { name: 'Discover automatically', exact: true }).click();
   await button('Add environment variable').click();
   await field('Environment key 1').fill('FIXTURE_TOKEN');
   await field('Environment value 1').fill('synthetic-fixture-value');
   await button('Save MCP server').click();
+  await expect(page.getByRole('dialog', { name: 'Create MCP server' })).toHaveCount(0);
+  const usage = page.getByText(/^3 calls(?: ·|$)/);
   await expect(row).toBeVisible();
+  await expect(usage).toBeVisible();
   await row.click();
+  await expect(page.getByRole('dialog', { name: `Edit ${id}` })).toBeVisible();
   await expect(field('Arguments')).toHaveValue('--initial');
   await expect(field('Environment key 1')).toHaveValue('FIXTURE_TOKEN');
   await expect(field('Environment value 1')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: `Edit ${id}` })).toHaveCount(0);
+  await row.click();
   await field('Arguments').fill('--updated');
   await button('Save MCP server').click();
   await expect(button('New MCP server')).toBeEnabled();
   await page.reload();
+  await expect(usage).toBeVisible();
   await row.click();
   await expect(field('Arguments')).toHaveValue('--updated');
   await expect(field('Environment key 1')).toHaveValue('FIXTURE_TOKEN');
   await expect(field('Environment value 1')).toHaveValue('');
   await button('Remove MCP server').click();
+  await expect(page.getByRole('alertdialog', { name: `Remove ${id}?` })).toBeVisible();
   await button('Cancel removal').click();
-  await expect(row).toBeVisible();
+  await expect(page.getByRole('dialog', { name: `Edit ${id}` })).toBeVisible();
+  assert(!calls.includes('mcp_config.delete'));
   await button('Remove MCP server').click();
   await button('Confirm removal').click();
   await expect(row).toHaveCount(0);
@@ -413,7 +437,7 @@ async function verifyMcpSettings(page, browser, options) {
   try {
     const member = await openBookmark(memberContext, fixture.legacy);
     assert.equal(member.status, 204);
-    const denialCodes = [];
+    const denials = [];
     member.page.on('websocket', socket => {
       if (new URL(socket.url()).pathname !== '/v1/ws') return;
       let listId;
@@ -425,17 +449,21 @@ async function verifyMcpSettings(page, browser, options) {
       socket.on('framereceived', ({ payload }) => {
         if (!Buffer.isBuffer(payload)) return;
         const reply = JSON.parse(payload.subarray(4));
-        if (listId !== undefined && listId === reply.id && reply.error) denialCodes.push(reply.error.code);
+        if (listId !== undefined && listId === reply.id && reply.error) denials.push(reply.error);
       });
     });
     await member.page.goto(`${fixture.origin}${route}`);
     await member.page.waitForURL(canonical);
-    await expect.poll(() => denialCodes.length).toBe(1);
-    await expect(member.page.getByRole('button', { name: 'New MCP server' })).toBeDisabled();
+    await expect.poll(() => denials.map(({ code, message }) => [code, message])).toEqual([
+      [-32000, 'Not authorized: this method requires operator privileges'],
+    ]);
+    await expect(member.page.getByRole('button', { name: /^(New MCP server|新增 MCP 服务)$/ })).toBeDisabled();
   } finally {
     await memberContext.close();
   }
-  return { route, created: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
+  const rpcCounts = Object.fromEntries([...new Set(calls)].map(method => [method, calls.filter(call => call === method).length]));
+  for (const action of ['create', 'update', 'delete']) assert.equal(rpcCounts[`mcp_config.${action}`], 1);
+  return { route, created: true, updated: true, usageRetained: true, removed: true, memberDenied: true, legacyAssets: 0, rpcCounts };
 }
 
 async function verifyAcpSettings(page, browser, options) {
