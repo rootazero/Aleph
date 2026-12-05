@@ -109,10 +109,8 @@ const BOOKMARK_READS = new Map([
 const BOOKMARK_READ_ACTIONS = new Map([
   ['#/settings/behavior', 'Configure reply delivery'],
   ['#/settings/browser', 'Load browser settings'],
-  ['#/settings/embedding-providers', 'Open embedding providers'],
   ['#/settings/execution', 'Configure execution limits'],
   ['#/settings/memory', 'Open Gateway memory settings'],
-  ['#/settings/providers', 'Open model providers'],
 ]);
 
 async function verifyBookmarkInventory(context) {
@@ -653,11 +651,12 @@ async function verifyRerankingSettings(page, endpoint) {
   await page.waitForURL(url => url.pathname === '/v1/panel/' && url.hash === '#/settings/reranking-providers');
   const button = name => page.getByRole('button', { name, exact: true });
   const field = name => page.getByRole('textbox', { name, exact: true });
-  await button('vLLM').click();
+  await button('Custom').click();
   await field('Reranking endpoint').fill(endpoint);
   await field('Reranking models').fill('fixture-ranker');
   await field('Reranking timeout').fill('1234');
-  await expect(button('Test reranking connection')).toBeDisabled();
+  await button('Test reranking connection').click();
+  await expect(page.getByText('Reranking connection test succeeded. Save and retest to verify the stored configuration.', { exact: true })).toBeVisible();
   await button('Save reranking settings').click();
   await expect(page.getByText('Reranking settings saved.', { exact: true })).toBeVisible();
   await button('Test reranking connection').click();
@@ -679,7 +678,8 @@ async function verifyGenerationSettings(page, endpoint) {
   await page.waitForURL(url => url.pathname === '/v1/panel/' && url.hash === '#/settings/generation-providers');
   const button = name => page.getByRole('button', { name, exact: true });
   const field = name => page.getByRole('textbox', { name, exact: true });
-  await expect(page.getByText('Provider catalogue', { exact: true })).toBeVisible();
+  const key = page.getByLabel('Generation API key', { exact: true }).and(page.locator('input'));
+  await button('Generated media settings').click();
   await field('Generation background threshold').fill('73');
   await button('Save generated media settings').click();
   await expect(page.getByText('Generated media settings saved.', { exact: true })).toBeVisible();
@@ -689,25 +689,26 @@ async function verifyGenerationSettings(page, endpoint) {
   await field('Generation API base URL').fill(endpoint);
   await field('Generation models').fill('fixture-image');
   await field('Generation timeout').fill('15');
-  await page.getByLabel('Generation API key', { exact: true }).fill('fixture-generation-key');
+  await key.fill('fixture-generation-key');
   await button('Save generation provider').click();
   await expect(page.getByText('Generation provider saved.', { exact: true })).toBeVisible();
   await page.reload();
+  await button('Generated media settings').click();
   await expect(field('Generation background threshold')).toHaveValue('73');
-  await button('Edit generation provider retirement-generation').click();
+  await button('retirement-generation').click();
   await expect(field('Generation models')).toHaveValue('fixture-image');
-  await expect(page.getByLabel('Generation API key', { exact: true })).toHaveValue('');
+  await expect(key).toHaveValue('');
   await button('Test generation connection').click();
   await expect(page.getByText('Verified', { exact: true })).toBeVisible();
   await button('Remove generation provider').click();
   await button('Cancel removal').click();
-  await expect(button('Edit generation provider retirement-generation')).toBeVisible();
+  await expect(button('retirement-generation')).toBeVisible();
   await button('Remove generation provider').click();
   await button('Confirm generation provider removal').click();
   await expect(page.getByText('Generation provider removed.', { exact: true })).toBeVisible();
   await page.reload();
-  await expect(page.getByText('Provider catalogue', { exact: true })).toBeVisible();
-  await expect(button('Edit generation provider retirement-generation')).toHaveCount(0);
+  await expect(button('Add custom generation provider')).toBeEnabled();
+  await expect(button('retirement-generation')).toHaveCount(0);
   assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
   assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
   return { backgroundThreshold: 73, credentialsVerified: true, persistedThenRemoved: true, legacyAssets: 0 };
@@ -934,7 +935,10 @@ async function verifyPhoneAlerts(page) {
     channel: 'chrome', args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`],
   });
   try {
-    const options = { viewport: { width: fixture.width, height: 850 } };
+    const options = {
+      viewport: { width: fixture.width, height: 850 },
+      ...(fixture.rerankingUrl || fixture.generationUrl ? { locale: 'en-US' } : {}),
+    };
     const paired = await browser.newContext(options);
     const first = await openBookmark(paired, fixture.operator);
     assert.equal(first.status, 204);
