@@ -50,8 +50,9 @@ export async function setCapabilitySetting(
   const result = await sdk.invoke("capabilities.settings.set", { id: item.id, enabled, revision: item.revision }) as unknown;
   const outcomes = ["applied", "restart_required", "apply_failed", "unchanged"];
   if (!isRecord(result) || !isCapabilitySetting(result.item) || result.item.id !== item.id ||
-    result.item.configured_enabled !== enabled || typeof result.outcome !== "string" ||
-    !outcomes.includes(result.outcome) || (result.message !== undefined && typeof result.message !== "string")) {
+    typeof result.outcome !== "string" || !outcomes.includes(result.outcome) ||
+    (result.outcome !== "apply_failed" && result.item.configured_enabled !== enabled) ||
+    (result.message !== undefined && typeof result.message !== "string")) {
     throw new Error("Gateway returned an unreadable capability receipt.");
   }
   return result as CapabilitySettingReceipt;
