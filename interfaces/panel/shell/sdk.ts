@@ -14,6 +14,7 @@ export type ConnectionState = {
   pairing: boolean;
   /** Desktop Remote uses device tokens stored in NSH Storage. */
   token_authorization?: true;
+  durable_layout_storage?: true;
   /** Public browser origin of the native connection, without credentials. */
   browser_origin?: string;
   /** Opaque host-issued identity for this actual live connection. */

@@ -3,6 +3,7 @@
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
 import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_NAVIGATION, SidebarAction, SidebarLabel, tabLabel } from "./panelLook";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import type { PanelView } from "./view";
@@ -23,19 +24,6 @@ const CHINESE_CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
   unavailable: "不可用",
 };
 
-const CHINESE_TABS: Record<string, string> = {
-  "aleph:overview": "概览",
-  "aleph:chat": "对话",
-  "aleph:sessions": "会话",
-  "aleph:projects": "项目",
-  "aleph:agents": "智能体",
-  "aleph:teams": "团队",
-  "aleph:memory-nebula": "记忆",
-  "aleph:capabilities": "能力",
-  "aleph:terminal": "终端",
-  "aleph:voice": "语音",
-};
-
 const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
   connecting: "bg-muted-foreground",
   connected: "bg-primary",
@@ -53,8 +41,7 @@ type SidebarModulesProps = {
 };
 
 export function SidebarModules(props: SidebarModulesProps) {
-  const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
-    ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  const label = (key: string) => tabLabel(key, props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key, props.chinese());
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   return (
@@ -64,13 +51,14 @@ export function SidebarModules(props: SidebarModulesProps) {
           {(slot) => (
             <If when={slot().state === "live"}
               else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · unavailable`)}</Text>}>
-              <Button
+              <SidebarAction
                 onPress={() => props.onOpen(slot().key)}
-                accessibilityLabel={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
-                class={`${row()} ${!props.settingsOpen() && slot().key === props.view()?.layout.active ? "bg-sidebar-accent" : "active:bg-muted"}`}
+                label={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
+                selected={!props.settingsOpen() && slot().key === props.view()?.layout.active}
+                class={DENSITY_CLASSES[props.density()].row}
               >
-                <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
-              </Button>
+                <SidebarLabel>{shown(label(slot().key))}</SidebarLabel>
+              </SidebarAction>
             </If>
           )}
         </Each>
@@ -101,7 +89,7 @@ export function Sidebar(props: SidebarModulesProps & {
 
   return (
     <View
-      class={`${props.compact() ? "w-14" : "w-52"} border-r border-sidebar-border bg-sidebar p-2 ${DENSITY_CLASSES[props.density()].gap}`}
+      class={`${props.compact() ? "w-14" : "w-52"} ${PANEL_NAVIGATION} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
       style={glassChrome(props.theme.mode(), props.theme.material())}
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >

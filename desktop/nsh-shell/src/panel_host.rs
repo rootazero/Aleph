@@ -38,6 +38,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 pub(crate) mod artifact_save;
+mod layout_storage;
 mod remote;
 mod voice;
 use voice::{CaptureOwner, VoiceSlots};
@@ -54,13 +55,15 @@ const VOICE_AVAILABILITY: &str = "aleph.voice.availability";
 const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
 const AUTOSTART_STATUS: &str = "aleph.autostart.status";
 const AUTOSTART_SET: &str = "aleph.autostart.set";
-const FUNCTIONS: [&str; 6] = [
+const FUNCTIONS: [&str; 8] = [
     "aleph.rpc",
     "aleph.pair",
     "aleph.connect",
     "aleph.connection",
     VOICE_AVAILABILITY,
     artifact_save::BINDING_METHOD,
+    layout_storage::READ,
+    layout_storage::WRITE,
 ];
 
 #[derive(Deserialize)]
@@ -445,6 +448,9 @@ impl Shared {
                     "capture_transport": "desktop",
                 }));
             }
+            layout_storage::READ | layout_storage::WRITE => {
+                layout_storage::dispatch(&self.runtime, call)
+            }
             "aleph.connection" => {
                 let state = self.connection();
                 call.resolve(state);
@@ -493,6 +499,7 @@ impl Shared {
     fn connection(&self) -> Value {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
+        state["durable_layout_storage"] = json!(true);
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
         }
@@ -1007,7 +1014,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             handle.shared.connection(),
-            json!({ "state": "unavailable", "endpoint": "desktop-ipc", "subject": null, "pairing": false })
+            json!({
+                "state": "unavailable",
+                "endpoint": "desktop-ipc",
+                "subject": null,
+                "pairing": false,
+                "durable_layout_storage": true,
+            })
         );
     }
 
