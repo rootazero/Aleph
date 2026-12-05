@@ -6,7 +6,7 @@ import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
 import { CanvasDecks, type CanvasDeck } from "./CanvasDecks";
-import { playableDeckFrames, presentationClip, presentationViewport } from "./canvasGeometry";
+import { inkGeometry, playableDeckFrames, presentationClip, presentationViewport, type InkPoint } from "./canvasGeometry";
 import { canvasArrow, canvasExportBounds, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
 import { canvasSvg, type Reveal } from "./canvasExport";
 
@@ -28,6 +28,7 @@ type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
 type AnnotationTarget = { image: Shape; marks: Shape[]; bounds: [number, number, number, number]; size: [number, number] };
 
 type Drag = { shape: Shape; x: number; y: number };
+const MAX_INK_POINTS = 10_000; // Matches Core's per-stroke validation limit.
 
 function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps["style"]> }) {
   const origin = signal<string | null>(null);
@@ -140,7 +141,14 @@ export function CanvasEditor(props: {
     const current = slide();
     return current ? presentationViewport(current, viewport()) : { ...offset(), scale: 1 };
   };
+  const drawing = signal(false);
+  let ink: InkPoint[] | null = null;
   let drag: Drag | null = null;
+  function cancelGesture() {
+    ink = null;
+    drag = null;
+    preview.set(null);
+  }
   let mounted = true;
   let frame = { width: 400, height: 300 };
   const active = () => mounted && props.sdk.active();
@@ -237,8 +245,7 @@ export function CanvasEditor(props: {
     refreshing = true;
     ready.set(false);
     notice.set(null);
-    preview.set(null);
-    drag = null;
+    cancelGesture();
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const reply = await props.sdk.invoke("canvas.get", params());
@@ -558,31 +565,52 @@ export function CanvasEditor(props: {
     const { x, y } = offset();
     const localX = event.locationX - x;
     const localY = event.locationY - y;
+    editingText.set(null);
+    if (drawing()) {
+      ink = [[localX, localY, 0.5]];
+      selection.set(null);
+      return;
+    }
     const shape = ordered().reverse().find((shape) => localX >= shape.x && localX <= shape.x + shape.w
       && localY >= shape.y && localY <= shape.y + shape.h);
     selection.set(shape?.id ?? null);
-    editingText.set(null);
     drag = shape ? { shape, x: localX, y: localY } : null;
   }
 
   function move(event: GestureResponderEvent) {
-    if (!drag) return;
     const { x, y } = offset();
-    preview.set({ ...drag.shape, x: drag.shape.x + event.locationX - x - drag.x, y: drag.shape.y + event.locationY - y - drag.y });
+    const localX = event.locationX - x;
+    const localY = event.locationY - y;
+    if (ink) {
+      if (ink.length >= MAX_INK_POINTS) return;
+      const [lastX, lastY] = ink[ink.length - 1];
+      if (localX === lastX && localY === lastY) return;
+      ink.push([localX, localY, 0.5]);
+      const geometry = inkGeometry(ink);
+      if (geometry) preview.set({ id: "ink-preview", type: "ink", z: "a1", ...geometry });
+    } else if (drag) {
+      preview.set({ ...drag.shape, x: drag.shape.x + localX - drag.x, y: drag.shape.y + localY - drag.y });
+    }
   }
 
   function release() {
     const shape = preview();
-    if (shape && drag && (shape.x !== drag.shape.x || shape.y !== drag.shape.y)) upsert(shape);
-    drag = null;
-    preview.set(null);
+    const moving = drag;
+    const drawingInk = ink !== null;
+    cancelGesture();
+    if (!shape) return;
+    if (drawingInk) {
+      const z = model.nextZ();
+      if (typeof z === "string") upsert({ ...shape, id: newIdempotencyKey(), z });
+    } else if (moving && (shape.x !== moving.shape.x || shape.y !== moving.shape.y)) {
+      upsert(shape);
+    }
   }
 
   const stopUpdates = props.sdk.on("canvas.updated", ({ topic, data }) => {
     if (!active() || topic !== "canvas.updated") return;
     if (model.observe(props.canvasId, data, ready())) {
-      drag = null;
-      preview.set(null);
+      cancelGesture();
       editingText.set(null);
       publish();
     }
@@ -601,6 +629,10 @@ export function CanvasEditor(props: {
         <Button disabled={!ready()} onPress={() => add("note")}><Text>Add note</Text></Button>
         <Button disabled={!ready()} onPress={() => add("text")}><Text>Add text</Text></Button>
         <Button disabled={!ready()} onPress={() => add("frame")}><Text>Add slide frame</Text></Button>
+        <Button disabled={!ready()} selected={drawing()} onPress={() => {
+          cancelGesture();
+          drawing.set(!drawing());
+        }}><Text>{drawing() ? "Select shapes" : "Draw ink"}</Text></Button>
         <Button disabled={!ready()} onPress={() => add("ai_image_frame")}><Text>Add image frame</Text></Button>
         <Button disabled={!ready() || uploading()} onPress={() => void addImage()}><Text>{uploading() ? "Uploading image…" : "Add image"}</Text></Button>
         <Button disabled={!ready()} onPress={() => dispatch(model.undo())}><Text>Undo</Text></Button>
@@ -627,7 +659,7 @@ export function CanvasEditor(props: {
       <CanvasDecks decks={() => document()?.canvas.decks ?? []}
         frames={() => ordered().filter(shape => shape.type === "frame")}
         ready={() => ready() && !saving()} commit={op => commit(op)}
-        present={deck => { drag = null; preview.set(null); presentation.set({ deck, index: 0 }); }} />
+        present={deck => { cancelGesture(); presentation.set({ deck, index: 0 }); }} />
       <If when={notice()}><Text>{notice()}</Text></If>
       <If when={platform.os !== "web" && ordered().some((shape) => shape.type === "html" && shape.asset_id)}>
         <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label="Open Canvas HTML in browser" />
@@ -690,7 +722,7 @@ export function CanvasEditor(props: {
         onResponderGrant={grant}
         onResponderMove={move}
         onResponderRelease={release}
-        onResponderTerminate={() => { drag = null; preview.set(null); }}
+        onResponderTerminate={cancelGesture}
         onWheel={(event) => { if (!slide()) offset.set({ x: offset().x - event.delta.x, y: offset().y - event.delta.y }); }}
         draw={(cx, size) => {
           frame = size;
@@ -711,6 +743,7 @@ export function CanvasEditor(props: {
             drawShape(cx, moving?.id === shape.id ? moving : shape, selection() === shape.id, getOutline,
               shape.type === "image" && shape.asset_id ? sources.get(`image:${shape.asset_id}`) : undefined);
           }
+          if (ink && moving) drawShape(cx, moving, false, getOutline);
         }}
       />
       <Each of={platform.os === "web" ? ordered().filter((shape) => shape.type === "html" && shape.asset_id) : []}

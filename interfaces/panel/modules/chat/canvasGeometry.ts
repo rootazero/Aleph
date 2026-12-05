@@ -1,4 +1,21 @@
 type Bounds = { x: number; y: number; w: number; h: number };
+export type InkPoint = [number, number, number];
+
+export function inkGeometry(points: InkPoint[]): (Bounds & { points: InkPoint[] }) | null {
+  if (points.length < 2) return null;
+  let [x, y] = points[0];
+  let right = x;
+  let bottom = y;
+  for (const [px, py] of points) {
+    x = Math.min(x, px);
+    y = Math.min(y, py);
+    right = Math.max(right, px);
+    bottom = Math.max(bottom, py);
+  }
+  if (right === x && bottom === y) return null;
+  return { x, y, w: Math.max(1, right - x), h: Math.max(1, bottom - y),
+    points: points.map(([px, py, pressure]) => [px - x, py - y, pressure]) };
+}
 
 export function presentationViewport(slide: Bounds, viewport: { width: number; height: number }) {
   if (slide.w <= 0 || slide.h <= 0 || viewport.width <= 0 || viewport.height <= 0) return { scale: 1, x: 0, y: 0 };
