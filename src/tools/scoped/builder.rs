@@ -47,6 +47,7 @@ impl ScopedToolService {
             capability_policy: inner.canonical_facade().map(|facade| facade.policy()),
             canonical_facade: inner.canonical_facade(),
             live_builtin_allowlist: &[],
+            code_mode_service: std::sync::Weak::new(),
             visible_mcp_servers: inner.visible_mcp_servers(),
             inner,
             allowed,

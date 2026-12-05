@@ -111,6 +111,7 @@ fn is_descriptorless_plugin_compat(tool: &dyn LoopTool) -> bool {
 /// `allowed` is a set of permitted tool names. Empty = allow-all.
 pub struct ScopedToolService {
     pub(super) inner: Arc<LoopToolRegistry>,
+    pub(super) code_mode_service: std::sync::Weak<Self>,
     /// Optional link to the unique canonical capability store, not a second map.
     /// `None` is projection-only fixture construction; production must bind the
     /// store before building either primary or subagent parent views.
@@ -223,9 +224,64 @@ struct SkillPregrantPolicy {
 
 tokio::task_local! {
     static SKILL_PREGRANT_VALIDATION: (Arc<crate::skill::provider::SkillPregrant>, bool);
+    pub(super) static PINNED_CODE_WORKER_INPUT: String;
+    pub(super) static PINNED_ACP_WORKER_CANCEL: CancellationToken;
+}
+
+pub(crate) fn pinned_acp_worker_cancel() -> Option<CancellationToken> {
+    PINNED_ACP_WORKER_CANCEL.try_with(Clone::clone).ok()
+}
+
+pub(crate) fn is_pinned_worker_launch() -> bool {
+    PINNED_CODE_WORKER_INPUT
+        .try_with(|name| name == "subagent")
+        .unwrap_or(false)
 }
 
 impl ScopedToolService {
+    pub(crate) fn into_code_mode_service(mut self) -> Arc<Self> {
+        Arc::new_cyclic(|service| {
+            self.code_mode_service = service.clone();
+            self
+        })
+    }
+
+    pub(crate) async fn execute_code_mode_child(
+        &self,
+        name: &str,
+        input: Value,
+        cancel: CancellationToken,
+        claim: crate::tools::concurrency::ConcurrencyClaim,
+    ) -> Result<ToolOutput, ToolError> {
+        use crate::tools::execution_journal::ExecutionJournal;
+        let parent = ExecutionJournal::in_handler().ok_or_else(|| ToolError::PermissionDenied {
+            name: name.into(),
+            reason: "Code Mode requires a journaled parent call".into(),
+        })?;
+        parent
+            .dispatch_child_with_claim(name, claim, self.execute_with_cancel(name, input, cancel))
+            .await
+    }
+    pub(crate) async fn execute_code_worker_child(
+        &self,
+        name: &str,
+        input: Value,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolError> {
+        use crate::tools::execution_journal::ExecutionJournal;
+        let parent = ExecutionJournal::in_handler().ok_or_else(|| ToolError::PermissionDenied {
+            name: name.into(),
+            reason: "Code workers require a journaled parent call".into(),
+        })?;
+        parent
+            .dispatch_child(
+                name,
+                PINNED_CODE_WORKER_INPUT
+                    .scope(name.into(), self.execute_with_cancel(name, input, cancel)),
+            )
+            .await
+    }
+
     /// Run any probe whose cached verdict is missing or expired, then snapshot.
     ///
     /// Nothing else in the process drives `ToolHealthCache::refresh`, so without

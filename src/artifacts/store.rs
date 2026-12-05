@@ -698,6 +698,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_candidates_with_the_same_filename_keep_separate_contents() {
+        let (store, _guard) = test_store();
+        let publish = |bytes: &'static [u8]| {
+            store.put(
+                SESSION,
+                Some("same-run"),
+                ArtifactOrigin::Outbound,
+                "worker.diff",
+                "text/x-diff",
+                bytes,
+            )
+        };
+        let (first, second) =
+            tokio::join!(publish(b"first candidate"), publish(b"second candidate"));
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(
+            store.read(SESSION, &first.id).await.unwrap().1,
+            b"first candidate"
+        );
+        assert_eq!(
+            store.read(SESSION, &second.id).await.unwrap().1,
+            b"second candidate"
+        );
+    }
+
+    #[tokio::test]
     async fn put_then_read_roundtrips() {
         let (store, _guard) = test_store();
         let record = store

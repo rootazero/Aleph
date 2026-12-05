@@ -376,13 +376,13 @@ pub fn parse_input(input: &str) -> ParsedInput {
                 "/think" => SessionKnob::Think,
                 _ => SessionKnob::Memory,
             };
-            // A blank arg → `None` (the handler prints the current value plus
-            // usage), mirroring the `/tools` convention. Any non-blank value is
-            // forwarded verbatim and lowercased: the SERVER validates it, and a
-            // client-side allowlist would silently refuse ids the server has
-            // learned about since this binary was built — the same failure mode
-            // `select_model`'s catalog carve-out avoids.
-            let value = (!args.is_empty()).then(|| args.to_lowercase());
+            let value = (!args.is_empty()).then(|| {
+                if knob == SessionKnob::Mode {
+                    args.to_owned()
+                } else {
+                    args.to_lowercase()
+                }
+            });
             ParsedInput::Local(LocalCommand::Knob { knob, value })
         }
         "/sessions" | "/resume" => ParsedInput::Local(LocalCommand::Sessions),
@@ -737,6 +737,46 @@ mod tests {
             ParsedInput::Local(LocalCommand::Knob {
                 knob: SessionKnob::Mode,
                 value: Some("default".to_string())
+            })
+        );
+    }
+
+    #[test]
+    fn mode_command_matches_exact_word_and_keeps_argument_boundaries() {
+        assert_eq!(parse_input("/modeX"), ParsedInput::Gateway("/modeX".into()));
+        assert_eq!(
+            parse_input("/mode"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: None,
+            })
+        );
+        assert_eq!(
+            parse_input("/mode code"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("code".into()),
+            })
+        );
+        assert_eq!(
+            parse_input("/MODE Design"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("Design".into()),
+            })
+        );
+        assert_eq!(
+            parse_input("/mode code extra"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("code extra".into()),
+            })
+        );
+        assert_eq!(
+            parse_input("/mode default"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("default".into()),
             })
         );
     }
