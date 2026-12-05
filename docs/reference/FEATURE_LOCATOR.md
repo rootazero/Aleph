@@ -1414,6 +1414,10 @@ Panel 和 TUI 的会话模式命令使用 Core 的模式目录，入口见 §5.1
 - **状态**：✅ 已实现。**关键事实**：'plugins' 在代码里属于 **`src/extension/`**（plugin 是 extension 的一种 kind），不是独立的 plugins 源码目录。**硬化（2026-06-17）**：① WASM hook 执行已连线——`loader.rs::execute_hook` 不再返回 "not yet implemented"，而是复用 WASM runtime 的 `call_tool`（hook = 导出函数），`execute_plugin_hook` 补齐 auto-load 与 `call_plugin_tool` 对称；② marketplace 完整性校验 `installer.rs::verify_plugin_integrity` 修复静默跳过——walk 错误 / `strip_prefix` 失败现在硬失败（此前 `filter_map(ok)` 会把不可读文件排除出哈希 → 篡改归档可绕过校验）。
 #### 当前实现 / Current implementation
 
+NSH Panel「设置 → 插件」由桌面和 Web 共用，沿用 Shell 的导航、内容区、外观和语言。安装对话框支持 Git URL、市场插件名称及目录搜索。插件、市场注册和目录各自读取，写入后向 Core 回读受影响的状态。修改入口和状态协调分别见 [GatewayPlugins](../../interfaces/panel/shell/GatewayPlugins.tsx) 与 [gatewayPluginSettings](../../interfaces/panel/shell/gatewayPluginSettings.ts)。
+
+Desktop and Web share the NSH Plugins settings page and inherit the Shell navigation, content pane, appearance, and locale. The install dialog accepts a Git URL or marketplace plugin name and can search the catalog. Installed plugins, marketplace registrations, and catalog offers have independent reads. The Panel reads affected state back from Core after writes. [GatewayPlugins](../../interfaces/panel/shell/GatewayPlugins.tsx) · [gatewayPluginSettings](../../interfaces/panel/shell/gatewayPluginSettings.ts) · [验收回执 / Verification](../superpowers/runs/2026-12-05-nsh-panel-plugin-settings-verification.md)
+
 `AdapterRegistry` 为发现、暂存安装、设置校验和重载提供同一份声明，扫描器复用注册表的候选标记。Claude Code 的 Markdown 命令和 Agent 支持显式单文件路径，包设置通过 `import_diagnostics` 标出。Pi 所选 Markdown 技能和提示词、DSH 字面量 MCP 和技能均走既有注册和启用链路。Git、本地目录、市场和 ZIP 安装先暂存校验再发布。在线 CLI 的 ZIP 与 GitHub Release 保留请求的作用域。
 
 Discovery, staged installation, settings validation and reload consume the same `AdapterRegistry` declarations. The scanner uses the registry's candidate markers. Claude Code Markdown commands and agents accept explicit file paths, and `import_diagnostics` identifies package settings. Selected Pi Markdown resources and literal DSH MCP and skills use the existing activation paths. Git, local directory, marketplace, and ZIP installs stage and validate candidates before publication. Online CLI ZIP and GitHub release installs retain the requested scope.
@@ -5371,6 +5375,7 @@ The single `--execute` under the explicit 120-second authorization ran as `dd6f8
 - **代码锚点 / Code**：`desktop/nsh-shell/src/app.rs`（窗口与命令）、`local_service.rs`（本机服务）、`connect_form.rs` / `target_store.rs`（连接）、`deep_link.rs` / `external_link.rs`（链接）、`perm_monitor.rs`（macOS 授权）、`update.rs`（签名更新）。`desktop/host/src/local_server/admission.rs` 校验已就绪的 Gateway 和 Panel 协议。
 - **本机服务归属 / Local service ownership**：[宿主子进程](../../desktop/host/src/local_server.rs)通过私有管道请求有序停机。复用的兼容 Gateway 保留原启动者的生命周期。/ The host waits for its bundled child to exit before switching to Remote, quitting with stop, or installing an update.
 - **Panel 与发版 / Panel and release**：`shared/protocol/src/panel_shell.rs` 定义桥契约。`just panel-tsx-stage` 生成 NSH Web 资源，Core 经 `bundled-web-panel` 内嵌，`just shell-build` 和 `.github/workflows/aleph-app-release.yml` 打包。 / Stage the NSH Web assets, embed them in Core, then rebuild the NSH package. [Desktop shell](DESKTOP_SHELL.md) · [Release and rollback](RELEASE.md)
+- **插件设置验收 / Plugins settings verification**：原生 NSH Shell 通过 Desktop IPC 连接真实 Core。NSH Web 共用设置组件，经 Gateway Web v1 连接。 / The native NSH Shell uses real Desktop IPC, and the shared NSH Web settings use Gateway Web v1. [设置入口 / Settings](../../interfaces/panel/shell/Settings.tsx) · [实机驱动 / Native driver](../../qa/nsh_s2_shell/plugin_settings_desktop.py)
 
 ### 7.6 核心侧连线与 daemon 消费者 (Core Wiring & Daemon Consumers)
 
