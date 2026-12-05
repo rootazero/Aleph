@@ -1,0 +1,227 @@
+import { cleanup, signal } from "nsh";
+import { newIdempotencyKey } from "../modules/chatIdempotency";
+import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
+
+export type Plugin = {
+  name: string;
+  selector?: string;
+  scope_kind?: string;
+  version: string;
+  description?: string;
+  enabled: boolean;
+  origin: string;
+  status: string;
+  status_detail?: string;
+  import_diagnostics?: { message: string }[];
+  usage?: { calls?: number | null; last_used?: string | null };
+};
+
+export type Marketplace = {
+  name: string;
+  source: string;
+  type?: string;
+  removable?: boolean;
+  unremovable_reason?: string;
+};
+
+export type Offer = {
+  marketplace: string;
+  name: string;
+  version: string;
+  description: string;
+  installable: boolean;
+  unavailable_reason?: string;
+};
+
+type Browse = { plugins: Offer[]; problems: { marketplace: string; reason: string }[] };
+type Target = { name: string; selector?: string };
+
+export type PluginOperation =
+  | { kind: "install"; source: string }
+  | { kind: "installOffer"; name: string; marketplace: string }
+  | { kind: "update" | "uninstall"; target: Target }
+  | { kind: "legacyActivation"; target: Target; enabled: boolean }
+  | { kind: "addMarket"; source: string }
+  | { kind: "removeMarket"; name: string }
+  | { kind: "syncMarket"; name?: string };
+
+type Receipt = {
+  ok?: boolean;
+  name?: string;
+  source?: string;
+  updated?: boolean;
+  runtimeError?: string | null;
+  warnings?: string[];
+  selector?: string;
+  plugin?: Plugin;
+};
+
+export type PluginWriteResult =
+  | { kind: "ignored" }
+  | { kind: "unknown" }
+  | { kind: "rejected"; error: string }
+  | { kind: "confirmed"; receipt: Receipt; syncError?: string; refreshIssue?: "read" | "selector" };
+
+type ResourceKey = "plugins" | "markets" | "catalog";
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const unknownWrite = (error: unknown) => !(error instanceof RpcError) || error.code === HOST_UNAVAILABLE;
+export const offerKey = (offer: { marketplace: string; name: string }) => JSON.stringify([offer.marketplace, offer.name]);
+
+function inventory<T>(read: () => Promise<T>, active: () => boolean) {
+  const data = signal<T | null>(null);
+  const error = signal("");
+  const reading = signal(false);
+  let revision = 0;
+
+  const refresh = async () => {
+    if (!active()) return false;
+    const request = ++revision;
+    reading.set(true);
+    try {
+      const value = await read();
+      if (!active() || request !== revision) return false;
+      data.set(value);
+      error.set("");
+      return true;
+    } catch (failure) {
+      if (active() && request === revision) error.set(errorText(failure));
+      return false;
+    } finally {
+      if (active() && request === revision) reading.set(false);
+    }
+  };
+  return { data, error, reading, refresh };
+}
+
+function command(operation: PluginOperation): [string, Record<string, unknown>, ResourceKey[]] {
+  switch (operation.kind) {
+    case "install": return ["plugin.install", { source: operation.source }, ["plugins"]];
+    case "installOffer": return ["plugin.marketplace.install", { name: operation.name, marketplace: operation.marketplace }, ["plugins"]];
+    case "update": return ["plugin.update", operation.target, ["plugins"]];
+    case "uninstall": return ["plugins.uninstall", operation.target, ["plugins"]];
+    case "legacyActivation": return [operation.enabled ? "plugins.enable" : "plugins.disable", operation.target, ["plugins"]];
+    case "addMarket": return ["plugin.marketplace.add", { source: operation.source }, ["markets", "catalog"]];
+    case "removeMarket": return ["plugin.marketplace.remove", { name: operation.name }, ["markets", "catalog"]];
+    case "syncMarket": return ["plugin.marketplace.update", operation.name ? { name: operation.name } : {}, ["catalog"]];
+  }
+}
+
+export function createGatewayPluginSettings(sdk: PanelSdk) {
+  const writing = signal(false);
+  const recovery = signal<ResourceKey[]>([]);
+  const query = signal("");
+  const savedMarkets = signal<Marketplace[]>([]);
+  const installedOffers = signal<Record<string, string>>({});
+  let mounted = true;
+  const active = () => mounted && sdk.active();
+  cleanup(() => { mounted = false; });
+
+  const plugins = inventory(async () => (await sdk.invoke("plugins.list") as { plugins: Plugin[] }).plugins, active);
+  const markets = inventory(async () => (await sdk.invoke("plugin.marketplace.list") as { marketplaces: Marketplace[] }).marketplaces, active);
+  const catalog = inventory(() => sdk.invoke("plugin.marketplace.browse", { query: query() }) as Promise<Browse>, active);
+  let requested: { query: string; result: Promise<boolean> } | undefined;
+  let catalogViewed = false;
+
+  async function readMarkets() {
+    const ok = await markets.refresh();
+    if (ok) savedMarkets.set([]);
+    return ok;
+  }
+
+  function search(value: string, fresh = false) {
+    const next = value.trim();
+    catalogViewed = true;
+    if (!fresh && requested?.query === next) return requested.result;
+    query.set(next);
+    const result = catalog.refresh();
+    requested = { query: next, result };
+    void result.then(() => { if (requested?.result === result) requested = undefined; });
+    return result;
+  }
+
+  function read(key: ResourceKey, fresh = false) {
+    switch (key) {
+      case "plugins": return plugins.refresh();
+      case "markets": return readMarkets();
+      case "catalog": return search(query(), fresh);
+    }
+  }
+
+  async function refresh() {
+    const waiting = recovery();
+    const keys: ResourceKey[] = catalogViewed || waiting.includes("catalog")
+      ? ["plugins", "markets", "catalog"] : ["plugins", "markets"];
+    const results = await Promise.all(keys.map((key) => read(key, waiting.includes(key))));
+    if (active() && recovery() === waiting) recovery.set(waiting.filter((key) => !results[keys.indexOf(key)]));
+  }
+
+  async function invoke(method: string, params: Record<string, unknown>) {
+    return await sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() }) as Receipt;
+  }
+
+  async function write(operation: PluginOperation): Promise<PluginWriteResult> {
+    if (!active() || writing() || recovery().length) return { kind: "ignored" };
+    writing.set(true);
+    const [method, params, affected] = command(operation);
+    try {
+      let receipt: Receipt;
+      try {
+        receipt = await invoke(method, params);
+      } catch (error) {
+        if (!active()) return { kind: "ignored" };
+        if (!unknownWrite(error)) return { kind: "rejected", error: errorText(error) };
+        recovery.set(affected);
+        return { kind: "unknown" };
+      }
+      if (!active()) return { kind: "ignored" };
+
+      const installing = operation.kind === "install" || operation.kind === "installOffer";
+      const selector = receipt.plugin?.selector ?? receipt.selector;
+      if (receipt.ok !== true && !(installing && selector && receipt.ok !== false)) {
+        return { kind: "rejected", error: "Core did not confirm the change." };
+      }
+
+      let syncError: string | undefined;
+      if (operation.kind === "addMarket") {
+        if (!receipt.name) {
+          syncError = "Core did not return the registered marketplace name.";
+        } else {
+          const name = receipt.name;
+          savedMarkets.set([...savedMarkets().filter((row) => row.name !== name), { name, source: receipt.source ?? operation.source }]);
+          try {
+            if ((await invoke("plugin.marketplace.update", { name })).ok !== true) {
+              syncError = "Core did not confirm marketplace sync.";
+            }
+          } catch (error) {
+            syncError = errorText(error);
+          }
+        }
+      }
+      if (!active()) return { kind: "ignored" };
+
+      const keys = affected.filter((key) => key !== "catalog" || catalogViewed);
+      if (operation.kind === "installOffer" && selector) {
+        installedOffers.set({ ...installedOffers(), [offerKey(operation)]: selector });
+      }
+      const results = await Promise.all(keys.map((key) => read(key, true)));
+      if (!active()) return { kind: "ignored" };
+      const missed = keys.filter((_, index) => !results[index]);
+      if (missed.length) {
+        recovery.set(missed);
+        return { kind: "confirmed", receipt, syncError, refreshIssue: "read" };
+      }
+      if (installing && (!selector || !plugins.data()?.some((plugin) => plugin.selector === selector))) {
+        recovery.set(["plugins"]);
+        return { kind: "confirmed", receipt, refreshIssue: "selector" };
+      }
+      return { kind: "confirmed", receipt, syncError };
+    } finally {
+      if (active()) writing.set(false);
+    }
+  }
+
+  return { plugins, markets, catalog, writing, recovery, active, savedMarkets, installedOffers, refresh, search, write };
+}
+
+export type GatewayPluginSettings = ReturnType<typeof createGatewayPluginSettings>;

@@ -1782,6 +1782,95 @@ test("Gateway plugins keep inventory after install and uninstall refusals", asyn
   expect(app.shows("direct-plugin 1.0.0")).toBe(true);
 });
 
+const settingsPlugin = {
+  name: "manifest-id", selector: "g:manifest-id", scope_kind: "global", version: "1.0.0",
+  enabled: true, origin: "marketplace", status: "ready",
+};
+const settingsOffer = {
+  marketplace: "second-market", name: "catalog-name", version: "1.0.0",
+  description: "Fixture offer", installable: true,
+};
+
+async function openPluginSettings(answers: Answers, rpc?: ReturnType<typeof gateway>["aleph.rpc"]) {
+  const handlers = gateway(answers);
+  const app = await openPanel({ host: { handlers: { ...handlers, ...(rpc && { "aleph.rpc": rpc }) } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Plugins");
+  return app;
+}
+
+test("Plugin Settings inventories settle independently", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [settingsPlugin] }),
+    "plugin.marketplace.list": () => new FixtureRefusal("Fixture market read failed"),
+  });
+  await app.waitFor("Fixture market read failed");
+  expect(app.shows("manifest-id 1.0.0")).toBe(true);
+});
+
+test("Plugin Settings offer installs reconcile the exact receipt", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [project] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [] }),
+    "plugin.marketplace.browse": () => ({ plugins: [{ ...settingsOffer, marketplace: "first-market" }, settingsOffer], problems: [] }),
+    "plugin.marketplace.install": (params) => {
+      expect(params).toMatchObject({ name: "catalog-name", marketplace: "second-market" });
+      return { ok: true, selector: settingsPlugin.selector };
+    },
+  });
+  await app.press("Search marketplaces");
+  await app.press("label:Install plugin catalog-name from second-market");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Core did not confirm the installed plugin in the inventory.");
+  expect(app.shows("Plugin installed.")).toBe(false);
+  expect(rpcCalls(app, "plugin.marketplace.install")).toBe(1);
+});
+
+test("Plugin Settings registration survives sync and list errors", async () => {
+  let registered = false;
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => registered ? new FixtureRefusal("Fixture refresh failed") : { marketplaces: [] },
+    "plugin.marketplace.add": () => {
+      registered = true;
+      return { ok: true, name: "canonical-market", source: "fixture://market" };
+    },
+    "plugin.marketplace.update": (params) => {
+      expect(params).toMatchObject({ name: "canonical-market" });
+      return new FixtureRefusal("Fixture sync failed");
+    },
+  });
+  await app.type("label:Marketplace source", "fixture://market");
+  await app.press("Add marketplace");
+  await app.waitFor("Fixture sync failed");
+  expect(app.shows("canonical-market")).toBe(true);
+  expect(rpcCalls(app, "plugin.marketplace.update")).toBe(1);
+});
+
+test("Plugin Settings unknown writes require the affected inventory", async () => {
+  let installs = 0;
+  const handlers = gateway({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => installs ? new FixtureRefusal("Unrelated market outage") : { marketplaces: [] },
+  });
+  const app = await openPluginSettings({}, (call) => {
+    if (call.method !== "plugin.install") return handlers["aleph.rpc"](call);
+    installs++;
+    return Promise.resolve({ error: { code: -32090, message: "Fixture receipt lost" } });
+  });
+  await app.type("label:Plugin install source", "catalog-name");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  await app.waitFor("The outcome is unknown. Refresh plugins before repeating the change.");
+  expect(installs).toBe(1);
+  await app.press("Refresh plugins");
+  await app.waitFor("Unrelated market outage");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  expect(installs).toBe(2);
+});
+
 test("Gateway Skills keeps inventory after install and removal refusals", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
