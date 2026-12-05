@@ -47,6 +47,8 @@ use voice::{CaptureOwner, VoiceSlots};
 #[cfg(feature = "tsx-panel")]
 pub(crate) const IPC_ENV: &str = "ALEPH_SHELL_PANEL_IPC";
 
+pub(crate) const PANEL_APP_ID: &str = "com.aleph.panel";
+
 /// The endpoint the Panel keys its saved layout by. Not the socket path: the
 /// Gateway binds a fresh path on every start, and the layout must survive one.
 const ENDPOINT: &str = "desktop-ipc";

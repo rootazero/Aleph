@@ -41,7 +41,7 @@ pub(super) fn dispatch(runtime: &tokio::runtime::Handle, mut call: HostCall) {
         let result = nsh_engine::support_dir()
             .ok_or_else(|| io::Error::other("Panel data directory is unavailable"))
             .and_then(|root| {
-                let dir = root.join(super::super::panel_surface::PANEL_APP_ID);
+                let dir = root.join(super::PANEL_APP_ID);
                 match request.value {
                     Some(value) => save(&dir, request.key, value).map(|()| Value::Null),
                     None => read(&dir, &request.key).map(|value| json!(value)),

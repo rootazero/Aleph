@@ -18,7 +18,7 @@ use nsh_engine::HostChannel;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::panel_host;
+use crate::panel_host::{self, PANEL_APP_ID};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -38,7 +38,6 @@ const TARGET_PROP: &str = "gateway";
 const WINDOW_TOP: &str = "windowTop";
 const AUTOSTART: &str = "autostart";
 
-pub(crate) const PANEL_APP_ID: &str = "com.aleph.panel";
 const BUNDLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../interfaces/panel/out-bundle/bundle.js"
