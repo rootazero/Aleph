@@ -18,7 +18,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   const loadError = signal("");
   const unsupported = signal(false);
   const writing = signal<string | null>(null);
-  const notice = signal<{ id: string; text: string } | null>(null);
+  const notice = signal<{ id: string; text(chinese?: boolean): string } | null>(null);
   let mounted = true;
   const active = () => mounted && sdk.active();
   let revision = 0;
@@ -56,14 +56,14 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       const receipt = await setCapabilitySetting(sdk, item, enabled);
       if (!active()) return { kind: "ignored" };
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
-      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      notice.set({ id: item.id, text: (chinese) => capabilityReceiptMessage(receipt, chinese) });
       return { kind: "confirmed", receipt };
     } catch (error) {
       if (!active()) return { kind: "ignored" };
       const conflict = capabilityRevisionConflict(error);
       const text = conflict ? "This setting changed. Review its current value and try again."
         : error instanceof Error ? error.message : String(error);
-      notice.set({ id: item.id, text });
+      notice.set({ id: item.id, text: (chinese) => conflict && chinese ? "此设置已变更。请核对当前值后重试。" : text });
       reloadPending = true;
       return !(error instanceof RpcError) || error.code === HOST_UNAVAILABLE
         ? { kind: "unknown" } : { kind: "rejected", error: text, conflict };
@@ -121,7 +121,7 @@ export function CapabilityActivation(props: {
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>
             <If when={props.model.notice()?.id === item().id}>
-              <Text class="text-muted-foreground">{props.model.notice()?.text}</Text>
+              <Text class="text-muted-foreground">{props.model.notice()?.text()}</Text>
             </If>
           </View>
         )}

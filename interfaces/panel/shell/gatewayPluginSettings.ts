@@ -13,7 +13,7 @@ export type Plugin = {
   status: string;
   status_detail?: string;
   import_diagnostics?: { message: string }[];
-  usage?: { calls?: number | null; last_used?: string | null };
+  usage?: { calls?: number | null; last_used_at?: string | null };
 };
 
 export type Marketplace = {
@@ -229,13 +229,13 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
       ]);
       if (!active()) return { kind: "ignored" };
       const missed = keys.filter((_, index) => !results[index]);
+      if (installing && (missed.includes("plugins") || !selector || !plugins.data()?.some((plugin) => plugin.selector === selector))) {
+        recovery.set(["plugins"]);
+        return { kind: "confirmed", receipt, refreshIssue: "selector" };
+      }
       if (missed.length) {
         recovery.set(missed);
         return { kind: "confirmed", receipt, syncError, refreshIssue: "read" };
-      }
-      if (installing && (!selector || !plugins.data()?.some((plugin) => plugin.selector === selector))) {
-        recovery.set(["plugins"]);
-        return { kind: "confirmed", receipt, refreshIssue: "selector" };
       }
       return { kind: "confirmed", receipt, syncError };
     })) ?? { kind: "ignored" };
