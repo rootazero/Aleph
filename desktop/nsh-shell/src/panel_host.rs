@@ -1014,7 +1014,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             handle.shared.connection(),
-            json!({ "state": "unavailable", "endpoint": "desktop-ipc", "subject": null, "pairing": false })
+            json!({
+                "state": "unavailable",
+                "endpoint": "desktop-ipc",
+                "subject": null,
+                "pairing": false,
+                "durable_layout_storage": true,
+            })
         );
     }
 
