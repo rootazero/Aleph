@@ -27,6 +27,7 @@ import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
+import type { ReembedJob } from "./reembedJob";
 import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, MATERIALS, THEME_MODES } from "./prefs";
 
@@ -138,6 +139,7 @@ export function Settings(props: {
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  reembed: ReembedJob;
   onGatewayLanguage: (language: string | null) => void;
   onArchiveChatOpened: () => void;
 }) {
@@ -302,7 +304,9 @@ export function Settings(props: {
         </If>
         <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
         <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} chinese={props.chinese} wide={modelWide} />}</If>
-        <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} chinese={props.chinese} wide={modelWide} />}</If>
+        <If when={sdk && shows("embedding-providers")}>
+          {() => sdk && <GatewayEmbeddingProviders sdk={sdk} chinese={props.chinese} wide={modelWide} reembed={props.reembed} />}
+        </If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
