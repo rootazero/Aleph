@@ -600,6 +600,15 @@ def receipt(args):
         'web_index_sha256': sha256(args.web / 'index.html'),
         'web_assets': 'embedded' if args.embedded_web else 'directory',
     }
+    if args.web_source_sha:
+        manifest = out / 'web-assets.json'
+        manifest.write_text(json.dumps({
+            'source_sha': args.web_source_sha,
+            'build_source_dirty': args.web_source_dirty,
+            'files': {path.relative_to(args.web).as_posix(): sha256(path)
+                      for path in sorted(args.web.rglob('*')) if path.is_file()},
+        }, indent=2) + '\n', encoding='utf-8')
+        report['web_asset_manifest_sha256'] = sha256(manifest)
     preview_behavior = args.preview_bookmarks and args.gateway_behavior
     preview_settings = args.preview_bookmarks and any((
         args.provider_settings, args.embedding_settings, args.execution_settings,
@@ -1263,6 +1272,8 @@ def main():
     parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
+    parser.add_argument('--web-source-sha', help='source SHA used when building --web, to record with the asset digests')
+    parser.add_argument('--web-source-dirty', action='store_true', help='the --web build included uncommitted source changes')
     parser.add_argument('--embedded-web', action='store_true',
                         help='serve the Core-embedded Web assets and use --web for the reference digest only')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')

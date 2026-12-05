@@ -32,13 +32,14 @@ python3 qa/nsh_prefs/skill_settings.py \
   --appearance --warmup 1 --samples 2 --out "$SKILLS_NATIVE_RECEIPT"
 ```
 
-使用 [Web QA](../../../qa/nsh_s2_shell/run.py) 验证真实 Gateway 与 Chromium。`SKILLS_WEB` 指向候选检出的 `interfaces/panel/out-web/Aleph Panel`，`SKILLS_NODE_MODULES` 指向安装了 Playwright 的 `node_modules`。现有入口可通过 `--preview-bookmarks --viewport-width 390` 或 `1100` 检查旧书签。
+使用 [Web QA](../../../qa/nsh_s2_shell/run.py) 验证真实 Gateway 与 Chromium。`SKILLS_WEB` 指向候选检出的 `interfaces/panel/out-web/Aleph Panel`，`SKILLS_NODE_MODULES` 指向安装了 Playwright 的 `node_modules`。`--web-source-sha` 会把构建源码提交及全包文件摘要保存到 `web-assets.json`，构建时若含未提交源码则附加 `--web-source-dirty`。现有入口可通过 `--preview-bookmarks --viewport-width 390` 或 `1100` 检查旧书签。
 
-Use Web QA with the real Gateway and Chromium. Point `SKILLS_WEB` to the candidate's `interfaces/panel/out-web/Aleph Panel` and `SKILLS_NODE_MODULES` to the Playwright installation. Add `--preview-bookmarks --viewport-width 390` or `1100` to check legacy bookmarks.
+Use Web QA with the real Gateway and Chromium. Point `SKILLS_WEB` to the candidate's `interfaces/panel/out-web/Aleph Panel` and `SKILLS_NODE_MODULES` to the Playwright installation. With `--web-source-sha`, the driver writes the build source commit and per-file digests to `web-assets.json`. Include `--web-source-dirty` if the build contained uncommitted source changes. Add `--preview-bookmarks --viewport-width 390` or `1100` to check legacy bookmarks.
 
 ```sh
 python3 qa/nsh_s2_shell/run.py --server "$SKILLS_BUILD/aleph-server" \
   --skills-provider "$SKILLS_BUILD/aleph-skills-provider" --web "$SKILLS_WEB" \
+  --web-source-sha "$SKILLS_SOURCE_SHA" \
   --node-modules "$SKILLS_NODE_MODULES" --web-only --skill-settings --out "$SKILLS_WEB_RECEIPT"
 ```
 
@@ -61,9 +62,9 @@ Product checks used commit `b0c3ab6b6d2a6cdf328cea06381f264683d70cd5`. Native an
 | 原生主题与导航 / Native theme and navigation | 系统、浅色、深色、玻璃四种主题，英语与中文，大字体，460 × 760 窗口返回设置概览。 / System, light, dark and glass, both locales, large type, and return to the settings overview from a 460 × 760 window. |
 | Web / Web | 普通窄栏导航和旧书签 390、1100 px 三种场景均通过。三种场景均校验带修订的启停请求、作用域回执和 Core TOML。 / Passed narrow navigation and legacy bookmarks at 390 and 1100 px. All three checked the revisioned activation request, scope receipt and persisted Core TOML. |
 
-证据在工作树 `graphify-out/` 下，`qa-final-native-v5/skills.json` 与 `desktop-*.png` 记录原生验收，`qa-final-web-v3-{narrow,legacy-narrow,legacy-wide}/web-report.json` 与 `web-skill-settings-narrow.png` 记录 Web。Core 故障注入结果位于 `skills-incomplete-green.log`。
+证据在工作树 `graphify-out/` 下，`qa-final-native-v5/skills.json` 和 `desktop-*.png` 记录原生验收。`qa-final-web-v4-{narrow,legacy-narrow,legacy-wide}/` 分别保存 `web-report.json`、截图及 `web-assets.json`。三轮加载的 109 个包文件逐一核对一致，清单记录以上源码提交及干净的构建源，清单 SHA-256 为 `b169b78d71cba8f85356e9ba2e3a49dafe638dbb93ca6894060e07f9e002cca3`。Core 故障注入结果位于 `skills-incomplete-green.log`。
 
-Evidence is under `graphify-out/` in the worktree. `qa-final-native-v5/skills.json` and `desktop-*.png` record native acceptance. See `qa-final-web-v3-{narrow,legacy-narrow,legacy-wide}/web-report.json` and `web-skill-settings-narrow.png` for Web, and `skills-incomplete-green.log` for the Core fault injection.
+Evidence is under `graphify-out/` in the worktree. `qa-final-native-v5/skills.json` and `desktop-*.png` record native acceptance. Each `qa-final-web-v4-{narrow,legacy-narrow,legacy-wide}/` directory contains `web-report.json`, screenshots, and `web-assets.json`. All 109 package files matched across the three runs. The manifest records the product commit above and a clean build source. Its SHA-256 is `b169b78d71cba8f85356e9ba2e3a49dafe638dbb93ca6894060e07f9e002cca3`. See `skills-incomplete-green.log` for Core fault injection.
 
 验收在 macOS 完成。Linux 专用的 Rust 提供者测试未在本机执行，同一目录失效与恢复路径已在 macOS 的真实 Gateway 中注入故障验证。真实链路使用本地合成技能，安装、移除和依赖操作的边界由 headless 夹具验证。
 
