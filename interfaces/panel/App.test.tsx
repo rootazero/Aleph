@@ -4244,6 +4244,134 @@ test("desktop Chat persists session options and sends draft options on the first
   expect(rpcCalls(app, "sessions.patch")).toBe(2);
 });
 
+test("desktop Chat switches the mode with the /mode command without starting a turn", async () => {
+  let mode: string | null = "work";
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [{ name: "notes", hint: "Notes" }] }),
+    "config.get_tool_permissions": () => ({ mode: "work",
+      modes: [{ id: "chat" }, { id: "work" }, { id: "code" }, { id: "design" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode } }),
+    "sessions.patch": (params) => {
+      const { metadata } = params as { metadata: Record<string, string | null> };
+      if ("session_mode" in metadata) mode = metadata.session_mode;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/mode");
+  await app.waitFor("label:/mode code");
+  await app.press("label:/mode code");
+  expect(app.value("label:Message")).toBe("/mode code");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcParams(app, "sessions.patch").length === 1);
+  await app.waitFor("Mode · Code");
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+
+  // `/mode default` clears the override, and a mode Core adds later stays
+  // selectable through the same command.
+  await app.type("label:Message", "/mode default");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcParams(app, "sessions.patch").length === 2);
+  await app.waitFor("Mode · Default");
+  await app.type("label:Message", "/mode design");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcParams(app, "sessions.patch").length === 3);
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { session_mode: "code" } },
+    { session_key: "s-1", metadata: { session_mode: null } },
+    { session_key: "s-1", metadata: { session_mode: "design" } },
+  ]);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("the mode command lists the current mode and Core's options", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "work", modes: [{ id: "work" }, { id: "code" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode: "code" } }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/mode");
+  await app.submit("label:Message");
+  await app.waitFor("Mode: Code. Modes: Work, Code. Use /mode <id> or /mode default.");
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("a mode Core does not offer is refused and keeps the draft", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "work", modes: [{ id: "work" }, { id: "code" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode: "work" } }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/mode design");
+  await app.submit("label:Message");
+  await app.waitFor("Unknown mode: design. Choose work, code.");
+  expect(app.value("label:Message")).toBe("/mode design");
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("a refused mode patch keeps the draft and reports the error", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "work", modes: [{ id: "work" }, { id: "code" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode: "work" } }),
+    "sessions.patch": () => ({ session_key: "s-1", updated: false }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/mode code");
+  await app.submit("label:Message");
+  await app.waitFor("Could not confirm the conversation’s mode.");
+  expect(app.value("label:Message")).toBe("/mode code");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("a name that only starts like the mode command is an ordinary message", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/modeX");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("/modeX");
+});
+
+test("a stale mode reply leaves the new conversation and its draft intact", async () => {
+  let acknowledge!: () => void;
+  const held = new Promise<void>((resolve) => { acknowledge = resolve; });
+  const sessions = [{ key: "s-1", label: "Release notes", message_count: 3 }];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "config.get_tool_permissions": () => ({ mode: "work", modes: [{ id: "work" }, { id: "code" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode: "work" } }),
+    "sessions.patch": async () => {
+      await held;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/mode code");
+  const submitted = app.submit("label:Message");
+  try {
+    await app.waitUntil(() => rpcParams(app, "sessions.patch").length === 1);
+    sessions.splice(0, 1);
+    await app.host.send("aleph.event", { topic: "stream.session_updated",
+      data: { type: "session_updated", session_key: "s-1" } });
+    await app.waitFor("This conversation was deleted in another window.");
+    await app.type("label:Message", "a new question");
+  } finally {
+    acknowledge();
+    await submitted;
+  }
+  expect(app.shows("Could not confirm the conversation’s mode.")).toBe(false);
+  expect(app.value("label:Message")).toBe("a new question");
+  expect(app.shows("Mode · Code")).toBe(false);
+});
+
 test("desktop composer action buttons open selectable menus above the toolbar", async () => {
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{ provider: "fixture", model: "fast", provider_label: "Fixture", model_label: "Fast" }] }),
