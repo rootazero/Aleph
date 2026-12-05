@@ -60,6 +60,7 @@ export type Binding = { key: string } | "cleared";
 export type Prefs = {
   appearance: Appearance;
   diffViewMode: DiffViewMode;
+  typingSpeed: number;
   keybindings: Record<string, Binding>;
   stored: string;
   repair: "corrupt" | "unknown_version" | null;

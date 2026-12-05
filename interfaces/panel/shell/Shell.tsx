@@ -88,6 +88,7 @@ export function Shell() {
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
+  const typingSpeed = computed(() => (prefs() ?? readPrefs(null)).typingSpeed);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
   const paletteOpen = signal(false);
@@ -366,6 +367,13 @@ export function Shell() {
     const current = prefs();
     if (!current) return;
     const stored = PanelModel.setDiffViewMode(current.stored, mode);
+    if (stored) keepPrefs(stored);
+  };
+
+  const changeTypingSpeed = (speed: number) => {
+    const current = prefs();
+    if (!current) return;
+    const stored = PanelModel.setTypingSpeed(current.stored, speed);
     if (stored) keepPrefs(stored);
   };
 
@@ -658,6 +666,7 @@ export function Shell() {
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          typingSpeed={typingSpeed}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -678,6 +687,7 @@ export function Shell() {
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
                 onDiffViewMode={changeDiffViewMode}
+                onTypingSpeed={changeTypingSpeed}
                 view={view}
                 onMove={(key, forward) => edit((stored) => PanelModel.moveTab(stored, key, forward))}
                 onHidden={(key, hidden) => edit((stored) => PanelModel.setHidden(stored, key, hidden))}
@@ -732,6 +742,7 @@ function ModuleSlot(props: {
   revision: number; projectGeneration: number;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
+  typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
@@ -756,7 +767,7 @@ function ModuleSlot(props: {
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
-      return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
+      return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
