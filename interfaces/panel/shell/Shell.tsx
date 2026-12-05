@@ -398,7 +398,7 @@ export function Shell() {
     if (open === settingsOpen()) return;
     const replace = phoneOverlay() !== null || !open;
     phoneOverlay.set(null);
-    const section = desktopWorkbench() ? "general" : "all";
+    const section = "all";
     settingsSection.set(open ? section : null);
     if (platform.os === "web" && host.available() && view()) {
       navigateWeb(open ? { settings: section } : { section: null }, replace);
@@ -620,7 +620,7 @@ export function Shell() {
                 <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
                   density={() => current().density} chinese={chinese} onOpen={openModule} />
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "general"} chinese={chinese} select={selectSettingsSection} />
+                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection} />
               </If>
             </ChatSidebar>
           </If>
@@ -669,6 +669,8 @@ export function Shell() {
                 {(item) => <Settings
                 section={() => item().section}
                 chinese={chinese}
+                sidebarVisible={showWorkbenchSidebar}
+                openSection={selectSettingsSection}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}

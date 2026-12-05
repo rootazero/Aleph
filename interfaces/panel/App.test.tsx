@@ -981,6 +981,31 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   expect(app.shows("label:Shortcut for Settings")).toBe(false);
 });
 
+test("settings opens the overview and mounts only the selected form", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "providers.list": () => ({ providers: [{ enabled: true, has_api_key: true }] }),
+    "generation_providers.list": () => [],
+    "memory_config.summary": () => { throw new Error("Permission denied"); },
+    "general_config.get": () => ({ language: "en" }),
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.waitFor("label:Settings overview");
+  await app.waitFor("label:Configure model providers");
+  await app.waitFor("label:Configure generation");
+  await app.waitFor("label:Configure memory");
+  await app.waitFor("Configured");
+  await app.waitFor("Setup needed");
+  await app.waitFor("Status unavailable");
+  expect(rpcCalls(app, "general_config.get")).toBe(0);
+  expect(rpcCalls(app, "generation_providers.list_presets")).toBe(0);
+  await app.press("label:Settings page: General");
+  await app.waitFor("Reload configuration");
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
+  expect(app.shows("label:Settings overview")).toBe(false);
+});
+
 test("desktop Settings routes within its own sidebar", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");
@@ -1093,6 +1118,7 @@ test("Settings confirms the default provider against the Gateway directory and s
     },
   }) } });
   await app.press("label:Settings");
+  const overviewReads = rpcCalls(app, "providers.list");
   await app.press("label:Settings page: Model providers");
   await app.press("Open model providers");
   await app.waitFor("Primary provider · Default");
@@ -1101,7 +1127,7 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.press("Set default provider");
   await app.waitFor("Default provider saved.");
   expect(rpcParams(app, "providers.setDefault")).toEqual([{ name: "Secondary provider" }]);
-  expect(rpcCalls(app, "providers.list")).toBe(2);
+  expect(rpcCalls(app, "providers.list") - overviewReads).toBe(2);
   expect(rpcCalls(app, "providers.get")).toBe(2);
   await app.press("Back to model providers");
   await app.waitFor("Secondary provider · Default");
@@ -1269,6 +1295,7 @@ test("Gateway memory persists enablement and confirms the saved configuration", 
     },
   }) } });
   await app.press("label:Settings");
+  const overviewReads = rpcCalls(app, "memory_config.summary");
   await app.press("label:Settings page: Memory");
   await app.press("Open Gateway memory settings");
   await app.waitFor("Memory is configured off.");
@@ -1276,7 +1303,7 @@ test("Gateway memory persists enablement and confirms the saved configuration", 
   await app.waitFor("Memory configuration saved. Restart the Gateway to apply it.");
   expect(app.shows("Memory is configured on.")).toBe(true);
   expect(rpcParams(app, "memory_config.update")).toEqual([{ enabled: true }]);
-  expect(rpcParams(app, "memory_config.summary")).toHaveLength(2);
+  expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(2);
 });
 
 test("a hidden module releases its subscriptions", async () => {
@@ -1307,12 +1334,15 @@ test("settings open while disconnected", async () => {
   const app = await openPanel({ host: { handlers } });
   await app.waitFor("Disconnected from Aleph");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.press("label:Accent ocean");
   await app.waitFor("Ocean ✓");
   await app.press("label:Corners sharp");
   await app.waitFor("Sharp ✓");
   const stored = JSON.parse((await app.storage())[PREFS_KEY]);
   expect([stored.appearance.accent, stored.appearance.roundness]).toEqual(["ocean", "sharp"]);
+  await app.press("label:Back to Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.waitFor("Connect to Aleph to arrange the menu.");
 });
 
@@ -1512,7 +1542,13 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(app.shows("label:Mode light")).toBe(false);
   expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
   await app.host.send("aleph.route.changed", { settings: "all" });
-  await app.waitFor("Shortcuts");
+  await app.waitFor("label:Settings overview");
+  expect(app.shows("label:Mode light")).toBe(false);
+  await app.press("label:Settings page: General");
+  await app.waitFor("label:Back to Settings");
+  expect(app.shows("label:Settings overview")).toBe(false);
+  await app.host.send("aleph.route.changed", { settings: "all" });
+  await app.waitFor("label:Settings overview");
   await app.host.send("aleph.route.changed", null);
   await app.waitFor("Gateway: healthy");
   expect(app.shows("Appearance")).toBe(false);
