@@ -1514,6 +1514,33 @@ test("Gateway Browser reports live driver runtime availability", async () => {
   expect(app.shows("Browser runtimes are ready.")).toBe(false);
 });
 
+test("Channels routes and catalog show the right platform", async () => {
+  const handlers = gateway({
+    "channels.list": () => ({ channels: [{ id: "discord-1", name: "Test Discord", channel_type: "discord", status: "stopped" }] }),
+    "config.get": () => ({ "discord-1": { enabled: false } }),
+    "channel.pairing.list": () => ({ requests: [] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.waitFor("label:Discord");
+  expect(rpcParams(app, "config.get").filter((params) => params.section === "channels")).toHaveLength(0);
+  await app.press("label:Discord");
+  await app.waitFor("Back to channels");
+  await app.waitFor("discord-1 · Stopped");
+  await app.press("Back to channels");
+  await app.waitFor("label:Discord");
+
+  const unknown = await openPanel({ platform: "web", host: { handlers: {
+    ...handlers, "aleph.initialRoute": () => ({ settings: "channels/unknown" }),
+  } } });
+  await unknown.waitFor("Channel platform unavailable");
+  await unknown.press("Back to channels");
+  await unknown.waitFor("label:Discord");
+});
+
 test("Gateway channels surface a refused pairing rejection", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
@@ -1525,7 +1552,8 @@ test("Gateway channels surface a refused pairing rejection", async () => {
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Channels");
-  await app.press("telegram · stopped");
+  await app.press("label:Telegram");
+  await app.press("telegram · Stopped");
   await app.waitFor("sender-1");
   await app.press("Reject");
   await app.waitFor("text:Error: Fixture pairing refusal");

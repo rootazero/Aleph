@@ -609,8 +609,9 @@ impl PanelModel {
                     "options": field.options, "min": min, "max": max})
                     })
                     .collect();
-                json!({"id": channel.id, "name": channel.name,
-                "description": channel.description, "fields": fields})
+                json!({"id": channel.id, "name": channel.name, "description": channel.description,
+                    "brand_color": channel.brand_color, "icon_svg": channel.icon_svg,
+                    "docs_url": channel.docs_url, "fields": fields})
             })
             .collect();
         json!(platforms)
