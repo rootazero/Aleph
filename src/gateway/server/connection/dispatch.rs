@@ -615,7 +615,7 @@ async fn v1_channel_agent_binding_respects_admin_authority() {
         json!(1),
     );
     assert!(super::v1_request_mounted(&request));
-    for (role, should_deny) in [("member", true), ("admin", false)] {
+    for (role, should_deny) in [("member", true), ("operator", false)] {
         let error = with_caller_identity(Some(role.into()), None, false, None, async {
             authorization_error(&request.method, request.id.clone())
         })
