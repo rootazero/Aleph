@@ -25,6 +25,7 @@ import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions } from "./chat/ChatSessionOptions";
+import { modeLabel, parseModeCommand, readModeCatalog, resolveModeValue, type ModeCatalog, type ModeCommand } from "./chat/sessionModes";
 import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
@@ -235,6 +236,8 @@ export function Chat(props: {
   const sessionMode = signal<string | null>(null);
   const sessionTier = signal<string | null>(null);
   const sessionMemory = signal<string | null>(null);
+  const modeCatalog = signal<ModeCatalog | null>(null);
+  const modeHelp = signal<string | null>(null);
   const savingSessionOption = signal(false);
   let hasSessionRecord = false;
   const sending = signal(false);
@@ -650,6 +653,7 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
+      modeHelp.set(null);
       draft.set(restored?.text ?? "");
       selectedModel.set(null);
       reasoning.set(null);
@@ -747,6 +751,50 @@ export function Chat(props: {
     }
   };
 
+  // Core owns the mode catalogue: the client offers what Core lists and
+  // sends the choice back through the same session-option path.
+  let modeCatalogRequest = 0;
+  // The catalogue is cached for the completion list, but every command re-reads
+  // it so a mode Core adds later is offered and accepted.
+  const loadModeCatalog = async (refresh = false): Promise<ModeCatalog | null> => {
+    const cached = modeCatalog();
+    if (cached && !refresh) return cached;
+    const request = ++modeCatalogRequest;
+    const catalog = await readModeCatalog(sdk);
+    if (!sdk.active() || request !== modeCatalogRequest) return cached;
+    if (catalog) modeCatalog.set(catalog);
+    return catalog ?? cached;
+  };
+
+  const runModeCommand = async (command: ModeCommand) => {
+    modeHelp.set(null);
+    const catalog = await loadModeCatalog(true);
+    if (!sdk.active()) return;
+    if (command.kind === "help") {
+      const ids = catalog?.ids ?? [];
+      const current = sessionMode() ?? catalog?.defaultId ?? null;
+      modeHelp.set(catalog
+        ? `Mode: ${current ? modeLabel(current, chinese()) : (chinese() ? "默认" : "Default")}. ` +
+          `${chinese() ? "可用模式" : "Modes"}: ${ids.map((id) => modeLabel(id, chinese())).join(", ") || "—"}. ` +
+          (chinese() ? "用法：/mode <id> 或 /mode default" : "Use /mode <id> or /mode default.")
+        : (chinese() ? "无法读取模式目录。" : "Could not read the mode catalogue."));
+      draft.set("");
+      return;
+    }
+    const resolved = resolveModeValue(command.value, catalog);
+    if (!resolved.ok) {
+      notice.set(resolved.error);
+      return;
+    }
+    if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering()) {
+      notice.set(chinese() ? "请等待当前操作结束后再切换模式。" : "Wait for the current operation to finish before changing the mode.");
+      return;
+    }
+    // A refused patch keeps the draft, so the user can try again.
+    if (!await selectSessionOption("session_mode", resolved.value)) return;
+    draft.set("");
+  };
+
   const canSend = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
     !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown();
 
@@ -837,7 +885,16 @@ export function Chat(props: {
     }
   };
 
-  const send = () => sendMessage(draft().trim());
+  // A `/mode` command is a local entry point: it never starts a turn.
+  const send = async () => {
+    const text = draft().trim();
+    const command = parseModeCommand(text);
+    if (command) {
+      await runModeCommand(command);
+      return;
+    }
+    await sendMessage(text);
+  };
 
   const stop = async () => {
     const runId = activeRun();
@@ -1126,6 +1183,7 @@ export function Chat(props: {
           <Text class="text-muted-foreground" accessibilityLiveRegion="polite">{() => "Run ended: " + haltLabel()}</Text>
         </If>
         <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
+        <If when={modeHelp()}><Text class="text-muted-foreground">{modeHelp()}</Text></If>
         <If when={!fullscreen() && historyFailed()}>
           <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
             <Text>Retry history</Text>
@@ -1175,7 +1233,9 @@ export function Chat(props: {
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} agent={() => sessionKey() ? null : newChatAgent()}
-              chinese={chinese} select={(text) => {
+              chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
+              ensureCatalog={() => { void loadModeCatalog(); }}
+              select={(text) => {
                 batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
                 focusComposer();
               }} />
