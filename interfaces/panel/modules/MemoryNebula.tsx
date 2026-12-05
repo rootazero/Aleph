@@ -2,6 +2,7 @@ import { cleanup, effect, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
+import { PaneFrame } from "../shell/PanelChrome";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
@@ -400,7 +401,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
         </If>
         <If when={selected()}>
           {(note) => (
-            <View class="flex-1 min-h-0 gap-1 border-l border-border pl-3">
+            <PaneFrame role="detail" class="flex-1 gap-1 pl-3">
               <View class="flex-row items-center gap-2">
                 <Text class="flex-1 text-foreground">{note().name}</Text>
                 <If when={!vault() && selectedIndex() >= 0}>
@@ -491,7 +492,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
                   )}
                 </List>
               </If>
-            </View>
+            </PaneFrame>
           )}
         </If>
       </View>

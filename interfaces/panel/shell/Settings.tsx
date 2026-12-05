@@ -89,7 +89,7 @@ export function Settings(props: {
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
           <If when={!props.sidebarVisible()}>
             <SettingsSidebar inline section={props.section} chinese={props.chinese} select={props.openSection}
-              registerFilterFocus={props.registerFilterFocus} />
+              density={() => props.prefs().density} registerFilterFocus={props.registerFilterFocus} />
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>

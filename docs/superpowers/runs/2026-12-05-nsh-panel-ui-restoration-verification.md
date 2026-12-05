@@ -132,6 +132,10 @@ Windows 上用 Chrome 配对 `169fc17c1b` 的 Web 包，在 `1100 × 760` 的视
 
 `Mod+K` 聚焦当前视图的过滤框，继续读取 `shell.palette` 下已保存的自定义键或禁用状态。定向测试验证当前可见栏位、录键时暂停动作、紧凑布局无过滤框时保留输入焦点、`Mod+Shift+K` 查找会话，以及网络设置通过现有宿主桥接重连。`just panel-tsx-test` 通过 289 项 NSH 测试、类型检查和 51 项 Web Host 测试，`cargo test --locked -p shared-ui-logic` 通过 382 项。打包 Chrome 回放验证录制、改绑、实际聚焦并输入，以及重置。 / `Mod+K` focuses a filter in the active view and reads saved custom or cleared bindings under `shell.palette`. Focused tests cover pane visibility, shortcut recording, text focus in compact layouts without a filter, `Mod+Shift+K` for conversation search, and reconnect through the existing host bridge. The Panel suite passed 289 NSH tests, type checking, and 51 Web Host tests. The shared Rust suite passed 382 tests. Packaged Chrome verified shortcut recording, rebinding, focus and typing, and reset.
 
+### 共享导航框架 / Shared navigation frame
+
+Windows 原生回放覆盖英文与中文锚定菜单、关闭后保留设置页，以及亮色、暗色和 Glass 外观。Chrome 在 `390 × 780` 验证中文「更多」菜单保留设置 URL 与选中项、Escape 返回触发器、Enter 重开，并在宽屏和窄屏复用同一个主内容栏。打包回放暴露了窄屏菜单清除设置路由的问题，修复后两种宿主分别保存 9 张与 15 张 PNG 到 `graphify-out/task-5-desktop-replay` 和 `graphify-out/task-5-web-route`。两端回放都记录 Core 对 `policies.terminal` 的配置重载诊断，语言写入与读回通过。 / Native Windows replay covered the English and Chinese anchored menu, Settings route preservation, and light, dark, and Glass appearances. Chrome at `390 × 780` verified the localized More menu, selected Settings item, Escape focus return, reopening with Enter, and the same main landmark across widths. Packaged replay exposed and then verified the fix for the compact menu clearing the Settings route. The two output directories hold 9 and 15 PNGs respectively. Both replays verified the language write and readback and recorded the Core reload diagnostic for `policies.terminal`.
+
 ### 成对测量 / Paired measurements
 
 基线和恢复后的交互延迟、包大小、有效样本与错误率将在两版构建和回放后登记。 / Record paired interaction latency, package size, valid samples, and error rate after building and replaying both revisions.

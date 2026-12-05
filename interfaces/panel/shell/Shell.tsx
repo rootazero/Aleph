@@ -34,8 +34,9 @@ import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
 import { workbenchPalette } from "./workbenchPalette";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
+import { PaneFrame } from "./PanelChrome";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
-import type { PanelTab, PanelView, Slot } from "./view";
+import { tabLabel, type PanelTab, type PanelView, type Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
@@ -448,10 +449,19 @@ export function Shell() {
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
     if (phoneOverlay() === overlay) return;
+    const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
-    if (platform.os === "web" && host.available()) {
+    if (!moreOverSettings && platform.os === "web" && host.available()) {
       navigateWeb(overlay ? { overlay } : { section: null }, replace);
     }
+  }
+
+  let moreTrigger: ViewRef | undefined;
+  function closeMore() {
+    showPhoneOverlay(null);
+    requestAnimationFrame(() => {
+      if (phoneOverlay() === null) moreTrigger?.focus();
+    });
   }
 
   const changeBinding = (id: string, binding: Binding | null): BindingProblem | null => {
@@ -638,7 +648,7 @@ export function Shell() {
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
-    return active && active !== CHAT ? tabOf(active)?.label : undefined;
+    return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
   };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
@@ -657,7 +667,8 @@ export function Shell() {
           class="flex-1 flex-row bg-background"
         >
           <If when={showWorkbenchSidebar()}>
-            <ChatSidebar view={view} chinese={chinese} navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
+            <ChatSidebar view={view} chinese={chinese} density={() => current().density}
+              navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -668,7 +679,7 @@ export function Shell() {
                   density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
               }>
                 <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
-                  registerFilterFocus={settingsFilter} />
+                  density={() => current().density} registerFilterFocus={settingsFilter} />
               </If>
             </ChatSidebar>
           </If>
@@ -685,11 +696,13 @@ export function Shell() {
               onSettings={toggleSettings}
               theme={themePicker}
               onMore={() => showPhoneOverlay("more")}
+              moreOpen={() => phoneOverlay() === "more"}
+              moreTriggerRef={(ref) => { moreTrigger = ref; }}
               pendingApprovals={phoneApprovalCount}
               onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
-          <View class="flex-1">
+          <PaneFrame role="main" testID="panel-main-pane">
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -755,10 +768,12 @@ export function Shell() {
               />}
               </Each>
             </If>
-          </View>
+          </PaneFrame>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
-              pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
+            <MoreDrawer view={view} chinese={chinese} density={() => current().density} navigate={openModule}
+              settingsOpen={settingsOpen} openSettings={() => { if (settingsOpen()) closeMore(); else setSettingsOpen(true); }}
+              openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount}
+              alertCount={() => alerts().length} close={closeMore} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (

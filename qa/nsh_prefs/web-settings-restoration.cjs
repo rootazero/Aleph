@@ -171,6 +171,22 @@ async function effects(page, out, drain, report) {
   await page.setViewportSize({ width: 390, height: 780 });
   await wait(button(page, '返回设置'));
   await screenshot('zh-compact-general');
+  const more = labeled(page, '更多');
+  await click(more);
+  const moreSettings = labeled(page, '更多：设置');
+  await wait(moreSettings);
+  assert.equal(new URL(page.url()).hash, '#/settings/general');
+  assert.equal(await moreSettings.getAttribute('aria-selected'), 'true');
+  await screenshot('zh-compact-more');
+  await page.keyboard.press('Escape');
+  await moreSettings.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '更多');
+  await page.keyboard.press('Enter');
+  await wait(moreSettings);
+  await click(moreSettings);
+  await moreSettings.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('main').count(), 1);
+  receipts.push('localized compact More, selected Settings row, Escape focus return and the shared main frame');
   for (const [section, title] of [['appearance', '外观'], ['behavior', '行为'], ['shortcuts', '快捷键']]) {
     await route(page, section);
     await wait(text(page, title));
@@ -197,6 +213,11 @@ async function effects(page, out, drain, report) {
   await click(labeled(page, 'Sample primary action'));
   await wait(text(page, 'Sample saved'));
   await screenshot('en-dark-appearance');
+  await click(labeled(page, 'Mode glass'));
+  await click(labeled(page, 'Material default'));
+  await screenshot('en-glass-appearance');
+  await click(labeled(page, 'Mode light'));
+  await screenshot('en-light-appearance');
   await click(labeled(page, 'Reset appearance'));
   for (const choice of ['Mode system', 'Material default', 'Accent mauve', 'Text size default', 'Corners default', 'Density compact']) {
     assert.equal(await labeled(page, choice).getAttribute('aria-selected'), 'true');
