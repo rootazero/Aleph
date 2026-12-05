@@ -377,11 +377,13 @@ pub fn parse_input(input: &str) -> ParsedInput {
                 "/think" => SessionKnob::Think,
                 _ => SessionKnob::Memory,
             };
-            // A blank arg → `None` (the handler prints current value + usage).
-            // A value is forwarded and lowercased; the mode handler checks it
-            // against the live gateway catalog and other knobs are validated
-            // by the server. This avoids a stale hard-coded mode list.
-            let value = (!args.is_empty()).then(|| args.to_lowercase());
+            let value = (!args.is_empty()).then(|| {
+                if knob == SessionKnob::Mode {
+                    args.to_owned()
+                } else {
+                    args.to_lowercase()
+                }
+            });
             ParsedInput::Local(LocalCommand::Knob { knob, value })
         }
         "/sessions" | "/resume" => ParsedInput::Local(LocalCommand::Sessions),
@@ -740,6 +742,13 @@ mod tests {
             ParsedInput::Local(LocalCommand::Knob {
                 knob: SessionKnob::Mode,
                 value: Some("code".into()),
+            })
+        );
+        assert_eq!(
+            parse_input("/MODE Design"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("Design".into()),
             })
         );
         assert_eq!(
