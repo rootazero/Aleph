@@ -122,6 +122,7 @@ export function Chat(props: {
     setSidebarContent: (content: ChatSidebarContent | null) => void;
   };
   diffViewMode: () => DiffViewMode;
+  typingSpeed: () => number;
   fontFactor: () => number;
 }) {
   const { sdk } = props;
@@ -1303,7 +1304,7 @@ export function Chat(props: {
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
+            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}

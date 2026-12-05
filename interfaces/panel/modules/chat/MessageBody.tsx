@@ -55,9 +55,10 @@ export function MessageBody(props: {
   text: string;
   streaming: boolean;
   reveal: RevealPhase;
+  typingSpeed: () => number;
   layout: (source: string) => Diagram;
 }) {
-  const reveal = createLiveTextReveal();
+  const reveal = createLiveTextReveal(props.typingSpeed);
   const visible = signal({ text: props.text, pending: false });
   let pendingFrame: number | undefined;
   const draw = () => {
