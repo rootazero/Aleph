@@ -41,6 +41,8 @@ pub(super) fn provider_info_row(
         max_tokens: cfg.max_tokens,
         context_window: cfg.context_window,
         temperature: cfg.temperature,
+        top_p: cfg.top_p,
+        top_k: cfg.top_k,
         is_default: default_provider.is_some_and(|d| d == name),
         verified: cfg.verified,
         // Per-model overrides — readback so the Panel can pre-fill accurately.
@@ -71,6 +73,24 @@ pub(super) fn provider_info_row(
 /// shared with the diagnostics connectivity check.
 pub(super) fn vault_key(provider_name: &str) -> String {
     crate::providers::probe::provider_vault_key(provider_name)
+}
+
+/// Compare the tested configuration with the saved record. Credentials are
+/// compared separately because ProviderConfig does not serialize them.
+pub(super) fn provider_matches_tested_snapshot(
+    tested: &ProviderConfig,
+    saved: &ProviderConfig,
+    saved_api_key: Option<&str>,
+) -> bool {
+    fn snapshot(config: &ProviderConfig) -> Option<serde_json::Value> {
+        let mut normalized = config.clone();
+        normalized.protocol = Some(normalized.protocol());
+        normalized.verified = false;
+        serde_json::to_value(normalized).ok()
+    }
+
+    tested.api_key.as_deref() == saved_api_key
+        && matches!((snapshot(tested), snapshot(saved)), (Some(left), Some(right)) if left == right)
 }
 
 /// Resolve the actual API key from vault (for internal use like test/create-provider, never serialized to responses)
@@ -223,10 +243,7 @@ pub(super) fn build_provider_config_for_persistence(
     cfg.max_tokens = params.max_tokens;
     cfg.context_window = params.context_window;
     cfg.temperature = params.temperature;
-    // `top_p` / `top_k` are the only pre-existing scalars absent from
-    // `ProviderInfo` readback, so the Panel can never echo them back and would
-    // otherwise wipe them on every save. Guard them like the new fields below:
-    // an absent DTO value preserves the stored value.
+    // An absent sampling value preserves the stored value for older clients.
     if let Some(v) = params.top_p {
         cfg.top_p = Some(v);
     }
