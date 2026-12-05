@@ -108,7 +108,6 @@ const BOOKMARK_READS = new Map([
 
 const BOOKMARK_READ_ACTIONS = new Map([
   ['#/settings/behavior', 'Configure reply delivery'],
-  ['#/settings/browser', 'Load browser settings'],
   ['#/settings/execution', 'Configure execution limits'],
   ['#/settings/memory', 'Open Gateway memory settings'],
 ]);
@@ -223,56 +222,143 @@ async function verifyPrimaryBookmark(page, route) {
   return { route, method, successfulReplies: results.length, visibleAfterReload: true, legacyAssets: 0 };
 }
 
-async function verifyBrowserSettings(page) {
+async function verifyBrowserSettings(page, browser, options) {
   const route = '/settings/browser/';
-  const calls = [];
-  const paths = [];
-  page.on('request', request => paths.push(new URL(request.url()).pathname));
-  page.on('websocket', socket => {
-    if (new URL(socket.url()).pathname !== '/v1/ws') return;
-    const pending = new Map();
-    socket.on('framesent', ({ payload }) => {
-      if (!Buffer.isBuffer(payload)) return;
-      const { id, method, params } = JSON.parse(payload.subarray(4));
-      if (!method?.startsWith('browser_config.') && method !== 'runtimes.list') return;
-      const call = { method, params };
-      pending.set(id, call);
-      calls.push(call);
+  const canonical = `${fixture.origin}/v1/panel/#/settings/browser`;
+  const track = current => {
+    const calls = [];
+    const paths = [];
+    current.on('request', request => paths.push(new URL(request.url()).pathname));
+    current.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/v1/ws') return;
+      const pending = new Map();
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const { id, method, params } = JSON.parse(payload.subarray(4));
+        if (!method?.startsWith('browser_config.') && !method?.startsWith('capabilities.settings.')
+          && method !== 'runtimes.list') return;
+        const call = { method, params };
+        pending.set(id, call);
+        calls.push(call);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        const call = pending.get(reply.id);
+        if (call) { call.reply = reply; pending.delete(reply.id); }
+      });
     });
-    socket.on('framereceived', ({ payload }) => {
-      if (!Buffer.isBuffer(payload)) return;
-      const reply = JSON.parse(payload.subarray(4));
-      const call = pending.get(reply.id);
-      if (call) { call.reply = reply; pending.delete(reply.id); }
-    });
-  });
-  await page.goto(`${fixture.origin}${route}`);
-  await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/browser`);
-  const button = name => page.getByRole('button', { name, exact: true });
-  const timeout = page.getByRole('textbox', { name: 'Navigation timeout', exact: true });
-  await button('Load browser settings').click();
-  await expect(timeout).toBeVisible();
-  await expect.poll(() => calls.some(call => call.method === 'runtimes.list' && call.reply?.result)).toBe(true);
-  const before = calls.find(call => call.method === 'browser_config.get').reply.result;
-  await timeout.fill('0');
-  await button('Save browser settings').click();
-  await expect(page.getByText('Enter positive timeouts in whole seconds.', { exact: true })).toBeVisible();
-  assert(!calls.some(call => call.method === 'browser_config.update'));
-  await timeout.fill('43');
-  await button('Save browser settings').click();
-  await expect(page.getByText(/Browser settings saved\./)).toBeVisible();
-  const update = calls.find(call => call.method === 'browser_config.update');
-  assert.equal(update?.reply?.result?.reload_impact?.kind, 'restart');
-  assert.equal(update.params.nav_timeout_secs, 43);
-  for (const name of ['block_private', 'block_secrets_in_url', 'block_secrets_in_input', 'redact_secrets_in_content']) {
-    assert.equal(update.params[name], before[name]);
+    return { calls, paths, method: name => calls.filter(call => call.method === name) };
+  };
+  const open = async current => {
+    await current.goto(`${fixture.origin}${route}`);
+    await current.waitForURL(canonical);
+  };
+  const field = (current, name) => current.getByRole('textbox', { name: `${name} timeout (seconds)`, exact: true });
+  const first = track(page);
+  await open(page);
+  const navigation = field(page, 'Navigation');
+  await expect(navigation).toBeVisible();
+  await expect.poll(() => first.method('runtimes.list')[0]?.reply?.result).toBeTruthy();
+  await expect.poll(() => first.method('capabilities.settings.list')[0]?.reply?.result?.items
+    ?.some(item => item.kind === 'browser')).toBe(true);
+  const before = first.method('browser_config.get')[0].reply.result;
+  assert.equal(before.default_driver, 'cdp');
+  const obscura = first.method('runtimes.list')[0].reply.result.runtimes.find(row => row.name === 'obscura');
+  const runtimeNotice = obscura?.supported_on_current_os === false ? 'Browser runtimes unsupported on this OS: obscura'
+    : obscura?.status === 'ready' ? 'Browser runtimes are ready.' : 'Browser runtimes unavailable: obscura';
+  await expect(page.getByText(runtimeNotice, { exact: true })).toBeVisible();
+  let reloadImpact;
+  await navigation.fill('0');
+  await navigation.press('Enter');
+  await expect(page.getByText('Enter a positive whole number of seconds.', { exact: true })).toBeVisible();
+  assert.equal(first.method('browser_config.update').length, 0);
+
+  const secondPage = await page.context().newPage();
+  try {
+    const second = track(secondPage);
+    await open(secondPage);
+    const action = field(secondPage, 'Action');
+    await expect(action).toHaveValue(String(before.action_timeout_secs));
+    await expect(field(secondPage, 'Navigation')).toHaveValue(String(before.nav_timeout_secs));
+
+    await navigation.fill('43');
+    await navigation.press('Enter');
+    await expect.poll(() => first.method('browser_config.update')[0]?.reply?.result?.success).toBe(true);
+    assert.equal(first.method('browser_config.get').length, 1);
+    assert.equal(first.method('browser_config.update').length, 1);
+    assert.equal(first.method('capabilities.settings.set').length, 0);
+    const update = first.method('browser_config.update')[0];
+    reloadImpact = update.reply.result.reload_impact.kind;
+    assert(['live', 'restart'].includes(reloadImpact));
+    const { idempotency_key: navigationKey, ...navigationPatch } = update.params;
+    assert(navigationKey);
+    assert.deepEqual(navigationPatch, { nav_timeout_secs: 43 });
+
+    await action.fill('17');
+    await action.press('Tab');
+    await expect.poll(() => second.method('browser_config.update')[0]?.reply?.result?.success).toBe(true);
+    assert.equal(second.method('browser_config.update').length, 1);
+    const { idempotency_key: actionKey, ...actionPatch } = second.method('browser_config.update')[0].params;
+    assert(actionKey);
+    assert.notEqual(actionKey, navigationKey);
+    assert.deepEqual(actionPatch, { action_timeout_secs: 17 });
+  } finally {
+    await secondPage.close();
   }
+
   await page.reload();
-  await button('Load browser settings').click();
-  await expect(timeout).toHaveValue('43');
-  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
-  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
-  return { route, navigationTimeout: 43, runtimeRead: true, reloadImpact: 'restart', policyPreserved: true, legacyAssets: 0 };
+  await expect(navigation).toHaveValue('43');
+  await expect(field(page, 'Action')).toHaveValue('17');
+  assert.deepEqual(first.method('browser_config.get').at(-1).reply.result, {
+    ...before, nav_timeout_secs: 43, action_timeout_secs: 17,
+  });
+  await expect.poll(() => first.method('runtimes.list').filter(call => call.reply?.result).length).toBe(2);
+  const comparisonCalls = first.calls.filter(call => call.method.startsWith('browser_config.')
+    || call.method === 'runtimes.list').map(({ method }) => method);
+  assert.deepEqual(comparisonCalls.toSorted(), [
+    'browser_config.get', 'browser_config.get', 'browser_config.update', 'runtimes.list', 'runtimes.list',
+  ]);
+  await page.screenshot({ path: path.join(fixture.out, 'browser-settings.png') });
+  const capability = page.getByRole('checkbox', { name: 'Browser', exact: true });
+  await expect(capability).toHaveCount(1);
+  await expect(capability).toBeChecked();
+  await capability.click();
+  await expect.poll(() => first.method('capabilities.settings.set')[0]?.reply).toBeTruthy();
+  const activation = first.method('capabilities.settings.set')[0];
+  assert.equal(activation.reply.error, undefined, JSON.stringify(activation.reply.error));
+  assert.equal(activation.reply.result.item.configured_enabled, false);
+  assert.equal(activation.params.enabled, false);
+  assert.equal(typeof activation.params.revision, 'string');
+  assert(activation.params.idempotency_key);
+  assert.equal(first.method('browser_config.update').length, 1);
+
+  await page.getByRole('button', { name: 'Manage runtimes', exact: true }).click();
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/dashboard/runtimes`);
+  await expect(navigation).toHaveCount(0);
+  assert(first.paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!first.paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    const denied = track(member.page);
+    await open(member.page);
+    await expect.poll(() => denied.method('browser_config.get')[0]?.reply?.error?.code).toBe(-32000);
+    await expect.poll(() => denied.method('capabilities.settings.list')[0]?.reply?.error?.code).toBe(-32000);
+    await expect(field(member.page, 'Navigation')).toHaveCount(0);
+    assert.equal(denied.method('browser_config.update').length, 0);
+  } finally {
+    await memberContext.close();
+  }
+  return {
+    route, configurationReadsBeforeVerificationReload: 1, configurationWritesPerEdit: 1,
+    explicitLoadAndSaveActions: 0, comparisonCalls, writeFields: ['nav_timeout_secs', 'action_timeout_secs'],
+    navigationTimeout: 43, actionTimeout: 17, runtimeRead: true, runtimeNotice, runtimeRoute: true,
+    reloadImpact, unrelatedSettingsPreserved: true, activationSeparate: true,
+    memberDenied: true, legacyAssets: 0,
+  };
 }
 
 async function verifyWorkspaceSettings(page, browser, options) {
@@ -945,7 +1031,7 @@ async function verifyPhoneAlerts(page) {
   try {
     const options = {
       viewport: { width: fixture.width, height: 850 },
-      ...(fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord
+      ...(fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord || fixture.browserSettings
         ? { locale: 'en-US' } : {}),
     };
     const paired = await browser.newContext(options);
@@ -973,7 +1059,7 @@ async function verifyPhoneAlerts(page) {
         else if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
         else if (fixture.phoneAlerts) report = { alerts: await verifyPhoneAlerts(first.page) };
         else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
-        else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page) };
+        else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page, browser, options) };
         else if (fixture.workspaceSettings) report = { workspaces: await verifyWorkspaceSettings(first.page, browser, options) };
         else if (fixture.mcpSettings) report = { mcp: await verifyMcpSettings(first.page, browser, options) };
         else if (fixture.acpSettings) report = { acp: await verifyAcpSettings(first.page, browser, options) };

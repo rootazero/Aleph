@@ -348,7 +348,9 @@ export function Shell() {
     },
     navigateSection(section) {
       if (platform.os !== "web" || !host.available()) {
-        access.navigate(OVERVIEW, { section: section ?? "overview" });
+        if (settingsOpen() || view()?.layout.active !== OVERVIEW) {
+          access.navigate(OVERVIEW, { section: section ?? "overview" });
+        }
         return;
       }
       navigateWeb({ section });
@@ -788,6 +790,10 @@ export function Shell() {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
                 }}
+                openRuntimes={() => {
+                  access.navigateSection("runtimes");
+                  settingsSection.set(null);
+                }}
               />}
               </Each>
             </If>
@@ -847,7 +853,7 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} route={props.route} />);
+      return workspace(<Overview sdk={sdk} route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} />);
     case "aleph:chat":

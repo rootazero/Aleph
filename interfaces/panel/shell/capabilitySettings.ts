@@ -1,3 +1,4 @@
+import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { RpcError, type PanelSdk } from "./sdk";
 
 export type CapabilitySetting = {
@@ -31,7 +32,9 @@ export async function capabilitySettings(sdk: PanelSdk): Promise<CapabilitySetti
 export async function setCapabilitySetting(
   sdk: PanelSdk, item: CapabilitySetting, enabled: boolean,
 ): Promise<CapabilitySettingReceipt> {
-  const result = await sdk.invoke("capabilities.settings.set", { id: item.id, enabled, revision: item.revision }) as CapabilitySettingReceipt;
+  const result = await sdk.invoke("capabilities.settings.set", {
+    id: item.id, enabled, revision: item.revision, idempotency_key: newIdempotencyKey(),
+  }) as CapabilitySettingReceipt;
   if (result?.item?.id !== item.id || !result.outcome) throw new Error("Gateway returned an unreadable capability receipt.");
   return result;
 }

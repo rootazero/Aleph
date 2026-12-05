@@ -140,6 +140,8 @@ Add `--observation` to exercise the actual Teams board through Chromium. The fix
 
 Add `--provider-settings` to switch the default between two synthetic model providers. The fixture verifies both Core reads, the persisted default, and omission of credential fields at 390 px.
 
+`--browser-settings` 使用开启严格幂等模式的真实 Gateway 验证打包后的 Web Panel。脚本检查自动读取配置和运行时、无效超时、两个已配对窗口编辑不同字段、刷新回读和 TOML 落盘，以及独立的能力开关、Runtimes 跳转与成员读取拒绝。配合 `--external-assets` 使用，分别在 1100 和 390 px 运行，各用独立输出目录。 / `--browser-settings` runs the packaged Web Panel against the real Gateway with strict idempotency enabled. It checks automatic config and runtime reads, invalid timeout input, edits to different fields from two paired windows, reload readback and persisted TOML, the separate capability toggle, the Runtimes route, and member read denial. Use `--external-assets` and run at 1100 and 390 px with separate output directories.
+
 Add `--execution-settings` to change only the execution timeout, compare the confirmed Core configuration field by field, and verify the timeout on disk. The browser also records the Core reload verdict.
 
 Add `--memory-raw` to exercise the scoped raw-record list, search and provenance against isolated Markdown records and the real Gateway index. Chromium at 390 px verifies two nonoverlapping pages, a submitted search, and exact-partition traces with and without citing notes. The fixture also checks that a citation from a foreign partition stays hidden and that switching records removes the old citation. / 加 `--memory-raw` 验证 390 px 原始记录分页、搜索、精确分区的反向追溯、外部分区引用隔离和切换后的清理。

@@ -112,6 +112,8 @@ def main():
                                                          '[acp]\nenabled = true', 1))
         if args.external_assets or args.bookmark_inventory:
             config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1))
+        if args.browser_settings:
+            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nrequire_idempotency_key = true\n', 1))
         if args.bookmark_inventory:
             # Each original URL starts a new document, then repeats the handshake on reload.
             with config.open('a') as saved:
@@ -165,11 +167,15 @@ def main():
                                text=True, check=True, timeout=720 if args.bookmark_inventory else 100)
                 if args.general_settings or args.browser_settings:
                     with config.open('rb') as saved:
-                        general = tomllib.load(saved)['general']
+                        persisted = tomllib.load(saved)
+                    general = persisted['general']
                     if args.general_settings:
                         assert general['language'] == 'zh'
                     else:
-                        assert general['browser']['playwright_cli']['nav_timeout_secs'] == 43
+                        browser = general['browser']['playwright_cli']
+                        assert browser['nav_timeout_secs'] == 43
+                        assert browser['action_timeout_secs'] == 17
+                        assert persisted['policies']['browser']['enabled'] is False
                 if args.search_settings:
                     with config.open('rb') as saved:
                         persisted = tomllib.load(saved)

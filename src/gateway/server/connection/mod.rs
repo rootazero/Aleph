@@ -229,6 +229,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "extensions.uninstall",
     "browser_config.get",
     "browser_config.update",
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     "environments.list",
     "cluster.enroll",
     "cluster.deregister",

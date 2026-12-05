@@ -1819,19 +1819,127 @@ test("Gateway ACP shows test refusal without changing the saved harness", async 
   expect(app.shows("Fixture ACP · Available")).toBe(true);
 });
 
-test("Gateway Browser reports live driver runtime availability", async () => {
+const browserSettings = {
+  default_driver: "managed", headless: true, devtools_profile: "managed",
+  block_private: true, blocked_domains: [], allowed_domains: [], nav_timeout_secs: 30, action_timeout_secs: 15,
+  block_secrets_in_url: true, block_secrets_in_input: true, redact_secrets_in_content: true,
+};
+
+async function openBrowserSettings(answers: Answers) {
   const app = await openPanel({ host: { handlers: gateway({
     "capabilities.settings.list": () => ({ items: [] }),
-    "browser_config.get": () => ({ default_driver: "managed", headless: true, devtools_profile: "managed",
-      block_private: true, blocked_domains: [], allowed_domains: [], nav_timeout_secs: 30, action_timeout_secs: 15 }),
+    "browser_config.get": () => browserSettings,
     "runtimes.list": () => ({ runtimes: [] }),
+    ...answers,
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Browser");
-  await app.press("Load browser settings");
-  await app.waitFor("text:Browser runtimes unavailable: fnm, node, playwright-cli");
-  expect(rpcParams(app, "runtimes.list")).toHaveLength(1);
-  expect(app.shows("Browser runtimes are ready.")).toBe(false);
+  await app.waitFor("label:Navigation timeout (seconds)");
+  return app;
+}
+
+test("Gateway Browser reads on entry and opens the shared runtime workspace", async () => {
+  let inventoryReads = 0;
+  const app = await openBrowserSettings({
+    "runtimes.list": () => ++inventoryReads === 1 ? new FixtureRefusal("Fixture inventory unavailable") : ({ runtimes: [
+      { name: "fnm", status: "missing", supported_on_current_os: false },
+      { name: "node", status: "ready", supported_on_current_os: true },
+      { name: "playwright-cli", status: "ready", supported_on_current_os: true },
+    ] }),
+  });
+  await app.waitFor("text:Runtime status unavailable. Fixture inventory unavailable");
+  expect(rpcCalls(app, "browser_config.get")).toBe(1);
+  expect(rpcCalls(app, "runtimes.list")).toBe(1);
+  await app.press("Refresh browser settings");
+  await app.waitFor("text:Browser runtimes unsupported on this OS: fnm");
+  await app.press("Manage runtimes");
+  await app.waitFor("label:Navigation timeout (seconds)", { state: "gone" });
+  await app.waitUntil(() => rpcCalls(app, "runtimes.list") === 3);
+});
+
+test("Gateway Browser validates and saves independent field drafts", async () => {
+  let acceptDriver!: (value: unknown) => void;
+  let startDriver!: () => void;
+  const driverReceipt = new Promise((resolve) => { acceptDriver = resolve; });
+  const driverStarted = new Promise<void>((resolve) => { startDriver = resolve; });
+  const app = await openBrowserSettings({
+    "browser_config.get": () => ({ ...browserSettings, action_timeout_secs: 4 }),
+    "browser_config.update": (raw) => {
+      const params = raw as Record<string, unknown>;
+      if (params.default_driver === "cdp") {
+        startDriver();
+        return driverReceipt;
+      }
+      if (params.devtools_profile === "user") return new FixtureRefusal("Fixture profile refused");
+      return { success: true, reload_impact: { kind: "live" } };
+    },
+  });
+  const timeout = "label:Navigation timeout (seconds)";
+  await app.type(timeout, "");
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("backspace");
+  await app.type(timeout, "0");
+  await app.submit(timeout);
+  await app.waitFor("Enter a positive whole number of seconds.");
+  expect(rpcCalls(app, "browser_config.update")).toBe(0);
+  const pressDriver = app.press("label:CDP browser");
+  try {
+    await driverStarted;
+    const action = "label:Action timeout (seconds)";
+    await app.type(action, "3");
+    await app.submit(action);
+    await app.waitFor("Saved.");
+    await app.press("label:Your Chrome");
+    await app.waitFor("Fixture profile refused");
+    expect(app.accessibility("label:Your Chrome")?.checked).toBe("true");
+    await app.press("label:Managed Chrome");
+    await app.waitFor("Fixture profile refused", { state: "gone" });
+    expect(app.accessibility("label:Managed Chrome")?.checked).toBe("true");
+  } finally {
+    acceptDriver({ success: true, reload_impact: { kind: "restart" }, provider: { error: "Fixture runtime application unconfirmed" } });
+    await pressDriver;
+  }
+  await app.waitFor("Saved. Runtime application is unconfirmed. Fixture runtime application unconfirmed");
+  const writes = rpcParams(app, "browser_config.update");
+  expect(writes.map(({ idempotency_key, ...value }) => value)).toEqual([
+    { default_driver: "cdp" }, { action_timeout_secs: 43 }, { devtools_profile: "user" },
+  ]);
+  expect(writes.every(({ idempotency_key }) => typeof idempotency_key === "string" && idempotency_key.length > 0)).toBe(true);
+  expect(rpcCalls(app, "browser_config.get")).toBe(1);
+});
+
+test("Gateway Browser reads before retrying an unconfirmed write with the original key", async () => {
+  let attempts = 0;
+  let reads = 0;
+  let currentTimeout = 15;
+  const app = await openBrowserSettings({
+    "browser_config.get": () => ++reads === 3 ? new FixtureRefusal("Post-retry fixture read failed")
+      : { ...browserSettings, action_timeout_secs: currentTimeout },
+    "browser_config.update": () => ++attempts === 1 ? null : { success: true, reload_impact: { kind: "live" } },
+  });
+  const timeout = "label:Action timeout (seconds)";
+  await app.type(timeout, "2");
+  await app.submit(timeout);
+  await app.waitFor("Save result unknown. Refresh before trying again.");
+  expect(rpcCalls(app, "browser_config.update")).toBe(1);
+  await app.press("Refresh browser settings");
+  await app.waitFor("Save result unknown. Retry the same change.");
+  currentTimeout = 32;
+  await app.press("Retry save");
+  await app.waitFor("Save result unknown. Refresh before trying again.");
+  await app.waitFor("Post-retry fixture read failed");
+  expect(app.shows("text:Saved.")).toBe(false);
+  await app.press("Refresh browser settings");
+  await app.waitFor("Save result unknown. Retry the same change.");
+  await app.press("Retry save");
+  await app.waitFor("Saved.");
+  expect(app.value(timeout)).toBe("32");
+  const writes = rpcParams(app, "browser_config.update");
+  expect(writes).toHaveLength(3);
+  expect(writes[0]?.action_timeout_secs).toBe(152);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[2]).toEqual(writes[0]);
+  expect(rpcCalls(app, "browser_config.get")).toBe(5);
 });
 
 test("Channels routes and catalog show the right platform", async () => {
@@ -1913,7 +2021,9 @@ test("Channels lifecycle shows its actual result", async () => {
       return { status: "disabled" };
     },
     "capabilities.settings.set": (params) => {
-      expect(params).toEqual({ id: availability.id, enabled: true, revision: "fixture-1" });
+      const { idempotency_key, ...change } = params as Record<string, unknown>;
+      expect(typeof idempotency_key).toBe("string");
+      expect(change).toEqual({ id: availability.id, enabled: true, revision: "fixture-1" });
       Object.assign(availability, { configured_enabled: true, effective_enabled: true, runtime_state: "available", revision: "fixture-2" });
       config.fixture = { enabled: true };
       rows[0].status = "stopped";
@@ -2609,7 +2719,7 @@ test("Web capability settings route uses the checkbox receipt and keeps MCP sepa
   await app.press("Scheduled jobs");
   await app.waitFor("Saved. Restart the Gateway to apply this change.");
   expect(app.shows("Aleph · /cron · restart required · Currently enabled")).toBe(true);
-  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+  expect(rpcParams(app, "capabilities.settings.set").map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
     { id: "builtin:cron_manage", enabled: false, revision: "cron-1" },
   ]);
   await app.host.send("aleph.route.changed", { settings: "mcp" });
@@ -2658,10 +2768,12 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
   await pendingEvent;
   await app.press("Scheduled jobs");
   await app.waitFor("Fixture provider unavailable");
-  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+  const writesSent = rpcParams(app, "capabilities.settings.set");
+  expect(writesSent.map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
     { id: item.id, enabled: false, revision: "cron-1" },
     { id: item.id, enabled: true, revision: "cron-2" },
   ]);
+  expect(writesSent[0].idempotency_key === writesSent[1].idempotency_key).toBe(false);
 });
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
