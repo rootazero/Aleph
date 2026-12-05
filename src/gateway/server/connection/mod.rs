@@ -184,6 +184,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "agents.files.set",
     "agents.bindings",
     "agents.teams",
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     "skills.status",
     "skills.refresh",
     "skills.update",
