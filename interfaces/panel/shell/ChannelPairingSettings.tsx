@@ -1,5 +1,6 @@
+import { SettingsButton, SettingsInput } from "./SettingsControls";
 import { cleanup, signal, Text, View } from "nsh";
-import { AlertDialog, Button, Input } from "nsh/base";
+import { AlertDialog } from "nsh/base";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import type { PanelSdk } from "./sdk";
 
@@ -76,26 +77,26 @@ export function ChannelPairingSettings(props: { sdk: PanelSdk; channelId: string
   return <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
     <Text role="header" class="text-lg font-semibold text-foreground">{t("Pairing", "配对")}</Text>
     <Text class="text-muted-foreground">{t("Approve a request to allow a sender to use this channel.", "批准配对请求后，发送者即可使用此频道。")}</Text>
-    <Button class="self-start" disabled={busy()} onPress={() => void refresh()}><Text>{t("Refresh pairing", "刷新配对")}</Text></Button>
+    <SettingsButton class="self-start" disabled={busy()} onPress={() => void refresh()} label={t("Refresh pairing", "刷新配对")} />
     <If when={feedback()}><Text accessibilityLiveRegion="polite" class="text-muted-foreground">{feedback()}</Text></If>
     <Text class="font-semibold text-foreground">{t("Pending requests", "待批准的请求")}</Text>
     <If when={pending()?.length === 0}><Text class="text-muted-foreground">{t("No pending requests.", "没有待批准的请求。")}</Text></If>
     <Each of={pending() ?? []} key={request => request.code}>{request =>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-foreground">{request().sender_id}</Text>
-        <Button disabled={busy()} onPress={() => { code.set(request().code); sender.set(""); }}><Text>{t("Use pairing code", "使用此配对码")}</Text></Button>
-        <Button disabled={busy()} onPress={() => void change("reject", request().code)}><Text>{t("Reject", "拒绝")}</Text></Button>
+        <SettingsButton disabled={busy()} onPress={() => { code.set(request().code); sender.set(""); }} label={t("Use pairing code", "使用此配对码")} />
+        <SettingsButton disabled={busy()} onPress={() => void change("reject", request().code)} label={t("Reject", "拒绝")} />
       </View>
     }</Each>
-    <Input accessibilityLabel={t("Pairing code", "配对码")} placeholder={t("Pairing code", "配对码")} value={code()} onChange={({ value }) => code.set(value)} />
-    <Input accessibilityLabel={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} placeholder={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} value={sender()} onChange={({ value }) => sender.set(value)} />
-    <Button class="self-start" disabled={busy() || !code().trim()} onPress={() => void change("approve", code().trim())}><Text>{t("Approve pairing", "批准配对")}</Text></Button>
+    <SettingsInput accessibilityLabel={t("Pairing code", "配对码")} placeholder={t("Pairing code", "配对码")} value={code()} onChange={({ value }) => code.set(value)} />
+    <SettingsInput accessibilityLabel={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} placeholder={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} value={sender()} onChange={({ value }) => sender.set(value)} />
+    <SettingsButton class="self-start" disabled={busy() || !code().trim()} onPress={() => void change("approve", code().trim())} tone="primary" label={t("Approve pairing", "批准配对")} />
     <Text class="font-semibold text-foreground">{t("Approved senders", "已授权的发送者")}</Text>
     <If when={approved()?.length === 0}><Text class="text-muted-foreground">{t("No approved senders.", "没有已授权的发送者。")}</Text></If>
     <Each of={approved() ?? []} key={entry => entry.sender_id}>{entry =>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-foreground">{entry().display_name || entry().sender_id}</Text>
-        <Button disabled={busy()} onPress={() => void change("revoke", entry().sender_id)}><Text>{t("Revoke", "撤销")}</Text></Button>
+        <SettingsButton disabled={busy()} onPress={() => void change("revoke", entry().sender_id)} label={t("Revoke", "撤销")} />
       </View>
     }</Each>
   </View>;
