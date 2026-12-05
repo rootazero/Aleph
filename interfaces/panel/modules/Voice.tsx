@@ -2,7 +2,7 @@ import { cleanup, host, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import { bindVoiceHostAudio, type VoiceCaptureTransport } from "./voiceHostAudio";
-import { createVoiceTurn, type VoiceTurnStatus } from "./voiceTurn";
+import { createVoiceTurn, type VoiceCaption, type VoiceTurnStatus } from "./voiceTurn";
 
 const PHASE_LABEL = {
   idle: "Ready to start",
@@ -32,9 +32,11 @@ export function Voice(props: { sdk: PanelSdk; compact?: boolean }) {
   };
   const sdk = props.sdk;
   const audio = bindVoiceHostAudio(sdk, transport);
-  const turn = createVoiceTurn(sdk, audio);
+  const currentCaption = signal<VoiceCaption | null>(null);
+  const turn = createVoiceTurn(sdk, audio, currentCaption.set);
   const status = signal(turn.status());
   const visible = signal(true);
+  const captions = signal(false);
   const serviceAvailable = signal<boolean | null>(null);
   let statusRequest = 0;
   let mounted = true;
@@ -104,11 +106,18 @@ export function Voice(props: { sdk: PanelSdk; compact?: boolean }) {
       <If when={transport() !== null && serviceAvailable() === true}>
         <Text class="text-foreground">{label()}</Text>
       </If>
+      <If when={visible() && captions() ? currentCaption() : null}>{(caption) => <View class="gap-1">
+        <Text class="text-sm text-muted-foreground">{caption().speaker === "user" ? "You" : "Assistant"}</Text>
+        <Text class="text-foreground" accessibilityLiveRegion="polite">{caption().text}</Text>
+      </View>}</If>
       <If when={status().limitReached}>
         <Text class="text-muted-foreground">Capture limit reached</Text>
       </If>
       <If when={canAct()}>
         <View class="flex-row flex-wrap gap-2">
+          <Button onPress={() => captions.set(!captions())}>
+            <Text>{captions() ? "Hide captions" : "Show captions"}</Text>
+          </Button>
           <If when={inactive()}>
             <Button
               class="rounded-(--radius) bg-primary px-4 py-2"
