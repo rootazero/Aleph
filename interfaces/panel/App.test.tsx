@@ -1006,6 +1006,52 @@ test("settings opens the overview and mounts only the selected form", async () =
   expect(app.shows("label:Settings overview")).toBe(false);
 });
 
+test("settings policies refreshes standing grants after confirmed revocation", async () => {
+  let refused = true;
+  let grants = [{
+    fingerprint: "grant-bash-01", tool: "bash", summary: "bash: git status", scope: "always",
+    granted_at_ms: 1_766_000_000_000, granted_by: "operator",
+  }];
+  const base = gateway({
+    "config.get_tool_permissions": () => ({
+      exec_tier: "standard", tiers: [{ id: "standard" }], mode: "default", modes: [{ id: "default" }],
+      default: "ask", overrides: {},
+    }),
+    "agents.tools_schema": () => ({ groups: [] }),
+    "exec.grants.list": () => ({ grants }),
+    "exec.grant.revoke": () => {
+      grants = [];
+      return { ok: true };
+    },
+  });
+  const app = await openPanel({ host: { handlers: {
+    ...base,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => call.method === "exec.grant.revoke" && refused
+      ? { error: { code: -32000, message: "Permission denied" } }
+      : base["aleph.rpc"](call),
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  await app.waitFor("bash: git status");
+  await app.press("label:Revoke grant for bash: git status");
+  await app.press("label:Confirm grant revocation");
+  await app.waitFor("Permission denied");
+  expect(app.shows("bash: git status")).toBe(true);
+  expect(rpcCalls(app, "exec.grants.list")).toBe(1);
+
+  refused = false;
+  await app.press("label:Revoke grant for bash: git status");
+  await app.press("label:Confirm grant revocation");
+  await app.waitFor("Standing grant revoked.");
+  expect(app.shows("bash: git status")).toBe(false);
+  expect(rpcParams(app, "exec.grant.revoke")).toEqual([{
+    fingerprint: "grant-bash-01", scope: "always",
+  }, {
+    fingerprint: "grant-bash-01", scope: "always",
+  }]);
+  expect(rpcCalls(app, "exec.grants.list")).toBe(3);
+});
+
 test("desktop Settings routes within its own sidebar", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");
