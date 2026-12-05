@@ -163,6 +163,30 @@ test("capability settings preserve distinct source rows and use the observed rev
   expect(capabilityRevisionConflict(new Error("revision_conflict"))).toBe(false);
 });
 
+test("capability settings reject incomplete, invalid, and mismatched receipts", async () => {
+  const fake = standIn();
+  const sdk = createSdk("aleph:settings", 1, fake.shell);
+  const item: CapabilitySetting = {
+    id: "skill:fixture", kind: "skill", category: "skills", label: "Fixture", origin: "local",
+    aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "enabled", editable: true, revision: "first",
+  };
+  const saved = { ...item, configured_enabled: false, revision: "second" };
+  const malformed = [
+    null,
+    { item: null, outcome: "applied" },
+    { item: saved, outcome: "invalid" },
+    { item: { ...saved, configured_enabled: undefined }, outcome: "applied" },
+    { item: { ...saved, revision: undefined }, outcome: "applied" },
+    { item: { ...saved, configured_enabled: true }, outcome: "applied" },
+  ];
+  for (const receipt of malformed) {
+    const writing = setCapabilitySetting(sdk, item, false);
+    fake.answer(receipt);
+    await expect(writing).rejects.toThrow("Gateway returned an unreadable capability receipt.");
+  }
+});
+
 test("invokeOnConnection completes after module disposal but stays fenced to its generation", async () => {
   const fake = standIn();
   const sdk = createSdk("aleph:overview", 1, fake.shell);

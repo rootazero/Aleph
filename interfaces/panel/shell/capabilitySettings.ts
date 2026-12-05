@@ -28,12 +28,34 @@ export async function capabilitySettings(sdk: PanelSdk): Promise<CapabilitySetti
   return result.items;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isCapabilitySetting(value: unknown): value is CapabilitySetting {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" && typeof value.kind === "string" &&
+    typeof value.category === "string" && typeof value.label === "string" &&
+    typeof value.origin === "string" && (value.scope === undefined || typeof value.scope === "string") &&
+    Array.isArray(value.aliases) && value.aliases.every((alias) => typeof alias === "string") &&
+    typeof value.configured_enabled === "boolean" && typeof value.effective_enabled === "boolean" &&
+    typeof value.runtime_state === "string" &&
+    (value.blocked_reason === undefined || typeof value.blocked_reason === "string") &&
+    typeof value.editable === "boolean" && typeof value.revision === "string";
+}
+
 export async function setCapabilitySetting(
   sdk: PanelSdk, item: CapabilitySetting, enabled: boolean,
 ): Promise<CapabilitySettingReceipt> {
-  const result = await sdk.invoke("capabilities.settings.set", { id: item.id, enabled, revision: item.revision }) as CapabilitySettingReceipt;
-  if (result?.item?.id !== item.id || !result.outcome) throw new Error("Gateway returned an unreadable capability receipt.");
-  return result;
+  const result = await sdk.invoke("capabilities.settings.set", { id: item.id, enabled, revision: item.revision }) as unknown;
+  const outcomes = ["applied", "restart_required", "apply_failed", "unchanged"];
+  if (!isRecord(result) || !isCapabilitySetting(result.item) || result.item.id !== item.id ||
+    typeof result.outcome !== "string" || !outcomes.includes(result.outcome) ||
+    (result.outcome !== "apply_failed" && result.item.configured_enabled !== enabled) ||
+    (result.message !== undefined && typeof result.message !== "string")) {
+    throw new Error("Gateway returned an unreadable capability receipt.");
+  }
+  return result as CapabilitySettingReceipt;
 }
 
 export function capabilityRevisionConflict(error: unknown): boolean {

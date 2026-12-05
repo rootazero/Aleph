@@ -62,13 +62,22 @@ impl<'a> Management<'a> {
         } else {
             SkillAccess::Passive
         };
+        self.observe_status(access)
+            .await
+            .map(|(entries, _)| entries)
+    }
+
+    pub(crate) async fn observe_status(
+        &self,
+        access: SkillAccess,
+    ) -> Result<(Vec<SkillStatusEntry>, u64), ManagementError> {
         let catalog = self.provider.catalog(&self.context, access).await?;
         let mut rows = Vec::with_capacity(catalog.entries.len());
         for entry in &catalog.entries {
             rows.push(self.status_entry(entry).await);
         }
         rows.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
-        Ok(rows)
+        Ok((rows, catalog.revision))
     }
 
     pub(crate) async fn activation_entries(

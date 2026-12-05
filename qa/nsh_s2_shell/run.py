@@ -13,7 +13,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -36,6 +38,35 @@ def sha256(path):
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def seed_skill(aleph, *, primary_env=None):
+    skill = aleph / 'skills' / 's5-persona-check'
+    skill.mkdir(parents=True)
+    key = f'primary-env: {primary_env}\n' if primary_env else ''
+    (skill / 'SKILL.md').write_text(
+        f'---\nname: s5-persona-check\ndescription: Isolated QA skill\n{key}---\n\nRead the synthetic persona.\n',
+        encoding='utf-8')
+
+
+def stage_skill_gateway(root, server, provider):
+    install = root / 'install'
+    revision = 'qa-v1'
+    base = install / 'aleph-providers' / 'skills'
+    artifact = base / revision
+    artifact.mkdir(parents=True)
+    server_path = Path(shutil.copy2(server, install))
+    exe = '.exe' if sys.platform == 'win32' else ''
+    companion = Path(shutil.copy2(provider, artifact / f'aleph-skills-provider{exe}'))
+    system = {'darwin': 'macos', 'win32': 'windows'}.get(sys.platform, sys.platform)
+    machine = platform.machine().lower()
+    arch = {'arm64': 'aarch64', 'amd64': 'x86_64'}.get(machine, machine)
+    (artifact / 'manifest.json').write_text(json.dumps({
+        'revision': revision, 'platform': f'{system}-{arch}',
+        'protocol': 1, 'sha256': sha256(companion),
+    }), encoding='utf-8')
+    (base / 'default-revision').write_text(revision + '\n', encoding='utf-8')
+    return server_path
 
 
 def fixture_port():
@@ -452,7 +483,7 @@ class Desktop:
                                 capture_output=True, text=True, timeout=5)
         return int(result.stdout.strip()) if result.stdout.strip().isdigit() else 0
 
-    def run(self, name, extra_env, settle, action=None, *, args=()):
+    def run(self, name, extra_env, settle, action=None, *, args=(), capture_screen=True):
         """One launch: wait for the main window, bring it to the front, let it
         settle, run `action(pid)` if given (S3 types into it), capture it."""
         log = (self.out / f'desktop-{name}.log').open('w', encoding='utf-8')
@@ -486,14 +517,16 @@ class Desktop:
                 require(window and window['onscreen'] and window['width'] >= 400,
                         f'{name}: the main window is not in front after interaction: {window}')
             require(child.poll() is None, f'{name}: the shell exited early')
-            image = self.out / f'desktop-{name}.png'
-            subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(image)], check=True, timeout=20)
+            image = None
+            if capture_screen:
+                image = self.out / f'desktop-{name}.png'
+                subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(image)], check=True, timeout=20)
             return {
                 'phase': name,
                 'window': {k: window[k] for k in ('width', 'height', 'name')},
                 'threads': self.threads(child.pid),
                 'sampled_peak_rss_kib': peak_rss_kib or None,
-                'screenshot': image.name,
+                'screenshot': image.name if image else None,
             }
         finally:
             result = stop(child)
@@ -560,12 +593,22 @@ def receipt(args):
     report = {
         'platform': sys.platform,
         'server_sha256': sha256(args.server),
+        'skills_provider_sha256': sha256(args.skills_provider) if args.skills_provider else None,
         'shell_sha256': sha256(args.shell) if args.shell else None,
         'nebula_fixture': args.nebula,
         'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
         'web_assets': 'embedded' if args.embedded_web else 'directory',
     }
+    if args.web_source_sha:
+        manifest = out / 'web-assets.json'
+        manifest.write_text(json.dumps({
+            'source_sha': args.web_source_sha,
+            'build_source_dirty': args.web_source_dirty,
+            'files': {path.relative_to(args.web).as_posix(): sha256(path)
+                      for path in sorted(args.web.rglob('*')) if path.is_file()},
+        }, indent=2) + '\n', encoding='utf-8')
+        report['web_asset_manifest_sha256'] = sha256(manifest)
     preview_behavior = args.preview_bookmarks and args.gateway_behavior
     preview_settings = args.preview_bookmarks and any((
         args.provider_settings, args.embedding_settings, args.execution_settings,
@@ -678,11 +721,7 @@ models = ["s5-secondary-embedding"]
 dimensions = 8
 verified = true'''), encoding='utf-8')
         if args.agent_catalog or args.skill_settings:
-            skill = aleph / 'skills' / 's5-persona-check'
-            skill.mkdir(parents=True)
-            (skill / 'SKILL.md').write_text(
-                '---\nname: s5-persona-check\ndescription: Isolated QA skill\n---\n\nRead the synthetic persona.\n',
-                encoding='utf-8')
+            seed_skill(aleph)
         if args.agent_files:
             agent_files = aleph / 'agents' / 'main'
             agent_files.mkdir(parents=True)
@@ -713,8 +752,9 @@ verified = true'''), encoding='utf-8')
                 env[name] = str(home)
         shell_env = {**env, 'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
         desktop = None if args.web_only else Desktop(args.shell, args.winlist, root, shell_env, out)
+        server = stage_skill_gateway(root, args.server, args.skills_provider) if args.skills_provider else args.server
         with (out / 'gateway.log').open('w', encoding='utf-8') as log:
-            gateway = Gateway(args.server, root, env, port, log)
+            gateway = Gateway(server, root, env, port, log)
             phases = []
             proxy = None
             try:
@@ -1168,6 +1208,8 @@ def desktop_phases(desktop, gateway, phases, report, nebula, native_view=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, required=True)
+    parser.add_argument('--skills-provider', type=Path,
+                        help='stage a built Skills provider next to the disposable Gateway')
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
     parser.add_argument('--legacy-credentials', action='store_true',
@@ -1230,6 +1272,8 @@ def main():
     parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
+    parser.add_argument('--web-source-sha', help='source SHA used when building --web, to record with the asset digests')
+    parser.add_argument('--web-source-dirty', action='store_true', help='the --web build included uncommitted source changes')
     parser.add_argument('--embedded-web', action='store_true',
                         help='serve the Core-embedded Web assets and use --web for the reference digest only')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
@@ -1246,7 +1290,7 @@ def main():
         parser.error('--legacy-credentials requires --web-only and --preview-bookmarks')
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
-    for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
+    for name in ('server', 'skills_provider', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
         if path := getattr(args, name):
             setattr(args, name, path.resolve(strict=True))
     args.session_preview = args.session_preview or args.session_tool_outputs

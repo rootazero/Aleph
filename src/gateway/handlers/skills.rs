@@ -6,6 +6,7 @@ use serde_json::json;
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::parse_params;
 use crate::domain::skill::{PromptScope, SkillId};
+use crate::skill::provider::{SkillAccess, SkillProviderError};
 use crate::skill::{SkillConfigUpdate, SkillSystem};
 
 /// Shared `SkillSystem` instance — delegates to the process-wide singleton.
@@ -24,38 +25,39 @@ pub(crate) async fn ensure_shared_system_initialized() {
 // skills.status
 // ============================================================================
 
-/// Return the current status without launching the provider.
+/// Observe the catalog without launching the provider.
 pub async fn handle_status(request: JsonRpcRequest) -> JsonRpcResponse {
-    status(request, false).await
+    status(request, SkillAccess::ObserveRunning).await
 }
 
 /// Refresh the catalog after an explicit administration action.
 pub async fn handle_refresh(request: JsonRpcRequest) -> JsonRpcResponse {
-    status(request, true).await
+    status(request, SkillAccess::Explicit).await
 }
 
-async fn status(request: JsonRpcRequest, refresh: bool) -> JsonRpcResponse {
+async fn status(request: JsonRpcRequest, access: SkillAccess) -> JsonRpcResponse {
     if let Some(provider) = crate::skill::provider::current() {
         let observation = crate::skill::management::Management::global(&provider)
-            .status(refresh)
+            .observe_status(access)
             .await;
-        let (entries, catalog) = match observation {
-            Ok(entries) => (entries, "ready"),
+        let (entries, catalog, revision) = match observation {
+            Ok((entries, revision)) => (entries, "ready", Some(revision)),
             Err(crate::skill::management::ManagementError::Provider(
-                crate::skill::provider::SkillProviderError::Dormant,
-            )) => (vec![], "dormant"),
+                SkillProviderError::Dormant,
+            )) => (vec![], "dormant", None),
             Err(crate::skill::management::ManagementError::Provider(
-                crate::skill::provider::SkillProviderError::Disabled,
-            )) => (vec![], "disabled"),
+                SkillProviderError::Disabled,
+            )) => (vec![], "disabled", None),
             Err(error) => {
                 tracing::debug!(%error, "Skills catalog unavailable");
-                (vec![], "unavailable")
+                (vec![], "unavailable", None)
             }
         };
         return JsonRpcResponse::success(
             request.id,
             json!({
                 "skills": entries, "provider": provider.status(), "catalog": catalog,
+                "catalog_revision": revision,
             }),
         );
     }
