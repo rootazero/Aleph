@@ -159,7 +159,7 @@ export function Settings(props: {
   const modelWidth = signal(0);
   const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
   const section = props.section();
-  if (sdk && (section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+  if (sdk && (section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
@@ -168,7 +168,8 @@ export function Settings(props: {
           <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
         </Button>
       </If>
-      {section === "providers" ? <GatewayProviders {...presentation} />
+      {section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
+        : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
         : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
@@ -235,9 +236,6 @@ export function Settings(props: {
         </If>
         <If when={capabilities && shows("mcp")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["mcp"]} title="MCP server availability" />}
-        </If>
-        <If when={sdk && shows("acp")}>
-          {() => sdk && <GatewayAcp sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("search")}>
           {() => sdk && <GatewaySearch sdk={sdk} />}

@@ -1812,11 +1812,86 @@ test("Gateway ACP shows test refusal without changing the saved harness", async 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: ACP");
-  await app.press("label:Open ACP harness fixture-acp");
-  await app.press("Test saved harness");
+  await app.waitFor("Fixture ACP");
+  await app.press("Check Availability");
   await app.waitFor("Fixture ACP test refused");
   expect(rpcParams(app, "acp.test")).toHaveLength(1);
-  expect(app.shows("Fixture ACP · Available")).toBe(true);
+  expect(app.shows("fixture-acp · Available")).toBe(true);
+});
+
+test("Gateway ACP narrow directory keeps live adapters while a restart is pending", async () => {
+  const enabled = {
+    id: "acp:native", kind: "acp", category: "ACP", label: "ACP", origin: "Aleph", aliases: [],
+    configured_enabled: false, effective_enabled: true, runtime_state: "restart_required", editable: true, revision: "1",
+  };
+  const harness = { id: "fixture-acp", display_name: "Fixture ACP", executable: "fixture-acp", available: true,
+    enabled: true, config: { executable: "fixture-acp", args: [], timeout_seconds: 30, enabled: true } };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "capabilities.settings.list": () => ({ items: [enabled] }),
+      "acp.presets_meta": () => [{ id: "fixture-preset", display_name: "Fixture preset", executable: "preset", default_mode: "native_acp" }],
+      "acp.list": () => [harness],
+      "acp.get": () => harness,
+      "acp.set_enabled": (params) => {
+        const { enabled } = params as { enabled: boolean };
+        harness.enabled = enabled;
+        harness.config.enabled = enabled;
+        return { success: true };
+      },
+    }),
+    "aleph.initialRoute": () => ({ settings: "acp" }),
+  } } });
+  await app.waitFor("ACP is still running. Restart the Gateway to disable it.");
+  await app.waitFor("Fixture preset");
+  await app.waitFor("Fixture ACP");
+  expect(app.shows("Check Availability")).toBe(false);
+  await app.press("label:Fixture ACP · Enabled");
+  await app.waitFor("Check Availability");
+  await app.press("label:Enable harness");
+  await app.waitUntil(() => rpcCalls(app, "acp.list") === 2);
+  await app.press("Back to list");
+  await app.waitFor("Fixture preset");
+  const [{ idempotency_key, ...params }] = rpcParams(app, "acp.set_enabled");
+  expect(params).toEqual({ id: harness.id, enabled: false });
+  expect(typeof idempotency_key).toBe("string");
+  expect(rpcCalls(app, "config.get")).toBe(0);
+});
+
+test("Gateway ACP edits canonical preset values and blocks a changed draft", async () => {
+  const config = { display_name: "Fixture ACP", args: [], default_mode: "oneshot", enabled: true,
+    trust_level: "disabled", cwd: "/work/fixture ", env: { " KEY ": " value " } };
+  const row = { id: "fixture-acp", display_name: "Fixture ACP", preset: "fixture-acp", available: true, enabled: true };
+  let canonical = { ...row, config };
+  const app = await openPanel({ host: { handlers: gateway({
+    "config.get": () => ({ enabled: true }),
+    "acp.list": () => [{ ...row, config: { ...config, trust_level: "full", args: ["--preset"] } }],
+    "acp.get": () => canonical,
+    "acp.update": (params) => {
+      canonical = { ...row, config: (params as { config: typeof config }).config };
+      return canonical;
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: ACP");
+  await app.waitFor("Save ACP harness");
+  await app.type("label:Display name", " edited");
+  await app.press("Save ACP harness");
+  await app.waitFor("Harness saved.");
+  const [save] = rpcParams(app, "acp.update");
+  expect((save.config as typeof config).trust_level).toBe("disabled");
+  expect((save.config as typeof config).args).toEqual([]);
+  expect((save.config as typeof config).cwd).toBe(config.cwd);
+  expect((save.config as typeof config).env).toEqual(config.env);
+  expect((save.config as Record<string, unknown>).executable).toBe(undefined);
+
+  await app.type("label:Display name", " local draft");
+  canonical = { ...canonical, config: { ...canonical.config, display_name: "Changed elsewhere" } };
+  await app.host.send("aleph.event", { topic: "config.changed", data: { section: "acp" } });
+  await app.waitFor("This harness changed in Gateway. Review the current configuration before saving.");
+  expect(rpcCalls(app, "acp.update")).toBe(1);
+  await app.press("Discard draft and load current configuration");
+  await app.waitFor("Save ACP harness");
+  expect(app.shows("This harness changed in Gateway. Review the current configuration before saving.")).toBe(false);
 });
 
 test("Gateway Browser reports live driver runtime availability", async () => {
@@ -2406,9 +2481,9 @@ test("Web capability settings route uses the checkbox receipt and keeps MCP sepa
   await app.press("Scheduled jobs");
   await app.waitFor("Saved. Restart the Gateway to apply this change.");
   expect(app.shows("Aleph · /cron · restart required · Currently enabled")).toBe(true);
-  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
-    { id: "builtin:cron_manage", enabled: false, revision: "cron-1" },
-  ]);
+  const [{ idempotency_key, ...params }] = rpcParams(app, "capabilities.settings.set");
+  expect(typeof idempotency_key).toBe("string");
+  expect(params).toEqual({ id: "builtin:cron_manage", enabled: false, revision: "cron-1" });
   await app.host.send("aleph.route.changed", { settings: "mcp" });
   await app.waitFor("MCP fixture");
   expect(app.shows("Scheduled jobs")).toBe(false);
@@ -2455,7 +2530,7 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
   await pendingEvent;
   await app.press("Scheduled jobs");
   await app.waitFor("Fixture provider unavailable");
-  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
     { id: item.id, enabled: false, revision: "cron-1" },
     { id: item.id, enabled: true, revision: "cron-2" },
   ]);

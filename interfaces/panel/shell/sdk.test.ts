@@ -129,9 +129,12 @@ test("capability settings preserve distinct source rows and use the observed rev
   expect(await listing).toEqual([item, plugin]);
 
   const writing = setCapabilitySetting(sdk, item, false);
-  expect(fake.calls[1].envelope).toEqual({
+  const envelope = fake.calls[1].envelope;
+  const { idempotency_key, ...params } = envelope.params;
+  expect({ method: envelope.method, params }).toEqual({
     method: "capabilities.settings.set", params: { id: item.id, enabled: false, revision: "first" },
   });
+  expect(typeof idempotency_key).toBe("string");
   const saved = { ...item, configured_enabled: false, revision: "second" };
   fake.answer({ item: saved, outcome: "restart_required" });
   const receipt = await writing;
