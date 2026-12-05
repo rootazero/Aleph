@@ -1851,7 +1851,7 @@ test("Plugin Settings retains the install source until Core confirms the exact r
   await app.type("label:Plugin install source", "catalog-name");
   await app.press("Install from source");
   await app.press("Confirm plugin change");
-  await app.waitFor("Core did not confirm the installed plugin in the inventory.");
+  await app.waitFor("Core confirmed the install request. The installed instance is not yet visible. Refresh to check its state.");
   expect(app.shows("Plugin installed.")).toBe(false);
   expect(app.shows("Install from source")).toBe(true);
   expect(rpcCalls(app, "plugin.install")).toBe(1);
@@ -1893,20 +1893,17 @@ test("Plugin Settings offer installs reconcile the exact receipt", async () => {
   await app.press("Search marketplaces");
   await app.press("label:Install plugin catalog-name from second-market");
   await app.press("Confirm plugin change");
-  await app.waitFor("Core did not confirm the installed plugin in the inventory.");
+  await app.waitFor("Core confirmed the install request. The installed instance is not yet visible. Refresh to check its state.");
   expect(app.shows("Plugin installed.")).toBe(false);
   expect(rpcCalls(app, "plugin.marketplace.install")).toBe(1);
 });
 
-test("Plugin Settings registration survives sync and list errors", async () => {
-  let registered = false;
+test("Plugin Settings registration survives sync and a temporarily incomplete list", async () => {
+  let marketReads = 0;
   const app = await openPluginSettings({
     "plugins.list": () => ({ plugins: [] }),
-    "plugin.marketplace.list": () => registered ? new FixtureRefusal("Fixture refresh failed") : { marketplaces: [] },
-    "plugin.marketplace.add": () => {
-      registered = true;
-      return { ok: true, name: "canonical-market", source: "fixture://market" };
-    },
+    "plugin.marketplace.list": () => ++marketReads === 2 ? new FixtureRefusal("Fixture refresh failed") : { marketplaces: [] },
+    "plugin.marketplace.add": () => ({ ok: true, name: "canonical-market", source: "fixture://market" }),
     "plugin.marketplace.update": (params) => {
       expect(params).toMatchObject({ name: "canonical-market" });
       return new FixtureRefusal("Fixture sync failed");
@@ -1917,6 +1914,9 @@ test("Plugin Settings registration survives sync and list errors", async () => {
   await app.waitFor("Marketplace added. Initial sync failed: Fixture sync failed");
   expect(app.shows("canonical-market")).toBe(true);
   expect(rpcCalls(app, "plugin.marketplace.update")).toBe(1);
+  await app.press("Refresh plugins");
+  expect(marketReads).toBe(3);
+  expect(app.shows("canonical-market")).toBe(true);
 });
 
 test("Plugin Settings unknown writes require the affected inventory", async () => {

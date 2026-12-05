@@ -12,6 +12,7 @@ const CARD = "min-w-0 gap-2 rounded-(--radius) border border-border bg-card p-3"
 const ACTIONS = "flex-row flex-wrap items-center gap-2";
 const MUTED = "text-sm text-muted-foreground";
 const SECTION = "text-base font-semibold text-foreground";
+const DIALOG_FRAME = "h-full w-full items-center justify-center p-4";
 const DIALOG = "max-h-full w-full max-w-2xl gap-3 rounded-(--radius) border border-border bg-background p-4";
 const INSTALLED: Copy = ["Plugin installed.", "插件已安装。"];
 const UNKNOWN: Copy = ["The outcome is unknown. Refresh plugins before repeating the change.", "操作结果未知。请先刷新插件再重试。"];
@@ -64,6 +65,10 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
     });
   }
 
+  function handleInstallKey({ key }: { key: string }) {
+    if (key === "Escape" && !pending()) closeInstall();
+  }
+
   async function write(operation: PluginOperation, label: Copy) {
     if (blocked() || !settings.active()) return;
     confirmation.set(null);
@@ -77,13 +82,16 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
       failure.set([result.error, result.error]);
     } else {
       if (result.refreshIssue === "selector") {
-        failure.set(["Core did not confirm the installed plugin in the inventory.", "Core 的插件清单没有确认这次安装。"]);
+        failure.set(["Core confirmed the install request. The installed instance is not yet visible. Refresh to check its state.", "Core 已确认安装请求，清单尚未显示该实例。请刷新以核对状态。"]);
         return;
       }
       if (operation.kind === "install" || operation.kind === "installOffer") closeInstall();
       if (operation.kind === "addMarket") source.set("");
-      const runtime = result.receipt.runtimeError;
-      message.set(runtime ? [runtime, runtime] : result.receipt.updated === false ? ["Already on the latest version.", "已是最新版本。"] : label);
+      message.set(result.receipt.updated === false ? ["Already on the latest version.", "已是最新版本。"] : label);
+      if (result.receipt.runtimeError) {
+        const reason = result.receipt.runtimeError;
+        failure.set([`Runtime: ${reason}`, `运行状态：${reason}`]);
+      }
       if (result.syncError) {
         failure.set([`Marketplace added. Initial sync failed: ${result.syncError}`, `市场已添加，首次同步失败：${result.syncError}`]);
       } else if (result.refreshIssue) {
@@ -96,8 +104,8 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
     if (!blocked()) confirmation.set({ title, operation, receipt });
   }
 
-  function confirmSource() {
-    const target = installSource().trim();
+  function confirmSource(source: string) {
+    const target = source.trim();
     if (target) confirm({ kind: "install", source: target }, [`Install ${target}?`, `安装 ${target}？`], INSTALLED);
   }
 
@@ -226,64 +234,71 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
     </View>
 
     <If when={installOpen()}>
-      <Dialog testID="plugin-install-dialog" role="dialog" class={DIALOG} backdropClass="bg-black/40" accessibilityLabel={installTitle()}
-        closeOnEscape={!pending()} closeOnBackdropPress={false} onOpenChange={({ open }) => { if (!open) closeInstall(); }}>
-        <Text class={SECTION}>{installTitle()}</Text>
-        {feedback()}
-        <If when={settings.recovery().length > 0}>
-          <Button class={PANEL_CONTROL} disabled={pending()} onPress={() => void settings.refresh()}><Text>{t("Refresh plugins", "刷新插件")}</Text></Button>
-        </If>
-        <Scroll class="min-h-0" scrollbar>
-          <View class="gap-3" captureKeys={pending() ? "none" : ["escape"]}
-            onKeyDown={({ key }) => { if (key === "Escape" && !pending()) closeInstall(); }}>
-            <Input class={PANEL_FIELD} accessibilityLabel={t("Plugin install source", "插件安装来源")} value={installSource()}
-              placeholder={t("Git URL or marketplace name", "Git URL 或市场中的插件名称")} autoFocus autoCorrect={false}
-              onChange={({ value }) => installSource.set(value)} onSubmit={confirmSource} />
-            <Button class={PANEL_CONTROL} disabled={blocked() || !installSource().trim()} onPress={confirmSource}><Text>{t("Install from source", "从来源安装")}</Text></Button>
-            <Text class={SECTION}>{t("Browse marketplaces", "浏览插件市场")}</Text>
-            <Input class={PANEL_FIELD} accessibilityLabel={t("Search marketplace plugins", "搜索市场插件")} value={query()}
-              placeholder={t("Plugin name or description", "插件名称或说明")} onChange={({ value }) => query.set(value)}
-              onSubmit={() => void settings.search(query())} />
-            <View class={ACTIONS}>
-              <Button class={PANEL_CONTROL} onPress={() => void settings.search(query())}><Text>{t("Search marketplaces", "搜索市场")}</Text></Button>
-              <Button class={PANEL_CONTROL} disabled={blocked()} onPress={() => void write({ kind: "syncMarket" }, ["Marketplaces synced.", "市场已同步。"])}><Text>{t("Sync all marketplaces", "同步所有市场")}</Text></Button>
+      <Dialog testID="plugin-install-dialog" role="dialog" animation="none" class={DIALOG_FRAME} backdropClass="bg-black/40" accessibilityLabel={installTitle()}
+        closeOnEscape={!pending()} closeOnBackdropPress={false}
+        onCancel={() => { if (!pending()) closeInstall(); }}
+        onOpenChange={({ open }) => { if (!open && !pending()) closeInstall(); }}>
+        <View class={DIALOG}>
+          <Text class={SECTION}>{installTitle()}</Text>
+          {feedback()}
+          <If when={settings.recovery().length > 0}>
+            <Button class={PANEL_CONTROL} disabled={pending()} onPress={() => void settings.refresh()}><Text>{t("Refresh plugins", "刷新插件")}</Text></Button>
+          </If>
+          <Scroll class="min-h-0" scrollbar>
+            <View class="gap-3">
+              <Input class={PANEL_FIELD} accessibilityLabel={t("Plugin install source", "插件安装来源")} value={installSource()}
+                placeholder={t("Git URL or marketplace name", "Git URL 或市场中的插件名称")} autoFocus autoCorrect={false}
+                onKeyPress={handleInstallKey} onChange={({ value }) => installSource.set(value)}
+                onSubmit={({ text }) => confirmSource(text)} />
+              <Button class={PANEL_CONTROL} disabled={blocked() || !installSource().trim()} onPress={() => confirmSource(installSource())}><Text>{t("Install from source", "从来源安装")}</Text></Button>
+              <Text class={SECTION}>{t("Browse marketplaces", "浏览插件市场")}</Text>
+              <Input class={PANEL_FIELD} accessibilityLabel={t("Search marketplace plugins", "搜索市场插件")} value={query()}
+                placeholder={t("Plugin name or description", "插件名称或说明")} onKeyPress={handleInstallKey} onChange={({ value }) => query.set(value)}
+                onSubmit={() => void settings.search(query())} />
+              <View class={ACTIONS}>
+                <Button class={PANEL_CONTROL} onPress={() => void settings.search(query())}><Text>{t("Search marketplaces", "搜索市场")}</Text></Button>
+                <Button class={PANEL_CONTROL} disabled={blocked()} onPress={() => void write({ kind: "syncMarket" }, ["Marketplaces synced.", "市场已同步。"])}><Text>{t("Sync all marketplaces", "同步所有市场")}</Text></Button>
+              </View>
+              <If when={settings.catalog.reading()}><Text class={MUTED}>{t("Loading marketplace catalog…", "正在加载市场目录…")}</Text></If>
+              <If when={settings.catalog.error()}>{error => <Text class="text-sm text-destructive">{error()}</Text>}</If>
+              <If when={settings.catalog.data()}>{result => <View class="gap-2">
+                <Each of={result().problems} key={problem => problem.marketplace}>{problem => <Text class="text-sm text-destructive">{problem().marketplace} · {problem().reason}</Text>}</Each>
+                <Each of={result().plugins} key={offerKey}>{offer => {
+                  const installed = () => installedSelectors().has(settings.installedOffers()[offerKey(offer())]?.selector ?? "");
+                  return <View class={CARD}>
+                    <Text class={SECTION}>{[offer().name, offer().version].filter(Boolean).join(" ")}</Text>
+                    <Text class={MUTED}>{[offer().marketplace, offer().description].filter(Boolean).join(" · ")}</Text>
+                    <If when={installed()} else={<If when={offer().installable} else={<Text class={MUTED}>{offer().unavailable_reason}</Text>}>
+                      <Button class={PANEL_CONTROL} disabled={blocked()} accessibilityLabel={t(`Install plugin ${offer().name} from ${offer().marketplace}`, `从 ${offer().marketplace} 安装插件 ${offer().name}`)}
+                        onPress={() => confirm({ kind: "installOffer", name: offer().name, marketplace: offer().marketplace },
+                          [`Install ${offer().name} from ${offer().marketplace}?`, `从 ${offer().marketplace} 安装 ${offer().name}？`], INSTALLED)}>
+                        <Text>{t("Install plugin", "安装插件")}</Text>
+                      </Button>
+                    </If>}><Text class={MUTED}>{t("Installed", "已安装")}</Text></If>
+                  </View>;
+                }}</Each>
+                <If when={result().plugins.length === 0 && result().problems.length === 0 && !settings.catalog.error() && !settings.catalog.reading()}>
+                  <Text class={MUTED}>{t("No matching plugins.", "没有匹配的插件。")}</Text>
+                </If>
+              </View>}</If>
             </View>
-            <If when={settings.catalog.reading()}><Text class={MUTED}>{t("Loading marketplace catalog…", "正在加载市场目录…")}</Text></If>
-            <If when={settings.catalog.error()}>{error => <Text class="text-sm text-destructive">{error()}</Text>}</If>
-            <If when={settings.catalog.data()}>{result => <View class="gap-2">
-              <Each of={result().problems} key={problem => problem.marketplace}>{problem => <Text class="text-sm text-destructive">{problem().marketplace} · {problem().reason}</Text>}</Each>
-              <Each of={result().plugins} key={offerKey}>{offer => {
-                const installed = () => installedSelectors().has(settings.installedOffers()[offerKey(offer())]?.selector ?? "");
-                return <View class={CARD}>
-                  <Text class={SECTION}>{[offer().name, offer().version].filter(Boolean).join(" ")}</Text>
-                  <Text class={MUTED}>{[offer().marketplace, offer().description].filter(Boolean).join(" · ")}</Text>
-                  <If when={installed()} else={<If when={offer().installable} else={<Text class={MUTED}>{offer().unavailable_reason}</Text>}>
-                    <Button class={PANEL_CONTROL} disabled={blocked()} accessibilityLabel={t(`Install plugin ${offer().name} from ${offer().marketplace}`, `从 ${offer().marketplace} 安装插件 ${offer().name}`)}
-                      onPress={() => confirm({ kind: "installOffer", name: offer().name, marketplace: offer().marketplace },
-                        [`Install ${offer().name} from ${offer().marketplace}?`, `从 ${offer().marketplace} 安装 ${offer().name}？`], INSTALLED)}>
-                      <Text>{t("Install plugin", "安装插件")}</Text>
-                    </Button>
-                  </If>}><Text class={MUTED}>{t("Installed", "已安装")}</Text></If>
-                </View>;
-              }}</Each>
-              <If when={result().plugins.length === 0 && result().problems.length === 0 && !settings.catalog.error() && !settings.catalog.reading()}>
-                <Text class={MUTED}>{t("No matching plugins.", "没有匹配的插件。")}</Text>
-              </If>
-            </View>}</If>
-          </View>
-        </Scroll>
-        <If when={confirmation()} else={<View class={ACTIONS}><Button class={PANEL_CONTROL} disabled={pending()} onPress={closeInstall}><Text>{cancelLabel()}</Text></Button></View>}>
-          {current => <View class="gap-2 border-t border-border pt-3">
-            <Text class={SECTION}>{t(...current().title)}</Text>
-            {confirmButtons(current)}
-          </View>}
-        </If>
+          </Scroll>
+          <If when={confirmation()} else={<View class={ACTIONS}><Button class={PANEL_CONTROL} disabled={pending()} onPress={closeInstall}><Text>{cancelLabel()}</Text></Button></View>}>
+            {current => <View class="gap-2 border-t border-border pt-3">
+              <Text class={SECTION}>{t(...current().title)}</Text>
+              {confirmButtons(current)}
+            </View>}
+          </If>
+        </View>
       </Dialog>
     </If>
-    <If when={!installOpen() ? confirmation() : null}>{current => <Dialog class={DIALOG} backdropClass="bg-black/40" role="alertdialog"
-      accessibilityLabel={t(...current().title)} onOpenChange={({ open }) => { if (!open) confirmation.set(null); }}>
-      <Text class={SECTION}>{t(...current().title)}</Text>
-      {confirmButtons(current)}
+    <If when={!installOpen() ? confirmation() : null}>{current => <Dialog class={DIALOG_FRAME} backdropClass="bg-black/40" role="alertdialog" animation="none"
+      accessibilityLabel={t(...current().title)} closeOnBackdropPress={false}
+      onCancel={() => confirmation.set(null)} onOpenChange={({ open }) => { if (!open) confirmation.set(null); }}>
+      <View class={DIALOG}>
+        <Text class={SECTION}>{t(...current().title)}</Text>
+        {confirmButtons(current)}
+      </View>
     </Dialog>}</If>
   </View>;
 }
