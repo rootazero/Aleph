@@ -1,18 +1,18 @@
-use rquickjs::{Context, Ctx, Error, Promise, Runtime, function::Func};
-use serde_json::{Value, json};
+use rquickjs::{function::Func, Context, Ctx, Error, Function, Promise, Runtime};
+use serde_json::{json, Value};
 use std::{
     cell::RefCell,
     io::{self, Write},
     rc::Rc,
     sync::{
-        Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+        Arc,
     },
     thread,
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, mpsc as async_mpsc, oneshot};
+use tokio::sync::{mpsc as async_mpsc, oneshot, Semaphore};
 
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_CALLS: usize = 32;
@@ -51,7 +51,21 @@ pub enum HostReply {
 pub struct HostRequest {
     pub operation: HostOperation,
     // The original turn replies to this request; Emit does not require a reply.
-    pub reply: Option<SyncSender<HostReply>>,
+    pub reply: Option<HostResponder>,
+}
+
+#[derive(Debug)]
+pub struct HostResponder {
+    sender: SyncSender<HostReply>,
+    vm: thread::Thread,
+}
+
+impl HostResponder {
+    pub fn send(self, reply: HostReply) -> Result<(), mpsc::SendError<HostReply>> {
+        self.sender.send(reply)?;
+        self.vm.unpark();
+        Ok(())
+    }
 }
 
 pub struct CodeModeSession {
@@ -138,19 +152,15 @@ impl VmState {
     fn send(
         &mut self,
         operation: HostOperation,
-        needs_reply: bool,
-    ) -> rquickjs::Result<Option<HostReply>> {
-        let (reply, receiver) = mpsc::sync_channel(1);
-        let mut request = HostRequest {
-            operation,
-            reply: needs_reply.then_some(reply),
-        };
+        reply: Option<HostResponder>,
+    ) -> rquickjs::Result<()> {
+        let mut request = HostRequest { operation, reply };
         loop {
             if let Some(reason) = self.stop_reason() {
                 return Err(self.fail(reason));
             }
             match self.requests.try_send(request) {
-                Ok(()) => break,
+                Ok(()) => return Ok(()),
                 Err(async_mpsc::error::TrySendError::Closed(_)) => {
                     return Err(self.fail(RuntimeError::HostDisconnected));
                 }
@@ -160,22 +170,85 @@ impl VmState {
                 }
             }
         }
-        if !needs_reply {
-            return Ok(None);
-        }
-        loop {
-            if let Some(reason) = self.stop_reason() {
-                return Err(self.fail(reason));
-            }
-            match receiver.recv_timeout(POLL_INTERVAL) {
-                Ok(reply) => return Ok(Some(reply)),
-                Err(RecvTimeoutError::Disconnected) => {
-                    return Err(self.fail(RuntimeError::HostDisconnected));
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-        }
     }
+}
+
+struct PendingReply<'js> {
+    receiver: Receiver<HostReply>,
+    resolve: Function<'js>,
+    reject: Function<'js>,
+    is_call: bool,
+}
+
+fn enqueue<'js>(
+    ctx: &Ctx<'js>,
+    state: &mut VmState,
+    pending: &mut Vec<PendingReply<'js>>,
+    operation: HostOperation,
+) -> rquickjs::Result<Promise<'js>> {
+    if state.calls >= MAX_CALLS {
+        return Err(state.fail(RuntimeError::CallLimit));
+    }
+    state.calls += 1;
+    let is_call = matches!(operation, HostOperation::Call { .. });
+    let (promise, resolve, reject) = Promise::new(ctx)?;
+    let (reply, receiver) = mpsc::sync_channel(1);
+    state.send(
+        operation,
+        Some(HostResponder {
+            sender: reply,
+            vm: thread::current(),
+        }),
+    )?;
+    pending.push(PendingReply {
+        receiver,
+        resolve,
+        reject,
+        is_call,
+    });
+    Ok(promise)
+}
+
+fn settle_replies(
+    state: &mut VmState,
+    pending: &mut Vec<PendingReply<'_>>,
+) -> rquickjs::Result<bool> {
+    let mut settled = false;
+    let mut index = 0;
+    while index < pending.len() {
+        let reply = match pending[index].receiver.try_recv() {
+            Ok(reply) => reply,
+            Err(TryRecvError::Empty) => {
+                index += 1;
+                continue;
+            }
+            Err(TryRecvError::Disconnected) => {
+                return Err(state.fail(RuntimeError::HostDisconnected));
+            }
+        };
+        let PendingReply {
+            resolve,
+            reject,
+            is_call,
+            ..
+        } = pending.remove(index);
+        let value = match reply {
+            HostReply::Value(output) if is_call => json!({"ok": true, "output": output}),
+            HostReply::Value(output) => output,
+            HostReply::Error { kind, message } if is_call => {
+                json!({"ok": false, "error": {"kind": kind, "message": message}})
+            }
+            HostReply::Error { kind, message } => {
+                reject.call::<_, ()>((format!("{kind}: {message}"),))?;
+                settled = true;
+                continue;
+            }
+        };
+        let text = serialize_reply(&value).map_err(|reason| state.fail(reason))?;
+        resolve.call::<_, ()>((text,))?;
+        settled = true;
+    }
+    Ok(settled)
 }
 
 fn serialize_reply(value: &Value) -> Result<String, RuntimeError> {
@@ -233,75 +306,84 @@ fn run(
         outputs: Vec::new(),
         failure: None,
     }));
-    context.with(|ctx| {
-        let outcome = (|| -> rquickjs::Result<()> {
-            let describe_state = state.clone();
-            ctx.globals().set("__describe", Func::from(move |id: Option<String>| -> rquickjs::Result<String> {
+    context.with(|ctx| run_in_context(ctx, &state, &script))
+}
+
+fn run_in_context<'js>(
+    ctx: Ctx<'js>,
+    state: &Rc<RefCell<VmState>>,
+    script: &str,
+) -> Result<Vec<Value>, RuntimeError> {
+    let pending = Rc::new(RefCell::new(Vec::new()));
+    let outcome = (|| -> rquickjs::Result<()> {
+        let describe_state = state.clone();
+        let describe_pending = pending.clone();
+        ctx.globals().set(
+            "__describe",
+            Func::from(move |ctx: Ctx<'js>, id: Option<String>| {
+                let mut state = describe_state.borrow_mut();
                 if id.as_ref().is_some_and(|id| id.len() > MAX_BYTES) {
-                    return Err(describe_state.borrow_mut().fail(RuntimeError::InputTooLarge));
+                    return Err(state.fail(RuntimeError::InputTooLarge));
                 }
-                let reply = describe_state.borrow_mut().send(HostOperation::Describe { id }, true)?;
-                match reply {
-                    Some(HostReply::Value(value)) => {
-                        let text = serialize_reply(&value)
-                            .map_err(|reason| describe_state.borrow_mut().fail(reason))?;
-                        Ok(text)
-                    }
-                    Some(HostReply::Error { kind, message }) => Err(Error::new_from_js_message("host", "JavaScript", format!("{kind}: {message}"))),
-                    None => unreachable!(),
-                }
-            }))?;
-            let call_state = state.clone();
-            ctx.globals().set("__call", Func::from(move |id: String, input: String| -> rquickjs::Result<String> {
+                enqueue(
+                    &ctx,
+                    &mut state,
+                    &mut describe_pending.borrow_mut(),
+                    HostOperation::Describe { id },
+                )
+            }),
+        )?;
+        let call_state = state.clone();
+        let call_pending = pending.clone();
+        ctx.globals().set(
+            "__call",
+            Func::from(move |ctx: Ctx<'js>, id: String, input: String| {
                 let mut state = call_state.borrow_mut();
                 if id.len() > MAX_BYTES || input.len() > MAX_BYTES {
                     return Err(state.fail(RuntimeError::InputTooLarge));
                 }
-                if state.calls >= MAX_CALLS {
-                    return Err(state.fail(RuntimeError::CallLimit));
-                }
-                state.calls += 1;
-                let input: Value = serde_json::from_str(&input)
-                    .map_err(|err| Error::new_from_js_message("JavaScript", "JSON", err.to_string()))?;
-                let reply = state.send(HostOperation::Call { capability_id: id, input }, true)?;
-                let text = match reply {
-                    Some(HostReply::Value(output)) => {
-                        let body = serialize_reply(&output).map_err(|reason| state.fail(reason))?;
-                        let text = format!("{{\"ok\":true,\"output\":{body}}}");
-                        if text.len() > MAX_BYTES {
-                            return Err(state.fail(RuntimeError::OutputTooLarge));
-                        }
-                        text
-                    }
-                    Some(HostReply::Error { kind, message }) => {
-                        if kind.len() + message.len() > MAX_BYTES {
-                            return Err(state.fail(RuntimeError::OutputTooLarge));
-                        }
-                        serialize_reply(&json!({ "ok": false, "error": { "kind": kind, "message": message } }))
-                            .map_err(|reason| state.fail(reason))?
-                    }
-                    None => unreachable!(),
-                };
-                Ok(text)
-            }))?;
-            let emit_state = state.clone();
-            ctx.globals().set("__emit", Func::from(move |text: String| -> rquickjs::Result<()> {
+                let input: Value = serde_json::from_str(&input).map_err(|err| {
+                    Error::new_from_js_message("JavaScript", "JSON", err.to_string())
+                })?;
+                enqueue(
+                    &ctx,
+                    &mut state,
+                    &mut call_pending.borrow_mut(),
+                    HostOperation::Call {
+                        capability_id: id,
+                        input,
+                    },
+                )
+            }),
+        )?;
+        let emit_state = state.clone();
+        ctx.globals().set(
+            "__emit",
+            Func::from(move |text: String| -> rquickjs::Result<()> {
                 let mut state = emit_state.borrow_mut();
                 if text.len() > MAX_BYTES {
                     return Err(state.fail(RuntimeError::OutputTooLarge));
                 }
-                let value: Value = serde_json::from_str(&text)
-                    .map_err(|err| Error::new_from_js_message("JavaScript", "JSON", err.to_string()))?;
+                let value: Value = serde_json::from_str(&text).map_err(|err| {
+                    Error::new_from_js_message("JavaScript", "JSON", err.to_string())
+                })?;
                 let bytes = text.len();
                 if state.output_bytes + bytes > MAX_BYTES {
                     return Err(state.fail(RuntimeError::OutputTooLarge));
                 }
                 state.output_bytes += bytes;
-                state.send(HostOperation::Emit { value: value.clone() }, false)?;
+                state.send(
+                    HostOperation::Emit {
+                        value: value.clone(),
+                    },
+                    None,
+                )?;
                 state.outputs.push(value);
                 Ok(())
-            }))?;
-            ctx.eval::<(), _>(r#"
+            }),
+        )?;
+        ctx.eval::<(), _>(
+            r#"
                 const __json = value => JSON.stringify(value, (_, item) => {
                     if (item === undefined || typeof item === 'function' ||
                         typeof item === 'symbol' || typeof item === 'bigint' ||
@@ -310,21 +392,34 @@ fn run(
                     }
                     return item;
                 });
-                globalThis.describe = id => Promise.resolve(JSON.parse(__describe(id)));
-                globalThis.call = (id, input) => Promise.resolve(JSON.parse(__call(id, __json(input))));
+                globalThis.describe = id => __describe(id).then(JSON.parse);
+                globalThis.call = (id, input) => __call(id, __json(input)).then(JSON.parse);
                 globalThis.emit = value => __emit(__json(value));
-            "#)?;
-            let promise: Promise<'_> = ctx.eval(format!("(async () => {{\n{script}\n}})()"))?;
-            promise.finish::<()>()?;
-            Ok(())
-        })();
-        let mut state = state.borrow_mut();
-        if let Some(reason) = state.failure.take().or_else(|| state.stop_reason()) {
-            return Err(reason);
+            "#,
+        )?;
+        let promise: Promise<'_> = ctx.eval(format!("(async () => {{\n{script}\n}})()"))?;
+        loop {
+            let stopped = state.borrow().stop_reason();
+            if let Some(reason) = stopped {
+                return Err(state.borrow_mut().fail(reason));
+            }
+            match promise.finish::<()>() {
+                Err(Error::WouldBlock) if !pending.borrow().is_empty() => {
+                    if !settle_replies(&mut state.borrow_mut(), &mut pending.borrow_mut())? {
+                        thread::park_timeout(POLL_INTERVAL);
+                    }
+                }
+                result => return result,
+            }
         }
-        outcome.map_err(|err| vm_error(&ctx, err))?;
-        Ok(std::mem::take(&mut state.outputs))
-    })
+    })();
+    pending.borrow_mut().clear();
+    let mut state = state.borrow_mut();
+    if let Some(reason) = state.failure.take().or_else(|| state.stop_reason()) {
+        return Err(reason);
+    }
+    outcome.map_err(|err| vm_error(&ctx, err))?;
+    Ok(std::mem::take(&mut state.outputs))
 }
 
 #[cfg(test)]
@@ -417,6 +512,40 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         cancelled.store(true, Ordering::Relaxed);
         assert_eq!(finish(session), Err(RuntimeError::Cancelled));
+    }
+
+    #[test]
+    fn independent_calls_reach_host_before_either_reply() {
+        let mut session = start(
+            "const out = await Promise.all([call('left', {}), call('right', {})]); emit(out);",
+        );
+        let left = session.requests.blocking_recv().unwrap();
+        let right = session.requests.blocking_recv().unwrap();
+        assert!(
+            matches!(left.operation, HostOperation::Call { ref capability_id, .. } if capability_id == "left")
+        );
+        assert!(
+            matches!(right.operation, HostOperation::Call { ref capability_id, .. } if capability_id == "right")
+        );
+        right
+            .reply
+            .unwrap()
+            .send(HostReply::Value(json!(2)))
+            .unwrap();
+        left.reply
+            .unwrap()
+            .send(HostReply::Value(json!(1)))
+            .unwrap();
+        assert!(matches!(
+            session.requests.blocking_recv().unwrap().operation,
+            HostOperation::Emit { .. }
+        ));
+        assert_eq!(
+            session.result.blocking_recv().unwrap().unwrap(),
+            vec![json!([
+                {"ok": true, "output": 1}, {"ok": true, "output": 2}
+            ])]
+        );
     }
 
     #[test]
