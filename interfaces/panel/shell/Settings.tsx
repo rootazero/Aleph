@@ -65,6 +65,7 @@ export function Settings(props: {
   activeRecorder: () => string | null;
   onRecord: (id: string | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
   onArchiveChatOpened: () => void;
 }) {
@@ -134,7 +135,7 @@ export function Settings(props: {
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["group"]} title="Capability groups" />}
         </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} onReconnect={props.onReconnect} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("workspaces")}>
           {() => sdk && <GatewayWorkspaces sdk={sdk} />}

@@ -19,8 +19,7 @@ import { Teams } from "../modules/Teams";
 import { Terminal } from "../modules/Terminal";
 import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
-import { CommandPalette } from "./CommandPalette";
-import { bindCommands, type BindingProblem, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
+import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
@@ -107,7 +106,6 @@ export function Shell() {
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
-  const paletteOpen = signal(false);
   const readerMode = signal(false);
   const chatSidebarOpen = signal(true);
   // Commands the mounted module registered (already prefixed with its key).
@@ -469,15 +467,24 @@ export function Shell() {
     return null;
   };
 
-  const commands = computed<Command[]>(() => [
+  const focusFilter = () => {
+    if (readerMode() || phoneOverlay() !== null) return;
+    if (settingsOpen()) {
+      mountedFilters.get("settings")?.();
+      return;
+    }
+    if (!mountedFilters.get("module")?.()) mountedFilters.get("navigation")?.();
+  };
+  const reconnect = () => {
+    if (host.available()) void host.call("aleph.connect", null);
+  };
+  const commands = computed<CommandSpec[]>(() => [
     ...shellCommands(
       {
-        palette: () => paletteOpen.update((open) => !open),
+        focusFilter,
         settings: toggleSettings,
         toggleScheme: () => void changeAppearance("mode", colorScheme() === "dark" ? "light" : "dark"),
-        reconnect: () => {
-          if (host.available()) void host.call("aleph.connect", null);
-        },
+        reconnect,
         openSlot: (index) => {
           const live = (view()?.slots ?? []).filter((slot) => slot.state === "live");
           const slot = live[index];
@@ -485,9 +492,10 @@ export function Shell() {
         },
       },
       platform.os === "web",
+      chinese(),
     ),
     ...menuCommands(view(), openModule),
-    ...moduleCommands().map((command) => ({ ...command, group: "module" as const })),
+    ...moduleCommands(),
   ]);
   // Keys resolve over the live commands and the module commands seen
   // earlier, once, so Settings and the bound keys agree on every conflict.
@@ -502,10 +510,6 @@ export function Shell() {
     return current ? resolveKeys(keyedCommands(), current.stored) : [];
   });
   const labelOf = (id: string) => keyedCommands().find((command) => command.id === id)?.label ?? id;
-  const keyOf = (id: string) => {
-    const entry = keys().find((candidate) => candidate.id === id);
-    return entry?.key && !entry.problem && !keyFailures().has(id) ? entry.key : null;
-  };
   const activeRecorder = signal<string | null>(null);
   // A recording session owns the app keymap, including its Save and Cancel controls.
   effect(() => {
@@ -743,6 +747,7 @@ export function Shell() {
                 activeRecorder={activeRecorder} onRecord={activeRecorder.set}
                 gatewaySdk={settingsSdk}
                 gatewayGeneral={general}
+                onReconnect={reconnect}
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
@@ -765,9 +770,6 @@ export function Shell() {
                   close={() => showPhoneOverlay(null)} />}
               </Each>
             )}
-          </If>
-          <If when={paletteOpen()}>
-            <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />
           </If>
         </View>
       )}

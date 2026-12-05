@@ -29,7 +29,7 @@ ROUTES = {
     'General': ('English', '常规', '英语'),
     'Appearance': ('Mode dark', '外观', '模式 dark'),
     'Behavior': ('Configure reply delivery', '行为', '设置回复方式'),
-    'Shortcuts': ('Shortcut for Command palette', '快捷键', '命令面板 的快捷键'),
+    'Shortcuts': ('Shortcut for Focus filter', '快捷键', '聚焦过滤框 的快捷键'),
 }
 
 
@@ -100,6 +100,13 @@ def desktop_replay(child, out, baseline, ticket, restart):
     def click(name):
         wait(name, actionable=True, enabled=True).click_input()
 
+    def check_filter_shortcut():
+        field = wait('Search settings')
+        keyboard.send_keys('^+j', vk_packet=False)
+        until(field.has_keyboard_focus, 'shortcut focuses the Settings filter', timeout=5)
+
+    routes = ROUTES if not baseline else {**ROUTES, 'Shortcuts': ('Shortcut for Command palette', '快捷键', '命令面板 的快捷键')}
+
     wait('Authorize this device')
     edit = until(lambda: next(iter(window.descendants(control_type='Edit')), None), 'native pairing input')
     edit.click_input()
@@ -114,9 +121,9 @@ def desktop_replay(child, out, baseline, ticket, restart):
     wait('English')
     print('Paired Desktop and opened Settings', flush=True)
     wide = window.rectangle()
-    timings = {page: [] for page in ROUTES}
+    timings = {page: [] for page in routes}
     for _ in range(7):
-        for page, (probe, _, _) in ROUTES.items():
+        for page, (probe, _, _) in routes.items():
             click('Settings page: Overview')
             button = wait(f'Settings page: {page}', actionable=True, enabled=True)
             start = time.perf_counter_ns()
@@ -126,23 +133,21 @@ def desktop_replay(child, out, baseline, ticket, restart):
 
     (out / 'desktop-timings.json').write_text(json.dumps(timings, indent=2), encoding='utf-8')
     print('Measured seven paired visits to each Desktop page', flush=True)
-    for page, (probe, _, _) in ROUTES.items():
+    for page, (probe, _, _) in routes.items():
         click(f'Settings page: {page}')
         wait(probe)
         window.capture_as_image().save(out / f'desktop-en-wide-{page.lower()}.png')
     receipts = []
     if not baseline:
-        click('Record shortcut for Command palette')
+        click('Record shortcut for Focus filter')
         wait('Press the keys to record')
-        capture = wait('Shortcut recording for Command palette')
+        capture = wait('Shortcut recording for Focus filter')
         until(capture.has_keyboard_focus, 'automatic focus on the native shortcut recorder', timeout=5)
         keyboard.send_keys('^+j', vk_packet=False)
-        wait('Save shortcut for Command palette', enabled=True)
-        click('Save shortcut for Command palette')
-        keyboard.send_keys('^+j', vk_packet=False)
-        wait('Command search')
-        keyboard.send_keys('{ESC}')
-        click('Reset shortcut for Command palette')
+        wait('Save shortcut for Focus filter', enabled=True)
+        click('Save shortcut for Focus filter')
+        check_filter_shortcut()
+        click('Reset shortcut for Focus filter')
         receipts.append('record, invoke and reset the native Panel command')
         click('Settings page: Appearance')
         click('Mode dark')
@@ -171,19 +176,19 @@ def desktop_replay(child, out, baseline, ticket, restart):
                        'native Gateway reload result')
         receipts.append(f'Gateway language read-back and reload result: {reload.element_info.name}')
         click('Settings page: Shortcuts')
-        click('Record shortcut for Command palette')
-        capture = wait('Shortcut recording for Command palette')
+        click('Record shortcut for Focus filter')
+        capture = wait('Shortcut recording for Focus filter')
         until(capture.has_keyboard_focus, 'automatic focus before restart', timeout=5)
         keyboard.send_keys('^+j', vk_packet=False)
-        click('Save shortcut for Command palette')
-        keyboard.send_keys('^+j', vk_packet=False)
-        wait('Command search')
+        click('Save shortcut for Focus filter')
+        check_filter_shortcut()
         child = restart()
         window = until(find_window, 'native Aleph window after restart', timeout=45)
         window.set_focus()
         wait('Connected')
-        keyboard.send_keys('^+j', vk_packet=False)
-        wait('Command search')
+        if not find('Search settings'):
+            click('Settings')
+        check_filter_shortcut()
         receipts.append('restore the paired connection and dispatch the saved shortcut after a native restart')
     return {'window_px': [wide.width(), wide.height()], 'timings_ms': timings, 'effects': receipts}
 

@@ -1984,6 +1984,19 @@ test("Desktop loopback reconnects without the Remote TokenWall", async () => {
   expect(connections).toEqual([null]);
 });
 
+test("Network settings reconnect through the host bridge", async () => {
+  const connections: unknown[] = [];
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connect": (params: unknown) => { connections.push(params); },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network");
+  await app.press("Reconnect to Aleph");
+  expect(connections).toEqual([null]);
+});
+
 test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
   const app = await openPanel({ host: { handlers: {
@@ -5696,48 +5709,100 @@ test("a send whose answer was lost is reported unknown, not retried", async () =
 });
 
 
-test("mod+k opens the palette and opens a menu entry", async () => {
+test("palette replacement focuses the visible pane", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Search tabs");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
-  await app.type("label:Command search", "sess");
-  await app.keyboard.press("enter");
+  await app.keyboard.press("s");
+  expect(app.value("label:Search tabs")).toBe("s");
+  expect(app.shows("label:Command search")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("label:Open Sessions");
   await app.waitFor("Release notes");
-  await app.waitFor("label:Command search", { state: "gone" });
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("r");
+  expect(app.value("label:Search conversations")).toBe("r");
+  expect(app.value("label:Search tabs")).toBe("");
+  await app.press("label:Settings");
+  await app.waitFor("label:Search settings");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("a");
+  expect(app.value("label:Search settings")).toBe("a");
+  expect(app.shows("label:Search conversations")).toBe(false);
 });
 
-test("a rebound shortcut fires", async () => {
+test("palette replacement leaves compact composer focused without a filter", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ storage: {}, host: { handlers }, width: 390 });
+  const message = "label:Message";
+  await app.waitFor(message);
+  await app.type(message, "a");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("b");
+  expect(app.value(message)).toBe("ab");
+});
+
+test("saved focus-filter shortcuts keep their identifier", async () => {
+  const keys = (binding: { key: string } | "cleared") => ({
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: {
+      "shell.palette": binding, "open:aleph:sessions": { key: "mod+shift+j" },
+    } }),
+  });
+  const custom = await openPanel({ host: { handlers: gateway() }, storage: keys({ key: "mod+j" }) });
+  await custom.waitFor("Gateway: healthy");
+  await custom.keyboard.press("mod+k");
+  await custom.keyboard.press("a");
+  expect(custom.value("label:Search tabs")).toBe("");
+  await custom.keyboard.press("mod+j");
+  await custom.keyboard.press("j");
+  expect(custom.value("label:Search tabs")).toBe("j");
+  await custom.keyboard.press("escape");
+  await custom.keyboard.press("mod+shift+j");
+  await custom.waitFor("Release notes");
+  const cleared = await openPanel({ host: { handlers: gateway() }, storage: keys("cleared") });
+  await cleared.waitFor("Gateway: healthy");
+  await cleared.keyboard.press("mod+k");
+  await cleared.keyboard.press("k");
+  expect(cleared.value("label:Search tabs")).toBe("");
+});
+
+test("recording owns the keyboard until cancelled or saved", async () => {
   const app = await openPanel({ platform: "linux", host: { handlers: gateway() },
     storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Shortcuts");
-  await app.press("label:Record shortcut for Command palette");
+  const filter = "label:Search settings";
+  const record = "label:Record shortcut for Focus filter";
+  const save = "label:Save shortcut for Focus filter";
+  await app.press(record);
   await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
+  await app.waitFor(save);
+  expect(app.value(filter)).toBe("");
   await app.keyboard.press("escape");
-  expect(app.shows("label:Save shortcut for Command palette")).toBe(false);
+  expect(app.shows(save)).toBe(false);
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.palette"]).toBeUndefined();
-  await app.press("label:Record shortcut for Command palette");
+  await app.press(record);
   await app.keyboard.press("mod+j");
   await app.keyboard.press("tab");
   await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
-  await app.press("label:Cancel shortcut recording for Command palette");
+  expect(app.value(filter)).toBe("");
+  await app.press("label:Cancel shortcut recording for Focus filter");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("s");
+  expect(app.value(filter)).toBe("s");
   await app.keyboard.press("escape");
-  await app.press("label:Record shortcut for Command palette");
+  await app.press(record);
   await app.keyboard.press("mod+j");
-  await app.press("label:Save shortcut for Command palette");
+  await app.press(save);
   await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.palette"]).toEqual({ key: "mod+j" });
   await app.press("label:Settings");
-  await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
   await app.keyboard.press("mod+j");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("t");
+  expect(app.value("label:Search tabs")).toBe("t");
 });
 
 test("a reserved override disables only itself", async () => {
@@ -5749,7 +5814,8 @@ test("a reserved override disables only itself", async () => {
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Reserved by the system")));
   await app.press("label:Settings");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("t");
+  expect(app.value("label:Search tabs")).toBe("t");
 });
 
 test("conflicting shortcuts are shown", async () => {
@@ -5760,9 +5826,8 @@ test("conflicting shortcuts are shown", async () => {
   await app.press("label:Settings page: Shortcuts");
   await app.press("label:Record shortcut for Settings");
   await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
   await app.press("label:Save shortcut for Settings");
-  await app.waitFor("Conflicts with Command palette");
+  await app.waitFor("Conflicts with Focus filter");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.settings"]).toBeUndefined();
   await app.press("label:Cancel shortcut recording for Settings");
   await app.type("label:Shortcut for Settings", "mod+j");
@@ -5776,24 +5841,18 @@ test("typing in chat does not trigger shortcuts", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.type("label:Message", "k,1");
-  expect(app.shows("label:Command search")).toBe(false);
+  expect(app.value("label:Message")).toBe("k,1");
   expect(app.shows("Earlier answer")).toBe(true);
 });
 
-test("chat stop is in the palette only while chat is mounted", async () => {
+test("find conversation keeps its desktop shortcut", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
-  await app.keyboard.press("mod+k");
-  await app.type("label:Command search", "stop");
-  await app.waitFor("Stop reply");
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Command search", { state: "gone" });
-  await app.press("label:Chat tools and pages");
-  await app.press("label:More: Overview");
-  await app.waitFor("Gateway: healthy");
-  await app.keyboard.press("mod+k");
-  await app.type("label:Command search", "stop");
-  await app.waitFor("No matching command");
+  await app.keyboard.press("mod+shift+k");
+  const search = "label:Search conversations";
+  await app.waitFor(search);
+  await app.keyboard.press("r");
+  expect(app.value(search)).toBe("r");
 });
 
 test("a module command can be rebound in Settings, which unmounts the module", async () => {

@@ -128,6 +128,10 @@ Windows 上用 Chrome 配对 `169fc17c1b` 的 Web 包，在 `1100 × 760` 的视
 
 `just panel-tsx-test` 通过 287 项 NSH 测试、类型检查和 51 项 Web Host 测试。真实 Chrome 回放使用上表的 100 条会话，验证拼音预编辑期间保留可见结果、确认后匹配中文，以及提交内容与预编辑内容相同的情形。Escape 恢复列表并保留输入焦点，过滤期间没有发起 `sessions.list`。归档全文搜索仅在按下 Search transcripts 后发送 `memory.sessions.search_summary`。 / The suite passed 287 NSH tests, type checking and 51 Web Host tests. Chrome replay with the 100-session fixture verified stable results during preedit, Chinese matching on commit, and committing text identical to the preedit value. Escape restored the list and retained focus. Filtering sent no `sessions.list` request. Archive search sent `memory.sessions.search_summary` only after pressing Search transcripts.
 
+### 快捷键迁移 / Shortcut migration
+
+`Mod+K` 聚焦当前视图的过滤框，继续读取 `shell.palette` 下已保存的自定义键或禁用状态。定向测试验证当前可见栏位、录键时暂停动作、紧凑布局无过滤框时保留输入焦点、`Mod+Shift+K` 查找会话，以及网络设置通过现有宿主桥接重连。`just panel-tsx-test` 通过 289 项 NSH 测试、类型检查和 51 项 Web Host 测试，`cargo test --locked -p shared-ui-logic` 通过 382 项。打包 Chrome 回放验证录制、改绑、实际聚焦并输入，以及重置。 / `Mod+K` focuses a filter in the active view and reads saved custom or cleared bindings under `shell.palette`. Focused tests cover pane visibility, shortcut recording, text focus in compact layouts without a filter, `Mod+Shift+K` for conversation search, and reconnect through the existing host bridge. The Panel suite passed 289 NSH tests, type checking, and 51 Web Host tests. The shared Rust suite passed 382 tests. Packaged Chrome verified shortcut recording, rebinding, focus and typing, and reset.
+
 ### 成对测量 / Paired measurements
 
 基线和恢复后的交互延迟、包大小、有效样本与错误率将在两版构建和回放后登记。 / Record paired interaction latency, package size, valid samples, and error rate after building and replaying both revisions.
