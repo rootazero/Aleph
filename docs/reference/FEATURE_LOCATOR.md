@@ -4341,6 +4341,16 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 ## 6. UI / Panel
 
+### NSH 共享设置 / Shared NSH Settings
+
+| 设置 / Page | 入口与状态归属 / Entry point and ownership |
+| --- | --- |
+| 常规 / General | [GatewayGeneral](../../interfaces/panel/shell/GatewayGeneral.tsx) 使用当前连接的 Panel SDK 读取语言、保存后读回并重载配置。桌面宿主管理登录启动。 / Reads language for the active connection, confirms writes and requests reload through the scoped SDK. The desktop host owns launch at login. |
+| 外观 / Appearance | [SettingsAppearance](../../interfaces/panel/shell/SettingsAppearance.tsx) 通过共享 Rust 偏好提供色板、即时预览和六项原子重置。 / Uses shared Rust preferences for swatches, live preview and atomic reset of six appearance axes. |
+| 行为 / Behavior | [GatewayBehavior](../../interfaces/panel/shell/GatewayBehavior.tsx) 读写 Core 的回复方式。[实时文本显现](../../interfaces/panel/modules/chat/liveTextReveal.ts) 使用每设备或 Web 来源的打字速度。 / Core owns reply delivery mode. The live text renderer uses the device- or origin-local typing speed. |
+| 快捷键 / Shortcuts | [ShortcutEditor](../../interfaces/panel/shell/ShortcutEditor.tsx) 支持按键录入、文本编辑、清除和还原。检测冲突和平台保留键后再保存。 / Records, edits, clears and restores Panel shortcuts. It checks for conflicts and platform-reserved chords before saving. |
+
+原生桌面和 Web 共享设置路由、导航和组件。窄窗口从独立设置页返回概览。 / Native Desktop and Web share Settings routes, navigation and controls. In a compact window, each page links back to the overview. [设计 / Design](../superpowers/specs/2026-12-05-nsh-panel-settings-restoration-design.md) · [验收与复现 / Verification and reproduction](../superpowers/runs/2026-12-05-nsh-panel-settings-restoration-verification.md)
 
 ### 6.1 流式回显与工作区面板 (Streaming Echo & Workspace Panel)
 
