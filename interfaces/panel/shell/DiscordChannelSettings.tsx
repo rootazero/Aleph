@@ -1,4 +1,5 @@
 import { SettingsButton } from "./SettingsControls";
+import { PANEL_CARD } from "./panelLook";
 import { cleanup, Image, openUrl, signal, Text, View } from "nsh";
 import { Checkbox } from "nsh/base";
 import { SettingsSelect } from "./SettingsSelect";
@@ -86,7 +87,7 @@ export function DiscordChannelSettings(props: {
     props.onAllowedChannelsChange([...ids]);
   }
 
-  return <View class="gap-3 rounded-lg border border-border p-3">
+  return <View class={`gap-3 p-3 ${PANEL_CARD}`}>
     <Text role="header" class="font-semibold text-foreground">{t("Discord bot", "Discord 机器人")}</Text>
     <View class="flex-row flex-wrap gap-2">
       <SettingsButton disabled={disabled() || !props.token().trim()} onPress={() => void run(validateToken)} label={t("Validate Discord bot", "验证 Discord 机器人")} />
@@ -114,7 +115,7 @@ export function DiscordChannelSettings(props: {
       <Each of={channels() ?? []} key={item => item.channel_id_text}>{item => {
         const checked = () => props.allowedChannels().includes(item().channel_id_text);
         return <Checkbox accessibilityLabel={item().name} checked={checked()} disabled={disabled()} onChange={({ checked }) => selectChannel(item().channel_id_text, checked)}
-          class="min-h-8 flex-row items-center gap-2 rounded-md focus-visible:outline focus-visible:outline-ring disabled:opacity-50"
+          class="min-h-8 flex-row items-center gap-2 rounded-(--radius) focus-visible:outline focus-visible:outline-ring disabled:opacity-40"
           indicatorClass="size-4 items-center justify-center rounded-sm border border-border checked:border-primary checked:bg-primary"
           indicator={<View accessibilityElementsHidden={true}><Text class="text-xs text-primary-foreground">{checked() ? "✓" : ""}</Text></View>}>
           <Text>{item().name}</Text>

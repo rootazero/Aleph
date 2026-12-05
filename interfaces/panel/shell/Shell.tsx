@@ -25,16 +25,17 @@ import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
+import { createReembedJob } from "./reembedJob";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
-import { workbenchPalette } from "./workbenchPalette";
+import { PANEL_CONTENT, PanelWorkspace, tabLabel, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
-import type { PanelTab, PanelView, Slot } from "./view";
+import type { LayoutSave, PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
@@ -84,6 +85,7 @@ export function Shell() {
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
   const gatewayLanguage = signal<string | null>(null);
+  let languageRevision = 0;
   const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
@@ -108,8 +110,10 @@ export function Shell() {
   let identity: { endpoint: string; subject: string } | null = null;
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
+  const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
+    reembed.clear();
     gatewayLanguage.set(null);
     intents.clear();
     observationPositions.clear();
@@ -119,6 +123,40 @@ export function Shell() {
   // The snapshot and storage key the current view was made from.
   let snapshot: unknown = null;
   let storageKey: string | null = null;
+  const layoutSave = signal<LayoutSave>("idle");
+  type LayoutDraft = { stored: string; pending: Promise<boolean>; state: "saving" | "failed" };
+  const layoutDrafts = new Map<string, LayoutDraft>();
+  let applyingLayout = false;
+
+  function saveLayout(key: string, stored: string, feedback = false) {
+    if (layoutSave() === "unread" || applyingLayout) return;
+    const durable = connection().durable_layout_storage;
+    if (feedback || layoutDrafts.has(key)) layoutSave.set("saving");
+    const previous = layoutDrafts.get(key)?.pending ?? Promise.resolve(true);
+    const pending = previous.then(async () => {
+      if (durable) await host.call("aleph.layout.write", { key, value: stored });
+      else await Storage.setItem(key, stored);
+    }).then(() => true, () => false);
+    const draft: LayoutDraft = { stored, pending, state: "saving" };
+    layoutDrafts.set(key, draft);
+    void pending.then((saved) => {
+      if (layoutDrafts.get(key) !== draft) return;
+      if (saved) layoutDrafts.delete(key);
+      else draft.state = "failed";
+      if (storageKey === key && (!saved || layoutSave() === "saving")) {
+        layoutSave.set(saved ? "saved" : "failed");
+      }
+    });
+  }
+
+  function retryLayout() {
+    const current = view();
+    if (layoutSave() === "unread") {
+      void load(generation());
+    } else if (storageKey && current && layoutSave() === "failed") {
+      saveLayout(storageKey, current.stored, true);
+    }
+  }
   const webRoute = signal<PanelRoute | null>(null);
   let initialRoute = platform.os === "web" && host.available()
     ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
@@ -176,23 +214,57 @@ export function Shell() {
     if (!current()) return;
     const state = connection();
     const key = PanelModel.layoutKey(state.endpoint, state.subject);
-    const stored = await Storage.getItem(key);
+    const readStorage = storageKey !== key || !view() || layoutSave() === "unread";
+    let disk: string | null = null;
+    let storageReadFailed = false;
+    const pendingDraft = readStorage ? layoutDrafts.get(key) : undefined;
+    if (readStorage && !pendingDraft) {
+      try {
+        const value = state.durable_layout_storage
+          ? await host.call("aleph.layout.read", { key })
+          : await Storage.getItem(key);
+        if (value != null && typeof value !== "string") throw new Error("Invalid stored layout");
+        disk = value ?? null;
+      } catch {
+        storageReadFailed = true;
+      }
+    }
     if (!current()) return;
     const route = identity && initialRoute ? await initialRoute : null;
     if (!current()) return;
     if (identity) initialRoute = null;
+    // A layout edit may have happened during the snapshot or route read.
+    const draft = layoutDrafts.get(key);
+    const stored = draft?.stored ?? pendingDraft?.stored ?? (!readStorage && storageKey === key ? view()?.stored : null) ?? disk;
     const made = PanelModel.view(next, stored) as PanelView;
     snapshot = next;
     storageKey = key;
-    const navigated = batch(() => {
-      view.set(made);
-      notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
-      return (route !== null && next !== null && !made.projectionError && applyWebRoute(route))
-        || (NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")
-          && access.navigate(CHAT));
-    });
-    if (!navigated && made.stored !== stored) await Storage.setItem(key, made.stored);
+    if (readStorage) layoutSave.set(draft?.state ?? (storageReadFailed ? "unread" : "idle"));
+    applyingLayout = true;
+    try {
+      batch(() => {
+        view.set(made);
+        notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
+        const navigated = route !== null && next !== null && !made.projectionError && applyWebRoute(route);
+        if (!navigated && NATIVE_DESKTOP && stored == null && made.slots.some((slot) => slot.key === CHAT && slot.state === "live")) {
+          access.navigate(CHAT);
+        }
+      });
+    } finally {
+      applyingLayout = false;
+    }
+    const projected = view();
+    if (projected && projected.stored !== stored) saveLayout(key, projected.stored);
   };
+
+  function loadLanguage() {
+    const revision = ++languageRevision;
+    void rpc("general_config.get", {}).then((result) => {
+      if (languageRevision !== revision) return;
+      const language = (result as { language?: unknown } | null)?.language;
+      gatewayLanguage.set(typeof language === "string" ? language : null);
+    }, () => {});
+  }
 
   const applyConnection = (state: unknown) => {
     const next = readConnection(state) ?? { ...INITIAL, state: "unavailable" } as const;
@@ -200,12 +272,16 @@ export function Shell() {
     batch(() => {
       if (changed) {
         pendingSend?.(true);
+        if (identity) reembed.interrupt();
         if (!identity || (next.endpoint && next.endpoint !== identity.endpoint)) clearContinuity();
         if (next.state === "connected") {
           if (next.subject !== identity?.subject || next.endpoint !== identity?.endpoint) clearContinuity();
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
+        languageRevision += 1;
+        gatewayLanguage.set(null);
+        layoutSave.set("idle");
         alertModel = new AlertModel();
         alerts.set([]);
         phoneOverlay.set(null);
@@ -219,16 +295,21 @@ export function Shell() {
       connection.set(next);
     });
     for (const listener of [...listeners]) listener(next);
-    if (changed && next.state === "connected") void load(generation());
+    if (changed && next.state === "connected") {
+      void load(generation());
+      loadLanguage();
+    }
   };
 
   const edit = (change: (stored: string) => string | null | undefined) => {
     const current = view();
-    if (!current || !storageKey) return;
+    if (!current || !storageKey || layoutSave() === "unread") return;
     const stored = change(current.stored);
     if (!stored) return;
-    view.set(PanelModel.view(snapshot, stored) as PanelView);
-    void Storage.setItem(storageKey, stored);
+    if (stored === current.stored) return;
+    const next = PanelModel.view(snapshot, stored) as PanelView;
+    view.set(next);
+    saveLayout(storageKey, next.stored, true);
   };
 
   function navigateWeb(route: WebRoute | { section: null }, replace = false) {
@@ -261,7 +342,7 @@ export function Shell() {
         && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
       if (intent) intents.set(key, intent);
       view.set(next);
-      void Storage.setItem(storageKey, stored);
+      if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
       if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
       return true;
     },
@@ -275,9 +356,8 @@ export function Shell() {
     intent(key) {
       if (connection().state !== "connected") return null;
       const intent = intents.get(key) ?? null;
-      // Overview consumes its initial section once and Sessions its handed-over
-      // selection, so a later visit starts plain. Chat retains its session target.
-      if (key === OVERVIEW || key === "aleph:sessions") intents.delete(key);
+      // Landing intents are consumed once. Chat retains its session target.
+      if (key === OVERVIEW || key === "aleph:sessions" || key === "aleph:projects") intents.delete(key);
       return intent;
     },
     rememberChat(sessionKey) {
@@ -327,6 +407,10 @@ export function Shell() {
   };
 
   const applyEvent = (event: PanelEvent) => {
+    if (identity && connection().state === "connected") {
+      if (event?.topic === "connection.stale" || event?.topic === "connection.warning") reembed.interrupt();
+      else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
+    }
     if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
         alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
     if (event?.topic === "capabilities.changed" && connection().state === "connected") {
@@ -583,7 +667,6 @@ export function Shell() {
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
   const desktopChatControls = {
     chinese,
-    material: themePicker.material,
     showSidebar: chatSidebarOpen,
     toggleSidebar: () => chatSidebarOpen.update((open) => !open),
     openAlerts: () => showPhoneOverlay("alerts"),
@@ -593,13 +676,15 @@ export function Shell() {
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
-    return active && active !== CHAT ? tabOf(active)?.label : undefined;
+    const tab = active && tabOf(active);
+    return tab && active !== CHAT ? tabLabel(tab.key, tab.label, chinese()) : undefined;
   };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
       const width = prefs() && !readerMode() && (!desktopWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
-      const colors = desktopWorkbench() ? workbenchPalette(themePicker.material())?.chrome : undefined;
-      void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark", colors }).catch(() => {});
+      const dark = colorScheme() === "dark";
+      const colors = windowTopColors(prefs()?.theme, dark);
+      void host.call("aleph.windowTop", { sidebarWidth: width, dark, colors }).catch(() => {});
     });
   }
   return (
@@ -642,7 +727,7 @@ export function Shell() {
               onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
-          <View class="flex-1">
+          <View class={PANEL_CONTENT}>
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -657,7 +742,7 @@ export function Shell() {
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -692,7 +777,13 @@ export function Shell() {
                 labelOf={labelOf}
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
-                onGatewayLanguage={(language) => gatewayLanguage.set(language)}
+                reembed={reembed}
+                layoutSave={layoutSave}
+                onRetryLayout={retryLayout}
+                onGatewayLanguage={(language) => {
+                  languageRevision += 1;
+                  gatewayLanguage.set(language);
+                }}
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
@@ -702,7 +793,7 @@ export function Shell() {
             </If>
           </View>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
+            <MoreDrawer view={view} chinese={chinese} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
               pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
@@ -730,6 +821,7 @@ export function Shell() {
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   revision: number; projectGeneration: number;
+  chinese: () => boolean;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
   fontFactor: () => number;
@@ -750,31 +842,34 @@ function ModuleSlot(props: {
       <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
     </View>;
   }
+  const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
+    ? <PanelWorkspace title={() => tabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
+    : content;
   switch (slot.key) {
     case OVERVIEW:
-      return <Overview sdk={sdk} route={props.route} />;
+      return workspace(<Overview sdk={sdk} route={props.route} />);
     case "aleph:sessions":
-      return <Sessions sdk={sdk} />;
+      return workspace(<Sessions sdk={sdk} chinese={props.chinese} />);
     case "aleph:chat":
-      return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
+      return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return <Agents sdk={sdk} />;
+      return workspace(<Agents sdk={sdk} chinese={props.chinese} />);
     case "aleph:teams":
-      return <Teams sdk={sdk} />;
+      return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
     case "aleph:projects":
-      return <Projects sdk={sdk} />;
+      return workspace(<Projects sdk={sdk} />);
     case "aleph:terminal":
-      return <Terminal sdk={sdk} />;
+      return workspace(<Terminal sdk={sdk} />);
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":
-      return <Capabilities tabs={props.tabs} />;
+      return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
-      return <MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />;
+      return workspace(<MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />);
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }

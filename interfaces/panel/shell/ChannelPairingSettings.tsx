@@ -1,4 +1,5 @@
 import { SettingsButton, SettingsInput } from "./SettingsControls";
+import { PANEL_CARD } from "./panelLook";
 import { cleanup, signal, Text, View } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
@@ -74,7 +75,7 @@ export function ChannelPairingSettings(props: { sdk: PanelSdk; channelId: string
     });
   }
 
-  return <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+  return <View class={`gap-3 p-4 ${PANEL_CARD}`}>
     <Text role="header" class="text-lg font-semibold text-foreground">{t("Pairing", "配对")}</Text>
     <Text class="text-muted-foreground">{t("Approve a request to allow a sender to use this channel.", "批准配对请求后，发送者即可使用此频道。")}</Text>
     <SettingsButton class="self-start" disabled={busy()} onPress={() => void refresh()} label={t("Refresh pairing", "刷新配对")} />

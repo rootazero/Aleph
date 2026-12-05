@@ -402,6 +402,11 @@ pub fn theme_tokens(appearance: &Appearance) -> Value {
         apply_material(&mut light, material, false);
         apply_material(&mut dark, material, true);
     }
+    // Keep interactive surfaces in the same palette as their surrounding chrome.
+    for tokens in [&mut light, &mut dark] {
+        tokens["accent"] = tokens["muted"].clone();
+        tokens["input"] = tokens["border"].clone();
+    }
     json!({
         "cssVars": {
             "theme": { "radius": format!("{radius}rem") },
@@ -456,6 +461,22 @@ fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
         tokens.insert(name.to_owned(), Value::from(palette.primary));
     }
     tokens.insert("sidebar-accent".to_owned(), Value::from(palette.selected));
+    // Neutral workbench surfaces keep the saved accent distinct from the canvas.
+    for (name, light, dark_color) in [
+        ("background", "#faf9f6", "#11151d"),
+        ("sidebar", "#f1f0ec", "#0d1118"),
+        ("card", "#ffffff", "#181e29"),
+        ("popover", "#ffffff", "#1d2430"),
+        ("muted", "#ebeae5", "#202733"),
+        ("border", "#d9d8d1", "#303947"),
+        ("sidebar-border", "#d9d8d1", "#303947"),
+        ("muted-foreground", "#5e615f", "#a1adbe"),
+    ] {
+        tokens.insert(name.to_owned(), Value::from(if dark { dark_color } else { light }));
+    }
+    for name in ["foreground", "sidebar-foreground", "card-foreground", "popover-foreground", "accent-foreground"] {
+        tokens.insert(name.to_owned(), Value::from(if dark { "#f2f6f7" } else { "#18141b" }));
+    }
     for name in ["primary-foreground", "sidebar-primary-foreground"] {
         tokens.insert(name.to_owned(), Value::from(palette.on_primary));
     }
