@@ -14,13 +14,12 @@
 | | chat 聊天 | work 工作（默认） | code 编码 |
 |---|---|---|---|
 | 定位 | 轻量对话 / 问答 / 记忆 | 多步骤知识工作、交付物 | 软件开发 |
-| schema 常驻核 | 默认核 − dev 工具（bash/code_exec/file_write/file_edit/file_ops 折叠为占位，`get_tool_schema` 按需取回；code_check 走整族延迟不进减表） | `[tools] core` 原样（**字节等价旧行为**） | 默认核 + `apply_patch`/`ctx_search` |
+| schema 常驻核 | 默认核 − dev 工具（bash/code_exec/file_write/file_edit/file_ops 折叠为占位，`get_tool_schema` 按需取回；code_check 走整族延迟不进减表） | `[tools] core` 原样（**字节等价旧行为**） | 默认核 + `apply_patch`、`ctx_search`、`codemode` 和 `code_worker_*` |
 | 整族延迟（deferred，`tool_search` 可发现+晋升） | desktop/browser/team/task/node/arena/生成族/cron/automation/heartbeat/goal/loop/workflow/google_meet/hub/clawhub/skill_install·manage/a2a/acp/gateway_route/apply_patch/code_check/strategy/vault_store/session_collaborate·turn 族 + 精确名 media/media_send | 无 | desktop/google_meet/生成族 + 精确名 media/media_send |
 | prompt | `Usage mode: chat …` 一行 | `Usage mode: work …` 一行（deliverable-first 语域） | `Usage mode: code …` 一行（技术细节欢迎语域） |
-| Panel 右栏 | 三档相同：产物面板（交付物置顶 / 附件 / 工作区文件），不随模式变化 |||
 
-> ⚠️ **右栏一行的订正（2026-07-26）**：上表此前写「chat 不自动驱动 / work live-follow Plan / code live-follow 工具·diff」，那描述的是**已删除的** `components/inspector/`。右栏现在是产物面板（FEATURE_LOCATOR §6.7），**不按模式分化**——模式只管工具呈现面，不管右栏渲染什么。
->
+The Core mode catalog drives tool presentation. The Panel artifact surface is shared across modes.
+
 > **`artifact_publish` 三档常驻**（不在任何 defer 表里，`session_mode.rs` 的两处测试钉住）：把成品交到用户手里在 chat 里同样是合法结局（"帮我写成一份报告"），而它的 schema 只有一个小对象。
 
 **匹配语义（v2）**：族条目在 `_` 词边界匹配（`matches_family`——`desktop` 命中 `desktop`/`desktop_som`，
@@ -41,10 +40,10 @@
   （`DeferredTools` + `ProgressiveDisclosureRewriter` 两套**既有机制的输入端**），
   `src/harness/` **零行**（budget.rs 棘轮验证通过）。
 - **禁止**：任何按消息内容推断/切换模式的代码（R7/R10-#2）。模式只来自：用户 pill、
-  `[policies] mode` 全局默认、或模型的 `session_set_mode` 工具调用（用户要求时）。
+  `[policies] mode` 全局默认、Panel/TUI `/mode` 命令、或模型的 `session_set_mode` 工具调用（用户要求时）。
 - **调研收敛**（Codex/Claude/Kimi/Cursor/Zed/Copilot/Continue/Roo 等 20+ 产品）：
   模式的首要杠杆是工具可用面；能力模式与自治度是两根不可混淆的正交旋钮；composer
-  是模式切换器；右栏是模式的信号面。
+  是模式切换器。
 
 ## 3. 代码锚点 (Anchors)
 
@@ -107,25 +106,27 @@ whenToUse 目录（chat=快问答 / work=通用多步 / code=repo 工程）+ "�
 `config.get_tool_permissions` 响应携带 `mode` + `modes`（与 tier 同一 fetch 同一解码器），
 `config.update_tool_permissions` 接受 `mode` 部分更新。
 
-**Panel**（`interfaces/webchat/`）：`interfaces/webchat/src/platform/wide/views/chat/mode_picker.rs`（composer pill，exec_tier_picker
-克隆；mode presets 空=旧核→整体隐藏）+ `interfaces/webchat/src/components/mode_labels.rs`（i18n 显式 match，未知 id 降级裸 id）+
-`ChatState.session_mode`（会话覆盖，5 生命周期位点 + SessionSnapshot）+ **`ChatState.global_mode`**
-（全局默认镜像，picker fetch 喂入，全局态不随 clear_session 清空、不进快照）+ locales
-`settings.policies.mode_*`（en/zh）。**载运纪律（v2 P1 修复）**：4 条 send 路径（typed / queue-flush /
-听写 voice / 沉浸 voice）只在**首条消息**（`session_key` 为 None）载运 mode——会话存在后 store 权威，
-每次重发 pill 缓存值会以 request 优先级**静默回滚**模型的 `session_set_mode` 切换；live 会话的 pill
-切换直接走 `sessions.patch`。**回同步**：`chat_sidebar.rs` 的 Effect 监听会话列表刷新，把当前会话行的
-mode/exec_tier 覆盖值回写 `chat.session_mode`/`session_exec_tier`（`session_set_mode` / 外部 patch →
-`run.session_updated` → 列表刷新 → pill 与右栏读到真值）。**侧栏**：会话行显式覆盖时渲染 mode 徽标；
-重选还原不变。**team chat**：mode/tier 两 pill 隐藏（team send 不携带、session_key 已清、写不进）。
-**Settings→Policies**：全局 `[policies] mode` 三卡选择器（`ToolPermissionsApi::set_mode`，tier 孪生面板面）。
-**右栏：模式不再分派（锚点订正 2026-07-27）**——此处此前写「`state/layout.rs::follow_plan` +
-`events.rs` 的 `tool_call_started` 按有效模式分派（chat=不驱动 / work=有计划后 follow Plan /
-code=follow 工具）」。那套 live-follow 是**上下文检查器**时代的东西，随 `components/inspector/`
-在产物面板重构（§6.8）中整体删除；右栏不再通过这两个旧 follow 开关分派。
-右栏是产物面板，内容＝「这次会话产出了什么」，与会话模式正交：模式只做**工具呈现面**的静态分区，
-不改右栏。`events.rs` 的 `tool_call_started` 也不再碰右栏状态（2026-07-27 round-3 一并撤掉了它
-残留的徽标计数，见 FEATURE_LOCATOR §6.8）。
+**Panel 和 TUI / Panel and TUI.** 在 Panel 可通过输入框里的模式选择器切换，Panel 和 TUI 也都识别同一组斜杠命令。 / Use the Panel composer picker or the same slash syntax in either client.
+
+| 命令 / Command | 效果 / Effect |
+|---|---|
+| `/mode` | 显示当前模式和 Core 目录。 / Show the current mode and available modes. |
+| `/mode chat`, `/mode work`, `/mode code` | 选择 Core 发布的模式 ID。 / Select a mode published by Core. |
+| `/mode default` | 清除会话覆盖并跟随全局默认。 / Clear the override and inherit the global default. |
+
+命令词忽略大小写，模式 ID 按 Core 目录精确匹配。两端对已有会话使用 `sessions.patch`，对新会话暂存选择并通过首轮顶层 `mode` 字段带入。Core 目录后续新增的模式沿用同一入口。 / The command word is case-insensitive. Mode IDs match the Core catalog exactly. Existing conversations use `sessions.patch`, and a draft selection travels with the first turn. New Core modes use these same entry points.
+
+源码 / Source anchors. `interfaces/panel/modules/chat/{ChatSessionOptions.tsx,sessionModes.ts}`、`interfaces/panel/modules/Chat.tsx`、`interfaces/tui/src/tui/{slash,commands}.rs`。
+
+**Code 编排 / Code composition.** Code 模式提供 `codemode` 工具。用 `await describe()` 列出当前作用域的 Capability ID，`await describe(id)` 查看 schema，`await call(id, input)` 读取结构化结果，用 `emit(value)` 返回选中的数据。独立调用可用 `Promise.all`，Core 根据已有并发规则调度。`code_exec` 继续执行普通代码。 / In Code mode, `codemode` exposes scoped discovery and calls from JavaScript. Use `Promise.all` for independent calls and `emit` to return selected JSON. The Core dispatcher applies the normal permissions, concurrency rules, and execution journal to each child. `code_exec` continues to run ordinary code.
+
+QuickJS 每次使用独立 VM。脚本、单个宿主回复和总输出各限 64 KiB，最多 32 条宿主请求、4 个在途子调用，全局 2 个 VM 槽位。每个 VM 堆 32 MiB、栈 512 KiB，时限取上游期限与 30 秒的较早值。 / Each call uses a fresh QuickJS VM. Script, individual host reply, and aggregate output are each limited to 64 KiB. The runtime admits up to 32 host requests and four in-flight calls per script, with two VM slots per Core. Each VM has a 32 MiB heap, a 512 KiB stack, and the earlier of the parent deadline and 30 seconds.
+
+**Worker 候选 / Worker candidates.** `code_worker_start` 最多启动四个 Worker，使用指定的原生模型或已配置的 ACP harness。批次共享一个 Git 基线，每个 Worker 使用独立 worktree。用同一个 `operation_id` 通过 `code_worker_status` 查询状态。 / A batch starts up to four workers with a selected native model or configured ACP harness. Each worker gets a separate worktree at the same base commit. Query the batch with the same `operation_id`.
+
+通过 Panel 的会话产物或 `artifacts.read_text` 查看候选 Diff。明确选定产物后，`code_worker_apply` 接受产物 ID、绝对目标路径和一个应用操作 ID。目标须属于当前会话受信任的仓库，且工作区干净、HEAD 匹配候选基线。成功变更进入 Git 暂存区。回复丢失时，用相同参数和 ID 查询或恢复，回执无法核实则返回 `uncertain`。 / Review the candidate Diff in Panel or through `artifacts.read_text`. Apply one selected artifact with its ID, the trusted checkout's absolute path, and a distinct application ID. A clean checkout at the candidate base is required. Success leaves staged changes for review. Retry with the same identity and inputs after a lost response. An unprovable result is reported as `uncertain`.
+
+源码 / Source anchors. `src/capability/codemode/{dispatch,runtime}.rs`、`src/capability/code_workers/{batch,candidate,apply,operations,receipts}.rs`。实测和验证范围见 [Code Mode 验证记录 / Code Mode verification](../research/2026-12-05-code-mode-verification.md)。
 
 **团队 run 钉 Work，不继承全局。** 成员 run 不是用户会话（无 composer、无 pill），
 留空会落到全局 `[policies] mode`——`chat` 档把 `task`/`team` 整族 defer 掉，正好是
@@ -149,11 +150,7 @@ request 携带的 `TEAM_RUN_MODE` 继续赢过 stored 值——工具回报"已�
 4. 不做 mode 的 channel clamp（模式非安全边界）；
 5. 不做自定义模式（三内建；`session_mode.rs` 的声明式表为未来留形，零现实消费者不预建）；
 6. 不做 per-mode compaction/context budget（无 per-run 缝）；
-7. 不绑 `FlowOverrides.extra_system_prompt`/`context_mode`（零消费者死字段，CUT 候选）；
-8. 右栏不建新 surface/tab 系统（只做模式条件默认行为，在 InspectorTarget 缝内）。
-
-~~已知限制（v1）：Panel 右栏行为只认会话显式 override~~ **已修（v2）**：全局默认经
-`ChatState.global_mode` 挂进事件处理层，右栏按有效模式（会话覆盖 else 全局）分派。
+7. `FlowOverrides.extra_system_prompt` 和 `context_mode` 与会话模式独立维护。
 
 **v2 调研沉淀的 backlog（未做，机制已验证过 Aleph 约束）**：一次性 per-message mode
 （request 载运不 stamp 的变体，Aider one-shot 形状——现协议 request 恒 stamp）；per-workspace
