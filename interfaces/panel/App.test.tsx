@@ -5587,13 +5587,22 @@ test("mod+k opens the palette and opens a menu entry", async () => {
 });
 
 test("a rebound shortcut fires", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+  const app = await openPanel({ platform: "linux", host: { handlers: gateway() },
+    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Shortcuts");
-  await app.type("label:Shortcut for Command palette", "mod+j");
-  await app.submit("label:Shortcut for Command palette");
-  await app.waitFor("⌘J");
+  await app.press("label:Record shortcut for Command palette");
+  await app.keyboard.press("mod+k");
+  expect(app.shows("label:Command search")).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.shows("label:Save shortcut for Command palette")).toBe(false);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.palette"]).toBeUndefined();
+  await app.press("label:Record shortcut for Command palette");
+  await app.keyboard.press("mod+j");
+  expect(app.shows("label:Command search")).toBe(false);
+  await app.press("label:Save shortcut for Command palette");
+  await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.palette"]).toEqual({ key: "mod+j" });
   await app.press("label:Settings");
   await app.keyboard.press("mod+k");
@@ -5615,13 +5624,23 @@ test("a reserved override disables only itself", async () => {
 });
 
 test("conflicting shortcuts are shown", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+  const app = await openPanel({ platform: "linux", host: { handlers: gateway() },
+    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Shortcuts");
-  await app.type("label:Shortcut for Settings", "mod+k");
+  await app.press("label:Record shortcut for Settings");
+  await app.keyboard.press("mod+k");
+  expect(app.shows("label:Command search")).toBe(false);
+  await app.press("label:Save shortcut for Settings");
+  await app.waitFor("Conflicts with Command palette");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.settings"]).toBeUndefined();
+  await app.press("label:Cancel shortcut recording for Settings");
+  await app.type("label:Shortcut for Settings", "mod+j");
   await app.submit("label:Shortcut for Settings");
-  await app.waitUntil(() => app.texts().some((text) => text.startsWith("Conflicts with")));
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
+  await app.press("label:Reset shortcut for Settings");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBeUndefined();
 });
 
 test("typing in chat does not trigger shortcuts", async () => {

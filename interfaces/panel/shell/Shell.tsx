@@ -20,7 +20,7 @@ import { Terminal } from "../modules/Terminal";
 import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { CommandPalette } from "./CommandPalette";
-import { bindCommands, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands } from "./commands";
+import { bindCommands, type BindingProblem, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
@@ -441,11 +441,17 @@ export function Shell() {
     }
   }
 
-  const changeBinding = (id: string, binding: Binding | null) => {
+  const changeBinding = (id: string, binding: Binding | null): BindingProblem | null => {
     const current = prefs();
-    if (!current) return;
+    if (!current) return "invalid";
+    if (binding && binding !== "cleared") {
+      const problem = validateBinding(id, binding.key, keys());
+      if (problem) return problem;
+    }
     const stored = PanelModel.setBinding(current.stored, id, binding);
-    if (stored) keepPrefs(stored);
+    if (!stored) return "invalid";
+    keepPrefs(stored);
+    return null;
   };
 
   const commands = computed<Command[]>(() => [
@@ -485,8 +491,14 @@ export function Shell() {
     const entry = keys().find((candidate) => candidate.id === id);
     return entry?.key && !entry.problem && !keyFailures().has(id) ? entry.key : null;
   };
-  // Rebind whenever the commands or the user's keys change.
+  const shortcutCapture = signal<string | null>(null);
+  const focusShortcutRecorder = (id: string, focused: boolean) => {
+    if (focused) shortcutCapture.set(id);
+    else if (shortcutCapture() === id) shortcutCapture.set(null);
+  };
+  // Raw recording owns the focused keyboard while the app keymap is suspended.
   effect(() => {
+    if (shortcutCapture()) return;
     const bound = bindCommands(commands(), keys());
     keyFailures.set(bound.failures);
     return () => bound.unbind();
@@ -712,6 +724,7 @@ export function Shell() {
                 }
                 labelOf={labelOf}
                 onBinding={changeBinding}
+                onCaptureFocus={focusShortcutRecorder}
                 gatewaySdk={settingsSdk}
                 gatewayGeneral={general}
                 onArchiveChatOpened={() => {
