@@ -2,6 +2,7 @@ import { batch, cleanup, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
+import { TeamHistory } from "./TeamHistory";
 import { TeamTaskActivity } from "./TeamTaskActivity";
 import { TeamTaskCreate } from "./TeamTaskCreate";
 import { TeamWorkers } from "./TeamWorkers";
@@ -23,6 +24,7 @@ export function Teams(props: { sdk: PanelSdk }) {
   const selected = signal<Team | null>(null);
   const selectedName = signal("");
   const showingDetails = signal(false);
+  const history = signal<"plan" | "replay" | null>(null);
   const creatingTask = signal(false);
   const showingWorkers = signal(false);
   const activeTaskId = signal<string | null>(null);
@@ -45,6 +47,7 @@ export function Teams(props: { sdk: PanelSdk }) {
       selected.set(team);
       selectedName.set(team?.name ?? "");
       showingDetails.set(false);
+      history.set(null);
       creatingTask.set(false);
       selectTask(null);
       tasks.set(null);
@@ -252,18 +255,24 @@ export function Teams(props: { sdk: PanelSdk }) {
                 <Text class="flex-1 text-foreground">{selectedName()}</Text>
                 <Button onPress={() => {
                   selectTask(null);
+                  history.set(null);
                   showingDetails.set(!showingDetails());
                 }}>
                   <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
                 </Button>
-                <If when={!showingDetails() && !activeTask()}>
+                <Each of={["plan", "replay"] as const}>{(mode) => <Button selected={history() === mode()}
+                  accessibilityState={{ selected: history() === mode() }}
+                  onPress={() => { showingDetails.set(false); selectTask(null); history.set(history() === mode() ? null : mode()); }}>
+                  <Text>{mode() === "plan" ? "Plan DAG" : "Replay"}</Text>
+                </Button>}</Each>
+                <If when={!showingDetails() && !history() && !activeTask()}>
                   <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
                   <If when={tasks() !== null}>
                     <Button onPress={() => creatingTask.set(true)}><Text>New task</Text></Button>
                   </If>
                 </If>
               </View>
-              <If when={showingDetails()} else={
+              <If when={history()} else={<If when={showingDetails()} else={
                 <If when={activeTask()} else={<View class="flex-1 gap-2">
                   <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
                   <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
@@ -297,6 +306,10 @@ export function Teams(props: { sdk: PanelSdk }) {
                   selectedName.set(name);
                   teams.set(teams()?.map((row) => row.id === teamId ? { ...row, name } : row) ?? null);
                 }} />
+              </If>}>
+                {(mode) => <Each of={[mode()]} key={(value) => value}>{(value) =>
+                  <TeamHistory sdk={sdk} teamId={team().id} mode={value()} onUnavailable={unavailable} />
+                }</Each>}
               </If>
             </View>
           }>
