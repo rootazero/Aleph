@@ -1981,6 +1981,12 @@ test("Web Settings bookmarks render only their matching shared section", async (
     ...gateway({
       "channels.list": () => ({ channels: [] }),
       "config.get": () => ({}),
+      "providers.list": () => ({ providers: [] }),
+      "generation_providers.list": () => [],
+      "generation_providers.list_presets": () => [],
+      "generation_config.get": () => ({ auto_paste_threshold_mb: 10, background_task_threshold_seconds: 30 }),
+      "rerank_config.get": () => ({ provider: "custom", model: "fixture", top_n: 10, timeout_secs: 30 }),
+      "embedding_providers.list": () => [],
     }),
     "aleph.initialRoute": () => ({ settings: "appearance" }),
   } } });
@@ -1990,6 +1996,26 @@ test("Web Settings bookmarks render only their matching shared section", async (
   await app.waitFor("label:Channel ID");
   expect(app.shows("label:Mode light")).toBe(false);
   expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
+  await app.host.send("aleph.route.changed", { settings: "providers" });
+  await app.press("Open model providers");
+  await app.waitFor("No configured providers.");
+  expect(rpcCalls(app, "providers.list")).toBe(1);
+  expect(rpcCalls(app, "generation_providers.list")).toBe(0);
+  await app.host.send("aleph.route.changed", { settings: "generation-providers" });
+  await app.waitFor("Configured providers");
+  expect(app.shows("No configured providers.")).toBe(false);
+  expect(rpcCalls(app, "generation_providers.list")).toBe(1);
+  expect(rpcCalls(app, "rerank_config.get")).toBe(0);
+  await app.host.send("aleph.route.changed", { settings: "reranking-providers" });
+  await app.waitFor("Refresh reranking settings");
+  expect(app.shows("Configured providers")).toBe(false);
+  expect(rpcCalls(app, "rerank_config.get")).toBe(1);
+  expect(rpcCalls(app, "embedding_providers.list")).toBe(0);
+  await app.host.send("aleph.route.changed", { settings: "embedding-providers" });
+  await app.press("Open embedding providers");
+  await app.waitFor("No configured embedding providers.");
+  expect(app.shows("Refresh reranking settings")).toBe(false);
+  expect(rpcCalls(app, "embedding_providers.list")).toBe(1);
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("label:Settings overview");
   expect(app.shows("label:Mode light")).toBe(false);
@@ -2001,6 +2027,41 @@ test("Web Settings bookmarks render only their matching shared section", async (
   await app.host.send("aleph.route.changed", null);
   await app.waitFor("Gateway: healthy");
   expect(app.shows("Appearance")).toBe(false);
+});
+
+test("model settings narrow detail preserves its route and dirty input", async () => {
+  const provider = { name: "fixture", provider_type: "openai", models: ["test-model"],
+    base_url: "https://saved.test/v1", enabled: true, verified: true, has_api_key: true, is_default: true };
+  const navigations: unknown[] = [];
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "providers.list": () => ({ providers: [provider] }),
+      "providers.get": () => ({ provider }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "providers" }),
+    "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
+  } } });
+  await app.press("Open model providers");
+  await app.press("fixture · Default");
+  await app.press("Edit model provider");
+  await app.clear("label:Provider base URL");
+  await app.type("label:Provider base URL", "https://draft.test/v1");
+  await app.press("Back to model providers");
+  await app.press("Keep editing");
+  expect(app.value("label:Provider base URL")).toBe("https://draft.test/v1");
+  await app.setViewport(1320, 844);
+  await app.waitFor("Refresh model providers");
+  expect(app.value("label:Provider base URL")).toBe("https://draft.test/v1");
+  await app.setViewport(390, 844);
+  expect(app.shows("Refresh model providers")).toBe(false);
+  await app.press("Back to model providers");
+  await app.press("Discard changes");
+  await app.waitFor("fixture · Default");
+  expect(app.shows("label:Provider base URL")).toBe(false);
+  expect(navigations).toEqual([]);
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("Appearance");
+  expect(app.shows("fixture · Default")).toBe(false);
 });
 
 test("Web capability settings route uses the checkbox receipt and keeps MCP separate", async () => {

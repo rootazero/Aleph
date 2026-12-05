@@ -151,9 +151,13 @@ export function Settings(props: {
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === section;
+  const modelWidth = signal(0);
+  const modelPage = ["providers", "generation-providers", "reranking-providers", "embedding-providers"].includes(props.section());
+  const modelWide = () => modelWidth() >= 660 * Math.max(1, props.prefs().fontFactor ?? 1);
   return (
     <Scroll class="flex-1" scrollbar>
-      <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
+      <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}
+        onLayout={modelPage ? ({ bounds }) => modelWidth.set(Math.max(0, bounds.size.width - 40)) : undefined}>
         <If when={!directPage}>
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
           <If when={!props.sidebarVisible()}>
@@ -220,10 +224,10 @@ export function Settings(props: {
           {() => sdk && <GatewaySearch sdk={sdk} />}
         </If>
         <If when={sdk && shows("reranking-providers")}>
-          {() => sdk && <GatewayReranking sdk={sdk} />}
+          {() => sdk && <GatewayReranking sdk={sdk} chinese={props.chinese} wide={modelWide} />}
         </If>
         <If when={sdk && shows("generation-providers")}>
-          {() => sdk && <GatewayGeneration sdk={sdk} />}
+          {() => sdk && <GatewayGeneration sdk={sdk} chinese={props.chinese} wide={modelWide} />}
         </If>
         <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} />}
@@ -297,8 +301,8 @@ export function Settings(props: {
           </If>
         </If>
         <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
-        <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
-        <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
+        <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} chinese={props.chinese} wide={modelWide} />}</If>
+        <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} chinese={props.chinese} wide={modelWide} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>

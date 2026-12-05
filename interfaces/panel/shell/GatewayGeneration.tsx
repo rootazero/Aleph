@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
+import { type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import type { PanelSdk } from "./sdk";
 
@@ -46,7 +47,7 @@ function positiveNumber(raw: string, integer = true) {
   return value;
 }
 
-export function GatewayGeneration(props: { sdk: PanelSdk }) {
+export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
   const providers = signal<Provider[] | null>(null);
   const presets = signal<Preset[]>([]);
   const draft = signal<Draft | null>(null);
