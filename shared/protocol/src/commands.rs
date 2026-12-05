@@ -52,6 +52,14 @@ pub struct ChildCommandNode {
     pub internal_id: String,
 }
 
+/// Local session-setting actions advertised to Panel and TUI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModeAction {
+    Set { id: String },
+    Configure,
+}
+
 /// A top-level entry in the command tree: either a namespace with children, or
 /// a standalone command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +79,9 @@ pub struct CommandTreeNode {
     /// Canonical tool id — standalone commands only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub internal_id: Option<String>,
+    /// Session-setting action handled by the client instead of `tools.invoke`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_action: Option<ModeAction>,
     /// Children — namespaces only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ChildCommandNode>,
@@ -181,6 +192,7 @@ mod tests {
                 param_hint: None,
                 source_type: None,
                 internal_id: None,
+                mode_action: None,
                 children: vec![ChildCommandNode {
                     name: "new".to_string(),
                     hint: "Start a new session".to_string(),
@@ -196,6 +208,7 @@ mod tests {
                 param_hint: Some("<query>".to_string()),
                 source_type: Some("builtin".to_string()),
                 internal_id: Some("search".to_string()),
+                mode_action: None,
                 children: Vec::new(),
             },
         ]

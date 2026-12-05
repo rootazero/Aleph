@@ -773,6 +773,16 @@ impl AgentRunManager {
         self.execution_adapter.active_run_for_session(session_key)
     }
 
+    pub(crate) async fn lock_idle_session(
+        &self,
+        session_key: &str,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::gateway::execution_adapter::SessionBusy,
+    > {
+        self.execution_adapter.lock_idle_session(session_key).await
+    }
+
     /// How long the run in flight has been running, in milliseconds.
     ///
     /// Same registry-vs-`active_runs` split as
@@ -1123,6 +1133,13 @@ pub async fn build_run_request(
 
     let attribution =
         resolve_attribution(sessions, session_key, params.project_id.as_deref()).await?;
+    if params.mode.is_some() && crate::teams::run_mode::is_team_session(session_key) {
+        return Err(format!(
+            "Team sessions use {} mode",
+            crate::teams::run_mode::TEAM_RUN_MODE.id()
+        )
+        .into());
+    }
     let explicit_override = params
         .model_override
         .map(validate_explicit_model)

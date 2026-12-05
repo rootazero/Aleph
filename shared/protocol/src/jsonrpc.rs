@@ -64,6 +64,8 @@ pub const TIMEOUT_ERROR: i32 = -32010;
 /// drift with both crates' tests still green (the same reasoning as
 /// [`ADMIN_REQUIRED_MESSAGE`]).
 pub const REVISION_CONFLICT: i32 = -32031;
+/// A session setting is locked while the session has an active turn.
+pub const SESSION_BUSY: i32 = -32032;
 
 /// The literal JSON-RPC method every topic-event envelope carries:
 /// `{"jsonrpc":"2.0","method":"event","params":{"topic":…,"data":…}}` — the

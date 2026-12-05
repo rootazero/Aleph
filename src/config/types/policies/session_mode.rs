@@ -1,5 +1,5 @@
 //! Session usage mode — the user-facing dial over the tool *presentation*
-//! surface: **chat** / **work** / **code**.
+//! surface: **chat** / **work** / **code** / **design**.
 //!
 //! The third twin of [`super::exec_tier::ExecTier`] (autonomy) and
 //! `ThinkLevel` (reasoning depth): same session-metadata carrier, same
@@ -54,6 +54,18 @@ const CODE_CORE_ADD: &[&str] = &[
     crate::capability::code_workers::START,
     crate::capability::code_workers::STATUS,
     crate::capability::code_workers::APPLY,
+];
+
+/// Tools with full schemas in Design when admitted by the normal policies.
+const DESIGN_CORE_ADD: &[&str] = &[
+    "canvas",
+    "browser_companion",
+    "browser_screenshot",
+    "file_read",
+    "file_write",
+    "file_edit",
+    "apply_patch",
+    "artifact_publish",
 ];
 
 /// Tool *families* deferred out of the initial tool list in Chat mode. An
@@ -148,6 +160,15 @@ const CODE_DEFER_FAMILIES: &[&str] = &[
 /// as chat).
 const CODE_DEFER_EXACT: &[&str] = &["media", "media_send"];
 
+/// Operational tool families that Design can load on demand.
+const DESIGN_DEFER_FAMILIES: &[&str] = &[
+    "desktop",
+    "cron_manage",
+    "automation",
+    "heartbeat",
+    "google_meet",
+];
+
 /// The `browser_*` tools that stay in the model's initial list wherever the
 /// family is offered at all. Everything else in the family — hover, drag,
 /// cookies, emulate, pdf, network, dialog, … — is deferred, and `tool_search`
@@ -189,9 +210,8 @@ fn matches_family(entry: &str, name: &str) -> bool {
 }
 
 /// Whether `name` is a browser *satellite*: a `browser_*` tool outside
-/// [`BROWSER_RESIDENT_CORE`]. True in every mode — chat defers the whole family
-/// through [`CHAT_DEFER_FAMILIES`] anyway, and work / code keep only the core
-/// listed.
+/// [`BROWSER_RESIDENT_CORE`]. Design makes a separate exception for its
+/// companion and screenshot tools.
 fn is_browser_satellite(name: &str) -> bool {
     matches_family("browser", name) && !BROWSER_RESIDENT_CORE.contains(&name)
 }
@@ -213,32 +233,39 @@ pub enum SessionMode {
     /// Software development: dev tools schema-resident, desktop/media
     /// families deferred.
     Code,
+    /// Design briefs, prototype review, and deliverables.
+    Design,
 }
 
 impl SessionMode {
-    /// All registered modes, in the order presented by clients.
-    pub const ALL: &'static [Self] = &[Self::Chat, Self::Work, Self::Code];
+    /// Built-in modes in display order.
+    pub const ALL: [Self; 4] = [Self::Chat, Self::Work, Self::Code, Self::Design];
 
     /// Parse a mode from its serialized id.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|mode| mode.id() == id)
+        Self::ALL.into_iter().find(|mode| mode.id() == id)
     }
 
     /// Serialized id of this mode.
     #[must_use]
+    pub fn available_ids() -> impl Iterator<Item = &'static str> {
+        Self::ALL.into_iter().map(Self::id)
+    }
+
     pub const fn id(self) -> &'static str {
         match self {
             Self::Chat => "chat",
             Self::Work => "work",
             Self::Code => "code",
+            Self::Design => "design",
         }
     }
 
     /// The schema-resident core set for this mode, derived from the
     /// configured `[tools] core` list. Work returns it unchanged (the
     /// backward-compatible default); Chat subtracts the dev-focused names;
-    /// Code adds the dev extras.
+    /// Code and Design add tools for their respective workflows.
     ///
     /// The progressive-disclosure escape hatch is respected: an empty or
     /// `["*"]` configured core means collapsing is disabled, and the mode
@@ -268,9 +295,14 @@ impl SessionMode {
                     subtracted
                 }
             }
-            Self::Code => {
+            Self::Code | Self::Design => {
+                let additions = if self == Self::Code {
+                    CODE_CORE_ADD
+                } else {
+                    DESIGN_CORE_ADD
+                };
                 let mut core = configured.to_vec();
-                for extra in CODE_CORE_ADD {
+                for extra in additions {
                     if !core.iter().any(|c| c == extra) {
                         core.push((*extra).to_string());
                     }
@@ -290,13 +322,14 @@ impl SessionMode {
     /// with a builtin family word. MCP deferral has its own dedicated knob
     /// (`[tools] defer_mcp_tools`).
     ///
-    /// One rule is mode-independent: the browser satellites
-    /// (`is_browser_satellite`) defer everywhere. It is stated ahead of the
-    /// per-mode tables instead of being copied into each of them, so the
-    /// family's resident core is named in exactly one place.
+    /// Browser satellites defer unless the mode expressly keeps them. Their
+    /// shared resident core is named in exactly one place.
     #[must_use]
     pub fn defers_tool(self, name: &str) -> bool {
         if NEVER_DEFER.contains(&name) || name.contains("__") {
+            return false;
+        }
+        if self == Self::Design && DESIGN_CORE_ADD.contains(&name) {
             return false;
         }
         if is_browser_satellite(name) {
@@ -306,6 +339,7 @@ impl SessionMode {
             Self::Chat => (CHAT_DEFER_FAMILIES, CHAT_DEFER_EXACT),
             Self::Work => return false,
             Self::Code => (CODE_DEFER_FAMILIES, CODE_DEFER_EXACT),
+            Self::Design => (DESIGN_DEFER_FAMILIES, CHAT_DEFER_EXACT),
         };
         exact.contains(&name) || families.iter().any(|f| matches_family(f, name))
     }
@@ -342,6 +376,13 @@ impl SessionMode {
                  commands, logs) is welcome in replies. The user picks the mode; \
                  call `session_set_mode` only when they ask to switch."
             }
+            Self::Design => {
+                "Usage mode: design — develop a brief with the user, build a prototype, \
+                 review the actual preview and element feedback, then publish the agreed \
+                 deliverable. Use the canvas for shared drafts and make revisions against \
+                 the current artifact. Other tools are discoverable through `tool_search`. \
+                 The user picks the mode; call `session_set_mode` only when they ask to switch."
+            }
         }
     }
 
@@ -373,6 +414,11 @@ impl SessionMode {
                  discoverable via `tool_search`. Verify your changes with checks or \
                  tests where practical."
             }
+            Self::Design => {
+                "Usage mode: design — follow the brief, work on the prototype or canvas, \
+                 and verify revisions against the current preview or artifact. Discover \
+                 additional tools through `tool_search`."
+            }
         }
     }
 }
@@ -386,7 +432,7 @@ pub type ModePreset = super::DialPreset;
 #[must_use]
 pub const fn builtin_modes() -> &'static [ModePreset] {
     const PRESETS: [ModePreset; SessionMode::ALL.len()] = {
-        let mut presets = [ModePreset { id: "" }; SessionMode::ALL.len()];
+        let mut presets = [const { ModePreset { id: "" } }; SessionMode::ALL.len()];
         let mut index = 0;
         while index < presets.len() {
             presets[index] = ModePreset {
@@ -409,8 +455,9 @@ mod tests {
 
     #[test]
     fn mode_id_roundtrip() {
-        for mode in [SessionMode::Chat, SessionMode::Work, SessionMode::Code] {
+        for mode in SessionMode::ALL {
             assert_eq!(SessionMode::from_id(mode.id()), Some(mode));
+            assert_eq!(serde_json::to_value(mode).unwrap(), mode.id());
         }
         assert_eq!(SessionMode::from_id("nonsense"), None);
         assert_eq!(SessionMode::from_id(""), None);
@@ -616,7 +663,7 @@ mod tests {
     /// the model inside the partition.
     #[test]
     fn lifeline_tools_are_never_deferred() {
-        for mode in [SessionMode::Chat, SessionMode::Work, SessionMode::Code] {
+        for mode in SessionMode::ALL {
             for name in NEVER_DEFER {
                 assert!(
                     !mode.defers_tool(name),
@@ -628,30 +675,39 @@ mod tests {
 
     #[test]
     fn prompt_line_is_distinct_and_names_the_mode() {
-        let chat = SessionMode::Chat.prompt_line();
-        let work = SessionMode::Work.prompt_line();
-        let code = SessionMode::Code.prompt_line();
-        assert!(chat.contains("Usage mode: chat"));
-        assert!(work.contains("Usage mode: work"));
-        assert!(code.contains("Usage mode: code"));
-        assert_ne!(chat, work);
-        assert_ne!(work, code);
-        assert_ne!(chat, code);
-        // Model-drivable switching (R8) must be named in every line.
-        for line in [chat, work, code] {
+        let mut lines = std::collections::HashSet::new();
+        for mode in SessionMode::ALL {
+            let line = mode.prompt_line();
+            assert!(lines.insert(line));
+            assert!(line.starts_with(&format!("Usage mode: {}", mode.id())));
             assert!(line.contains("session_set_mode"));
         }
     }
 
     #[test]
     fn builtin_modes_cover_every_variant() {
-        let catalog_ids: Vec<_> = builtin_modes().iter().map(|preset| preset.id).collect();
-        let mode_ids: Vec<_> = SessionMode::ALL.iter().map(|mode| mode.id()).collect();
-        assert_eq!(catalog_ids, ["chat", "work", "code"]);
-        assert_eq!(catalog_ids, mode_ids);
-        for mode in SessionMode::ALL {
-            assert_eq!(SessionMode::from_id(mode.id()), Some(*mode));
+        let ids: Vec<&str> = builtin_modes().iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["chat", "work", "code", "design"]);
+        assert_eq!(ids, SessionMode::ALL.map(SessionMode::id));
+    }
+
+    #[test]
+    fn design_mode_keeps_design_tools_resident() {
+        let mode = SessionMode::Design;
+        let core = mode.effective_core_tools(&cfg(&["bash"]));
+        for name in DESIGN_CORE_ADD {
+            assert!(core.iter().any(|entry| entry == name));
+            assert!(!mode.defers_tool(name), "{name}");
+            assert!(crate::executor::BUILTIN_TOOL_DEFINITIONS
+                .iter()
+                .any(|tool| tool.name == *name));
         }
+        assert!(mode.defers_tool("desktop_click"));
+        assert!(mode.defers_tool("browser_pdf"));
+        assert!(!mode.defers_tool("browser_open"));
+        assert!(!mode.defers_tool("tool_search"));
+        assert!(mode.effective_core_tools(&[]).is_empty());
+        assert_eq!(mode.effective_core_tools(&cfg(&["*"])), ["*"]);
     }
 
     /// The resident core must be *derived*, not a wish list. A `browser_*`

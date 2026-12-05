@@ -1,16 +1,25 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { modeLabel } from "./sessionModes";
+import { modeLabel } from "./modeCommands";
 
 type Command = { name: string; hint: string; param_hint?: string };
-type CommandGroup = Command & { children?: Command[]; is_namespace: boolean };
+export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
+export type CommandGroup = Command & { children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
 type Choice = Omit<Command, "name"> & { syntax: string };
+
+export async function loadChatCommands(sdk: PanelSdk, agent: string | null): Promise<CommandGroup[]> {
+  const result = await sdk.invoke("commands.list", {
+    interface: "panel", ...(agent ? { agent_id: agent } : {}),
+  }) as { commands?: CommandGroup[] } | null;
+  if (!Array.isArray(result?.commands)) throw new Error("Missing command catalog");
+  return result.commands;
+}
 
 export function ChatCommands(props: {
   sdk: PanelSdk;
   draft: () => string;
-  agent: () => string | null;
+  load: () => Promise<CommandGroup[]>;
   chinese: () => boolean;
   select: (text: string) => void;
   /** The mode ids Core's catalogue offers, for the local `/mode` command. */
@@ -27,14 +36,24 @@ export function ChatCommands(props: {
   async function load() {
     error.set(null);
     try {
-      const agent = props.agent();
-      const { commands } = await props.sdk.invoke("commands.list", {
-        interface: "panel", ...(agent ? { agent_id: agent } : {}),
-      }) as { commands: CommandGroup[] };
+      const commands = await props.load();
       if (!mounted || !props.sdk.active()) return;
-      choices.set(commands.flatMap((group) => group.is_namespace
+      const local: Choice[] = [];
+      const configure = commands.find(({ mode_action }) => mode_action?.kind === "configure");
+      if (configure) {
+        local.push({ syntax: `/${configure.name}`, hint: configure.hint });
+        for (const entry of commands) {
+          if (entry.mode_action?.kind === "set") {
+            local.push({ syntax: `/${configure.name} ${entry.mode_action.id}`, hint: entry.hint });
+          }
+        }
+        local.push({ syntax: `/${configure.name} default`, hint: "Use the default conversation mode" });
+      }
+      const gateway = commands.filter((entry) => entry !== configure).flatMap((group) => group.is_namespace
         ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
-        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]));
+        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
+      const localSyntax = new Set(local.map(({ syntax }) => syntax));
+      choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {
       if (mounted && props.sdk.active()) error.set((failure as Error).message);
     }

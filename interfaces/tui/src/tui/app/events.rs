@@ -623,8 +623,7 @@ impl AppState {
                 Action::None
             }
 
-            // The picker fetches sessions.list each time it opens. Run and
-            // history events update the transcript through their own paths.
+            // The TUI event loop coalesces mode readbacks separately.
             StreamEvent::SessionUpdated { .. } => Action::None,
 
             // A room peer's message became a transcript row. Session-keyed and

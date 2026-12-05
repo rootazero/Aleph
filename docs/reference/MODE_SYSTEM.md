@@ -1,4 +1,4 @@
-# MODE_SYSTEM.md — 会话使用模式 Chat / Work / Code (Session Mode System)
+# 会话模式 / Session modes · Chat, Work, Code, Design
 
 > 2026-07-21 落地（v1）；同日 v2 深化轮（Workflow 调研 4 路 + 审计 3 路 + 对抗验证，
 > 19 项确认发现全部修复/落地）。Spec 与 v1 调研母本见
@@ -6,21 +6,16 @@
 
 ## 1. 是什么 (What)
 
-一根**用户显式选择**的会话级旋钮 `SessionMode { Chat, Work, Code }`（默认 `Work`），
-与 `ExecTier`（自治/审批）、`ThinkLevel`（推理深度）**完全正交**的第三孪生（这一族现共五根，见下）。
-模式**不授予、不拒绝任何权限**——安全永远归 exec tier × `tool_permissions` × sandbox；
-模式改变的是工具**呈现面的资源分配**与 prompt 语域，让 agent 在不同工作形态下更高效：
+`SessionMode` 提供 Chat、Work、Code、Design，默认 Work。模式影响下一轮的工具呈现和提示语，执行权限由 `ExecTier`、`tool_permissions` 和沙箱裁决。
 
-| | chat 聊天 | work 工作（默认） | code 编码 |
-|---|---|---|---|
-| 定位 | 轻量对话 / 问答 / 记忆 | 多步骤知识工作、交付物 | 软件开发 |
-| schema 常驻核 | 默认核 − dev 工具（bash/code_exec/file_write/file_edit/file_ops 折叠为占位，`get_tool_schema` 按需取回；code_check 走整族延迟不进减表） | `[tools] core` 原样（**字节等价旧行为**） | 默认核 + `apply_patch`、`ctx_search`、`codemode` 和 `code_worker_*` |
-| 整族延迟（deferred，`tool_search` 可发现+晋升） | desktop/browser/team/task/node/arena/生成族/cron/automation/heartbeat/goal/loop/workflow/google_meet/hub/clawhub/skill_install·manage/a2a/acp/gateway_route/apply_patch/code_check/strategy/vault_store/session_collaborate·turn 族 + 精确名 media/media_send | 无 | desktop/google_meet/生成族 + 精确名 media/media_send |
-| prompt | `Usage mode: chat …` 一行 | `Usage mode: work …` 一行（deliverable-first 语域） | `Usage mode: code …` 一行（技术细节欢迎语域） |
+`SessionMode` offers Chat, Work, Code, and Design, with Work as the default. Mode shapes the next turn’s tool presentation and prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.
 
-The Core mode catalog drives tool presentation. The Panel artifact surface is shared across modes.
+| | chat 聊天 | work 工作（默认） | code 编码 | design 设计 |
+|---|---|---|---|---|
+| 定位 / Workflow | 对话与记忆 / Conversation and memory | 多步骤工作与交付 / Multi-step work and deliverables | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery |
+| 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search`、`codemode` 与 `code_worker_*` 常驻 / Keeps the editing, search, composition and worker tools in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog |
 
-> **`artifact_publish` 三档常驻**（不在任何 defer 表里，`session_mode.rs` 的两处测试钉住）：把成品交到用户手里在 chat 里同样是合法结局（"帮我写成一份报告"），而它的 schema 只有一个小对象。
+`artifact_publish` 在所有模式保留。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Every mode retains `artifact_publish`. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
 
 **匹配语义（v2）**：族条目在 `_` 词边界匹配（`matches_family`——`desktop` 命中 `desktop`/`desktop_som`，
 永不命中 `desktops`；`goal` 不误伤 `goals_list`）；**MCP 限定名（`{server}__{tool}`）整体豁免**内建表
@@ -102,21 +97,18 @@ whenToUse 目录（chat=快问答 / work=通用多步 / code=repo 工程）+ "�
 + "用户要求才调用、任务明显超出当前模式时可**建议**"（Roo whenToUse + Cline 提案语义收敛）；
 并已入 `default_core_tools`（schema 常驻）。
 
-**全局默认**：`PoliciesConfig.mode`（`[policies] mode = "chat|work|code"`），
-`config.get_tool_permissions` 响应携带 `mode` + `modes`（与 tier 同一 fetch 同一解码器），
-`config.update_tool_permissions` 接受 `mode` 部分更新。
+**全局默认 / Global default** — `[policies] mode` 接受 `chat`、`work`、`code` 或 `design`。`config.get_tool_permissions` 提供 `mode` 与 `modes`，`config.update_tool_permissions` 更新默认值。 / `config.get_tool_permissions` projects the default and catalog. `config.update_tool_permissions` updates the default.
 
-**Panel 和 TUI / Panel and TUI.** 在 Panel 可通过输入框里的模式选择器切换，Panel 和 TUI 也都识别同一组斜杠命令。 / Use the Panel composer picker or the same slash syntax in either client.
+**Panel 与 TUI / Panel and TUI**
 
-| 命令 / Command | 效果 / Effect |
-|---|---|
-| `/mode` | 显示当前模式和 Core 目录。 / Show the current mode and available modes. |
-| `/mode chat`, `/mode work`, `/mode code` | 选择 Core 发布的模式 ID。 / Select a mode published by Core. |
-| `/mode default` | 清除会话覆盖并跟随全局默认。 / Clear the override and inherit the global default. |
+- NSH Panel 提供模式选择器。Panel 和 TUI 从 Core 的 `commands.list` 发现 `/chat`、`/work`、`/code` 和 `/design`，并提供 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。`/mode` 的模式 ID 按 Core 目录精确匹配，带多余参数的直接别名显示用法。 / The NSH Panel composer offers a mode picker. Panel and TUI discover the four direct aliases through Core’s `commands.list`. Both provide mode help, selection, and reset through `/mode`. Mode IDs supplied to `/mode` match the Core catalog exactly. Direct aliases with extra arguments show usage. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs)
+- 草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode` 并确认读回，活跃轮次返回 `SESSION_BUSY`。`stream.session_updated` 提示客户端刷新。首轮结束后若存储值不同，客户端显示 Core 读回值并提示重新选择。模型可通过 `session_set_mode` 为下一轮写入覆盖。 / A draft supplies its explicit mode on its first request. Saved sessions patch and confirm the override, with `SESSION_BUSY` during an active turn. The update event prompts clients to refresh. A first-turn mismatch shows the Core value and prompts the user to select again. The model tool can set an override for the next turn.
+- 团队运行固定使用 `teams::run_mode::TEAM_RUN_MODE`（Work）。Core 在会话 patch、入口请求和模型工具中拒绝覆盖，团队成员的工具清单由成员声明提供。/ Team runs use Work. Core rejects mode overrides at the patch, turn ingress, and model-tool boundaries. Member tool declarations define each member’s tool set.
 
-命令词忽略大小写，模式 ID 按 Core 目录精确匹配。两端对已有会话使用 `sessions.patch`，对新会话暂存选择并通过首轮顶层 `mode` 字段带入。Core 目录后续新增的模式沿用同一入口。 / The command word is case-insensitive. Mode IDs match the Core catalog exactly. Existing conversations use `sessions.patch`, and a draft selection travels with the first turn. New Core modes use these same entry points.
+**项目与交付物 / Projects and deliverables**
 
-源码 / Source anchors. `interfaces/panel/modules/chat/{ChatSessionOptions.tsx,sessionModes.ts}`、`interfaces/panel/modules/Chat.tsx`、`interfaces/tui/src/tui/{slash,commands}.rs`。
+- 项目会话以历史快照或已验证的房间归属连接工作区。Panel 的 Conversation files 复用 `ProjectWorkspace`，经 `projects.workspace.list` 和 `projects.workspace.read` 显示绑定目录与文件。Gateway 按既有授权和优先级解析显式的单轮 `project_root`。/ The conversation uses its project association to show the bound directory and read files through the existing Project APIs. Gateway resolves an explicit single-turn project root through the existing authorization and precedence rules.
+- 模型以 `artifact_publish` 发布交付物，包含可选的离线流程图。用户从 Conversation files 显式打开可信渲染的 HTML，或者保存文件。 / The model publishes deliverables through `artifact_publish`, including optional offline flowcharts. Users can explicitly open trusted rendered HTML or save a file from Conversation files. [Feature Locator](FEATURE_LOCATOR.md) §6.8 · [Design workflow](DESIGN_WORKFLOW.md)
 
 **Code 编排 / Code composition.** Code 模式提供 `codemode` 工具。用 `await describe()` 列出当前作用域的 Capability ID，`await describe(id)` 查看 schema，`await call(id, input)` 读取结构化结果，用 `emit(value)` 返回选中的数据。独立调用可用 `Promise.all`，Core 根据已有并发规则调度。`code_exec` 继续执行普通代码。 / In Code mode, `codemode` exposes scoped discovery and calls from JavaScript. Use `Promise.all` for independent calls and `emit` to return selected JSON. The Core dispatcher applies the normal permissions, concurrency rules, and execution journal to each child. `code_exec` continues to run ordinary code.
 
@@ -128,29 +120,11 @@ QuickJS 每次使用独立 VM。脚本、单个宿主回复和总输出各限 64
 
 源码 / Source anchors. `src/capability/codemode/{dispatch,runtime}.rs`、`src/capability/code_workers/{batch,candidate,apply,operations,receipts}.rs`。实测和验证范围见 [Code Mode 验证记录 / Code Mode verification](../research/2026-12-05-code-mode-verification.md)。
 
-**团队 run 钉 Work，不继承全局。** 成员 run 不是用户会话（无 composer、无 pill），
-留空会落到全局 `[policies] mode`——`chat` 档把 `task`/`team` 整族 defer 掉，正好是
-`teams::leader_prompt` 点名要 leader 调的四步动词。所以两个团队 run 产地
-（`broadcast::member_run_metadata` 群聊、`dispatcher::runner::task_run_metadata`
-任务派发/workflow step）都显式写入 `teams::run_mode::TEAM_RUN_MODE`。
-不变量测试从 `member_provision` 的 `WORKER_ESSENTIAL_TOOLS` /
-`LEADER_ESSENTIAL_TOOLS` 取数——声明侧契约与呈现侧分区因此不可能各说各话。
-钉死压得住模型自己的切换：团队 run 里调 `session_set_mode` 会成功写进会话，
-但每个团队 run 的 metadata 都重新 stamp 一次，`requested.or(stored)` 让
-request 携带的 `TEAM_RUN_MODE` 继续赢过 stored 值——工具回报"已切换"，团队 run
-的工具面却一轮都不会变。
-**团队要收窄工具面用每成员 `tools` 声明，不是用 mode。**
+相关实测 / Verification results · [Work Mode verification](../superpowers/runs/2026-12-05-work-mode-verification.md)
 
-## 4. 刻意不做 (Deliberately NOT)
+## 4. 模式职责 / Mode boundaries
 
-1. 不按 session mode 绑定模型或 provider。模型选择使用 per-turn binding、session `select_model` pin、显式 `BrainRef` 或命名 preset；这些是显式绑定/配置引用，不是 semantic routing；旧 AgentDef hint 只作兼容诊断；
-
-2. 不动 PromptMode Full/Compact/Minimal（prompt_mode.rs 实测警告）；
-3. mode 不携带/不联动 exec tier（两 pill 各自显示、互不写入）；
-4. 不做 mode 的 channel clamp（模式非安全边界）；
-5. 不做自定义模式（三内建；`session_mode.rs` 的声明式表为未来留形，零现实消费者不预建）；
-6. 不做 per-mode compaction/context budget（无 per-run 缝）；
-7. `FlowOverrides.extra_system_prompt` 和 `context_mode` 与会话模式独立维护。
+模型选择、执行审批、推理深度和会话压缩使用各自的配置。工具呈现按请求重建，项目目录和交付物继续使用 Project 与 Artifact 的授权流程。 / Model selection, approvals, reasoning depth, and compaction use their own settings. Tool presentation is rebuilt per request. Project directories and deliverables use Project and Artifact authorization.
 
 **v2 调研沉淀的 backlog（未做，机制已验证过 Aleph 约束）**：一次性 per-message mode
 （request 载运不 stamp 的变体，Aider one-shot 形状——现协议 request 恒 stamp）；per-workspace

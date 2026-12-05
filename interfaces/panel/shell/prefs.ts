@@ -7,7 +7,29 @@ import { PanelModel } from "aleph/panel";
 // One per device, not per Gateway: same as `shared_ui_logic::prefs::PREFS_STORAGE_KEY`.
 export const PREFS_KEY = "aleph.panel.prefs.v1";
 
-export type ThemeMode = "system" | "light" | "dark";
+export type ThemeMode = "system" | "light" | "dark" | "glass";
+
+export const THEME_MODES = [
+  { value: "system", label: "System", chinese: "跟随系统" },
+  { value: "light", label: "Light", chinese: "浅色" },
+  { value: "dark", label: "Dark", chinese: "深色" },
+  { value: "glass", label: "Glass", chinese: "玻璃" },
+] as const;
+
+export function glassChrome(mode: ThemeMode) {
+  if (mode !== "glass") return;
+  const chrome = {
+    backgroundColor: "rgba(32, 33, 59, 0.72)",
+    backdropFilter: "blur(23px) saturate(1.6)",
+  };
+  // NSH 0.8's macOS Liquid Glass backdrop can collapse the live workbench.
+  if (platform.os === "macos") return chrome;
+  return {
+    ...chrome,
+    glassEffect: "regular" as const,
+    glassTintColor: "rgba(32, 33, 59, 0.35)",
+  };
+}
 export type Accent = "mauve" | "ocean" | "forest" | "sunset" | "rose";
 export type FontScale = "compact" | "default" | "cozy" | "large" | "largest";
 export type Roundness = "sharp" | "slight" | "default" | "round" | "extra";
@@ -95,7 +117,7 @@ export function persistPrefs(stored: string): Promise<boolean> {
  */
 export async function applyPrefs(prefs: Prefs): Promise<{ fontScale: "applied" | "unsupported" }> {
   setTheme(prefs.theme);
-  setColorScheme(prefs.appearance.mode);
+  setColorScheme(prefs.appearance.mode === "glass" ? "dark" : prefs.appearance.mode);
   if (!host.available()) return { fontScale: "unsupported" };
   try {
     await host.call("aleph.fontScale", prefs.fontFactor);

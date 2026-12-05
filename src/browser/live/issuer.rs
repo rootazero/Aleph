@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use aleph_protocol::browser_live::{
     BusEvent, DecideResourceRequest, IssueViewerGrantRequest, IssueViewerGrantResponse,
-    IssuerIdentity, ListResourcesResponse, PreviewResource, RedactionStatus,
-    RevokeViewerGrantResponse, ViewerOrigin, ViewerPermission,
+    IssuerIdentity, ListResourcesResponse, PreviewKind, PreviewResource, PreviewSource,
+    RedactionStatus, RevokeViewerGrantResponse, ViewerOrigin, ViewerPermission,
 };
 
-use super::grant::{GrantDenied, IssuedGrant, ViewerGrantStore};
+use super::grant::{ExchangedGrant, GrantDenied, IssuedGrant, ViewerGrantStore};
 use super::lifecycle::BrowserLiveLifecycle;
 use super::resource::ResourceRegistry;
 
@@ -125,7 +125,7 @@ impl BrowserViewerIssuerState {
         user: &str,
         request: IssueViewerGrantRequest,
     ) -> Result<IssueViewerGrantResponse, GrantDenied> {
-        let (resource, grant) = self.mint(user, request)?;
+        let (resource, grant) = self.mint(user, request, None)?;
         self.finish_issue(user, &resource, grant)
     }
 
@@ -133,6 +133,7 @@ impl BrowserViewerIssuerState {
         &self,
         user: &str,
         request: IssueViewerGrantRequest,
+        selection_session: Option<&str>,
     ) -> Result<(PreviewResource, IssuedGrant), GrantDenied> {
         if user.trim().is_empty() {
             return Err(GrantDenied);
@@ -151,11 +152,23 @@ impl BrowserViewerIssuerState {
             .filter(|_| resource.redaction == RedactionStatus::Safe)
             .ok_or(GrantDenied)?
             .clone();
-        let permissions: Vec<_> = request
-            .permissions
-            .into_iter()
-            .filter(|p| self.allowed_permissions.contains(p))
-            .collect();
+        let permissions = match selection_session {
+            Some(session_key) if design_in(&resource, session_key) => {
+                vec![ViewerPermission::Frames, ViewerPermission::CaptureElement]
+            }
+            Some(_) => return Err(GrantDenied),
+            None if request
+                .permissions
+                .contains(&ViewerPermission::CaptureElement) =>
+            {
+                return Err(GrantDenied);
+            }
+            None => request
+                .permissions
+                .into_iter()
+                .filter(|p| self.allowed_permissions.contains(p))
+                .collect(),
+        };
         // Fixed absolute expiry prevents time between registry lookup and store
         // insertion from extending a grant beyond the resource's lifetime.
         let ttl_ms = i64::try_from(self.max_ttl.as_millis()).map_err(|_| GrantDenied)?;
@@ -175,12 +188,47 @@ impl BrowserViewerIssuerState {
         Ok((resource, grant))
     }
 
-    fn finish_issue(
+    pub(crate) fn design_resources(&self, user: &str, session_key: &str) -> Vec<PreviewResource> {
+        self.resources
+            .list_active_for(&IssuerIdentity::User {
+                user_id: user.to_owned(),
+            })
+            .into_iter()
+            .filter(|resource| design_in(resource, session_key))
+            .collect()
+    }
+
+    pub(crate) fn issue_selection(
+        &self,
+        user: &str,
+        session_key: &str,
+        resource_id: String,
+    ) -> Result<ExchangedGrant, GrantDenied> {
+        let (resource, grant) = self.mint(
+            user,
+            IssueViewerGrantRequest {
+                resource_id,
+                permissions: Vec::new(),
+            },
+            Some(session_key),
+        )?;
+        self.recheck_issue(user, &resource, &grant)?;
+        let exchanged = self
+            .grants
+            .consume_nonce(&grant.grant_id, &grant.nonce, Some(&self.origin))
+            .and_then(|ticket| self.grants.exchange(&ticket.ticket, Some(&self.origin)));
+        if exchanged.is_err() {
+            self.grants.revoke(&grant.grant_id);
+        }
+        exchanged
+    }
+
+    fn recheck_issue(
         &self,
         user: &str,
         resource: &PreviewResource,
-        grant: IssuedGrant,
-    ) -> Result<IssueViewerGrantResponse, GrantDenied> {
+        grant: &IssuedGrant,
+    ) -> Result<(), GrantDenied> {
         let issuer = IssuerIdentity::User {
             user_id: user.to_string(),
         };
@@ -198,6 +246,16 @@ impl BrowserViewerIssuerState {
             self.grants.revoke(&grant.grant_id);
             return Err(GrantDenied);
         }
+        Ok(())
+    }
+
+    fn finish_issue(
+        &self,
+        user: &str,
+        resource: &PreviewResource,
+        grant: IssuedGrant,
+    ) -> Result<IssueViewerGrantResponse, GrantDenied> {
+        self.recheck_issue(user, resource, &grant)?;
         // Both ids are server-minted base64url. No secret appears in the query,
         // headers or cookies; the browser clears the fragment before consume.
         Ok(IssueViewerGrantResponse {
@@ -268,6 +326,18 @@ impl BrowserViewerIssuerState {
         }
         Ok(RevokeViewerGrantResponse { revoked: true })
     }
+}
+
+fn design_in(resource: &PreviewResource, session_key: &str) -> bool {
+    resource.kind == PreviewKind::DesignCompanion
+        && resource.source == PreviewSource::ManagedTool
+        && matches!(
+            resource.redaction,
+            RedactionStatus::Pending | RedactionStatus::Safe
+        )
+        && resource
+            .viewer_binding()
+            .is_some_and(|viewer| viewer.task.session_key == session_key)
 }
 
 #[cfg(test)]

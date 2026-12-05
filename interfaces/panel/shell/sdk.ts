@@ -22,6 +22,7 @@ export type ConnectionState = {
 
 export const HOST_UNAVAILABLE = -32090;
 export const RESOURCE_NOT_FOUND = -32009;
+export const SESSION_BUSY = -32032;
 const CHAT_TAB = "aleph:chat";
 const TEAMS_TAB = "aleph:teams";
 

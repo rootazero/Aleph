@@ -163,7 +163,7 @@ pub enum LocalCommand {
 pub enum SessionKnob {
     /// Tool-approval gate: `ask` | `auto` | `full`.
     ExecTier,
-    /// Tool-presentation register: `chat` | `work` | `code`.
+    /// Tool-presentation register from the Core command catalog.
     Mode,
     /// Reasoning depth: `off` | `minimal` | `low` | `medium` | `high` | `xhigh`.
     Think,
@@ -207,8 +207,7 @@ impl SessionKnob {
     pub const fn choices(self) -> &'static str {
         match self {
             Self::ExecTier => "plan|ask|auto|full",
-            // Loaded from config.get_tool_permissions at command time.
-            Self::Mode => "",
+            Self::Mode => "<mode>",
             Self::Think => "off|minimal|low|medium|high|xhigh",
             Self::Memory => "on|off",
         }
@@ -256,7 +255,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
     ),
     (
         "/mode",
-        "Set session mode (tool surface; choices loaded from the Gateway)",
+        "Show session mode or set it with /mode <id|default>",
     ),
     (
         "/think",
@@ -436,14 +435,13 @@ pub fn parse_input(input: &str) -> ParsedInput {
         }
         "/help" => ParsedInput::Local(LocalCommand::Help),
         "/quit" | "/q" | "/exit" => ParsedInput::Local(LocalCommand::Quit),
-        // Everything else goes to Gateway
         _ => ParsedInput::Gateway(trimmed.to_string()),
     }
 }
 
 /// Return (name, description) pairs for local commands only.
-pub fn local_commands() -> Vec<(&'static str, &'static str)> {
-    LOCAL_COMMAND_CATALOG.to_vec()
+pub fn local_commands() -> &'static [(&'static str, &'static str)] {
+    LOCAL_COMMAND_CATALOG
 }
 
 #[cfg(test)]
@@ -680,6 +678,22 @@ mod tests {
     }
 
     #[test]
+    fn mode_aliases_are_resolved_by_the_gateway_catalog() {
+        for alias in ["/CHAT", "/WORK", "/CODE", "/DESIGN"] {
+            assert_eq!(parse_input(alias), ParsedInput::Gateway(alias.into()));
+            let with_args = format!("{alias} on the release notes");
+            assert_eq!(parse_input(&with_args), ParsedInput::Gateway(with_args));
+        }
+        assert_eq!(
+            parse_input("/mode design"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("design".into()),
+            })
+        );
+    }
+
+    #[test]
     fn parse_knob_commands() {
         // Bare command → no value: the handler prints the current setting plus
         // usage, mirroring the `/tools` convention.
@@ -875,7 +889,7 @@ mod tests {
         // author forgetting to bump it, never a word the parser does not
         // know (判据 §1: the catalog and the parser are the same fact, and a
         // count is not the wire between them).
-        for (name, description) in &cmds {
+        for (name, description) in cmds {
             assert!(
                 matches!(parse_input(name), ParsedInput::Local(_)),
                 "{name} is advertised but not parsed as a local command"

@@ -6,6 +6,12 @@
 >
 > ⚠️ 命名辨析（三个 "canvas"，只有第一个是本文）：① **白板画布** = `src/canvas/` + `views/canvas/` + `canvas.*` RPC + `canvas` 工具，四面一名；② **记忆星系** = `views/memory/galaxy/`（3D 轨道相机图谱，原名 `views/canvas/`，见 FEATURE_LOCATOR §6.3）；③ **Obsidian JSON Canvas 互换格式** = `aleph_protocol::json_canvas` + `alephcore::json_canvas_io`（原名 `canvas_format`/`canvas_io`，仅服务 workflow 画布互换）。
 
+## 当前 NSH 入口 / Current NSH entry points
+
+NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它与会话和草稿关联。`canvas.apply` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和版本校验。Design 评审走同一入口。 / NSH Chat uses `CanvasEditor.tsx` to read and edit the current canvas. `Chat.tsx` connects it to the conversation and draft. The `canvas.apply` RPC and model-facing `canvas` tool share Core’s CanvasStore and revision checks. Design review uses these same entry points. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) · [Store](../../src/canvas/store.rs) · [Design workflow](DESIGN_WORKFLOW.md)
+
+下文保留数据模型和 Core 协议细节。涉及 `interfaces/webchat` 的客户端实现记录对应迁移前版本。 / The sections below retain the data model and Core protocol details. References to `interfaces/webchat` describe the client before migration.
+
 ## 1. 四层架构
 
 依赖单向 Interface → Core → Domain（R1/R4/R6），wire 契约单一源：

@@ -2,10 +2,9 @@ import { cleanup, Scroll, signal, Text } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 import { ComposerPopover, composerActionClass } from "./ComposerPopover";
-import { MODE_LABELS } from "./sessionModes";
+import { modeLabel, readModeCatalog } from "./modeCommands";
 
 const LABELS: Record<string, [string, string]> = {
-  ...MODE_LABELS,
   on: ["开启", "On"], off: ["关闭", "Off"],
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
 };
@@ -19,7 +18,9 @@ export function ChatSessionOptions(props: {
   kind: SessionOption;
   value: string | null;
   select: (value: string | null) => Promise<boolean>;
+  inherited?: (value: string | null) => void;
   disabled: boolean;
+  fixed?: boolean;
   chinese: boolean;
 }) {
   const opened = signal(false);
@@ -29,8 +30,11 @@ export function ChatSessionOptions(props: {
   cleanup(() => { generation += 1; });
 
   const title = () => TITLES[props.kind][props.chinese ? 0 : 1];
-  const name = (value: string | null) => value
-    ? LABELS[value]?.[props.chinese ? 0 : 1] ?? value : (props.chinese ? "默认" : "Default");
+  const name = (value: string | null) => {
+    if (!value) return props.chinese ? "默认" : "Default";
+    if (props.kind === "mode") return modeLabel(value, props.chinese);
+    return LABELS[value]?.[props.chinese ? 0 : 1] ?? value;
+  };
 
   async function open() {
     const request = ++generation;
@@ -38,13 +42,22 @@ export function ChatSessionOptions(props: {
     options.set(null);
     failed.set(false);
     try {
+      if (props.kind === "mode") {
+        const { modes, inherited } = await readModeCatalog(props.sdk);
+        if (request === generation && props.sdk.active()) {
+          options.set({ choices: modes, inherited });
+          props.inherited?.(inherited);
+        }
+        return;
+      }
       const catalog = await props.sdk.invoke("config.get_tool_permissions") as (
         Partial<Record<SessionOption, string>> & Partial<Record<typeof CATALOG_KEYS[SessionOption], { id: string }[]>>
       ) | null;
       if (request !== generation || !props.sdk.active()) return;
       const choices = catalog?.[CATALOG_KEYS[props.kind]];
       if (!Array.isArray(choices)) throw new Error("Missing session options");
-      options.set({ choices, inherited: catalog?.[props.kind] ?? null });
+      const inherited = catalog?.[props.kind] ?? null;
+      options.set({ choices, inherited });
     } catch {
       if (request === generation && props.sdk.active()) failed.set(true);
     }
@@ -60,10 +73,10 @@ export function ChatSessionOptions(props: {
   }
 
   return (
-    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
+    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled && !props.fixed) void open(); else close(); }}
       trigger={
-        <Button class={composerActionClass} disabled={props.disabled}>
-          <Text class="text-xs text-foreground">{title()} · {name(props.value)}</Text>
+        <Button class={composerActionClass} disabled={props.disabled || props.fixed}>
+          <Text class="text-xs text-foreground">{title()} · {name(props.value)}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
         </Button>
       }>
         <Scroll class="max-h-48" scrollbar>

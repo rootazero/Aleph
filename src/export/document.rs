@@ -19,7 +19,10 @@
 //! properties argued for the transcript hold here verbatim: no `<script>`, no
 //! remote fetch, readable offline from a `file://` path.
 
-use super::markdown::render_markdown;
+use shared_ui_logic::transcript::mermaid::FlowchartScene;
+use std::fmt::Write;
+
+use super::markdown::{escape_text, render_markdown};
 use super::page::{render_artifacts, render_page_head, wrap_document};
 use super::{ExportArtifact, ExportDocument};
 
@@ -36,16 +39,66 @@ const FIGURES_HEADING: &str = "Figures";
 /// not fit.
 #[must_use]
 pub fn render_document_html(doc: &ExportDocument, figures: &[ExportArtifact]) -> String {
+    render_document_html_with_diagram(doc, figures, None)
+}
+
+/// Render an optional scene produced by the shared flowchart validator.
+#[must_use]
+pub fn render_document_html_with_diagram(
+    doc: &ExportDocument,
+    figures: &[ExportArtifact],
+    diagram: Option<&FlowchartScene>,
+) -> String {
     let mut body = String::with_capacity(2048 + doc.markdown.len() * 2);
 
     body.push_str(&render_page_head(&doc.title, &doc.provenance));
     body.push_str("<main>\n<article class=\"doc prose\">\n");
     body.push_str(&render_markdown(&doc.markdown));
     body.push_str("\n</article>\n");
+    if let Some(scene) = diagram {
+        render_flowchart(&mut body, scene);
+    }
     body.push_str(&render_artifacts(FIGURES_HEADING, figures));
     body.push_str("</main>\n");
 
     wrap_document(&doc.title, &body)
+}
+
+/// Numeric geometry comes from the shared layout; labels always remain text.
+fn render_flowchart(body: &mut String, scene: &FlowchartScene) {
+    let _ = writeln!(body,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" role=\"img\" aria-label=\"Flowchart\" style=\"max-width:100%;height:auto\">",
+        scene.width, scene.height, scene.width
+    );
+    body.push_str("<title>Flowchart</title>\n<defs><marker id=\"flowchart-arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M 0 0 L 10 5 L 0 10 z\" fill=\"#475569\"/></marker></defs>\n");
+    for edge in &scene.edges {
+        let from = &scene.nodes[edge.from];
+        let to = &scene.nodes[edge.to];
+        let (x1, y1, x2, y2) = if scene.left_to_right {
+            (
+                from.x + from.width,
+                from.y + from.height / 2,
+                to.x,
+                to.y + to.height / 2,
+            )
+        } else {
+            (
+                from.x + from.width / 2,
+                from.y + from.height,
+                to.x + to.width / 2,
+                to.y,
+            )
+        };
+        let _ = writeln!(body, "<line x1=\"{x1}\" y1=\"{y1}\" x2=\"{x2}\" y2=\"{y2}\" stroke=\"#475569\" stroke-width=\"2\" marker-end=\"url(#flowchart-arrow)\"/>");
+    }
+    for node in &scene.nodes {
+        let _ = writeln!(body,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"#f1f5f9\" stroke=\"#475569\"/>\n<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"sans-serif\" font-size=\"16\" fill=\"#0f172a\">{}</text>",
+            node.x, node.y, node.width, node.height,
+            node.x + node.width / 2, node.y + node.height / 2, escape_text(&node.label)
+        );
+    }
+    body.push_str("</svg>\n");
 }
 
 #[cfg(test)]
@@ -58,6 +111,76 @@ mod tests {
             provenance: "Aleph · 2026-07-26 19:35".to_string(),
             markdown: markdown.to_string(),
         }
+    }
+
+    #[test]
+    fn validated_diagram_is_escaped_and_offline() {
+        use shared_ui_logic::transcript::mermaid::{FlowchartEdge, FlowchartNode};
+
+        // The parser rejects markup; a synthetic scene checks the renderer's
+        // independent escaping boundary even if another layout supplies text.
+        let scene = FlowchartScene {
+            width: 400,
+            height: 200,
+            left_to_right: false,
+            nodes: vec![
+                FlowchartNode {
+                    label: "<script>alert(1)</script> & \"字\"".to_string(),
+                    x: 24,
+                    y: 24,
+                    width: 300,
+                    height: 40,
+                },
+                FlowchartNode {
+                    label: "结束 😀".to_string(),
+                    x: 24,
+                    y: 100,
+                    width: 300,
+                    height: 40,
+                },
+            ],
+            edges: vec![FlowchartEdge { from: 0, to: 1 }],
+        };
+        let html = render_document_html_with_diagram(&doc("图表", "**ready**"), &[], Some(&scene));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp;"));
+        assert!(html.contains("结束 😀</text>"));
+        assert!(html.contains("<strong>ready</strong>"));
+        assert!(html.contains("viewBox=\"0 0 400 200\""));
+        assert!(html.contains("x1=\"174\" y1=\"64\" x2=\"174\" y2=\"100\""));
+        assert!(html.contains("marker-end=\"url(#flowchart-arrow)\""));
+        assert!(html.contains(&super::super::CONTENT_SECURITY_POLICY.replace('\'', "&#39;")));
+        for forbidden in [
+            "<script",
+            "<foreignObject",
+            "<image",
+            "src=\"http",
+            "href=\"http",
+        ] {
+            assert!(!html.contains(forbidden), "unexpected {forbidden}");
+        }
+    }
+
+    #[test]
+    fn omitted_diagram_preserves_the_ordinary_markdown_document() {
+        let d = doc(
+            "Report",
+            "# Findings\n\n- one\n- **two**\n\n<script>escaped</script>",
+        );
+        assert_eq!(
+            render_document_html(&d, &[]),
+            render_document_html_with_diagram(&d, &[], None)
+        );
+        assert!(!render_document_html(&d, &[]).contains("<svg"));
+    }
+
+    #[test]
+    fn left_to_right_diagram_uses_shared_layout_geometry() {
+        let scene = shared_ui_logic::transcript::mermaid::layout_flowchart(
+            "flowchart LR; A[开始] --> B[完成]",
+        )
+        .expect("valid scene");
+        let html = render_document_html_with_diagram(&doc("t", "body"), &[], Some(&scene));
+        assert!(html.contains("x1=\"96\" y1=\"44\" x2=\"128\" y2=\"44\""));
     }
 
     #[test]

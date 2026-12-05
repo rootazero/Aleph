@@ -1152,7 +1152,7 @@ pub async fn handle_workspace_list(
     };
     JsonRpcResponse::success(
         request.id,
-        json!({ "root_bound": true, "entries": entries }),
+        json!({ "root_bound": true, "workspace_path": root, "entries": entries }),
     )
 }
 
@@ -2247,7 +2247,7 @@ mod tests {
     #[tokio::test]
     async fn a_member_lists_the_bound_root_and_a_stranger_gets_the_not_found_shape() {
         let (store, _users, project, _g) = room();
-        let _tree = bound_room(&store, &project);
+        let tree = bound_room(&store, &project);
 
         let member = CALLER_USER
             .scope(Some("u-bob".to_string()), async {
@@ -2268,6 +2268,10 @@ mod tests {
             member.result.as_ref().unwrap()["root_bound"],
             json!(true),
             "a bound room reports itself bound"
+        );
+        assert_eq!(
+            member.result.as_ref().unwrap()["workspace_path"],
+            json!(tree.path().canonicalize().unwrap())
         );
 
         // A stranger must not be able to tell a room they cannot see from one

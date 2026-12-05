@@ -86,9 +86,9 @@ async function run(fixturePath) {
     await page.screenshot({ path: shot('appearance-edited') });
     step('appearance_edited', { appearance: edited.appearance, rootFontSize: '20px' });
 
-    // 3. Reload: the same preferences come back and are applied again.
+    // 3. Reload the Settings route and wait for the restored choice.
     await page.reload();
-    await page.getByText('Gateway: healthy').waitFor({ timeout: 30000 });
+    await page.getByText('Large ✓').waitFor({ timeout: 30000 });
     assert.deepEqual((await storedPrefs(page)).appearance, edited.appearance);
     assert.equal(await rootFontSize(page), '20px');
     await page.screenshot({ path: shot('appearance-restored') });

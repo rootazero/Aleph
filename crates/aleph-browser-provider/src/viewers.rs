@@ -21,6 +21,7 @@ use crate::browser::live::navigation_gate::{
     BoundaryScope, DocumentBoundary, DocumentBoundarySink, OwnerTerminalSink,
 };
 use crate::browser::live::owner_registry::{LiveOwnerRegistry, OwnerRouteLease};
+use crate::browser::live::selection::FrozenFrame;
 use crate::browser::live::stream_hub::LatestFrameReceiver;
 use crate::browser::live::AttachmentLease;
 use crate::browser::manager::ProfileManager;
@@ -81,6 +82,7 @@ struct Attachment {
     control: Arc<TargetControl>,
     lease: ViewerLease,
     stream: tokio::sync::Mutex<Option<AttachmentLease>>,
+    selection: Option<tokio::sync::Mutex<Option<(ViewerWsFrameHeader, FrozenFrame)>>>,
 }
 
 impl Attachment {
@@ -256,7 +258,17 @@ impl Viewers {
             .acquire_attachment(attach.binding.target.clone())
             .await
             .map_err(stale)?;
-        let frames = if attach.permissions.contains(&ViewerPermission::Frames) {
+        let selectable = attach
+            .permissions
+            .contains(&ViewerPermission::CaptureElement);
+        if selectable
+            && attach.permissions != [ViewerPermission::Frames, ViewerPermission::CaptureElement]
+        {
+            return Err(stale(
+                "element selection requires the read-only preview permissions",
+            ));
+        }
+        let frames = if !selectable && attach.permissions.contains(&ViewerPermission::Frames) {
             Some(owner.subscribe_latest(target).map_err(stale)?)
         } else {
             None
@@ -313,6 +325,7 @@ impl Viewers {
             control,
             lease,
             stream: tokio::sync::Mutex::new(Some(stream)),
+            selection: selectable.then(|| tokio::sync::Mutex::new(None)),
         });
         {
             let mut table = self
@@ -388,6 +401,70 @@ impl Viewers {
             .filter(|entry| entry.current())
             .ok_or_else(|| stale("viewer attachment is stale"))?;
         let result = match input {
+            ViewerInput::SelectFrame => {
+                let selection = entry
+                    .selection
+                    .as_ref()
+                    .ok_or_else(|| stale("selection permission required"))?;
+                let mut frozen = selection.lock().await;
+                let owner = entry.route.owner();
+                let frame = owner
+                    .freeze_selection(&ticket.binding.target.target_id, ticket.document_epoch)
+                    .await
+                    .map_err(stale)?;
+                if !entry.current() {
+                    return Err(stale("viewer attachment is stale"));
+                }
+                let state = entry.control.snapshot();
+                let seq = frozen
+                    .as_ref()
+                    .map_or(Some(1), |(header, _)| header.seq.checked_add(1))
+                    .ok_or_else(|| stale("selection frame IDs exhausted"))?;
+                let header = ViewerWsFrameHeader {
+                    version: 1,
+                    resource_id: state.resource_id,
+                    binding: state.binding,
+                    connection_epoch: state.connection_epoch,
+                    stream_epoch: ticket.id.get(),
+                    seq,
+                    captured_at_ms: chrono::Utc::now().timestamp_millis(),
+                    viewport_css_px: frame.viewport.clone(),
+                    content_type: "image/jpeg".into(),
+                };
+                let reply = ViewerFrame {
+                    attachment: ticket.clone(),
+                    header: header.clone(),
+                    jpeg: frame.jpeg.clone(),
+                };
+                *frozen = Some((header, frame));
+                ViewerInputReply::SelectionFrame { frame: reply }
+            }
+            ViewerInput::CaptureElement { request } => {
+                let selection = entry
+                    .selection
+                    .as_ref()
+                    .ok_or_else(|| stale("selection permission required"))?;
+                let frozen = selection.lock().await;
+                let (_, frame) = frozen
+                    .as_ref()
+                    .filter(|(header, _)| request.matches_frame(header))
+                    .ok_or_else(|| stale("selection point or frame is stale"))?;
+                let result = entry
+                    .route
+                    .owner()
+                    .capture_selection(
+                        &ticket.binding.target.target_id,
+                        ticket.document_epoch,
+                        frame,
+                        &request,
+                    )
+                    .await
+                    .map_err(stale)?;
+                if !entry.current() {
+                    return Err(stale("viewer attachment is stale"));
+                }
+                ViewerInputReply::CapturedElement { result }
+            }
             ViewerInput::Take { request } => ViewerInputReply::Control {
                 result: entry.control.take(&entry.lease, request).await,
             },
