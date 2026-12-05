@@ -141,6 +141,14 @@ pub fn restore(stored: Option<&str>) -> RestoredPrefs {
     }
 }
 
+/// Restore the appearance axes while keeping the companion’s visibility.
+pub fn reset_appearance(prefs: &mut PanelPrefs) {
+    prefs.appearance = Appearance {
+        pixel_companion: prefs.appearance.pixel_companion,
+        ..Appearance::default()
+    };
+}
+
 /// Set one appearance axis from its serialised name and value, e.g.
 /// `("accent", "ocean")`. Returns false and changes nothing when the axis or
 /// value is unknown.

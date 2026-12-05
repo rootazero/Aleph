@@ -361,6 +361,11 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const resetAppearance = () => {
+    const current = prefs();
+    if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
+  };
+
   const themePicker = {
     mode: () => prefs()?.appearance.mode ?? "system" as const,
     material: () => prefs()?.appearance.material,
@@ -691,6 +696,7 @@ export function Shell() {
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
+                resetAppearance={resetAppearance}
                 onDiffViewMode={changeDiffViewMode}
                 onTypingSpeed={changeTypingSpeed}
                 view={view}

@@ -1898,6 +1898,38 @@ test("appearance survives a restart", async () => {
   expect(app.shows("Mauve ✓")).toBe(false);
 });
 
+test("appearance exposes a live preview and resets the six appearance axes together", async () => {
+  const initial = { version: 1, appearance: {
+    mode: "dark", material: "liquid", accent: "rose", fontScale: "large", roundness: "round",
+    density: "spacious", pixelCompanion: "off",
+  }, typingSpeed: 400, diffViewMode: "split", keybindings: { "shell.quickOpen": "cleared" } };
+  const options = { host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
+  const app = await openPanel(options);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("id:swatch-liquid");
+  await app.waitFor("id:swatch-rose");
+  await app.type("label:Sample input", "Hello");
+  await app.press("label:Sample primary action");
+  await app.waitFor("Sample saved");
+  await app.press("label:Reset appearance");
+  await app.waitFor("Mauve ✓");
+  const stored = (await app.storage())[PREFS_KEY];
+  const result = JSON.parse(stored);
+  expect(result.appearance).toEqual({
+    mode: "system", accent: "mauve", fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
+  });
+  expect(result.typingSpeed).toBe(400);
+  expect(result.diffViewMode).toBe("split");
+  expect(result.keybindings).toEqual(initial.keybindings);
+  const restarted = await openPanel({ ...options, storage: { ...options.storage, [PREFS_KEY]: stored } });
+  await restarted.press("label:Settings");
+  await restarted.press("label:Settings page: Appearance");
+  await restarted.waitFor("Mauve ✓");
+  await restarted.waitFor("Hide ✓");
+  await restarted.waitFor("Split ✓");
+});
+
 test("corrupt prefs are repaired on open", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: "{" } });
   await app.waitFor("Gateway: healthy");
