@@ -4,7 +4,7 @@
 // that are handled by the TUI (some call Gateway RPCs directly).
 // All other slash commands are sent to the Gateway as regular messages.
 
-use std::fmt;
+use std::{fmt, sync::LazyLock};
 
 /// Tool execution progress display mode (client-side filter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -207,7 +207,7 @@ impl SessionKnob {
     pub const fn choices(self) -> &'static str {
         match self {
             Self::ExecTier => "plan|ask|auto|full",
-            Self::Mode => "chat|work|code",
+            Self::Mode => "<id>",
             Self::Think => "off|minimal|low|medium|high|xhigh",
             Self::Memory => "on|off",
         }
@@ -226,6 +226,8 @@ impl SessionKnob {
     /// Every knob, for the catalog and the status bar.
     pub const ALL: [Self; 4] = [Self::ExecTier, Self::Mode, Self::Think, Self::Memory];
 }
+
+const MODE_ALIASES: &[(&str, &str)] = &[("/chat", "chat"), ("/work", "work"), ("/code", "code")];
 
 /// Local command catalog: (name, description) pairs.
 const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
@@ -255,7 +257,7 @@ const LOCAL_COMMAND_CATALOG: &[(&str, &str)] = &[
     ),
     (
         "/mode",
-        "Set session mode (tool surface): chat|work|code|default",
+        "Show session mode or set it with /mode <id|default>",
     ),
     (
         "/think",
@@ -435,14 +437,35 @@ pub fn parse_input(input: &str) -> ParsedInput {
         }
         "/help" => ParsedInput::Local(LocalCommand::Help),
         "/quit" | "/q" | "/exit" => ParsedInput::Local(LocalCommand::Quit),
-        // Everything else goes to Gateway
-        _ => ParsedInput::Gateway(trimmed.to_string()),
+        _ => MODE_ALIASES
+            .iter()
+            .find(|(alias, _)| args.is_empty() && *alias == cmd_lower)
+            .map_or_else(
+                || ParsedInput::Gateway(trimmed.to_string()),
+                |(_, id)| {
+                    ParsedInput::Local(LocalCommand::Knob {
+                        knob: SessionKnob::Mode,
+                        value: Some((*id).into()),
+                    })
+                },
+            ),
     }
 }
 
 /// Return (name, description) pairs for local commands only.
-pub fn local_commands() -> Vec<(&'static str, &'static str)> {
-    LOCAL_COMMAND_CATALOG.to_vec()
+pub fn local_commands() -> &'static [(&'static str, &'static str)] {
+    static COMMANDS: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
+        LOCAL_COMMAND_CATALOG
+            .iter()
+            .copied()
+            .chain(
+                MODE_ALIASES
+                    .iter()
+                    .map(|(alias, _)| (*alias, "Switch conversation mode")),
+            )
+            .collect()
+    });
+    &COMMANDS
 }
 
 #[cfg(test)]
@@ -679,6 +702,28 @@ mod tests {
     }
 
     #[test]
+    fn mode_aliases_reserve_only_standalone_commands() {
+        for (alias, id) in MODE_ALIASES {
+            assert_eq!(
+                parse_input(&alias.to_ascii_uppercase()),
+                ParsedInput::Local(LocalCommand::Knob {
+                    knob: SessionKnob::Mode,
+                    value: Some((*id).into()),
+                })
+            );
+            let with_args = format!("{alias} on the release notes");
+            assert_eq!(parse_input(&with_args), ParsedInput::Gateway(with_args));
+        }
+        assert_eq!(
+            parse_input("/mode design"),
+            ParsedInput::Local(LocalCommand::Knob {
+                knob: SessionKnob::Mode,
+                value: Some("design".into()),
+            })
+        );
+    }
+
+    #[test]
     fn parse_knob_commands() {
         // Bare command → no value: the handler prints the current setting plus
         // usage, mirroring the `/tools` convention.
@@ -834,7 +879,7 @@ mod tests {
         // author forgetting to bump it, never a word the parser does not
         // know (判据 §1: the catalog and the parser are the same fact, and a
         // count is not the wire between them).
-        for (name, description) in &cmds {
+        for (name, description) in cmds {
             assert!(
                 matches!(parse_input(name), ParsedInput::Local(_)),
                 "{name} is advertised but not parsed as a local command"

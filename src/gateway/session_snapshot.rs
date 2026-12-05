@@ -112,6 +112,9 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
             _ => None,
         },
         mode: custom_str(meta, MODE_SESSION_KEY),
+        fixed_mode: crate::routing::session_key::SessionKey::from_key_string(&meta.key)
+            .filter(crate::teams::run_mode::is_team_session)
+            .map(|_| crate::teams::run_mode::TEAM_RUN_MODE.id().to_owned()),
         exec_tier: custom_str(meta, EXEC_TIER_SESSION_KEY),
         think_level: custom_str(meta, THINK_LEVEL_SESSION_KEY),
         memory_mode: custom_str(meta, MEMORY_MODE_SESSION_KEY),
