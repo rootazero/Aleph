@@ -1,4 +1,4 @@
-import { locale, signal, Text, View } from "nsh";
+import { batch, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
@@ -19,33 +19,43 @@ function languageOption(value: Language): Language {
   return null;
 }
 
-export function GatewayGeneral(props: { sdk: PanelSdk; showHeading: boolean; onLanguage(language: Language): void }) {
-  const { sdk } = props;
+export function createGatewayGeneral(chinese: () => boolean, onLanguage: (language: Language) => void) {
+  let sdk: PanelSdk | null = null;
   const config = signal<GeneralConfig | null>(null);
   const pending = signal(false);
   const readRequired = signal(false);
   const error = signal<string | null>(null);
   const notice = signal<string | null>(null);
-  const chinese = () => (config()?.language ?? locale()).toLowerCase().startsWith("zh");
   const text = (en: string, zh: string) => chinese() ? zh : en;
 
-  async function read() {
-    const result = await sdk.invoke("general_config.get") as GeneralConfig;
-    if (!sdk.active()) return;
-    config.set(result);
-    props.onLanguage(result.language ?? null);
-    readRequired.set(false);
+  async function read(current: PanelSdk) {
+    try {
+      const result = await current.invoke("general_config.get") as GeneralConfig;
+      if (!current.active()) return;
+      batch(() => {
+        config.set(result);
+        onLanguage(result.language ?? null);
+        readRequired.set(false);
+      });
+    } catch (failure) {
+      if (current.active()) batch(() => {
+        config.set(null);
+        onLanguage(null);
+      });
+      throw failure;
+    }
   }
 
-  async function perform(operation: () => Promise<void>, writing = false) {
-    if (!sdk.active() || pending() || (writing && readRequired())) return;
+  async function perform(operation: (current: PanelSdk) => Promise<void>, writing = false) {
+    const current = sdk;
+    if (!current?.active() || pending() || (writing && readRequired())) return;
     pending.set(true);
     error.set(null);
     notice.set(null);
     try {
-      await operation();
+      await operation(current);
     } catch (failure) {
-      if (!sdk.active()) return;
+      if (!current.active()) return;
       if (writing && failure instanceof RpcError && failure.code === HOST_UNAVAILABLE) {
         readRequired.set(true);
         error.set(text("The outcome is unknown. Refresh before retrying.", "操作结果未知，请先刷新再重试。"));
@@ -53,38 +63,57 @@ export function GatewayGeneral(props: { sdk: PanelSdk; showHeading: boolean; onL
         error.set((failure as Error).message);
       }
     } finally {
-      if (sdk.active()) pending.set(false);
+      if (current.active()) pending.set(false);
     }
   }
 
   function choose(language: Language) {
-    void perform(async () => {
-      await sdk.invoke("general_config.update", { language, idempotency_key: newIdempotencyKey() });
-      // The write is confirmed independently of the following read.
-      if (!sdk.active()) return;
+    void perform(async (current) => {
+      await current.invoke("general_config.update", { language, idempotency_key: newIdempotencyKey() });
+      if (!current.active()) return;
       readRequired.set(true);
-      await read();
-      if (sdk.active()) notice.set(text("Language saved", "语言已保存"));
+      await read(current);
+      if (current.active()) notice.set(text("Language saved", "语言已保存"));
     }, true);
   }
 
   function reload() {
-    void perform(async () => {
-      const result = await sdk.invoke("config.reload", { idempotency_key: newIdempotencyKey() }) as ConfigReload;
-      if (!sdk.active()) return;
+    void perform(async (current) => {
+      const result = await current.invoke("config.reload", { idempotency_key: newIdempotencyKey() }) as ConfigReload;
+      if (!current.active()) return;
       readRequired.set(true);
-      await read();
-      if (!sdk.active()) return;
+      await read(current);
+      if (!current.active()) return;
       if (result.ok) notice.set(text("Configuration reloaded", "配置已重载"));
       else error.set(`${text("Subsystems that failed to reload", "重载失败的子系统")} ${result.failed.map((row) => row.subsystem).join(", ")}`);
     }, true);
   }
 
-  void perform(read);
+  function connect(next: PanelSdk | null) {
+    sdk?.dispose();
+    sdk = next;
+    batch(() => {
+      config.set(null);
+      pending.set(false);
+      readRequired.set(false);
+      error.set(null);
+      notice.set(null);
+      onLanguage(null);
+    });
+    if (next) void perform(read);
+  }
+
+  return { connect, config, pending, readRequired, error, notice, choose, reload, refresh: () => void perform(read) };
+}
+
+export type GatewayGeneralState = ReturnType<typeof createGatewayGeneral>;
+
+export function GatewayGeneral(props: { model: GatewayGeneralState; chinese: () => boolean }) {
+  const { config, pending, readRequired, error, notice, choose, reload, refresh } = props.model;
+  const text = (en: string, zh: string) => props.chinese() ? zh : en;
 
   return (
     <View class="gap-3 rounded-(--radius) border border-border bg-card p-3">
-      <If when={props.showHeading}><Text class="text-lg text-foreground">{text("General", "通用")}</Text></If>
       <If when={config()}>
         <Text class="text-muted-foreground">{text("Language", "语言")}</Text>
         <View class="flex-row flex-wrap gap-2">
@@ -104,7 +133,7 @@ export function GatewayGeneral(props: { sdk: PanelSdk; showHeading: boolean; onL
       <View class="flex-row flex-wrap gap-2">
         <If when={config()}><Button disabled={pending() || readRequired()} onPress={reload}
           class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Reload configuration", "重载配置")}</Text></Button></If>
-        <Button disabled={pending()} onPress={() => void perform(read)}
+        <Button disabled={pending()} onPress={refresh}
           class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Refresh general settings", "刷新通用设置")}</Text></Button>
       </View>
       <If when={notice()}>{(message) => <Text accessibilityLiveRegion="polite">{message()}</Text>}</If>

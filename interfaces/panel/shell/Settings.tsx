@@ -9,7 +9,7 @@ import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
 import { GatewayExecution } from "./GatewayExecution";
-import { GatewayGeneral } from "./GatewayGeneral";
+import { GatewayGeneral, type GatewayGeneralState } from "./GatewayGeneral";
 import { LaunchAtLogin } from "./LaunchAtLogin";
 import { GatewayNetwork } from "./GatewayNetwork";
 import { GatewaySecurity } from "./GatewaySecurity";
@@ -139,7 +139,7 @@ export function Settings(props: {
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
   gatewaySdk: () => PanelSdk | null;
-  onGatewayLanguage: (language: string | null) => void;
+  gatewayGeneral: GatewayGeneralState;
   onArchiveChatOpened: () => void;
 }) {
   const sdk = props.gatewaySdk();
@@ -179,7 +179,7 @@ export function Settings(props: {
           <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
         </If>
         <If when={sdk && shows("general")}>
-          {() => sdk && <GatewayGeneral sdk={sdk} showHeading={false} onLanguage={props.onGatewayLanguage} />}
+          <GatewayGeneral model={props.gatewayGeneral} chinese={props.chinese} />
         </If>
         <If when={shows("general")}>
           <LaunchAtLogin chinese={props.chinese} />

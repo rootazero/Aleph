@@ -49,6 +49,7 @@ class FixtureRefusal {
 function gateway(answers: Answers = {}) {
   const methods: Answers = {
     health: () => ({ status: "healthy" }),
+    "general_config.get": () => ({ language: null }),
     "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 }),
     "teams.list": () => ({ teams: [] }),
     "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" }),
@@ -1004,12 +1005,73 @@ test("settings opens the overview and mounts only the selected form", async () =
   await app.waitFor("Configured");
   await app.waitFor("Setup needed");
   await app.waitFor("Status unavailable");
-  expect(rpcCalls(app, "general_config.get")).toBe(0);
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
   expect(rpcCalls(app, "generation_providers.list_presets")).toBe(0);
   await app.press("label:Settings page: General");
   await app.waitFor("Reload configuration");
   expect(rpcCalls(app, "general_config.get")).toBe(1);
   expect(app.shows("label:Settings overview")).toBe(false);
+});
+
+test("General applies the Gateway language before opening Settings and confirms partial reload", async () => {
+  let language: string | null = "zh-CN";
+  let denied = false;
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => denied ? new FixtureRefusal("Permission denied") : { language },
+    "general_config.update": (params) => {
+      language = (params as { language: string | null }).language;
+      return { success: true };
+    },
+    "config.reload": () => ({ ok: false, reloaded: ["general"], failed: [{ subsystem: "providers" }] }),
+  }) } });
+  await app.waitFor("label:外观与设置");
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
+  await app.press("label:外观与设置");
+  await app.press("label:设置页：常规");
+  await app.press("label:系统语言");
+  await app.waitFor("Language saved");
+  await app.waitFor("System language ✓");
+  await app.press("Reload configuration");
+  await app.waitFor("Subsystems that failed to reload providers");
+  expect(rpcCalls(app, "general_config.get")).toBe(3);
+  denied = true;
+  await app.press("Refresh general settings");
+  await app.waitFor("Permission denied");
+  expect(app.shows("System language ✓")).toBe(false);
+  expect(app.enabled("Refresh general settings")).toBe(true);
+});
+
+test("General ignores a delayed startup language from a replaced connection", async () => {
+  let finishOldRead!: () => void;
+  const held = new Promise<void>((resolve) => { finishOldRead = resolve; });
+  let reads = 0;
+  const newSubject = "new-subject";
+  const handlers = {
+    ...gateway({ "general_config.get": async () => {
+      if (++reads !== 1) return { language: "zh" };
+      await held;
+      return { language: "en" };
+    } }),
+    "aleph.connection": () => ({ ...CONNECTED, state: "disconnected", subject: null }),
+  };
+  const app = await openPanel({ locale: "en-US", storage: {
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [`aleph.panel.layout.v1:${ENDPOINT}:${newSubject}`]: OVERVIEW_LAYOUT,
+  }, host: { handlers } });
+  const first = app.host.send("aleph.connection", CONNECTED);
+  let reconnect: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => reads === 1);
+    reconnect = app.host.send("aleph.connection", { ...CONNECTED, subject: newSubject });
+    await app.waitFor("label:外观与设置");
+    expect(reads).toBe(2);
+  } finally {
+    finishOldRead();
+    await Promise.all([first, reconnect]);
+  }
+  await app.press("label:外观与设置");
+  await app.press("label:设置页：常规");
+  await app.waitFor("简体中文 ✓");
 });
 
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
