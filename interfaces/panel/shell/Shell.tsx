@@ -27,6 +27,7 @@ import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPre
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
+import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
@@ -85,6 +86,8 @@ export function Shell() {
   const settingsSection = signal<SettingsSection | null>(null);
   const gatewayLanguage = signal<string | null>(null);
   const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
+  const general = createGatewayGeneral(chinese, (language) => gatewayLanguage.set(language));
+  cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
@@ -111,7 +114,6 @@ export function Shell() {
   const sendUnknown = signal(false);
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
-    gatewayLanguage.set(null);
     intents.clear();
     observationPositions.clear();
     sendUnknown.set(false);
@@ -218,10 +220,13 @@ export function Shell() {
         settingsSection.set(null);
       }
       connection.set(next);
+      if (changed) general.connect(settingsSdk());
     });
     for (const listener of [...listeners]) listener(next);
     if (changed && next.state === "connected") void load(generation());
   };
+
+  const settingsSdk = () => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null;
 
   const edit = (change: (stored: string) => string | null | undefined) => {
     const current = view();
@@ -701,8 +706,8 @@ export function Shell() {
                 }
                 labelOf={labelOf}
                 onBinding={changeBinding}
-                gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
-                onGatewayLanguage={(language) => gatewayLanguage.set(language)}
+                gatewaySdk={settingsSdk}
+                gatewayGeneral={general}
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
