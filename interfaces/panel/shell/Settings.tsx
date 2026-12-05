@@ -215,9 +215,6 @@ export function Settings(props: {
         <If when={capabilities && shows("execution")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title="Execution capabilities" />}
         </If>
-        <If when={capabilities && shows("memory")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["memory"]} />}
-        </If>
         <If when={capabilities && shows("commands")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["builtin"]} title="Built-in commands" />}
         </If>
@@ -323,7 +320,10 @@ export function Settings(props: {
         <If when={sdk && shows("plugins")}>
           {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}
         </If>
-        <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
+        <If when={sdk && shows("memory")}>
+          {() => sdk && <GatewayMemory sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
+            capabilityModel={capabilities || null} />}
+        </If>
       </View>
     </Scroll>
   );
