@@ -129,7 +129,10 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
 
   async function readMarkets() {
     const ok = await markets.refresh();
-    if (ok) savedMarkets.set([]);
+    if (ok) {
+      const names = new Set(markets.data()?.map((row) => row.name));
+      savedMarkets.set(savedMarkets().filter((row) => !names.has(row.name)));
+    }
     return ok;
   }
 
@@ -194,6 +197,9 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
       } catch (error) {
         if (!active()) return { kind: "ignored" };
         if (!unknownWrite(error)) return { kind: "rejected", error: errorText(error) };
+        if (operation.kind === "install" || operation.kind === "installOffer" || operation.kind === "uninstall") {
+          installedOffers.set({});
+        }
         recovery.set(affected);
         return { kind: "unknown" };
       }
@@ -206,6 +212,9 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
       }
 
       let syncError: string | undefined;
+      if (operation.kind === "removeMarket") {
+        savedMarkets.set(savedMarkets().filter((row) => row.name !== operation.name));
+      }
       if (operation.kind === "addMarket") {
         if (!receipt.name) {
           syncError = "Core did not return the registered marketplace name.";
