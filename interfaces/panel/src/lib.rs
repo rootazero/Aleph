@@ -903,7 +903,7 @@ impl PanelModel {
     }
 
     /// Personal preferences read from storage:
-    /// `{ appearance, keybindings, diffViewMode, stored, repair, theme, fontFactor, density }`.
+    /// `{ appearance, keybindings, diffViewMode, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
     /// the default size, which follows the system setting).
@@ -922,6 +922,7 @@ impl PanelModel {
             "appearance": prefs.appearance,
             "keybindings": prefs.keybindings,
             "diffViewMode": prefs.diff_view_mode,
+            "typingSpeed": prefs.typing_speed,
             "stored": prefs.to_json(),
             "repair": repair,
             "theme": theme_tokens(&prefs.appearance),
@@ -967,6 +968,12 @@ impl PanelModel {
         let mut prefs = stored_prefs(&stored);
         prefs.diff_view_mode = shared_ui_logic::transcript::DiffViewMode::parse(&mode)?;
         Some(prefs.to_json())
+    }
+
+    /// Set the device's reveal speed in graphemes per second.
+    pub fn set_typing_speed(stored: String, speed: u16) -> Option<String> {
+        let mut prefs = stored_prefs(&stored);
+        prefs::set_typing_speed(&mut prefs, speed).then(|| prefs.to_json())
     }
 
     /// Set one command's key: `null` restores the default, `"cleared"`

@@ -1,7 +1,7 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
 import { cleanup, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, Slider } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
 import { CapabilityActivation, createCapabilitySettings } from "./CapabilityActivation";
@@ -131,6 +131,7 @@ export function Settings(props: {
   saveFailed: () => boolean;
   onAppearance: (axis: string, value: string) => void;
   onDiffViewMode: (mode: DiffViewMode) => void;
+  onTypingSpeed: (speed: number) => void;
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
   onHidden: (key: string, hidden: boolean) => void;
@@ -171,7 +172,7 @@ export function Settings(props: {
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
         </If>
-        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu"].includes(props.section())}>
+        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior"].includes(props.section())}>
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
         </If>
         <If when={props.saveFailed()}>
@@ -296,7 +297,25 @@ export function Settings(props: {
             {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
         </If>
-        <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
+        <If when={shows("behavior")}>
+          <If when={sdk} else={<Text class="text-muted-foreground">
+            {props.chinese() ? "连接 Aleph 后可设置 Gateway 回复方式。" : "Connect to Aleph to configure Gateway reply delivery."}
+          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
+          <View class="gap-2 rounded-lg border border-border p-3">
+            <Text class="text-lg text-foreground">{props.chinese() ? "打字速度" : "Typing speed"}</Text>
+            <Text class="text-muted-foreground">
+              {props.chinese() ? "控制聊天中逐步显示回复的速度。" : "Control how fast progressive replies appear in Chat."}
+            </Text>
+            <Slider accessibilityLabel={props.chinese() ? "打字速度" : "Typing speed"}
+              min={50} max={400} step={10} value={props.prefs().typingSpeed}
+              trackClass="h-6 justify-center" indicatorClass="h-1.5 rounded-full bg-muted"
+              rangeClass="rounded-full bg-primary" thumbClass="size-4 rounded-full border border-border bg-background"
+              onChangeEnd={({ value }) => { if (typeof value === "number") props.onTypingSpeed(value); }} />
+            <Text class="text-foreground">
+              {props.chinese() ? `${props.prefs().typingSpeed} 字符/秒` : `${props.prefs().typingSpeed} characters/s`}
+            </Text>
+          </View>
+        </If>
         <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
         <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>

@@ -1795,6 +1795,36 @@ test("settings open while disconnected", async () => {
   await app.waitFor("Connect to Aleph to arrange the menu.");
 });
 
+test("Settings changes and restores the typing speed while disconnected", async () => {
+  const handlers = {
+    ...gateway(),
+    "aleph.connection": () => ({ state: "disconnected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false }),
+  };
+  const app = await openPanel({ host: { handlers }, storage: {
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { accent: "ocean" } }),
+  } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Behavior");
+  await app.waitFor("100 characters/s");
+  await app.drag("label:Typing speed", { x: -1000 });
+  await app.waitFor("50 characters/s");
+  await app.drag("label:Typing speed", { x: 1000 });
+  await app.waitFor("400 characters/s");
+  await app.waitUntil(() => JSON.parse(app.storage()[PREFS_KEY]).typingSpeed === 400);
+  const stored = app.storage()[PREFS_KEY];
+  expect(JSON.parse(stored).appearance.accent).toBe("ocean");
+  expect(rpcCalls(app, "behavior_config.update")).toBe(0);
+
+  const restarted = await openPanel({ host: { handlers }, storage: {
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: stored,
+  } });
+  await restarted.press("label:Settings");
+  await restarted.press("label:Settings page: Behavior");
+  await restarted.waitFor("400 characters/s");
+});
+
 test("appearance survives a restart", async () => {
   const stored = JSON.stringify({ version: 1, appearance: { mode: "dark", accent: "rose" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
