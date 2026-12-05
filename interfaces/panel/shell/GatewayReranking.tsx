@@ -1,12 +1,13 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
-import { type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { PanelModel } from "aleph/panel";
+import { ModelSettingsLayout, type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import type { PanelSdk } from "./sdk";
+import { RpcError, type PanelSdk } from "./sdk";
 
-type RerankingPreset = { key: string; name: string; endpoint: string; model: string };
-type RerankingConfig = {
+type Preset = { key: string; name: string; endpoint: string; model: string };
+type Entry = { id: string; name: string; provider: string; endpoint: string; model: string };
+type Persisted = {
   enabled: boolean;
   provider: string;
   api_base: string;
@@ -14,10 +15,9 @@ type RerankingConfig = {
   timeout_ms: number;
   rerank_weight: number;
   verified: boolean;
-  has_api_key: boolean;
 };
 type Draft = {
-  config: RerankingConfig;
+  enabled: boolean;
   endpoint: string;
   models: string;
   timeout: string;
@@ -25,128 +25,319 @@ type Draft = {
   secret: string;
 };
 
+// The Gateway keeps one reranking configuration. A custom endpoint is saved
+// as the vLLM provider, the one provider type that takes a user endpoint.
+const CUSTOM_ID = "custom";
+const CUSTOM_PROVIDER = "vllm";
+const DEFAULT_TIMEOUT = "5000";
+const DEFAULT_WEIGHT = "0.6";
+
+function read(raw: unknown): { config: Persisted; hasApiKey: boolean } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.provider !== "string") return null;
+  const models = Array.isArray(record.models)
+    ? record.models.filter((model): model is string => typeof model === "string")
+    : [];
+  return {
+    config: {
+      enabled: record.enabled === true,
+      provider: record.provider,
+      api_base: typeof record.api_base === "string" ? record.api_base : "",
+      models,
+      timeout_ms: typeof record.timeout_ms === "number" ? record.timeout_ms : Number(DEFAULT_TIMEOUT),
+      rerank_weight: typeof record.rerank_weight === "number" ? record.rerank_weight : Number(DEFAULT_WEIGHT),
+      verified: record.verified === true,
+    },
+    hasApiKey: record.has_api_key === true,
+  };
+}
+
 export function GatewayReranking(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
-  const presets = PanelModel.rerankingPresets() as RerankingPreset[];
+  const sdk = props.sdk;
+  const presets = PanelModel.rerankingPresets() as Preset[];
+  const saved = signal<Persisted | null>(null);
+  const keyStored = signal(false);
+  const targetId = signal<string>("");
   const draft = signal<Draft | null>(null);
-  const saved = signal<RerankingConfig | null>(null);
+  const opened = signal(false);
+  const confirmDiscard = signal(false);
   const pending = signal(false);
-  const uncertain = signal(false);
-  const message = signal<string | null>(null);
+  const status = signal<string | null>(null);
+  let draftAtOpen: Draft | null = null;
+  let discardIntent: { kind: "target"; id: string } | { kind: "back" } | null = null;
   let disposed = false;
   cleanup(() => { disposed = true; });
+
+  const label = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const backLabel = () => label("Back to reranking providers", "返回重排序服务商");
+
+  const customEntry = (): Entry => ({
+    id: CUSTOM_ID, name: label("Custom", "自定义"), provider: CUSTOM_PROVIDER, endpoint: "", model: "",
+  });
+  const entries = (): Entry[] => [
+    ...presets.map((preset) => ({
+      id: preset.key, name: preset.name, provider: preset.key, endpoint: preset.endpoint, model: preset.model,
+    })),
+    customEntry(),
+  ];
+  const entryFor = (id: string) => entries().find((entry) => entry.id === id) ?? null;
+  const entryForProvider = (provider: string) =>
+    entries().find((entry) => entry.provider === provider && entry.id !== CUSTOM_ID) ?? null;
+
+  const activeName = () => {
+    const persisted = saved();
+    if (!persisted) return "";
+    return entryForProvider(persisted.provider)?.name ?? persisted.provider;
+  };
+  const verified = () => {
+    const persisted = saved();
+    const entry = entryFor(targetId());
+    return !!persisted && !!entry && persisted.provider === entry.provider && persisted.verified;
+  };
+  const dirty = () => draft() !== null && JSON.stringify(draft()) !== JSON.stringify(draftAtOpen);
 
   async function run(operation: () => Promise<void>) {
     if (pending() || disposed) return;
     pending.set(true);
-    message.set(null);
+    status.set(null);
     try {
       await operation();
     } catch (failure) {
-      if (!disposed) message.set(failure instanceof Error ? failure.message : String(failure));
+      if (disposed) return;
+      status.set(failure instanceof RpcError && failure.code === -32000
+        ? label("Reranking settings require administrator permission.", "重排序设置需要管理员权限。")
+        : failure instanceof Error ? failure.message : String(failure));
     } finally {
       if (!disposed) pending.set(false);
     }
   }
 
-  async function load(preset?: RerankingPreset) {
-    const config = await props.sdk.invoke("rerank_config.get", preset ? { provider: preset.key } : undefined) as RerankingConfig;
-    if (!config || typeof config.provider !== "string" || !Array.isArray(config.models)) {
-      throw new Error("Gateway returned unreadable reranking settings.");
-    }
-    if (disposed) return;
-    saved.set(config);
-    const usePreset = preset && preset.key !== config.provider;
-    draft.set({
-      config: usePreset ? { ...config, provider: preset.key, verified: false } : config,
-      endpoint: usePreset ? preset.endpoint : config.api_base,
-      models: (usePreset ? [preset.model] : config.models).join(", "),
-      timeout: String(config.timeout_ms),
-      weight: String(config.rerank_weight),
-      secret: "",
-    });
-    uncertain.set(false);
+  function applyDraft(next: Draft) {
+    draft.set(next);
+    draftAtOpen = next;
+    confirmDiscard.set(false);
+    discardIntent = null;
   }
 
-  const disabled = () => pending() || uncertain();
-  function canTest(current: Draft) {
-    const persisted = saved();
-    return !!persisted && current.config.provider === persisted.provider && !current.secret &&
-      current.endpoint.trim() === persisted.api_base && current.models === persisted.models.join(", ") &&
-      Number(current.timeout) === persisted.timeout_ms;
+  // The saved configuration of a provider that is the active one; a provider
+  // that is not active starts from its own defaults.
+  function seed(entry: Entry, persisted: Persisted | null): Draft {
+    if (persisted && persisted.provider === entry.provider) {
+      return {
+        enabled: persisted.enabled,
+        endpoint: persisted.api_base,
+        models: persisted.models.join(", "),
+        timeout: String(persisted.timeout_ms),
+        weight: String(persisted.rerank_weight),
+        secret: "",
+      };
+    }
+    return {
+      enabled: true,
+      endpoint: entry.endpoint,
+      models: entry.model,
+      timeout: DEFAULT_TIMEOUT,
+      weight: DEFAULT_WEIGHT,
+      secret: "",
+    };
+  }
+
+  async function loadActive() {
+    const raw = await sdk.invoke("rerank_config.get");
+    const parsed = read(raw);
+    if (!parsed) throw new Error(label("Gateway returned unreadable reranking settings.", "Gateway 返回了无法读取的重排序设置。"));
+    if (disposed) return;
+    saved.set(parsed.config);
+    keyStored.set(parsed.hasApiKey);
+    const entry = entryForProvider(parsed.config.provider) ?? customEntry();
+    targetId.set(entry.id);
+    applyDraft(seed(entry, parsed.config));
+  }
+
+  // Reads the target provider: the Gateway answers with the key state of the
+  // provider that was asked for, not of the active one.
+  async function selectTarget(id: string) {
+    const entry = entryFor(id);
+    if (!entry) return;
+    const raw = await sdk.invoke("rerank_config.get", { provider: entry.provider });
+    const parsed = read(raw);
+    if (!parsed) throw new Error(label("Gateway returned unreadable reranking settings.", "Gateway 返回了无法读取的重排序设置。"));
+    if (disposed) return;
+    saved.set(parsed.config);
+    keyStored.set(parsed.hasApiKey);
+    targetId.set(entry.id);
+    applyDraft(seed(entry, parsed.config));
+    opened.set(true);
   }
 
   function patch(fields: Partial<Draft>) {
     const current = draft();
-    if (current && !disabled()) draft.set({ ...current, ...fields });
+    if (current && !pending()) draft.set({ ...current, ...fields });
   }
 
-  function save(test: boolean) {
-    void run(async () => {
-      const current = draft();
-      if (!current || uncertain() || (test && !canTest(current))) return;
-      const timeout = Number(current.timeout);
-      const weight = Number(current.weight);
-      if (!Number.isSafeInteger(timeout) || timeout < 1 || !current.weight.trim() || !Number.isFinite(weight) || weight < 0 || weight > 1) {
-        throw new Error("Enter a positive whole timeout and a weight between 0 and 1.");
-      }
-      const models = current.models.split(",").map((model) => model.trim()).filter(Boolean);
-      if (models.length === 0) throw new Error("Enter at least one reranking model.");
-      const params = {
-        provider: current.config.provider,
-        enabled: current.config.enabled,
-        api_base: current.endpoint.trim(),
-        models,
-        timeout_ms: timeout,
-        rerank_weight: weight,
-        ...(current.secret ? { api_key: current.secret } : {}),
-      };
-      uncertain.set(true);
-      const result = await props.sdk.invoke(test ? "rerank_config.test" : "rerank_config.update", {
-        ...params,
-        idempotency_key: newIdempotencyKey(),
-      }) as { success?: boolean; error?: string };
-      if (disposed) return;
-      if (result?.success !== true) {
-        if (result?.success === false) uncertain.set(false);
-        throw new Error(result?.error ?? "Gateway did not confirm the reranking operation. Refresh the settings.");
-      }
-      await load();
-      if (!disposed && test && (saved()?.provider !== current.config.provider || !saved()?.verified)) {
-        throw new Error("Gateway did not report the saved provider as verified.");
-      }
-      if (!disposed) message.set(test ? "Reranking connection verified." : "Reranking settings saved.");
-    });
+  function buildParams(current: Draft, entry: Entry) {
+    const timeout = Number(current.timeout);
+    const weight = Number(current.weight);
+    if (!Number.isSafeInteger(timeout) || timeout < 1 || !current.weight.trim() || !Number.isFinite(weight) || weight < 0 || weight > 1) {
+      throw new Error(label("Enter a positive whole timeout and a weight between 0 and 1.", "请输入正整数超时和 0 到 1 之间的权重。"));
+    }
+    const models = current.models.split(",").map((model) => model.trim()).filter(Boolean);
+    if (models.length === 0) throw new Error(label("Enter at least one reranking model.", "请至少输入一个重排序模型。"));
+    return {
+      provider: entry.provider,
+      enabled: current.enabled,
+      api_base: current.endpoint.trim(),
+      models,
+      timeout_ms: timeout,
+      rerank_weight: weight,
+      ...(current.secret.trim() ? { api_key: current.secret } : {}),
+    };
   }
 
-  void run(load);
-  return <View class="gap-2">
-    <Text class="text-lg text-foreground">Reranking providers</Text>
-    <Button disabled={pending()} onPress={() => { void run(load); }}><Text>Refresh reranking settings</Text></Button>
-    <If when={message()}>{(value) => <Text accessibilityLiveRegion="polite">{value()}</Text>}</If>
-    <If when={draft()}>{(current) => <View class="gap-2">
-      <Text>Active provider: {presets.find((preset) => preset.key === saved()?.provider)?.name ?? saved()?.provider}</Text>
-      <View class="flex-row flex-wrap gap-2">
-        <Each of={presets} key={(preset) => preset.key}>{(preset) => <Button
-          disabled={disabled() || current().config.provider === preset().key}
-          onPress={() => { void run(() => load(preset())); }}><Text>{preset().name}</Text></Button>}</Each>
+  // A probe verifies the saved configuration only when it matches the saved
+  // provider, endpoint, models, timeout and the stored credential.
+  function matchesSaved(current: Draft, entry: Entry, persisted: Persisted): boolean {
+    const models = current.models.split(",").map((model) => model.trim()).filter(Boolean);
+    return persisted.provider === entry.provider
+      && current.endpoint.trim() === persisted.api_base
+      && models.join(",") === persisted.models.join(",")
+      && Number(current.timeout) === persisted.timeout_ms
+      && !current.secret.trim();
+  }
+
+  async function save() {
+    const current = draft();
+    const entry = entryFor(targetId());
+    if (!current || !entry) return;
+    const params = buildParams(current, entry);
+    const receipt = await sdk.invoke("rerank_config.update", {
+      ...params, idempotency_key: newIdempotencyKey(),
+    }) as { success?: boolean; error?: string } | null;
+    if (!receipt || receipt.success !== true) {
+      throw new Error(receipt?.error ?? "Gateway did not confirm the reranking operation. Refresh the settings.");
+    }
+    const raw = await sdk.invoke("rerank_config.get", { provider: entry.provider });
+    const parsed = read(raw);
+    if (!parsed) throw new Error(label("Gateway returned unreadable reranking settings.", "Gateway 返回了无法读取的重排序设置。"));
+    if (disposed) return;
+    saved.set(parsed.config);
+    keyStored.set(parsed.hasApiKey);
+    applyDraft(seed(entry, parsed.config));
+    status.set(label("Reranking settings saved.", "重排序设置已保存。"));
+  }
+
+  async function probe() {
+    const current = draft();
+    const entry = entryFor(targetId());
+    if (!current || !entry) return;
+    const params = buildParams(current, entry);
+    const receipt = await sdk.invoke("rerank_config.test", {
+      ...params, idempotency_key: newIdempotencyKey(),
+    }) as { success?: boolean; error?: string } | null;
+    if (!receipt || receipt.success !== true) {
+      throw new Error(receipt?.error ?? "Gateway did not confirm the reranking operation. Refresh the settings.");
+    }
+    const raw = await sdk.invoke("rerank_config.get", { provider: entry.provider });
+    const parsed = read(raw);
+    if (!parsed) throw new Error(label("Gateway returned unreadable reranking settings.", "Gateway 返回了无法读取的重排序设置。"));
+    if (disposed) return;
+    saved.set(parsed.config);
+    keyStored.set(parsed.hasApiKey);
+    status.set(matchesSaved(current, entry, parsed.config)
+      ? label("Reranking connection verified.", "重排序连接已验证。")
+      : label("Reranking draft tested. Save it to record the verification.", "重排序草稿已测试。保存后才会记录验证结果。"));
+  }
+
+  function requestTarget(id: string) {
+    if (pending()) return;
+    if (dirty()) {
+      discardIntent = { kind: "target", id };
+      confirmDiscard.set(true);
+      return;
+    }
+    void run(() => selectTarget(id));
+  }
+
+  function requestBack() {
+    if (pending()) return;
+    if (dirty()) {
+      discardIntent = { kind: "back" };
+      confirmDiscard.set(true);
+      return;
+    }
+    opened.set(false);
+    confirmDiscard.set(false);
+  }
+
+  function keepEditing() {
+    confirmDiscard.set(false);
+    discardIntent = null;
+  }
+
+  function discardChanges() {
+    const intent = discardIntent;
+    confirmDiscard.set(false);
+    discardIntent = null;
+    if (!intent) return;
+    if (intent.kind === "back") {
+      opened.set(false);
+      return;
+    }
+    void run(() => selectTarget(intent.id));
+  }
+
+  const list = () => <View class="gap-2">
+    <Text>{`${label("Active provider", "当前服务商")}: ${activeName()}`}</Text>
+    <Each of={entries()} key={(entry) => entry.id}>{(entry) => <Button
+      disabled={pending()}
+      onPress={() => requestTarget(entry().id)}><Text>{entry().name}</Text></Button>}</Each>
+  </View>;
+
+  const detail = () => <View class="gap-2">
+    <If when={confirmDiscard()}>
+      <View class="gap-2 rounded-(--radius) border border-border p-3">
+        <Text>{label("Discard unsaved changes?", "丢弃未保存的更改？")}</Text>
+        <View class="flex-row flex-wrap gap-2">
+          <Button onPress={keepEditing}><Text>{label("Keep editing", "继续编辑")}</Text></Button>
+          <Button onPress={discardChanges}><Text>{label("Discard changes", "丢弃更改")}</Text></Button>
+        </View>
       </View>
-      <Checkbox checked={current().config.enabled} disabled={disabled()}
-        onChange={({ checked }) => patch({ config: { ...current().config, enabled: checked } })}><Text>Enable reranking</Text></Checkbox>
-      <Text>Reranking endpoint</Text>
-      <Input accessibilityLabel="Reranking endpoint" value={current().endpoint} disabled={disabled()} onChange={({ value }) => patch({ endpoint: value })} />
-      <Text>Reranking models, comma-separated</Text>
-      <Input accessibilityLabel="Reranking models" value={current().models} disabled={disabled()} onChange={({ value }) => patch({ models: value })} />
-      <Text>Reranking timeout, in milliseconds</Text>
-      <Input accessibilityLabel="Reranking timeout" value={current().timeout} disabled={disabled()} onChange={({ value }) => patch({ timeout: value })} />
-      <Text>Reranking weight, from 0 to 1</Text>
-      <Input accessibilityLabel="Reranking weight" value={current().weight} disabled={disabled()} onChange={({ value }) => patch({ weight: value })} />
-      <Text>{current().config.has_api_key ? "API key stored in Gateway" : "API key"}</Text>
-      <Input accessibilityLabel="Reranking API key" masked value={current().secret} disabled={disabled()} onChange={({ value }) => patch({ secret: value })} />
-      <Text>{current().config.verified ? "Verified" : "Unverified"}</Text>
+    </If>
+    <If when={draft()}>{(current) => <View class="gap-2">
+      <Text class="text-lg text-foreground">{entryFor(targetId())?.name}</Text>
+      <Checkbox checked={current().enabled} disabled={pending()}
+        onChange={({ checked }) => patch({ enabled: checked })}><Text>{label("Enable reranking", "启用重排序")}</Text></Checkbox>
+      <Text>{label("Reranking endpoint", "重排序服务端点")}</Text>
+      <Input accessibilityLabel="Reranking endpoint" value={current().endpoint} disabled={pending()}
+        onChange={({ value }) => patch({ endpoint: value })} />
+      <Text>{label("Reranking models, comma-separated", "重排序模型，用逗号分隔")}</Text>
+      <Input accessibilityLabel="Reranking models" value={current().models} disabled={pending()}
+        onChange={({ value }) => patch({ models: value })} />
+      <Text>{label("Reranking timeout, in milliseconds", "重排序超时时间，单位毫秒")}</Text>
+      <Input accessibilityLabel="Reranking timeout" value={current().timeout} disabled={pending()}
+        onChange={({ value }) => patch({ timeout: value })} />
+      <Text>{label("Reranking weight, from 0 to 1", "重排序权重，0 到 1")}</Text>
+      <Input accessibilityLabel="Reranking weight" value={current().weight} disabled={pending()}
+        onChange={({ value }) => patch({ weight: value })} />
+      <Text>{keyStored() ? label("API key stored in Gateway", "Gateway 已存储 API 密钥") : label("API key", "API 密钥")}</Text>
+      <Input accessibilityLabel="Reranking API key" masked value={current().secret} disabled={pending()}
+        onChange={({ value }) => patch({ secret: value })} />
+      <If when={keyStored()}><Text>{label("An API key is stored. Leave blank to keep it.", "已存储 API 密钥。留空则保留原有密钥。")}</Text></If>
+      <Text>{verified() ? label("Verified", "已验证") : label("Unverified", "未验证")}</Text>
       <View class="flex-row flex-wrap gap-2">
-        <Button disabled={disabled()} onPress={() => save(false)}><Text>Save reranking settings</Text></Button>
-        <Button disabled={disabled() || !canTest(current())} onPress={() => save(true)}><Text>Test reranking connection</Text></Button>
+        <Button disabled={pending()} onPress={() => void run(save)}><Text>{label("Save reranking settings", "保存重排序设置")}</Text></Button>
+        <Button disabled={pending()} onPress={() => void run(probe)}><Text>{label("Test reranking connection", "测试重排序连接")}</Text></Button>
       </View>
     </View>}</If>
+  </View>;
+
+  void run(loadActive);
+  return <View class="gap-2">
+    <Text class="text-lg text-foreground">{label("Reranking providers", "重排序提供商")}</Text>
+    <Button disabled={pending()} onPress={() => { void run(loadActive); }}><Text>{label("Refresh reranking settings", "刷新重排序设置")}</Text></Button>
+    <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
+    <ModelSettingsLayout chinese={props.chinese} wide={props.wide} detailOpen={() => props.wide() || opened()}
+      onBack={requestBack} backLabel={backLabel} backDisabled={pending} list={list} detail={detail} />
   </View>;
 }
