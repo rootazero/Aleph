@@ -1871,6 +1871,69 @@ test("Plugin Settings unknown writes require the affected inventory", async () =
   expect(installs).toBe(2);
 });
 
+test("Plugin Settings capability uses exact selectors and Core revisions", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project", status_detail: "Fixture runtime diagnostic" };
+  const globalItem = {
+    id: `plugin:${settingsPlugin.selector}`, kind: "plugin", category: "plugins", label: "Fixture global plugin",
+    origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: false, blocked_reason: "Fixture protected capability", revision: "global-1",
+  };
+  const item = { ...globalItem, id: `plugin:${project.selector}`, label: "Fixture project plugin", editable: true, blocked_reason: undefined, revision: "project-1" };
+  const current = { ...item, configured_enabled: false, effective_enabled: false, revision: "project-2" };
+  let writes = 0;
+  const host = gateway({
+    "plugins.list": () => ({ plugins: [settingsPlugin, project] }),
+    "capabilities.settings.list": () => ({ items: [globalItem, writes ? current : item] }),
+  });
+  const app = await openPluginSettings({}, async (call) => {
+    if (call.method !== "capabilities.settings.set") return host["aleph.rpc"](call);
+    writes++;
+    return writes === 1
+      ? { error: { code: -32602, message: "Conflict", data: { kind: "revision_conflict" } } }
+      : { result: { item: { ...item, revision: "project-3" }, outcome: "applied" } };
+  });
+  await app.waitFor("Fixture protected capability");
+  expect(app.shows("Fixture runtime diagnostic")).toBe(true);
+  await app.press("label:Fixture project plugin");
+  await app.waitFor("This setting changed. Review its current value and try again.");
+  await app.press("label:Fixture project plugin");
+  await app.waitFor("Saved.");
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+    { id: item.id, enabled: false, revision: "project-1" },
+    { id: item.id, enabled: true, revision: "project-2" },
+  ]);
+  expect(rpcCalls(app, "plugins.list")).toBe(3);
+});
+
+test("Plugin Settings capability read failure is shared and never enables legacy writes", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [settingsPlugin, { ...settingsPlugin, name: "another", selector: "g:another" }] }),
+    "capabilities.settings.list": () => new FixtureRefusal("Fixture capability outage"),
+  });
+  await app.waitFor("Fixture capability outage");
+  expect(app.texts().filter((text) => text === "Fixture capability outage").length).toBe(1);
+  expect(app.shows("Disable")).toBe(false);
+  expect(rpcCalls(app, "plugins.disable")).toBe(0);
+});
+
+test("Plugin Settings uses legacy activation only when Capability is absent", async () => {
+  let enabled = true;
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [{ ...settingsPlugin, enabled }] }),
+    "plugins.disable": (params) => {
+      expect(params).toMatchObject({ selector: settingsPlugin.selector });
+      enabled = false;
+      return { ok: true };
+    },
+  });
+  await app.waitFor("Disable");
+  await app.press("Disable");
+  await app.waitFor("Plugin state saved.");
+  expect(app.shows("Enable")).toBe(true);
+  expect(rpcCalls(app, "plugins.disable")).toBe(1);
+  expect(rpcCalls(app, "capabilities.settings.set")).toBe(0);
+});
+
 test("Gateway Skills keeps inventory after install and removal refusals", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
