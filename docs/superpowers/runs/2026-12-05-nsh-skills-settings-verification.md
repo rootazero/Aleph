@@ -62,7 +62,7 @@ Product checks used commit `b0c3ab6b6d2a6cdf328cea06381f264683d70cd5`. Native an
 | 原生主题与导航 / Native theme and navigation | 系统、浅色、深色、玻璃四种主题，英语与中文，大字体，460 × 760 窗口返回设置概览。 / System, light, dark and glass, both locales, large type, and return to the settings overview from a 460 × 760 window. |
 | Web / Web | 普通窄栏导航和旧书签 390、1100 px 三种场景均通过。三种场景均校验带修订的启停请求、作用域回执和 Core TOML。 / Passed narrow navigation and legacy bookmarks at 390 and 1100 px. All three checked the revisioned activation request, scope receipt and persisted Core TOML. |
 
-证据在工作树 `graphify-out/` 下，`qa-final-native-v5/skills.json` 和 `desktop-*.png` 记录原生验收。`qa-final-web-v4-{narrow,legacy-narrow,legacy-wide}/` 分别保存 `web-report.json`、截图及 `web-assets.json`。三轮加载的 109 个包文件逐一核对一致，清单记录以上源码提交及干净的构建源，清单 SHA-256 为 `b169b78d71cba8f85356e9ba2e3a49dafe638dbb93ca6894060e07f9e002cca3`。Core 故障注入结果位于 `skills-incomplete-green.log`。
+证据在工作树 `graphify-out/` 下，`qa-final-native-v5/skills.json` 和 `desktop-*.png` 记录原生验收。`qa-final-web-v4-{narrow,legacy-narrow,legacy-wide}/` 分别保存 `web-report.json`、截图及 `web-assets.json`。三轮使用的构建包包含 109 个文件，逐一核对一致，清单记录以上源码提交及干净的构建源，清单 SHA-256 为 `b169b78d71cba8f85356e9ba2e3a49dafe638dbb93ca6894060e07f9e002cca3`。Core 故障注入结果位于 `skills-incomplete-green.log`。
 
 Evidence is under `graphify-out/` in the worktree. `qa-final-native-v5/skills.json` and `desktop-*.png` record native acceptance. Each `qa-final-web-v4-{narrow,legacy-narrow,legacy-wide}/` directory contains `web-report.json`, screenshots, and `web-assets.json`. All 109 package files matched across the three runs. The manifest records the product commit above and a clean build source. Its SHA-256 is `b169b78d71cba8f85356e9ba2e3a49dafe638dbb93ca6894060e07f9e002cca3`. See `skills-incomplete-green.log` for Core fault injection.
 
