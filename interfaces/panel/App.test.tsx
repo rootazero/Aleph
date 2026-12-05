@@ -5600,7 +5600,15 @@ test("a rebound shortcut fires", async () => {
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.palette"]).toBeUndefined();
   await app.press("label:Record shortcut for Command palette");
   await app.keyboard.press("mod+j");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("mod+k");
   expect(app.shows("label:Command search")).toBe(false);
+  await app.press("label:Cancel shortcut recording for Command palette");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("label:Command search");
+  await app.keyboard.press("escape");
+  await app.press("label:Record shortcut for Command palette");
+  await app.keyboard.press("mod+j");
   await app.press("label:Save shortcut for Command palette");
   await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.palette"]).toEqual({ key: "mod+j" });
