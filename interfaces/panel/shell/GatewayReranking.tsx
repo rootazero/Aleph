@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
+import { type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import type { PanelSdk } from "./sdk";
@@ -24,7 +25,7 @@ type Draft = {
   secret: string;
 };
 
-export function GatewayReranking(props: { sdk: PanelSdk }) {
+export function GatewayReranking(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
   const presets = PanelModel.rerankingPresets() as RerankingPreset[];
   const draft = signal<Draft | null>(null);
   const saved = signal<RerankingConfig | null>(null);

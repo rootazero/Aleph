@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
+import { type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { RpcError, type PanelEvent, type PanelSdk } from "./sdk";
 
 type EmbeddingProvider = {
@@ -21,7 +22,7 @@ type Preset = { preset: string; id: string; name: string; api_base: string; mode
 type Draft = { id: string; name: string; preset: string; apiBase: string; models: string; dimensions: string; apiKey: string; enabled: boolean };
 const emptyDraft = (): Draft => ({ id: "", name: "", preset: "custom", apiBase: "", models: "", dimensions: "", apiKey: "", enabled: true });
 
-export function GatewayEmbeddingProviders(props: { sdk: PanelSdk }) {
+export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
   const { sdk } = props;
   const rows = signal<EmbeddingProvider[] | null>(null);
   const presets = signal<Preset[] | null>(null);

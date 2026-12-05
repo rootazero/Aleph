@@ -1,6 +1,7 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
+import { ModelSettingsLayout, type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { RpcError, type PanelSdk } from "./sdk";
 
 type Provider = {
@@ -23,11 +24,13 @@ type Preset = { id: string; display_name: string; default_model: string; base_ur
 const emptyDraft = (): Draft => ({ name: "", protocol: "openai", models: "", baseUrl: "", apiKey: "", enabled: true });
 const OAUTH_PROVIDERS = new Set(["codex", "chatgpt"]);
 
-export function GatewayProviders(props: { sdk: PanelSdk }) {
-  const { sdk } = props;
+export function GatewayProviders(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
+  const sdk = props.sdk;
   const providers = signal<Provider[] | null>(null);
   const selected = signal<Provider | null>(null);
   const draft = signal<Draft | null>(null);
+  const confirmDiscard = signal(false);
+  let draftAtOpen: Draft | null = null;
   const busy = signal(false);
   const status = signal<string | null>(null);
   const catalog = signal<string[]>([]);
@@ -108,9 +111,32 @@ export function GatewayProviders(props: { sdk: PanelSdk }) {
     });
   }
 
+  const label = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const backLabel = () => label("Back to model providers", "返回模型服务商");
+
+  function closeDetail() {
+    selected.set(null);
+    draft.set(null);
+    draftAtOpen = null;
+    confirmDiscard.set(false);
+    confirmDelete.set(false);
+    status.set(null);
+  }
+
+  function requestBack() {
+    if (draft() && JSON.stringify(draft()) !== JSON.stringify(draftAtOpen)) {
+      confirmDiscard.set(true);
+    } else {
+      closeDetail();
+    }
+  }
+
   function startDraft(row?: Provider) {
-    draft.set(row ? { name: row.name, protocol: row.provider_type ?? "openai", models: row.models.join(", "),
-      baseUrl: row.base_url ?? "", apiKey: "", enabled: row.enabled } : emptyDraft());
+    if (!row) selected.set(null);
+    draftAtOpen = row ? { name: row.name, protocol: row.provider_type ?? "openai", models: row.models.join(", "),
+      baseUrl: row.base_url ?? "", apiKey: "", enabled: row.enabled } : emptyDraft();
+    draft.set(draftAtOpen);
+    confirmDiscard.set(false);
     presets.set(null);
     presetQuery.set("");
     status.set(null);
@@ -237,19 +263,28 @@ export function GatewayProviders(props: { sdk: PanelSdk }) {
     });
   }
 
-  return (
-    <View class="gap-2">
-      <Text class="text-lg text-foreground">Model providers</Text>
-      <If when={selected()} else={
-        <View class="gap-2">
-          <Button onPress={() => void list()} disabled={busy()}><Text>{providers() ? "Refresh model providers" : "Open model providers"}</Text></Button>
-          <Button onPress={() => startDraft()} disabled={busy()}><Text>Add model provider</Text></Button>
-          <If when={providers()?.length === 0}><Text>No configured providers.</Text></If>
-          <Each of={providers() ?? []} key={(row) => row.name}>{(row) => <Button onPress={() => void open(row().name)} disabled={busy()}><Text>{row().name}{row().is_default ? " · Default" : ""}</Text></Button>}</Each>
+  const directory = () => <View class="gap-2">
+    <Button onPress={() => void list()} disabled={busy() || !!draft()}><Text>{providers() ? "Refresh model providers" : "Open model providers"}</Text></Button>
+    <Button onPress={() => startDraft()} disabled={busy() || !!draft()}><Text>Add model provider</Text></Button>
+    <If when={providers()?.length === 0}><Text>No configured providers.</Text></If>
+    <Each of={providers() ?? []} key={(row) => row.name}>{(row) => <Button onPress={() => void open(row().name)} disabled={busy() || !!draft()}><Text>{row().name}{row().is_default ? " · Default" : ""}</Text></Button>}</Each>
+  </View>;
+
+  const detail = () => <View class="gap-2">
+      <If when={props.wide() && (selected() || draft())}>
+        <Button class="self-start" disabled={busy()} onPress={requestBack}><Text>{backLabel()}</Text></Button>
+      </If>
+      <If when={confirmDiscard()}>
+        <View class="gap-2 rounded-(--radius) border border-border p-3">
+          <Text>{label("Discard unsaved changes?", "丢弃未保存的更改？")}</Text>
+          <View class="flex-row flex-wrap gap-2">
+            <Button onPress={() => confirmDiscard.set(false)}><Text>{label("Keep editing", "继续编辑")}</Text></Button>
+            <Button onPress={closeDetail}><Text>{label("Discard changes", "丢弃更改")}</Text></Button>
+          </View>
         </View>
-      }>
+      </If>
+      <If when={selected()}>
         {(row) => <View class="gap-2">
-          <Button disabled={busy()} onPress={() => { selected.set(null); draft.set(null); confirmDelete.set(false); status.set(null); }}><Text>Back to model providers</Text></Button>
           <Text class="text-lg text-foreground">{row().name}</Text>
           <Text>{row().provider_type ?? "Provider"} · {row().enabled ? "Enabled" : "Disabled"}</Text>
           <Text>{row().has_api_key ? "API key configured" : "No API key configured"}</Text>
@@ -294,9 +329,13 @@ export function GatewayProviders(props: { sdk: PanelSdk }) {
         <If when={selected()?.has_api_key}><Text>An API key is stored. Leave blank to keep it.</Text></If>
         <Checkbox checked={value().enabled} disabled={busy()} onChange={({ checked }) => draft.update((d) => d && ({ ...d, enabled: checked }))}><Text>Provider enabled</Text></Checkbox>
         <Button disabled={busy()} onPress={() => void saveDraft()}><Text>Save model provider</Text></Button>
-        <Button disabled={busy()} onPress={() => draft.set(null)}><Text>Cancel provider edit</Text></Button>
+        <Button disabled={busy()} onPress={() => { draft.set(null); draftAtOpen = null; confirmDiscard.set(false); }}><Text>Cancel provider edit</Text></Button>
       </View>}</If>
-      <If when={status()}><Text>{status()}</Text></If>
-    </View>
-  );
+    </View>;
+
+  return <View class="gap-2">
+    <ModelSettingsLayout chinese={props.chinese} wide={props.wide} detailOpen={() => !!(selected() || draft())}
+      onBack={requestBack} backLabel={backLabel} backDisabled={busy} list={directory} detail={detail} />
+    <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
+  </View>;
 }
