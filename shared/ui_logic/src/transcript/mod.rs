@@ -27,7 +27,6 @@ pub use summarize::{
 #[cfg(feature = "panel")]
 pub mod chat_panel;
 mod group;
-#[cfg(feature = "panel")]
 pub mod mermaid;
 mod reducer;
 mod step;
