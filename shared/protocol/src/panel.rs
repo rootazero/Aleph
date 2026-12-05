@@ -63,7 +63,7 @@ pub struct PanelUiContextSnapshot {
 }
 
 /// A tab identity scoped to its owning plugin.
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PanelTabKey {
     pub plugin_id: String,
     pub tab_id: String,
