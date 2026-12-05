@@ -44,10 +44,31 @@ use catalog::CatalogCache;
 pub use catalog::{SkillCatalog, SkillCatalogChange, SkillContext, SkillEntry};
 use process::{Process, OPERATION_TIMEOUT, RESTART_BACKOFF};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct SkillsConfig {
     pub provider: SkillsProviderConfig,
+}
+
+impl<'de> Deserialize<'de> for SkillsConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        struct StoredSkillsConfig {
+            provider: SkillsProviderConfig,
+            // These retired, inert settings can still appear in existing config files.
+            #[serde(rename = "auto_match_enabled")]
+            _auto_match_enabled: serde::de::IgnoredAny,
+            #[serde(rename = "enabled")]
+            _enabled: serde::de::IgnoredAny,
+            #[serde(rename = "skills_dir")]
+            _skills_dir: serde::de::IgnoredAny,
+        }
+
+        let stored = StoredSkillsConfig::deserialize(deserializer)?;
+        Ok(Self {
+            provider: stored.provider,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -18,6 +18,24 @@ fn test_config_deserialization() {
 }
 
 #[test]
+fn retired_skills_settings_preserve_provider_config() {
+    let legacy = "[skills]\nauto_match_enabled = false\nenabled = false\nskills_dir = 'legacy'\n";
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), legacy).unwrap();
+    let config = Config::load_from_file(file.path()).unwrap();
+    assert!(config.skills.provider.enabled);
+
+    let mixed = format!("{legacy}\n[skills.provider]\nenabled = false\nprovider_revision = 'v2'\n");
+    let config: Config = toml::from_str(&mixed).unwrap();
+    assert!(!config.skills.provider.enabled);
+    assert_eq!(config.skills.provider.provider_revision, "v2");
+    let serialized = toml::to_string(&config.skills).unwrap();
+    assert!(!serialized.contains("auto_match_enabled"));
+    assert!(!serialized.contains("skills_dir"));
+    assert!(toml::from_str::<Config>("[skills]\nprovder = {}\n").is_err());
+}
+
+#[test]
 fn test_memory_config_serialization() {
     let mem_config = MemoryConfig::default();
     let json = serde_json::to_string(&mem_config).unwrap();
