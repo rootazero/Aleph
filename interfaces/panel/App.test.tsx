@@ -1285,12 +1285,14 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
   expect(rpcCalls(app, "skills.status")).toBe(1);
 });
 
-test("Gateway memory persists enablement and confirms the saved configuration", async () => {
-  let enabled = false;
+test("Gateway memory persists enablement and keeps configured and effective state distinct", async () => {
+  let configured = false;
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.summary": () => ({ enabled }),
+    "memory_config.get": () => ({ enabled: configured, compression: { turn_threshold: 20, background_interval_seconds: 3600 },
+      memory_decay: { half_life_days: 90, min_strength: 0.1, protected_types: [] } }),
+    "memory_config.summary": () => ({ enabled: false }),
     "memory_config.update": (params) => {
-      enabled = (params as { enabled: boolean }).enabled;
+      configured = (params as { enabled: boolean }).enabled;
       return { success: true };
     },
   }) } });
@@ -1300,10 +1302,45 @@ test("Gateway memory persists enablement and confirms the saved configuration", 
   await app.press("Open Gateway memory settings");
   await app.waitFor("Memory is configured off.");
   await app.press("Turn memory on");
-  await app.waitFor("Memory configuration saved. Restart the Gateway to apply it.");
+  await app.waitFor("Memory configuration saved. Configured on; effective off. Restart the Gateway to apply it.");
   expect(app.shows("Memory is configured on.")).toBe(true);
+  expect(app.shows("Memory is effective off.")).toBe(true);
   expect(rpcParams(app, "memory_config.update")).toEqual([{ enabled: true }]);
   expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(2);
+});
+
+test("Gateway memory saves current compression and decay settings without replacing other memory fields", async () => {
+  const memory = {
+    enabled: true,
+    compression: { turn_threshold: 20, background_interval_seconds: 3600 },
+    memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
+    embedding: { providers: [{ name: "preserve-me" }] },
+  };
+  const updates: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.get": () => ({ ...memory, compression: { ...memory.compression },
+      memory_decay: { ...memory.memory_decay }, embedding: { ...memory.embedding } }),
+    "memory_config.summary": () => ({ enabled: true }),
+    "memory_config.update": (params) => {
+      updates.push(params);
+      Object.assign(memory, params);
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.press("Open Gateway memory settings");
+  await app.waitFor("Compression turn threshold");
+  await app.type("label:Compression turn threshold", "25");
+  await app.type("label:Memory decay half-life (days)", "60");
+  await app.press("Save memory settings");
+  await app.waitFor("Memory settings saved.");
+  expect(updates).toEqual([{
+    compression: { turn_threshold: 25, background_interval_seconds: 3600 },
+    memory_decay: { half_life_days: 60, min_strength: 0.1, protected_types: ["preference"] },
+  }]);
+  expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
+  expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
 });
 
 test("a hidden module releases its subscriptions", async () => {
