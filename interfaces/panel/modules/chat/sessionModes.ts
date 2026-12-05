@@ -12,29 +12,26 @@ export type ModeCatalog = { ids: string[]; defaultId: string | null };
  * A `/mode` command: the bare command asks for the catalogue, an argument
  * selects a mode.
  */
-export type ModeCommand = { kind: "help" } | { kind: "select"; value: string };
+export type ModeCommand = { kind: "help" } | { kind: "invalid" } | { kind: "select"; value: string };
 
 /**
- * Parse the local `/mode` command. The match is exact: `/modeX`, an
- * argument list and a sentence that merely mentions the word are ordinary
- * messages, not commands.
+ * Parse the local `/mode` command. A malformed invocation stays local.
  */
 export function parseModeCommand(text: string): ModeCommand | null {
-  const parts = text.trim().split(/\s+/).filter((part) => part.length > 0);
-  if (parts.length === 0 || parts[0] !== "/mode") return null;
+  const parts = text.trim().split(/\s+/);
+  if (parts[0].toLowerCase() !== "/mode") return null;
   if (parts.length === 1) return { kind: "help" };
-  if (parts.length > 2) return null;
+  if (parts.length > 2) return { kind: "invalid" };
   return { kind: "select", value: parts[1] };
 }
 
 /**
- * The value a `/mode <id>` command writes. `default` clears the override
- * unless Core's catalogue names a mode `default`. An unknown id is refused
- * with the choices Core offered.
+ * The value a `/mode <id>` command writes. `default` is reserved for
+ * clearing the override. Unknown IDs are refused with Core's choices.
  */
 export function resolveModeValue(value: string, catalog: ModeCatalog | null):
   { ok: true; value: string | null } | { ok: false; error: string } {
-  if (value === "default" && !(catalog?.ids ?? []).includes("default")) return { ok: true, value: null };
+  if (value === "default") return { ok: true, value: null };
   if (catalog && !catalog.ids.includes(value)) {
     return {
       ok: false,

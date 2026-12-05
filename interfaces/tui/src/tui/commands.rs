@@ -2100,6 +2100,14 @@ async fn execute_knob(
     knob: SlashKnob,
     value: Option<String>,
 ) {
+    if knob == SlashKnob::Mode
+        && value
+            .as_deref()
+            .is_some_and(|id| id.split_whitespace().count() > 1)
+    {
+        state.add_system_message("Use /mode <id> or /mode default.".into());
+        return;
+    }
     let mode_choices = if knob == SlashKnob::Mode && value.as_deref() != Some("default") {
         match load_mode_choices(client).await {
             Ok(choices) => Some(choices),

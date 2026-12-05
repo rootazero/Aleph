@@ -761,9 +761,9 @@ export function Chat(props: {
     if (cached && !refresh) return cached;
     const request = ++modeCatalogRequest;
     const catalog = await readModeCatalog(sdk);
-    if (!sdk.active() || request !== modeCatalogRequest) return cached;
+    if (!sdk.active() || request !== modeCatalogRequest) return null;
     if (catalog) modeCatalog.set(catalog);
-    return catalog ?? cached;
+    return catalog;
   };
 
   let modeCommandRequest = 0;
@@ -774,7 +774,12 @@ export function Chat(props: {
     const isCurrent = () => sdk.active() && request === modeCommandRequest &&
       epoch === conversationEpoch && submittedDraft === draft();
     modeHelp.set(null);
-    const catalog = await loadModeCatalog(true);
+    if (command.kind === "invalid") {
+      notice.set(chinese() ? "用法：/mode <id> 或 /mode default" : "Use /mode <id> or /mode default.");
+      return;
+    }
+    const catalog = command.kind === "select" && command.value === "default"
+      ? null : await loadModeCatalog(true);
     if (!isCurrent()) return;
     if (command.kind === "help") {
       const ids = catalog?.ids ?? [];
