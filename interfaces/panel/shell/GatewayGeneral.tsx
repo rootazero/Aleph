@@ -1,5 +1,6 @@
-import { batch, signal, Text, View } from "nsh";
+import { batch, signal, Text } from "nsh";
 import { Button } from "nsh/base";
+import { SettingsGroup, SettingsRow } from "./SettingsControls";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
@@ -113,10 +114,10 @@ export function GatewayGeneral(props: { model: GatewayGeneralState; chinese: () 
   const text = (en: string, zh: string) => props.chinese() ? zh : en;
 
   return (
-    <View class="gap-3 rounded-(--radius) border border-border bg-card p-3">
+    <SettingsGroup gap="gap-3">
       <If when={config()}>
         <Text class="text-muted-foreground">{text("Language", "语言")}</Text>
-        <View class="flex-row flex-wrap gap-2">
+        <SettingsRow>
           <Each of={options} key={(option) => option.en}>
             {(option) => {
               const chosen = () => languageOption(config()?.language ?? null) === option().value;
@@ -128,16 +129,16 @@ export function GatewayGeneral(props: { model: GatewayGeneralState; chinese: () 
               </Button>;
             }}
           </Each>
-        </View>
+        </SettingsRow>
       </If>
-      <View class="flex-row flex-wrap gap-2">
+      <SettingsRow>
         <If when={config()}><Button disabled={pending() || readRequired()} onPress={reload}
           class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Reload configuration", "重载配置")}</Text></Button></If>
         <Button disabled={pending()} onPress={refresh}
           class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Refresh general settings", "刷新通用设置")}</Text></Button>
-      </View>
+      </SettingsRow>
       <If when={notice()}>{(message) => <Text accessibilityLiveRegion="polite">{message()}</Text>}</If>
       <If when={error()}>{(message) => <Text class="text-destructive" accessibilityLiveRegion="polite">{message()}</Text>}</If>
-    </View>
+    </SettingsGroup>
   );
 }

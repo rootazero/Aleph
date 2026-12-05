@@ -1,16 +1,18 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { RpcError, type PanelSdk } from "./sdk";
+import { SettingsGroup, SettingsRow } from "./SettingsControls";
 
 type OutputMode = "typewriter" | "instant";
 
-const modes: { value: OutputMode; label: string }[] = [
-  { value: "typewriter", label: "Progressive" },
-  { value: "instant", label: "Complete reply" },
-];
+const modes = [
+  { value: "typewriter", label: "Progressive", chinese: "逐步显示" },
+  { value: "instant", label: "Complete reply", chinese: "一次显示" },
+] as const;
 
-export function GatewayBehavior(props: { sdk: PanelSdk }) {
+export function GatewayBehavior(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const { sdk } = props;
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const opened = signal(false);
   const mode = signal<OutputMode | null>(null);
   const busy = signal(false);
@@ -40,44 +42,47 @@ export function GatewayBehavior(props: { sdk: PanelSdk }) {
       if (!active()) return;
       mode.set(confirmed);
       if (next !== undefined) {
-        status.set(confirmed === next ? "Reply delivery saved." : "The Gateway reports a different reply delivery mode.");
+        status.set(confirmed === next
+          ? t("Reply delivery saved.", "回复方式已保存。")
+          : t("The Gateway reports a different reply delivery mode.", "Gateway 返回的回复方式与所选值不同。"));
       }
     } catch (error) {
       if (!active()) return;
       mode.set(null);
       status.set(error instanceof RpcError && error.code === -32000
-        ? "Reply delivery requires administrator permission."
-        : next === undefined ? "Reply delivery is unavailable." : "The Gateway did not confirm the change.");
+        ? t("Reply delivery requires administrator permission.", "设置回复方式需要管理员权限。")
+        : next === undefined ? t("Reply delivery is unavailable.", "无法读取回复方式。")
+          : t("The Gateway did not confirm the change.", "Gateway 未确认更改。"));
     } finally {
       if (active()) busy.set(false);
     }
   }
 
   return (
-    <View class="gap-2">
-      <Text class="text-lg text-foreground">Gateway reply delivery</Text>
+    <SettingsGroup title={t("Gateway reply delivery", "Gateway 回复方式")}>
       <If when={!opened()} else={
         <View class="gap-2">
           <If when={mode()}>
             <Text class="text-muted-foreground">
-              {mode() === "instant" ? "Current mode: Complete reply" : "Current mode: Progressive"}
+              {mode() === "instant" ? t("Current mode: Complete reply", "当前方式：一次显示")
+                : t("Current mode: Progressive", "当前方式：逐步显示")}
             </Text>
-            <View class="flex-row flex-wrap gap-2">
+            <SettingsRow>
               <Each of={modes} key={(choice) => choice.value}>
                 {(choice) => (
                   <Button disabled={busy() || mode() === choice().value} onPress={() => void configure(choice().value)}>
-                    <Text>{choice().label}</Text>
+                    <Text>{t(choice().label, choice().chinese)}</Text>
                   </Button>
                 )}
               </Each>
-            </View>
+            </SettingsRow>
           </If>
           <If when={status()}><Text>{status()}</Text></If>
-          <Button disabled={busy()} onPress={() => void configure()}><Text>Refresh reply delivery</Text></Button>
+          <Button disabled={busy()} onPress={() => void configure()}><Text>{t("Refresh reply delivery", "刷新回复方式")}</Text></Button>
         </View>
       }>
-        <Button onPress={() => void configure()}><Text>Configure reply delivery</Text></Button>
+        <Button onPress={() => void configure()}><Text>{t("Configure reply delivery", "设置回复方式")}</Text></Button>
       </If>
-    </View>
+    </SettingsGroup>
   );
 }
