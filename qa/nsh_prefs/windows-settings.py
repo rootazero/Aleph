@@ -227,6 +227,8 @@ def main():
     report = {'baseline': args.baseline, 'platform': sys.platform, 'server_sha256': s2.sha256(args.server)}
     provider = None
     if args.web:
+        if not args.baseline:
+            report['session_fixture_sha256'] = s2.seed_panel_filter_sessions(aleph, 100)
         provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
                                             root / 'web-release', out / 'provider.log')
     core_argv = [str(args.server), '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only', 'start']

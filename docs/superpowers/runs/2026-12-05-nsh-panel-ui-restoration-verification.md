@@ -124,6 +124,10 @@ Windows 上用 Chrome 配对 `169fc17c1b` 的 Web 包，在 `1100 × 760` 的视
 
 `graphify-out/filter-calibration.log` 保存原始计数。名额按 Agent 等分，基线 Chat 搜索会返回两个 Agent 的匹配项。 / The log records the raw counts. Each agent has an equal share of the fixture, and baseline Chat search returns matches from both agents.
 
+### 即时过滤回放 / Inline filter replay
+
+`just panel-tsx-test` 通过 287 项 NSH 测试、类型检查和 51 项 Web Host 测试。真实 Chrome 回放使用上表的 100 条会话，验证拼音预编辑期间保留可见结果、确认后匹配中文，以及提交内容与预编辑内容相同的情形。Escape 恢复列表并保留输入焦点，过滤期间没有发起 `sessions.list`。归档全文搜索仅在按下 Search transcripts 后发送 `memory.sessions.search_summary`。 / The suite passed 287 NSH tests, type checking and 51 Web Host tests. Chrome replay with the 100-session fixture verified stable results during preedit, Chinese matching on commit, and committing text identical to the preedit value. Escape restored the list and retained focus. Filtering sent no `sessions.list` request. Archive search sent `memory.sessions.search_summary` only after pressing Search transcripts.
+
 ### 成对测量 / Paired measurements
 
 基线和恢复后的交互延迟、包大小、有效样本与错误率将在两版构建和回放后登记。 / Record paired interaction latency, package size, valid samples, and error rate after building and replaying both revisions.

@@ -1,5 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { SETTINGS_GROUPS, settingsPage, type SettingsSection } from "./settingsSections";
 
 export function SettingsSidebar(props: {
@@ -7,6 +8,7 @@ export function SettingsSidebar(props: {
   chinese: () => boolean;
   select: (section: SettingsSection) => void;
   inline?: boolean;
+  registerFilterFocus?: FilterFocusRegistration;
 }) {
   const query = signal("");
   const locale = () => props.chinese() ? 1 : 0;
@@ -47,8 +49,7 @@ export function SettingsSidebar(props: {
         <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "概览" : "Overview"}</Text>
       </Button>
     </If>
-    <Input class="rounded-(--radius) border border-sidebar-border bg-background px-2 py-1.5 text-sm text-foreground"
-      accessibilityLabel={searchLabel()} placeholder={searchLabel()} value={query()} onChange={({ value }) => query.set(value)} />
+    <ListFilter label={searchLabel()} value={query} onChange={query.set} registerFocus={props.registerFilterFocus} />
     <If when={props.inline} else={<Scroll class="flex-1 min-h-0" scrollbar>{pageList()}</Scroll>}>
       {pageList()}
     </If>

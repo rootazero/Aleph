@@ -29,6 +29,7 @@ import { type CommandSpec, type ConnectionState, createSdk, type DashboardSectio
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
+import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
 import { workbenchPalette } from "./workbenchPalette";
@@ -76,6 +77,17 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
     ? { timeout: VOICE_CAPTURE_HOST_TIMEOUT_MS } : undefined));
 
 export function Shell() {
+  type FilterLocation = "module" | "settings" | "navigation";
+  const mountedFilters = new Map<FilterLocation, () => boolean>();
+  const registerFilter = (location: FilterLocation): FilterFocusRegistration => (focus) => {
+    mountedFilters.set(location, focus);
+    return () => {
+      if (mountedFilters.get(location) === focus) mountedFilters.delete(location);
+    };
+  };
+  const moduleFilter = registerFilter("module");
+  const settingsFilter = registerFilter("settings");
+  const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
   const generation = signal(0);
   let alertModel = new AlertModel();
@@ -649,9 +661,10 @@ export function Shell() {
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
                 <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                  density={() => current().density} chinese={chinese} onOpen={openModule} />
+                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection} />
+                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
+                  registerFilterFocus={settingsFilter} />
               </If>
             </ChatSidebar>
           </If>
@@ -664,6 +677,7 @@ export function Shell() {
               density={() => current().density}
               chinese={chinese}
               onOpen={openModule}
+              registerFilterFocus={navigationFilter}
               onSettings={toggleSettings}
               theme={themePicker}
               onMore={() => showPhoneOverlay("more")}
@@ -687,7 +701,7 @@ export function Shell() {
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
-                          typingSpeed={typingSpeed}
+                          typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -702,6 +716,7 @@ export function Shell() {
                 section={() => item().section}
                 chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
+                registerFilterFocus={settingsFilter}
                 openSection={selectSettingsSection}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
@@ -772,6 +787,7 @@ function ModuleSlot(props: {
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  registerFilterFocus: FilterFocusRegistration;
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
@@ -790,10 +806,10 @@ function ModuleSlot(props: {
     case OVERVIEW:
       return <Overview sdk={sdk} route={props.route} />;
     case "aleph:sessions":
-      return <Sessions sdk={sdk} />;
+      return <Sessions sdk={sdk} registerFilterFocus={props.registerFilterFocus} />;
     case "aleph:chat":
       return <Chat sdk={sdk} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
-        fontFactor={props.fontFactor} canvasRoute={() => {
+        registerFilterFocus={props.registerFilterFocus} fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

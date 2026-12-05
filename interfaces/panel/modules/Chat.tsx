@@ -109,6 +109,7 @@ type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
   sdk: PanelSdk;
+  registerFilterFocus?: import("../shell/ListFilter").FilterFocusRegistration;
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   showPixelCompanion: () => boolean;
@@ -1089,6 +1090,7 @@ export function Chat(props: {
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
   const chinese = () => props.desktop?.chinese() ?? false;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
+    registerFilterFocus={props.registerFilterFocus}
     teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
     focusRequest={focusSessions} onFocusHandled={() => focusSessions.set(null)} workspace={{
     selected: sessionKey,
