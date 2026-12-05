@@ -154,12 +154,26 @@ export function Settings(props: {
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === section;
   const modelWidth = signal(0);
-  const modelPage = ["providers", "generation-providers", "reranking-providers", "embedding-providers"].includes(props.section());
-  const modelWide = () => modelWidth() >= 660 * Math.max(1, props.prefs().fontFactor ?? 1);
+  const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
+  const section = props.section();
+  if (sdk && (section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+    const presentation = { sdk, chinese: props.chinese, wide: modelWide };
+    return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
+      <If when={!props.sidebarVisible()}>
+        <Button class="ml-6 mt-3 self-start" accessibilityLabel={props.chinese() ? "返回设置" : "Back to Settings"}
+          onPress={() => props.openSection("all")}>
+          <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
+        </Button>
+      </If>
+      {section === "providers" ? <GatewayProviders {...presentation} />
+        : section === "generation-providers" ? <GatewayGeneration {...presentation} />
+        : section === "reranking-providers" ? <GatewayReranking {...presentation} />
+        : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
+    </View>;
+  }
   return (
     <Scroll class="flex-1" scrollbar>
-      <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}
-        onLayout={modelPage ? ({ bounds }) => modelWidth.set(Math.max(0, bounds.size.width - 40)) : undefined}>
+      <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
         <If when={!directPage}>
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
           <If when={!props.sidebarVisible()}>
@@ -224,12 +238,6 @@ export function Settings(props: {
         </If>
         <If when={sdk && shows("search")}>
           {() => sdk && <GatewaySearch sdk={sdk} />}
-        </If>
-        <If when={sdk && shows("reranking-providers")}>
-          {() => sdk && <GatewayReranking sdk={sdk} chinese={props.chinese} wide={modelWide} />}
-        </If>
-        <If when={sdk && shows("generation-providers")}>
-          {() => sdk && <GatewayGeneration sdk={sdk} chinese={props.chinese} wide={modelWide} />}
         </If>
         <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} />}
@@ -303,10 +311,6 @@ export function Settings(props: {
           </If>
         </If>
         <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
-        <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} chinese={props.chinese} wide={modelWide} />}</If>
-        <If when={sdk && shows("embedding-providers")}>
-          {() => sdk && <GatewayEmbeddingProviders sdk={sdk} chinese={props.chinese} wide={modelWide} reembed={props.reembed} />}
-        </If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>

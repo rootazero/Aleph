@@ -1241,8 +1241,7 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.press("label:Settings");
   const overviewReads = rpcCalls(app, "providers.list");
   await app.press("label:Settings page: Model providers");
-  await app.press("Open model providers");
-  await app.waitFor("Primary provider · Default");
+  await app.waitFor("label:Primary provider · Default");
   await app.press("Secondary provider");
   await app.waitFor("API key configured");
   await app.press("Set default provider");
@@ -1251,31 +1250,33 @@ test("Settings confirms the default provider against the Gateway directory and s
   expect(rpcCalls(app, "providers.list") - overviewReads).toBe(2);
   expect(rpcCalls(app, "providers.get")).toBe(2);
   await app.press("Back to model providers");
-  await app.waitFor("Secondary provider · Default");
+  await app.waitFor("label:Secondary provider · Default");
 });
 
 test("settings providers confirms CRUD and preserves a masked secret", async () => {
   const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
-    models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number }>();
+    models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number;
+    top_p: number; top_k: number; model_defs: { id: string; compat: { vendor_behavior_profile: string } }[] }>();
   const calls: { method: string; params: unknown }[] = [];
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [...current.values()] }),
     "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
     "providers.catalog": () => ({ items: [{ id: "custom", display_name: "Fixture preset", default_model: "model-v1",
-      protocol: "openai", base_url: "https://models.invalid/v1" }] }),
+      protocol: "openai", base_url: "https://models.invalid/v1", aliases: ["source-alias"] }] }),
     "providers.create": (params) => {
       calls.push({ method: "providers.create", params });
       const { name, config } = params as { name: string; config: { protocol: string; base_url?: string; models: string[]; enabled: boolean; api_key?: string } };
       current.set(name, { name, provider_type: config.protocol, base_url: config.base_url, enabled: config.enabled,
         verified: false, models: config.models, has_api_key: Boolean(config.api_key), is_default: false,
-        color: "#123456", timeout_seconds: 42, max_tokens: 400 });
+        color: "#123456", timeout_seconds: 42, max_tokens: 400, top_p: 0.75, top_k: 20,
+        model_defs: [{ id: "model-v1", compat: { vendor_behavior_profile: "vendor-fixture" } }] });
       return { ok: true };
     },
     "providers.update": (params) => {
       calls.push({ method: "providers.update", params });
-      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string } };
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string; top_p: number } };
       const prior = current.get(name)!;
-      current.set(name, { ...prior, enabled: config.enabled, models: config.models,
+      current.set(name, { ...prior, enabled: config.enabled, models: config.models, top_p: config.top_p,
         has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
       return { ok: true };
     },
@@ -1293,18 +1294,28 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Model providers");
-  await app.press("Open model providers");
+  await app.waitFor("CONFIGURED PROVIDERS");
   await app.press("Add model provider");
   await app.press("Browse provider presets");
+  await app.type("label:Filter provider presets", "source-alias");
   await app.press("Fixture preset");
-  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "available" }]);
+  expect(rpcCalls(app, "providers.create")).toBe(0);
+  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
+  await app.press("label:Choose provider protocol");
+  await app.press("label:Use OpenAI Responses protocol");
   await app.type("label:Provider API key", "secret-one");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
   expect(current.get("custom")?.has_api_key).toBe(true);
+  expect(current.get("custom")?.provider_type).toBe("openai-responses");
   await app.press("Edit model provider");
+  expect(app.value("label:Provider API key")).toBe("");
   await app.clear("label:Provider models");
-  await app.type("label:Provider models", "model-v2");
+  await app.type("label:Provider models", "model-v2, model-v1");
+  await app.press("Advanced provider settings");
+  expect(app.value("label:Top P")).toBe("0.75");
+  await app.clear("label:Top P");
+  await app.type("label:Top P", "0.8");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
   const update = calls.find((call) => call.method === "providers.update")!.params as { config: Record<string, unknown> };
@@ -1312,15 +1323,132 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   expect(update.config.color).toBe("#123456");
   expect(update.config.timeout_seconds).toBe(42);
   expect(update.config.max_tokens).toBe(400);
+  expect(update.config.top_p).toBe(0.8);
+  expect(update.config.top_k).toBe(20);
+  expect(update.config.models).toEqual(["model-v2", "model-v1"]);
+  expect(current.get("custom")?.model_defs[0].compat.vendor_behavior_profile).toBe("vendor-fixture");
   expect(current.get("custom")?.has_api_key).toBe(true);
   await app.press("Test model provider connection");
   await app.waitFor("Connection test succeeded.");
   await app.press("Refresh provider model catalog");
-  await app.waitFor("Discovered models: model-v3");
+  await app.waitFor("Discovered models · model-v3");
   await app.press("Delete model provider");
   await app.press("Confirm provider deletion");
   await app.waitFor("Model provider deleted.");
   expect(current.has("custom")).toBe(false);
+});
+
+test("generation settings keep modality defaults and stored fields", async () => {
+  const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
+    config: { provider_type: "openai", models: ["voice-1"], enabled: true, capabilities: ["speech", "audio"],
+      verified: true, defaults: { voice: "alloy", speed: 1, language: "en", custom_option: 2 } } };
+  let active = "Cloud transcription";
+  const transcribers = ["Cloud transcription", "Local transcription"];
+  const rows = () => [speech, ...transcribers.map((name) => ({ name, generation_type: "transcription",
+    has_api_key: false, is_default_for: name === active ? ["transcription"] : [],
+    config: { provider_type: "whisper", models: ["whisper-1"], enabled: true, verified: true } }))];
+  let options = { output_dir: null, auto_paste_threshold_mb: 15, background_task_threshold_seconds: 30 };
+  let savedSpeech: unknown;
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": rows,
+    "generation_providers.list_presets": () => [{ id: "image-fixture", display_name: "Image fixture preset", provider_type: "openai",
+      default_model: "photo-v2", modalities: ["image"] }],
+    "generation_providers.get": (params) => rows().find((row) => row.name === (params as { name: string }).name),
+    "generation_providers.setDefault": (params) => {
+      const { name, generation_type } = params as { name: string; generation_type: string };
+      expect(generation_type).toBe("transcription");
+      active = name;
+      return { success: true };
+    },
+    "generation_providers.voices": () => [{ id: "new-voice", name: "New voice" }],
+    "generation_providers.update": (params) => {
+      savedSpeech = (params as { config: unknown }).config;
+      Object.assign(speech.config, savedSpeech);
+      return { success: true };
+    },
+    "generation_config.get": () => options,
+    "generation_config.update": (params) => {
+      options = { ...options, ...(params as typeof options) };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  for (const modality of ["Image", "Video", "Audio", "Speech", "Transcription"]) await app.waitFor(modality);
+  expect(app.shows("Image fixture preset")).toBe(false);
+  await app.press("Browse generation provider presets");
+  await app.waitFor("Image fixture preset");
+  await app.type("label:Search generation presets", "other-model");
+  expect(app.shows("Image fixture preset")).toBe(false);
+  await app.clear("label:Search generation presets");
+  await app.type("label:Search generation presets", "photo-v2");
+  await app.waitFor("Image fixture preset");
+  await app.press("Hide generation provider catalogue");
+  await app.press("Transcription");
+  await app.waitFor("label:Cloud transcription · Default");
+  await app.press("Local transcription");
+  await app.press("Set default generation provider");
+  await app.waitFor("label:Local transcription · Default");
+  await app.press("Generated media settings");
+  await app.clear("label:Generation attachment threshold");
+  await app.type("label:Generation attachment threshold", "25");
+  await app.press("Save generated media settings");
+  await app.waitFor("Generated media settings saved.");
+  expect(options.auto_paste_threshold_mb).toBe(25);
+  expect(active).toBe("Local transcription");
+  await app.press("Speech");
+  await app.press("Studio voice");
+  expect(app.value("label:Generation API key")).toBe("");
+  await app.press("Load available voices");
+  await app.press("New voice");
+  await app.press("Save generation provider");
+  await app.waitFor("Generation provider saved.");
+  expect((savedSpeech as { capabilities: string[] }).capabilities).toEqual(["speech", "audio"]);
+  expect((savedSpeech as { defaults: unknown }).defaults).toEqual({ voice: "new-voice", speed: 1, language: "en", custom_option: 2 });
+  expect(Object.hasOwn(savedSpeech as object, "api_key")).toBe(false);
+});
+
+test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
+  let saved = { provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
+    timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true };
+  const app = await openPanel({ host: { handlers: gateway({
+    "rerank_config.get": (raw) => ({ ...saved,
+      has_api_key: ((raw as { provider?: string } | null)?.provider ?? saved.provider) === "vllm" }),
+    "rerank_config.test": (raw) => {
+      if ((raw as typeof saved).timeout_ms === saved.timeout_ms) saved = { ...saved, verified: true };
+      return { success: true };
+    },
+    "rerank_config.update": (raw) => {
+      saved = { ...(raw as typeof saved), verified: false };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Reranking");
+  await app.waitFor("Verified");
+  expect(app.value("label:Reranking API key")).toBe("");
+  await app.clear("label:Reranking timeout");
+  await app.type("label:Reranking timeout", "7000");
+  await app.waitFor("Unverified");
+  await app.press("Test reranking connection");
+  await app.waitFor("Reranking connection test succeeded. Save and retest to verify the stored configuration.");
+  expect(saved.timeout_ms).toBe(5000);
+  expect(rpcCalls(app, "rerank_config.update")).toBe(0);
+  await app.press("Save reranking settings");
+  await app.waitFor("Reranking settings saved.");
+  expect(rpcParams(app, "rerank_config.update")).toEqual([{
+    provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
+    timeout_ms: 7000, rerank_weight: 0.6, enabled: true,
+  }]);
+  await app.press("Test reranking connection");
+  await app.waitFor("Reranking connection verified.");
+  await app.type("label:Reranking API key", "unsaved-draft-key");
+  await app.press("Cohere");
+  await app.press("Discard changes");
+  await app.waitFor("Unverified");
+  expect(rpcParams(app, "rerank_config.get").at(-1)).toEqual({ provider: "cohere" });
+  expect(app.value("label:Reranking API key")).toBe("");
+  expect(app.shows("API key stored in Gateway")).toBe(false);
 });
 
 test("settings embedding distinguishes a started job from completion", async () => {
@@ -1345,7 +1473,7 @@ test("settings embedding distinguishes a started job from completion", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("Fixture · Active");
+  await app.press("label:Fixture · Active");
   await app.press("Edit embedding provider");
   await app.clear("label:Embedding provider name");
   await app.type("label:Embedding provider name", "Renamed fixture");
@@ -1403,7 +1531,7 @@ test("Settings confirms the active embedding provider against the current Core d
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.waitFor("Primary embedder · Active");
+  await app.waitFor("label:Primary embedder · Active");
   await app.press("Secondary embedder");
   await app.waitFor("API key configured");
   await app.press("label:Set Secondary embedder as active embedding provider");
@@ -2023,18 +2151,17 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(app.shows("label:Mode light")).toBe(false);
   expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
   await app.host.send("aleph.route.changed", { settings: "providers" });
-  await app.press("Open model providers");
   await app.waitFor("No configured providers.");
   expect(rpcCalls(app, "providers.list")).toBe(1);
   expect(rpcCalls(app, "generation_providers.list")).toBe(0);
   await app.host.send("aleph.route.changed", { settings: "generation-providers" });
-  await app.waitFor("Configured providers");
+  await app.waitFor("CONFIGURED PROVIDERS");
   expect(app.shows("No configured providers.")).toBe(false);
   expect(rpcCalls(app, "generation_providers.list")).toBe(1);
   expect(rpcCalls(app, "rerank_config.get")).toBe(0);
   await app.host.send("aleph.route.changed", { settings: "reranking-providers" });
   await app.waitFor("Refresh reranking settings");
-  expect(app.shows("Configured providers")).toBe(false);
+  expect(app.shows("CONFIGURED PROVIDERS")).toBe(false);
   expect(rpcCalls(app, "rerank_config.get")).toBe(1);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(0);
   await app.host.send("aleph.route.changed", { settings: "embedding-providers" });
@@ -2066,7 +2193,6 @@ test("model settings narrow detail preserves its route and dirty input", async (
     "aleph.initialRoute": () => ({ settings: "providers" }),
     "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
   } } });
-  await app.press("Open model providers");
   await app.press("fixture · Default");
   await app.press("Edit model provider");
   await app.clear("label:Provider base URL");

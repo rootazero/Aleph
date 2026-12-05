@@ -42,7 +42,8 @@ export function createReembedJob() {
   }
 
   async function start(sdk: PanelSdk) {
-    if (pending() || job()?.kind === "running" || !sdk.active()) return;
+    const current = job();
+    if (pending() || current?.kind === "running" || current?.kind === "start-unknown" || !sdk.active()) return;
     const attempt = {};
     operation = attempt;
     job.set(null);
