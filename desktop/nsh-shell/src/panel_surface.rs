@@ -68,6 +68,7 @@ fn install_host(local_socket: Option<OsString>) -> bool {
     aleph_panel_ui::install_artifact_saver(|session_key, id, source| {
         Box::pin(save_artifact(session_key, id, source))
     });
+    aleph_panel_ui::install_panel_export_saver(|kind, bytes| Box::pin(save_panel_export(kind, bytes)));
     true
 }
 
@@ -86,6 +87,20 @@ pub(crate) fn activate_packaged() {
 
 #[cfg(feature = "packaged-tsx-panel")]
 pub(crate) use platform::register_components as register_packaged_components;
+
+async fn save_panel_export(kind: aleph_panel_ui::PanelExport, bytes: Vec<u8>) -> Result<bool, String> {
+    use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
+    let binding = host_call(panel_host::artifact_save::BINDING_METHOD, Value::Null)
+        .await
+        .map_err(|_| "The desktop Panel has stopped")?;
+    let binding = binding.as_str().ok_or("The desktop Panel has stopped")?;
+    let scope = panel_host::artifact_save::SaveScope::open(binding)?;
+    let Some(path) = pick_save_path(SaveDialog::new().file_name(kind.filename())).await? else {
+        return Ok(false);
+    };
+    scope.save_export(path, bytes).await?;
+    Ok(true)
+}
 
 async fn save_artifact(
     session_key: String,

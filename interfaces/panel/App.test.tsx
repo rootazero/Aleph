@@ -953,6 +953,18 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   const footerFrame = app.layout(trigger);
   expect(sidebarFrame).toBeDefined();
   expect(footerFrame).toBeDefined();
+  const main = "id:panel-main-pane";
+  const mainFrame = app.layout(main);
+  expect(mainFrame).toBeDefined();
+  expect(app.accessibility(main)?.role).toBe("region");
+  await app.press(trigger);
+  await app.waitFor("label:More: Chat");
+  expect(app.accessibility("label:More: Chat")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:More: Chat", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("label:More: Chat");
+  await app.keyboard.press("escape");
   for (const [tab, screen] of [
     ["Overview", "Gateway: healthy"],
     ["Notes", "Browser access is unavailable for this connection."],
@@ -965,6 +977,7 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
     await app.waitFor(screen);
     expect(app.count(sidebar)).toBe(1);
     expect(app.layout(sidebar)).toEqual(sidebarFrame);
+    expect(app.layout(main)).toEqual(mainFrame);
     expect(app.layout(trigger)).toEqual(footerFrame);
     expect(app.shows(`label:More: ${tab}`)).toBe(false);
   }
@@ -1984,6 +1997,19 @@ test("Desktop loopback reconnects without the Remote TokenWall", async () => {
   expect(connections).toEqual([null]);
 });
 
+test("Network settings reconnect through the host bridge", async () => {
+  const connections: unknown[] = [];
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connect": (params: unknown) => { connections.push(params); },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network");
+  await app.press("Reconnect to Aleph");
+  expect(connections).toEqual([null]);
+});
+
 test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
   const app = await openPanel({ host: { handlers: {
@@ -2100,6 +2126,33 @@ test("Phone More opens secondary modules and closes after navigation", async () 
   await app.press("label:More: Projects");
   await app.waitFor("No visible projects.");
   expect(app.shows("text:More modules")).toBe(false);
+});
+
+test("compact More uses localized rows and returns keyboard focus", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, locale: "zh-CN",
+    host: { handlers: gateway() } });
+  await app.waitFor("label:更多");
+  await app.press("label:更多");
+  await app.waitFor("label:更多：提醒");
+  expect(app.shows("label:关闭更多")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:更多：提醒", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("label:更多：提醒");
+  await app.press("label:关闭更多");
+  expect(app.shows("label:更多：提醒")).toBe(false);
+
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("label:返回设置");
+  const routeCalls = () => app.host.calls().filter(({ name }) => name === "aleph.navigate").length;
+  const before = routeCalls();
+  await app.press("label:更多");
+  await app.waitFor("label:更多：设置");
+  expect(app.accessibility("label:更多：设置")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:更多：设置", { state: "gone" });
+  expect(app.shows("label:返回设置")).toBe(true);
+  expect(routeCalls()).toBe(before);
 });
 
 test("Web Settings bookmarks render only their matching shared section", async () => {
@@ -2658,6 +2711,38 @@ test("Creating a project waits for Core and refreshes the returned project", asy
   expect(rpcCalls(app, "projects.get")).toBe(1);
 });
 
+test("Agent directory filters authorized channel bindings and keeps the roster on denial", async () => {
+  let allowed = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Main Agent" }, { id: "quality", name: "Release reviewer", emoji: "🔍" },
+    ] }),
+    "agents.bindings": () => allowed
+      ? { bindings: { quality: ["release-channel"], external: ["hidden-channel"] } }
+      : new FixtureRefusal("This method requires administrator permission."),
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("release-channel");
+  expect(app.shows("hidden-channel")).toBe(false);
+  expect(app.shows("🔍 Release reviewer")).toBe(true);
+  await app.press("Channel");
+  expect(app.shows("label:Open agent Main Agent")).toBe(false);
+  expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+  await app.press("Standalone");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  allowed = false;
+  await app.press("label:Refresh agents");
+  await app.waitFor("label:Open agent Release reviewer");
+  expect(app.shows("Standalone")).toBe(false);
+  expect(app.shows("release-channel")).toBe(false);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
@@ -2740,7 +2825,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("label:Agent channels");
   await app.waitFor("release-channel");
   expect(app.texts()).not.toContain("another-channel");
-  expect(rpcParams(app, "agents.bindings")).toEqual([{}]);
+  expect(rpcParams(app, "agents.bindings")).toEqual([{}, {}]);
   await app.press("label:Agent teams");
   await app.waitFor("Release team");
   expect(app.texts()).toContain("active · Leader review · 2 members");
@@ -2841,6 +2926,172 @@ test("Agent settings update only edited fields and confirm them through Core", a
   await app.press("Done");
   await app.waitFor("Reviews releases");
   expect(app.texts()).toContain("Model · legacy-model");
+});
+
+test("Teams plan shows dependency layers and opens their task details", async () => {
+  const tasks = [
+    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
+    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.list_task_runs": () => ({ runs: [] }),
+    "teams.list_task_comments": () => ({ comments: [] }),
+    "teams.list_task_events": () => ({ events: [] }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Layer 1");
+  await app.waitFor("Layer 2");
+  await app.waitFor("Review release → Publish release");
+  expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
+  await app.press("label:Open plan task Publish release");
+  await app.waitFor("No runs.");
+  expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "publish" }]);
+  await app.press("Back to plan");
+  await app.waitFor("Review release → Publish release");
+});
+
+test("Teams replay marks journals and refreshes the selected activity only for its team", async () => {
+  let summary = "Initial audit";
+  let reads = 0;
+  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
+  const journal = () => ({ task_id: "task-1", agent_id: "main", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 80 });
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.task.journal.list": () => { reads++; return { journals: [journal()] }; },
+    "teams.task.trace": () => ({
+      task: tasks[0], journal: journal(),
+      runs: [{ id: "run-1", agent_id: "main", status: "completed", summary: "Run finished", started_at: 3 }],
+      comments: [{ id: "comment-1", author: "panel", body: "First comment", created_at: 1 }],
+      events: [{ id: "event-1", agent_id: "main", event_type: "task_completed", timestamp: "1970-01-01T00:00:02Z" }],
+      artifacts: [{ id: "artifact-1", agent_id: "main", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
+    }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Replay");
+  await app.waitFor("Journal recorded");
+  expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
+  await app.press("label:Replay task Ship notes");
+  await app.waitFor("Initial audit");
+  await app.waitFor("Published artifact");
+  const rows = app.texts();
+  expect(rows.indexOf("First comment") < rows.indexOf("Run finished")).toBe(true);
+  expect(rows.indexOf("Run finished") < rows.indexOf("Published artifact")).toBe(true);
+  const before = reads;
+  summary = "Updated audit";
+  await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
+  expect(reads).toBe(before);
+  await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
+  await app.waitFor("Updated audit");
+  expect(reads).toBe(before + 1);
+  expect(rpcParams(app, "teams.task.trace")).toEqual([{ task_id: "task-1" }, { task_id: "task-1" }]);
+});
+
+test("Teams plan discards late team reads and clears denied content before retry", async () => {
+  let finish!: (value: unknown) => void;
+  let held = true;
+  let denied = false;
+  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Private plan", status: "pending", dependencies: [], created_at: 1, owner: null }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }, { id: "team-2", name: "Other" }] }),
+    "teams.list_tasks": (params) => {
+      const { team_id, observation } = params as { team_id: string; observation?: unknown };
+      if (observation) return { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } };
+      if (team_id === "team-1" && held) return new Promise((resolve) => { finish = resolve; });
+      return { tasks: team_id === "team-1" ? tasks : [] };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => denied && call.method === "teams.list_tasks" && !(call.params as { observation?: unknown }).observation
+    ? { error: { code: -32009, message: "Unavailable" } } : rpc(call);
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  const opening = app.press("Plan DAG");
+  try {
+    await app.waitUntil(() => finish !== undefined);
+    await app.waitFor("Loading plan…");
+    const directory = app.press("All teams");
+    await app.waitFor("label:Open team Other");
+    const other = app.press("label:Open team Other");
+    await app.waitFor("Plan DAG");
+    const otherPlan = app.press("Plan DAG");
+    await app.waitFor("No tasks");
+    held = false;
+    finish({ tasks });
+    await Promise.all([directory, other, otherPlan]);
+  } finally {
+    held = false;
+    finish?.({ tasks });
+    await opening;
+  }
+  await app.press("Refresh plan");
+  await app.waitFor("No tasks");
+  expect(app.shows("Private plan")).toBe(false);
+  await app.press("All teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Private plan");
+  denied = true;
+  await app.press("Refresh plan");
+  await app.waitFor("This team is no longer available.");
+  expect(app.shows("Private plan")).toBe(false);
+  denied = false;
+  await app.press("Refresh teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Private plan");
+});
+
+for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
+  let declarations: unknown[] = [TEAMS_TAB];
+  let finish!: (value: unknown) => void;
+  let hold = false;
+  const tasks = [{ id: "private", team_id: "team-1", subject: "Private audit", status: "completed", dependencies: [], created_at: 1, owner: null }];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot(declarations),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.task.journal.list": () => ({ journals: [] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } }
+      : hold ? new Promise((resolve) => { finish = resolve; }) : { tasks },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press(view);
+  await app.waitFor("Private audit");
+  hold = true;
+  const refreshing = app.press(view === "Replay" ? "Refresh replay" : "Refresh plan");
+  try {
+    await app.waitUntil(() => finish !== undefined);
+    await app.waitFor(view === "Replay" ? "Loading replay…" : "Loading plan…");
+    declarations = [];
+    const changed = app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
+    await app.waitFor("label:Open Teams", { state: "gone" });
+    finish({ tasks });
+    await changed;
+  } finally {
+    finish?.({ tasks });
+    await refreshing;
+  }
+  expect(app.shows("Private audit")).toBe(false);
+  declarations = [TEAMS_TAB];
+  hold = false;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press(view);
+  await app.waitFor("Private audit");
 });
 
 test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {
@@ -3247,6 +3498,87 @@ test("Vault searches raw records on submit and resets the page to the filtered c
   expect(app.shows("reference/reuses-final-record")).toBe(false);
 });
 
+test("Dashboard exports the authorized memory snapshot and reports a truncated result", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "memory.listFacts": () => ({ facts: [{ id: "first", content: "First note" }], total: 1001 }) }),
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+  } } });
+  await app.press("Export memory facts");
+  await app.waitFor("Exported 1 of 1001 available memory facts.");
+  expect(rpcParams(app, "memory.listFacts")).toEqual([{ agent_id: "main", limit: 1000, offset: 0 }]);
+  const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport");
+  const { exported_at, ...content } = JSON.parse((save?.data as { content: string }).content);
+  expect(typeof exported_at).toBe("string");
+  expect(content).toEqual({
+    export_type: "memory_facts", total_facts: 1, available_facts: 1001, truncated: true,
+    facts: [{ id: "first", content: "First note" }],
+  });
+});
+
+test("Memory tools use the selected Agent and dispose a previous partition report", async () => {
+  let resolveTrace: ((result: unknown) => void) | undefined;
+  const partition = (params: unknown) => (params as { agent_id: string }).agent_id;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Primary partition", is_default: true },
+      { id: "research", name: "Research partition" },
+    ] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.curated.list": (params) => ({ entries: [{ text: `${partition(params)} entry`, chars: 12 }],
+      usage_chars: 12, usage_pct: 6, limit: 200, legacy: false }),
+    "memory.trace": () => ({ target: "", write_decisions: [] }),
+    "memory.list_corrections": (params) => ({ corrections: [
+      { id: "c1", content: `${partition(params)} feedback`, status: "pending" },
+    ] }),
+    "memory.retrieve_with_trace": () => new Promise((resolve) => { resolveTrace = resolve; }),
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.waitFor("Primary partition");
+  await app.press("Primary partition");
+  await app.press("Research partition");
+  await app.press("Curated memory");
+  await app.waitFor("research entry");
+  await app.press("label:Close curated memory");
+  await app.press("Show write decisions");
+  expect(rpcParams(app, "memory.trace")).toEqual([
+    { agent_id: "research", target: "", kind: "write_decision", max_results: 20 },
+  ]);
+  await app.press("Hide write decisions");
+  await app.press("Memory diagnostics");
+  await app.press("Load corrections");
+  await app.waitFor("pending · research feedback");
+  expect(rpcParams(app, "memory.list_corrections")).toEqual([
+    { agent_id: "research", limit: 25, include_distilled: true },
+  ]);
+  await app.type("label:Memory trace query", "alpha");
+  const tracing = app.press("Run retrieval trace");
+  try {
+    await app.waitUntil(() => resolveTrace !== undefined);
+    await app.waitFor("Loading memory report…");
+    const choosing = app.press("Research partition");
+    await app.waitFor("Primary partition");
+    const switched = app.press("Primary partition");
+    await app.waitFor("Memory diagnostics");
+    resolveTrace?.({ results: [], trace: { stages: [{ name: "old partition", duration_ms: 1, input_count: 0, output_count: 0 }] } });
+    await Promise.all([choosing, switched]);
+  } finally {
+    resolveTrace?.({ results: [], trace: { stages: [] } });
+    await tracing;
+  }
+  await app.press("Memory diagnostics");
+  expect(app.shows("old partition · 0 → 0 · 1 ms")).toBe(false);
+  expect(app.shows("pending · research feedback")).toBe(false);
+  expect(rpcParams(app, "memory.retrieve_with_trace")).toEqual([
+    { agent_id: "research", query: "alpha", limit: 10 },
+  ]);
+  await app.press("Load corrections");
+  await app.waitFor("pending · main feedback");
+});
+
 test("Memory opens the scoped write ledger on demand and clears it before another read", async () => {
   let denied = false;
   const base = gateway({
@@ -3601,6 +3933,95 @@ test("fresh desktop workbench restores its draft after opening session history",
     .toEqual([[undefined, "Keep my desktop draft"]]);
 });
 
+test("inline filter keeps Chat scoped and preserves the selected conversation", async () => {
+  const newer = "agent:main:main:shared-new";
+  const older = "agent:main:main:shared-old";
+  const fallback = "agent:main:main:topic-fallback";
+  const other = "agent:other:main:shared-foreign-agent";
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: newer, agent_id: "main", topic: "Shared title", updated_at: 5 },
+      { key: other, agent_id: "other", topic: "Shared foreign title", updated_at: 4 },
+      { key: older, agent_id: "main", topic: "Shared title", updated_at: 3 },
+      { key: fallback, agent_id: "main", updated_at: 2 },
+      { key: "agent:main:main:chinese", agent_id: "main", topic: "校准中文", updated_at: 1 },
+    ], count: 5 }),
+    "chat.history": (params) => ({
+      session_key: (params as { session_key: string }).session_key, messages: [], active_run: null,
+    }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const filter = "label:Search conversations";
+  await app.waitFor("label:Agent for new conversations: Main Agent");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  const reads = rpcCalls(app, "sessions.list");
+  await app.type(filter, "校准");
+  await app.compose(filter, "zhongwen");
+  await app.keyboard.press("escape");
+  expect(app.value(filter)).toBe("校准");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.compose(filter, "");
+  await app.type(filter, "中文");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  await app.clear(filter);
+  await app.type(filter, " SHARED ");
+  await app.waitFor(`label:Open chat ${fallback}`, { state: "gone" });
+  expect(app.shows("label:Open chat Shared foreign title")).toBe(false);
+  expect(app.texts().filter((text) => text === "Shared title")).toHaveLength(2);
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.submit(filter);
+  await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === newer));
+  expect(rpcParams(app, "chat.history").some((params) => params.session_key === older)).toBe(false);
+  expect(rpcCalls(app, "sessions.list")).toBe(reads);
+
+  await app.clear(filter);
+  await app.type(filter, "topic-fallback");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.clear(filter);
+  await app.type(filter, "does not exist");
+  await app.waitFor("No matching conversations");
+  await app.keyboard.press("escape");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  expect(app.shows("label:Open chat Shared title")).toBe(true);
+  expect(rpcParams(app, "chat.history").some((params) => params.session_key === fallback)).toBe(false);
+});
+
+test("inline filter matches bilingual Settings groups and clears on Escape", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Settings");
+  const input = "label:Search settings";
+  await app.type(input, "基础");
+  await app.waitFor("label:Settings page: Appearance");
+  expect(app.shows("label:Settings page: General")).toBe(true);
+  expect(app.shows("label:Settings page: Security")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Settings page: Security");
+  await app.type(input, "appearance");
+  await app.waitFor("label:Settings page: General", { state: "gone" });
+  expect(app.shows("label:Settings page: Appearance")).toBe(true);
+  await app.clear(input);
+  await app.type(input, "does not exist");
+  await app.waitFor("No matching settings");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Settings page: General");
+});
+
+test("inline filter matches tabs without changing the active route", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  const filter = "label:Search tabs";
+  await app.waitFor("Gateway: healthy");
+  await app.type(filter, "对话");
+  expect(app.shows("label:Open Chat")).toBe(true);
+  expect(app.shows("label:Open Overview")).toBe(false);
+  expect(app.shows("Gateway: healthy")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Open Overview");
+});
+
 test("desktop team previews only enrich teams from the authorized directory", async () => {
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }, { id: "team-2", name: "Support team" }] }),
@@ -3618,6 +4039,29 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("label:Release team");
   await app.waitFor("label:Message team");
   expect(rpcParams(app, "teams.chat.history")).toEqual([{ team_id: "team-1" }]);
+});
+
+test("team mentions match authorized member names and complete by keyboard", async () => {
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.get": () => ({ team: { id: "team-1" }, members: [{ agent_id: "quality" }] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Main Agent" }, { id: "quality", name: "Release reviewer" },
+      { id: "external", name: "Unrelated reviewer" },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  const input = "label:Message team";
+  await app.type(input, "Please @review");
+  await app.waitFor("label:Mention Release reviewer (@quality)");
+  expect(app.shows("label:Mention Unrelated reviewer (@external)")).toBe(false);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.value(input)).toBe("Please @quality ");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
 });
 
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
@@ -5607,48 +6051,100 @@ test("a send whose answer was lost is reported unknown, not retried", async () =
 });
 
 
-test("mod+k opens the palette and opens a menu entry", async () => {
+test("palette replacement focuses the visible pane", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Search tabs");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
-  await app.type("label:Command search", "sess");
-  await app.keyboard.press("enter");
+  await app.keyboard.press("s");
+  expect(app.value("label:Search tabs")).toBe("s");
+  expect(app.shows("label:Command search")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("label:Open Sessions");
   await app.waitFor("Release notes");
-  await app.waitFor("label:Command search", { state: "gone" });
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("r");
+  expect(app.value("label:Search conversations")).toBe("r");
+  expect(app.value("label:Search tabs")).toBe("");
+  await app.press("label:Settings");
+  await app.waitFor("label:Search settings");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("a");
+  expect(app.value("label:Search settings")).toBe("a");
+  expect(app.shows("label:Search conversations")).toBe(false);
 });
 
-test("a rebound shortcut fires", async () => {
+test("palette replacement leaves compact composer focused without a filter", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ storage: {}, host: { handlers }, width: 390 });
+  const message = "label:Message";
+  await app.waitFor(message);
+  await app.type(message, "a");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("b");
+  expect(app.value(message)).toBe("ab");
+});
+
+test("saved focus-filter shortcuts keep their identifier", async () => {
+  const keys = (binding: { key: string } | "cleared") => ({
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: {
+      "shell.palette": binding, "open:aleph:sessions": { key: "mod+shift+j" },
+    } }),
+  });
+  const custom = await openPanel({ host: { handlers: gateway() }, storage: keys({ key: "mod+j" }) });
+  await custom.waitFor("Gateway: healthy");
+  await custom.keyboard.press("mod+k");
+  await custom.keyboard.press("a");
+  expect(custom.value("label:Search tabs")).toBe("");
+  await custom.keyboard.press("mod+j");
+  await custom.keyboard.press("j");
+  expect(custom.value("label:Search tabs")).toBe("j");
+  await custom.keyboard.press("escape");
+  await custom.keyboard.press("mod+shift+j");
+  await custom.waitFor("Release notes");
+  const cleared = await openPanel({ host: { handlers: gateway() }, storage: keys("cleared") });
+  await cleared.waitFor("Gateway: healthy");
+  await cleared.keyboard.press("mod+k");
+  await cleared.keyboard.press("k");
+  expect(cleared.value("label:Search tabs")).toBe("");
+});
+
+test("recording owns the keyboard until cancelled or saved", async () => {
   const app = await openPanel({ platform: "linux", host: { handlers: gateway() },
     storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Shortcuts");
-  await app.press("label:Record shortcut for Command palette");
+  const filter = "label:Search settings";
+  const record = "label:Record shortcut for Focus filter";
+  const save = "label:Save shortcut for Focus filter";
+  await app.press(record);
   await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
+  await app.waitFor(save);
+  expect(app.value(filter)).toBe("");
   await app.keyboard.press("escape");
-  expect(app.shows("label:Save shortcut for Command palette")).toBe(false);
+  expect(app.shows(save)).toBe(false);
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.palette"]).toBeUndefined();
-  await app.press("label:Record shortcut for Command palette");
+  await app.press(record);
   await app.keyboard.press("mod+j");
   await app.keyboard.press("tab");
   await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
-  await app.press("label:Cancel shortcut recording for Command palette");
+  expect(app.value(filter)).toBe("");
+  await app.press("label:Cancel shortcut recording for Focus filter");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("s");
+  expect(app.value(filter)).toBe("s");
   await app.keyboard.press("escape");
-  await app.press("label:Record shortcut for Command palette");
+  await app.press(record);
   await app.keyboard.press("mod+j");
-  await app.press("label:Save shortcut for Command palette");
+  await app.press(save);
   await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.palette"]).toEqual({ key: "mod+j" });
   await app.press("label:Settings");
-  await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
   await app.keyboard.press("mod+j");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("t");
+  expect(app.value("label:Search tabs")).toBe("t");
 });
 
 test("a reserved override disables only itself", async () => {
@@ -5660,7 +6156,8 @@ test("a reserved override disables only itself", async () => {
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Reserved by the system")));
   await app.press("label:Settings");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("t");
+  expect(app.value("label:Search tabs")).toBe("t");
 });
 
 test("conflicting shortcuts are shown", async () => {
@@ -5671,9 +6168,8 @@ test("conflicting shortcuts are shown", async () => {
   await app.press("label:Settings page: Shortcuts");
   await app.press("label:Record shortcut for Settings");
   await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
   await app.press("label:Save shortcut for Settings");
-  await app.waitFor("Conflicts with Command palette");
+  await app.waitFor("Conflicts with Focus filter");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.settings"]).toBeUndefined();
   await app.press("label:Cancel shortcut recording for Settings");
   await app.type("label:Shortcut for Settings", "mod+j");
@@ -5687,24 +6183,18 @@ test("typing in chat does not trigger shortcuts", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.type("label:Message", "k,1");
-  expect(app.shows("label:Command search")).toBe(false);
+  expect(app.value("label:Message")).toBe("k,1");
   expect(app.shows("Earlier answer")).toBe(true);
 });
 
-test("chat stop is in the palette only while chat is mounted", async () => {
+test("find conversation keeps its desktop shortcut", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
-  await app.keyboard.press("mod+k");
-  await app.type("label:Command search", "stop");
-  await app.waitFor("Stop reply");
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Command search", { state: "gone" });
-  await app.press("label:Chat tools and pages");
-  await app.press("label:More: Overview");
-  await app.waitFor("Gateway: healthy");
-  await app.keyboard.press("mod+k");
-  await app.type("label:Command search", "stop");
-  await app.waitFor("No matching command");
+  await app.keyboard.press("mod+shift+k");
+  const search = "label:Search conversations";
+  await app.waitFor(search);
+  await app.keyboard.press("r");
+  expect(app.value(search)).toBe("r");
 });
 
 test("a module command can be rebound in Settings, which unmounts the module", async () => {
