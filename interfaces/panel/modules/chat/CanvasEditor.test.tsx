@@ -1,4 +1,31 @@
 import { expect, open, test, type OpenOptions } from "nsh/test";
+import { canvasArrow, canvasExportBounds, canvasLabel } from "./canvasPaint";
+import { canvasSvg } from "./canvasExport";
+import { presentationClip } from "./canvasGeometry";
+
+test("Canvas preserves curved arrows, endpoint styles and labels in selection exports", () => {
+  const arrow = { id: "arrow", type: "arrow", x: 0, y: 0, w: 100, h: 1,
+    start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, bend: 35,
+    head_start: "dot" as const, head_end: "bar" as const, label: "Plan <review>" };
+  const geometry = canvasArrow(arrow)!;
+  expect(geometry.path.includes(" C ")).toBe(true);
+  expect(geometry.heads.map(({ fill }) => fill)).toEqual([true, false]);
+  expect(canvasLabel(arrow)?.x).toBe(50);
+  const bounds = canvasExportBounds(arrow);
+  expect(bounds.y + bounds.h > 35).toBe(true);
+  const svg = canvasSvg(bounds, [arrow], (_shape, outline) => outline, () => undefined);
+  expect(svg.includes("Plan &lt;review&gt;")).toBe(true);
+  expect(svg.includes('text-anchor="middle"')).toBe(true);
+  expect(svg.includes(`d="${geometry.heads[0].path}" fill="#465164"`)).toBe(true);
+  expect(svg.includes(`d="${geometry.heads[1].path}" fill="none"`)).toBe(true);
+});
+
+test("Canvas presentation clips partially overlapping HTML and omits other slides", () => {
+  const slide = { x: 0, y: 0, w: 100, h: 100 };
+  expect(presentationClip(null, { x: 130, y: 10, w: 50, h: 50 }, 2)).toBe(undefined);
+  expect(presentationClip(slide, { x: 130, y: 10, w: 50, h: 50 }, 2)).toBe(null);
+  expect(presentationClip(slide, { x: 80, y: -10, w: 50, h: 50 }, 2)).toBe("inset(20px 60px 0px 0px)");
+});
 
 const CONNECTION = { state: "connected", endpoint: "https://aleph.test", subject: "canvas-owner", pairing: false };
 type Params = Record<string, unknown>;
