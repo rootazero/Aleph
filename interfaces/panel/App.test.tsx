@@ -2928,6 +2928,172 @@ test("Agent settings update only edited fields and confirm them through Core", a
   expect(app.texts()).toContain("Model · legacy-model");
 });
 
+test("Teams plan shows dependency layers and opens their task details", async () => {
+  const tasks = [
+    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
+    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.list_task_runs": () => ({ runs: [] }),
+    "teams.list_task_comments": () => ({ comments: [] }),
+    "teams.list_task_events": () => ({ events: [] }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Layer 1");
+  await app.waitFor("Layer 2");
+  await app.waitFor("Review release → Publish release");
+  expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
+  await app.press("label:Open plan task Publish release");
+  await app.waitFor("No runs.");
+  expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "publish" }]);
+  await app.press("Back to plan");
+  await app.waitFor("Review release → Publish release");
+});
+
+test("Teams replay marks journals and refreshes the selected activity only for its team", async () => {
+  let summary = "Initial audit";
+  let reads = 0;
+  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
+  const journal = () => ({ task_id: "task-1", agent_id: "main", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 80 });
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.task.journal.list": () => { reads++; return { journals: [journal()] }; },
+    "teams.task.trace": () => ({
+      task: tasks[0], journal: journal(),
+      runs: [{ id: "run-1", agent_id: "main", status: "completed", summary: "Run finished", started_at: 3 }],
+      comments: [{ id: "comment-1", author: "panel", body: "First comment", created_at: 1 }],
+      events: [{ id: "event-1", agent_id: "main", event_type: "task_completed", timestamp: "1970-01-01T00:00:02Z" }],
+      artifacts: [{ id: "artifact-1", agent_id: "main", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
+    }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Replay");
+  await app.waitFor("Journal recorded");
+  expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
+  await app.press("label:Replay task Ship notes");
+  await app.waitFor("Initial audit");
+  await app.waitFor("Published artifact");
+  const rows = app.texts();
+  expect(rows.indexOf("First comment") < rows.indexOf("Run finished")).toBe(true);
+  expect(rows.indexOf("Run finished") < rows.indexOf("Published artifact")).toBe(true);
+  const before = reads;
+  summary = "Updated audit";
+  await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
+  expect(reads).toBe(before);
+  await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
+  await app.waitFor("Updated audit");
+  expect(reads).toBe(before + 1);
+  expect(rpcParams(app, "teams.task.trace")).toEqual([{ task_id: "task-1" }, { task_id: "task-1" }]);
+});
+
+test("Teams plan discards late team reads and clears denied content before retry", async () => {
+  let finish!: (value: unknown) => void;
+  let held = true;
+  let denied = false;
+  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Private plan", status: "pending", dependencies: [], created_at: 1, owner: null }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }, { id: "team-2", name: "Other" }] }),
+    "teams.list_tasks": (params) => {
+      const { team_id, observation } = params as { team_id: string; observation?: unknown };
+      if (observation) return { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } };
+      if (team_id === "team-1" && held) return new Promise((resolve) => { finish = resolve; });
+      return { tasks: team_id === "team-1" ? tasks : [] };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => denied && call.method === "teams.list_tasks" && !(call.params as { observation?: unknown }).observation
+    ? { error: { code: -32009, message: "Unavailable" } } : rpc(call);
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  const opening = app.press("Plan DAG");
+  try {
+    await app.waitUntil(() => finish !== undefined);
+    await app.waitFor("Loading plan…");
+    const directory = app.press("All teams");
+    await app.waitFor("label:Open team Other");
+    const other = app.press("label:Open team Other");
+    await app.waitFor("Plan DAG");
+    const otherPlan = app.press("Plan DAG");
+    await app.waitFor("No tasks");
+    held = false;
+    finish({ tasks });
+    await Promise.all([directory, other, otherPlan]);
+  } finally {
+    held = false;
+    finish?.({ tasks });
+    await opening;
+  }
+  await app.press("Refresh plan");
+  await app.waitFor("No tasks");
+  expect(app.shows("Private plan")).toBe(false);
+  await app.press("All teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Private plan");
+  denied = true;
+  await app.press("Refresh plan");
+  await app.waitFor("This team is no longer available.");
+  expect(app.shows("Private plan")).toBe(false);
+  denied = false;
+  await app.press("Refresh teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Private plan");
+});
+
+for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
+  let declarations: unknown[] = [TEAMS_TAB];
+  let finish!: (value: unknown) => void;
+  let hold = false;
+  const tasks = [{ id: "private", team_id: "team-1", subject: "Private audit", status: "completed", dependencies: [], created_at: 1, owner: null }];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot(declarations),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.task.journal.list": () => ({ journals: [] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } }
+      : hold ? new Promise((resolve) => { finish = resolve; }) : { tasks },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press(view);
+  await app.waitFor("Private audit");
+  hold = true;
+  const refreshing = app.press(view === "Replay" ? "Refresh replay" : "Refresh plan");
+  try {
+    await app.waitUntil(() => finish !== undefined);
+    await app.waitFor(view === "Replay" ? "Loading replay…" : "Loading plan…");
+    declarations = [];
+    const changed = app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
+    await app.waitFor("label:Open Teams", { state: "gone" });
+    finish({ tasks });
+    await changed;
+  } finally {
+    finish?.({ tasks });
+    await refreshing;
+  }
+  expect(app.shows("Private audit")).toBe(false);
+  declarations = [TEAMS_TAB];
+  hold = false;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press(view);
+  await app.waitFor("Private audit");
+});
+
 test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {
   let reads = 0;
   const app = await openPanel({ host: { handlers: gateway({
