@@ -19,7 +19,7 @@ Linux x86_64，Intel Core i5-10400T。`qa/code_mode_bench.py` 编译生产 `runt
 | 本地耗时范围 / Range | 191–298 µs | 1,740–6,087 µs | 7 paired trials |
 | 宿主实际调用 / Host calls | 17 | 17 | 0 |
 
-计入 JSON 工具结果对象，不计 provider 请求封装、schema、提示词或网络时间。模型请求数、真实 provider 字节和端到端延迟尚无实测。 / The byte counts cover result objects. Provider request counts, complete provider payloads and end-to-end latency remain unmeasured.
+计入 JSON 工具结果对象。这里的本地计时覆盖文件读取、序列化和 VM 开销。 / These local figures cover result objects, file reads, serialization, and VM overhead.
 
 | 轮 / Trial | 先跑 / First | 原生 / Native (µs) | 脚本 / Composed (µs) |
 |---:|---|---:|---:|
@@ -32,6 +32,30 @@ Linux x86_64，Intel Core i5-10400T。`qa/code_mode_bench.py` 编译生产 `runt
 | 7 | Native | 220 | 1,740 |
 
 运行 / Run `python3 qa/code_mode_bench.py`. 本次使用单 Cargo job、单链接线程、1.5 GiB 地址空间上限，在临时 Cargo 配置中使用官方 QuickJS 源码包。 / This run used a single Cargo job and linker thread, a 1.5 GiB address-space cap, and the official QuickJS crate sources through temporary Cargo configuration.
+
+## 真实本地模型 A/B / Live local model A/B
+
+在 `336712616` 的生产 QuickJS 源码上，以独立宿主适配器连接 llama.cpp `b13004`，运行 Qwen2.5-1.5B-Instruct Q4_K_M，模型 SHA-256 为 `6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e`。两边读取相同的两个文件。模型分别按限定的工具选择生成参数，最后输出相同的有序 JSON 标记。五组交替测量前各预热一次，每次都校验结构化调用、文件读取数和最终结果。 / A standalone host adapter ran the production QuickJS source at `336712616` against llama.cpp `b13004` with Qwen2.5-1.5B-Instruct Q4_K_M. Both paths read the same files. The model generated arguments with forced tool selection and returned identical ordered JSON markers. Five alternating pairs followed one warm-up per path. Every run checked structured calls, file reads, and the final answer.
+
+| 指标 / Metric | 原生逐次 / Sequential native | QuickJS 编排 / QuickJS composition |
+|---|---:|---:|
+| 实际 provider 请求 / Provider requests | 3 | 2 |
+| HTTP 请求体总字节 / Total HTTP request-body bytes | 7,376 | 2,021 |
+| Provider 输入 token / Provider prompt tokens | 1,491 | 434 |
+| Provider 输出 token / Provider completion tokens | 59 | 80 |
+| 本地实推理耗时中位数 / Median local inference trial time | 38.616 s | 17.301 s |
+| 耗时范围 / Trial time range | 37.929–44.137 s | 15.499–20.015 s |
+| 实际文件读取 / File reads | 2 | 2 |
+
+| 轮次 / Pair | 先跑 / First | 原生 / Native (s) | QuickJS (s) |
+|---:|---|---:|---:|
+| 1 | Native | 38.401 | 17.550 |
+| 2 | QuickJS | 44.137 | 20.015 |
+| 3 | Native | 38.616 | 16.189 |
+| 4 | QuickJS | 37.929 | 15.499 |
+| 5 | Native | 43.624 | 17.301 |
+
+请求体逐次按实际 HTTP 序列化字节累加，token 取模型服务 `usage`。计时从首次模型请求前开始，包含读取、运行 QuickJS 和最后一次模型应答。单 CPU 进程与启动器共享 2.25 GiB cgroup，无交换，峰值 2,100,416,512 B。此次只覆盖直接连接本地 provider 的两种编排，Gateway 的权限、提示词、schema 和工具派发需以完整 Gateway 试验核验。 / Request bytes are the sum of actual serialized bodies. Token counts come from provider usage. Timing starts before the first model request and includes file reads, QuickJS, and the final inference response. The inference server and driver shared a 2.25 GiB cgroup with no swap and peaked at 2,100,416,512 B. The Gateway path uses its own authorization, prompts, schemas, and dispatch and needs its own A/B run.
 
 ## 变更范围 / Code footprint
 
@@ -51,7 +75,9 @@ Linux x86_64，Intel Core i5-10400T。`qa/code_mode_bench.py` 编译生产 `runt
 | Panel / Panel | 使用 NSH 生成的声明执行 TypeScript 7.0.2 检查，通过。模式解析 4 项测试、18 条断言通过，Web 宿主 50 项通过。 / TypeScript 7.0.2 passed against NSH-generated declarations. Mode parsing passed four tests and 18 assertions. The web host passed 50 tests. |
 | TUI 基线 / TUI baseline | 20 slash + 62 command tests passed, 1 ignored. |
 | 修改后的 TUI / Modified TUI | 在 1.5 GiB cgroup 内复用 Cargo 对应的依赖产物，重新编译并运行实际 TUI 测试二进制，624 项通过、2 项忽略。含 21 项 slash 和 69 项 command 测试。 / The actual TUI test binary was rebuilt with the matching cached Cargo dependencies and run under a 1.5 GiB cgroup. It passed 624 tests with two ignored, including 21 slash and 69 command tests. |
-| Core 正式派发 / Canonical Core dispatch | 已加入正式工具注册和派发路径的上下文回归。Core 编译触及 1.5 GiB 内存上限，未执行该测试。 / A context regression test exercises the canonical registry and dispatch path. Core compilation reached the 1.5 GiB memory cap before that test could run. |
-| Panel NSH、跨客户端、原生与 ACP 实际启动、provider A/B / Panel NSH, cross-client, live native and ACP launches, and provider A/B | 待端到端验证。 / End-to-end verification remains pending. |
+| Core 正式派发 / Canonical Core dispatch | 已加入正式工具注册和派发路径的上下文回归。7.5 GiB 类型检查、9.25 GiB 串行构建及 10.25 GiB 单前端与后端任务构建均被 cgroup OOM 终止。最后一次使用低 MIR 优化、无调试信息、无增量、无 swap，峰值 11,005,853,696 B。当前分支的 Gateway 未生成，正式回归未运行。 / A context regression covers the canonical registry and dispatch path. The 7.5 GiB metadata check and the 9.25 and 10.25 GiB serial binary builds were terminated by their cgroup memory limits. The final run used one frontend and one backend job, reduced MIR optimization, no debug info, no incremental compilation and no swap. It peaked at 11,005,853,696 B before producing a Gateway executable, so the canonical regression was unable to run. |
+| ACP 子进程 / ACP subprocess | 生产 ACP 会话与 stdio 传输源码启动了本地协议测试子进程。握手、提示、工作目录、退出和 worktree 清理均通过，峰值 174,772,224 B。 / The production ACP session and stdio transport launched a local protocol test process. Handshake, prompt, checkout location, shutdown, and worktree cleanup passed at 174,772,224 B peak. |
+| Panel NSH 模式交互 / Panel NSH mode interaction | 使用实际 NSH 测试宿主运行 `App.test.tsx --filter mode --jobs 1`，7 项通过。包含命令切换、选项查询、拒绝与切换会话后的迟到回复。构建及测试峰值 3,357,429,760 B。宿主 RPC 使用测试替身。 / The actual NSH runner passed seven tests, including mode changes, catalogue help, refusals and a late reply after switching conversations. Build and test peaked at 3,357,429,760 B. The tests use host RPC fixtures. |
+| 跨客户端、Gateway Worker 与 provider A/B / Cross-client, Gateway workers and provider A/B | 当前分支的 TUI 可执行文件已构建并启动。Panel/TUI 双向切换、经 Gateway 启动原生与 ACP Worker，以及 Gateway 全链路 provider A/B 均因缺少当前分支的 Gateway 二进制而阻塞。 / The TUI executable built from this branch started successfully. The missing Gateway executable blocks bidirectional Panel/TUI switching, native and ACP Worker launches through the Gateway, and the full Gateway provider A/B. |
 
 [模式参考 / Mode reference](../reference/MODE_SYSTEM.md) · [重构设计 / Design](../superpowers/specs/2026-12-05-code-mode-design.md)
