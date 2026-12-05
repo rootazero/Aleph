@@ -128,6 +128,10 @@ pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
         description: <crate::builtin_tools::code_exec::CodeExecTool as crate::tools::AlephTool>::DESCRIPTION,
     },
     BuiltinToolDefinition {
+        name: crate::capability::codemode::NAME,
+        description: <crate::capability::codemode::CodeModeTool as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "code_check",
         description: <crate::builtin_tools::code_check::CodeCheckTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -992,6 +996,9 @@ pub fn create_tool_boxed(
         "apply_patch" => Some(Box::new(ApplyPatchTool::new())),
         "bash" => Some(Box::new(BashExecTool::new())),
         "code_exec" => Some(Box::new(CodeExecTool::new())),
+        crate::capability::codemode::NAME => {
+            Some(Box::new(crate::capability::codemode::CodeModeTool))
+        }
         "code_check" => Some(Box::new(CodeCheckTool::new())),
         "ctx_search" => Some(Box::new(CtxSearchTool::new())),
         "recall_events" => Some(Box::new(RecallEventsTool::new())),

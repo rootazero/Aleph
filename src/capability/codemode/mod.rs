@@ -1,5 +1,4 @@
-pub mod runtime;
+mod dispatch;
+mod runtime;
 
-pub use runtime::{
-    CodeModeRuntime, CodeModeSession, HostOperation, HostReply, HostRequest, RuntimeError,
-};
+pub(crate) use dispatch::{with_invocation, CodeModeRequest, CodeModeTool, Invocation, NAME};
