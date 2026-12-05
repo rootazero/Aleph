@@ -953,6 +953,18 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   const footerFrame = app.layout(trigger);
   expect(sidebarFrame).toBeDefined();
   expect(footerFrame).toBeDefined();
+  const main = "id:panel-main-pane";
+  const mainFrame = app.layout(main);
+  expect(mainFrame).toBeDefined();
+  expect(app.accessibility(main)?.role).toBe("region");
+  await app.press(trigger);
+  await app.waitFor("label:More: Chat");
+  expect(app.accessibility("label:More: Chat")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:More: Chat", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("label:More: Chat");
+  await app.keyboard.press("escape");
   for (const [tab, screen] of [
     ["Overview", "Gateway: healthy"],
     ["Notes", "Browser access is unavailable for this connection."],
@@ -965,6 +977,7 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
     await app.waitFor(screen);
     expect(app.count(sidebar)).toBe(1);
     expect(app.layout(sidebar)).toEqual(sidebarFrame);
+    expect(app.layout(main)).toEqual(mainFrame);
     expect(app.layout(trigger)).toEqual(footerFrame);
     expect(app.shows(`label:More: ${tab}`)).toBe(false);
   }
@@ -2113,6 +2126,33 @@ test("Phone More opens secondary modules and closes after navigation", async () 
   await app.press("label:More: Projects");
   await app.waitFor("No visible projects.");
   expect(app.shows("text:More modules")).toBe(false);
+});
+
+test("compact More uses localized rows and returns keyboard focus", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, locale: "zh-CN",
+    host: { handlers: gateway() } });
+  await app.waitFor("label:更多");
+  await app.press("label:更多");
+  await app.waitFor("label:更多：提醒");
+  expect(app.shows("label:关闭更多")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:更多：提醒", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("label:更多：提醒");
+  await app.press("label:关闭更多");
+  expect(app.shows("label:更多：提醒")).toBe(false);
+
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("label:返回设置");
+  const routeCalls = () => app.host.calls().filter(({ name }) => name === "aleph.navigate").length;
+  const before = routeCalls();
+  await app.press("label:更多");
+  await app.waitFor("label:更多：设置");
+  expect(app.accessibility("label:更多：设置")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:更多：设置", { state: "gone" });
+  expect(app.shows("label:返回设置")).toBe(true);
+  expect(routeCalls()).toBe(before);
 });
 
 test("Web Settings bookmarks render only their matching shared section", async () => {

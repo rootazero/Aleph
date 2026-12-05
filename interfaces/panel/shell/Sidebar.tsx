@@ -1,14 +1,13 @@
 // The fixed left column: one entry per menu slot (the user's layout, from
 // `PanelModel.view`), then the connection state and Settings at the bottom.
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
-import { computed, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
-import { DENSITY_CLASSES, type Density } from "./prefs";
+import { NavigationRow, PaneFrame } from "./PanelChrome";
+import { DENSITY_CLASSES, glassChrome, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
-import type { PanelView } from "./view";
+import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
-import { glassChrome } from "./prefs";
 
 const CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
   connecting: "Connecting",
@@ -22,19 +21,6 @@ const CHINESE_CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
   connected: "已连接",
   disconnected: "已断开",
   unavailable: "不可用",
-};
-
-const CHINESE_TABS: Record<string, string> = {
-  "aleph:overview": "概览",
-  "aleph:chat": "对话",
-  "aleph:sessions": "会话",
-  "aleph:projects": "项目",
-  "aleph:agents": "智能体",
-  "aleph:teams": "团队",
-  "aleph:memory-nebula": "记忆",
-  "aleph:capabilities": "能力",
-  "aleph:terminal": "终端",
-  "aleph:voice": "语音",
 };
 
 const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
@@ -56,8 +42,7 @@ type SidebarModulesProps = {
 
 export function SidebarModules(props: SidebarModulesProps) {
   const query = signal("");
-  const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
-    ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  const label = (key: string) => tabLabel(props.view(), key, props.chinese());
   const slots = computed(() => {
     const rows = props.view()?.slots ?? [];
     const search = props.compact() ? "" : query().trim().toLowerCase();
@@ -79,14 +64,15 @@ export function SidebarModules(props: SidebarModulesProps) {
           <Each of={slots()} key={(slot) => `${slot.key}#${slot.state}`}>
           {(slot) => (
             <If when={slot().state === "live"}
-              else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · unavailable`)}</Text>}>
-              <Button
+              else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · ${props.chinese() ? "不可用" : "unavailable"}`)}</Text>}>
+              <NavigationRow
                 onPress={() => props.onOpen(slot().key)}
-                accessibilityLabel={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
-                class={`${row()} ${!props.settingsOpen() && slot().key === props.view()?.layout.active ? "bg-sidebar-accent" : "active:bg-muted"}`}
+                label={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
+                density={props.density()}
+                selected={!props.settingsOpen() && slot().key === props.view()?.layout.active}
               >
                 <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
-              </Button>
+              </NavigationRow>
             </If>
           )}
           </Each>
@@ -103,6 +89,8 @@ export function Sidebar(props: SidebarModulesProps & {
   connection: () => ConnectionState;
   onSettings: () => void;
   onMore: () => void;
+  moreOpen: () => boolean;
+  moreTriggerRef: (ref: ViewRef) => void;
   theme: ThemePickerProps;
   pendingApprovals: () => number;
   onWidth?: (width: number) => void;
@@ -120,20 +108,21 @@ export function Sidebar(props: SidebarModulesProps & {
   };
 
   return (
-    <View
-      class={`${props.compact() ? "w-14" : "w-52"} border-r border-sidebar-border bg-sidebar p-2 ${DENSITY_CLASSES[props.density()].gap}`}
+    <PaneFrame role="navigation"
+      class={`${props.compact() ? "w-14" : "w-52"} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
       style={glassChrome(props.theme.mode(), props.theme.material())}
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
         density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
-        <Button onPress={props.onMore} accessibilityLabel={moreLabel()} class={row()}>
+        <NavigationRow onPress={props.onMore} label={moreLabel()} density={props.density()} selected={false}
+          expanded={props.moreOpen()} buttonRef={props.moreTriggerRef}>
           <Text class="text-sidebar-foreground">{shown(moreText())}</Text>
           <If when={props.pendingApprovals() > 0}>
             <Text class="text-xs font-semibold text-primary">{props.pendingApprovals()}</Text>
           </If>
-        </Button>
+        </NavigationRow>
       </If>
       <View
         class={`flex-row items-center gap-2 ${row()}`}
@@ -145,10 +134,9 @@ export function Sidebar(props: SidebarModulesProps & {
         </If>
       </View>
       <ThemePicker {...props.theme} placement="top" />
-      <Button onPress={props.onSettings} accessibilityLabel={settingsText()}
-        class={`${row()} ${props.settingsOpen() ? "bg-sidebar-accent" : "active:bg-muted"}`}>
+      <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}>
         <Text class="text-sidebar-foreground">{shown(settingsText())}</Text>
-      </Button>
-    </View>
+      </NavigationRow>
+    </PaneFrame>
   );
 }

@@ -12,6 +12,7 @@ import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
 import type { Appearance } from "../shell/prefs";
 import { workbenchPalette } from "../shell/workbenchPalette";
+import { PaneFrame } from "../shell/PanelChrome";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
@@ -1201,7 +1202,7 @@ export function Chat(props: {
       </If>
     <View class={showBrowser() && sdk.connection().native_browser_workspace ? "hidden" : "flex-1 min-w-0 flex-row"}>
       <If when={!desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
-        <View class="w-60 border-r border-border">{sessionWorkspace()}</View>
+        <PaneFrame role="navigation" class="w-60">{sessionWorkspace()}</PaneFrame>
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
       <If when={canvasOpen() && !team()}>
