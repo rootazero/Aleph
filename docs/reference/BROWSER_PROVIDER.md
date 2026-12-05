@@ -15,6 +15,10 @@ Gateway 在 Capability 投影中登记 `aleph/resources` 下的 `browser.runtime
 
 Obscura 首开，Chromium 按需启动。仅当已记录的用户地址和文档代仍匹配，且 Obscura 明确拒绝 `Page.captureScreenshot`（CDP `-32601`），Provider 才自动尝试一次交接。首个 Chromium 画面就绪后提交绑定代并回收原目标，兄弟标签页继续使用原引擎。明确恢复会重新打开入口地址，两个引擎分别保存登录状态。 / Obscura opens first and Chromium starts on demand. One automatic handoff is eligible when the submitted entry URL and document epoch still match and Obscura explicitly rejects `Page.captureScreenshot` with CDP `-32601`. Commit follows the first Chromium frame, then the provider retires the old target. Sibling tabs keep their bindings. Explicit recovery reopens the entry URL with separate engine sign-in state. [Design and triggers](../superpowers/specs/2026-12-04-native-browser-per-tab-fallback-design.md) · [Native QA](../../qa/nsh_desktop_browser.py)
 
+## 设计元素点选 / Design element selection
+
+受管 Design Companion 的点选从原生 NSH Chat 经同账户 Desktop IPC 进入 Core。Core 按会话、所有者、资源版本和 `Safe` 决定发放 `CaptureElement`，Provider 复用已有目标及 CDP 生命周期，冻结视口并从已展示画面裁剪。 / Native NSH Chat requests selection through same-account Desktop IPC. Core issues `CaptureElement` for the approved conversation resource. The provider reuses the existing target and CDP lifecycle, freezes the viewport, and crops the displayed frame. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
+
 ## 配置与停用 / Configuration and shutdown
 
 ```toml

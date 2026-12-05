@@ -41,11 +41,12 @@ fn accept_agent_run(
         return false;
     }
     state.adopt_canonical_session_key(&accepted.session_key);
-    if !accepted.session_key.is_empty()
-        && state.session_key == accepted.session_key
-        && state.draft_mode.as_deref() == sent_draft_mode
-    {
-        state.draft_mode = None;
+    if let Some(mode) = sent_draft_mode.filter(|mode| {
+        !accepted.session_key.is_empty()
+            && state.session_key == accepted.session_key
+            && state.draft_mode.as_deref() == Some(*mode)
+    }) {
+        state.submit_first_mode(accepted.run_id.clone(), mode.to_owned());
     }
     true
 }
@@ -158,6 +159,22 @@ pub(super) async fn dispatch_gateway_text(
     text: &str,
     err_label: &str,
 ) {
+    if let Some(slash) = text.trim().strip_prefix('/') {
+        let (name, arguments) = command_tree::split_palette_input(slash);
+        let action = state
+            .gateway_commands
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+            .and_then(|entry| entry.mode_action.clone());
+        if let Some(aleph_protocol::commands::ModeAction::Set { id }) = action {
+            if arguments.is_empty() {
+                execute_knob(state, client, SlashKnob::Mode, Some(id)).await;
+            } else {
+                state.add_system_message(format!("Usage: /{name}"));
+            }
+            return;
+        }
+    }
     match BtwTurn::resolve(text) {
         Some(turn) if !turn.promote => {
             state.open_btw(turn.question);
@@ -1371,6 +1388,7 @@ pub(super) enum AttachMode {
 pub(super) struct SessionAcquisition {
     pub session_key: String,
     pub generation: u64,
+    pub mode_revision: u64,
     pub history: Value,
     pub traces: Option<Value>,
 }
@@ -1382,6 +1400,7 @@ pub(super) async fn acquire_session_snapshot(
     client: &AlephClient,
     key: String,
     generation: u64,
+    mode_revision: u64,
 ) -> Result<SessionAcquisition, String> {
     let history: Value = client
         .call("chat.history", Some(json!({ "session_key": key })))
@@ -1432,6 +1451,7 @@ pub(super) async fn acquire_session_snapshot(
     Ok(SessionAcquisition {
         session_key: key,
         generation,
+        mode_revision,
         history,
         traces,
     })
@@ -1482,7 +1502,8 @@ pub(super) fn apply_acquired_session(
         }
         state.invalidate_rendered_lines();
     }
-    apply_history_settings(state, &acquired.history);
+    let mode_is_current = state.mode_revision == acquired.mode_revision;
+    apply_history_settings(state, &acquired.history, mode_is_current);
     true
 }
 
@@ -1524,16 +1545,23 @@ fn apply_history(state: &mut AppState, result: &Value, mode: AttachMode) {
         state.messages.push(msg);
     }
 
-    apply_history_settings(state, result);
+    apply_history_settings(state, result, true);
 }
 
-fn apply_history_settings(state: &mut AppState, result: &Value) {
+fn apply_history_settings(state: &mut AppState, result: &Value, mode_is_current: bool) {
     // Restore the conversation's durable settings. Absent on an older
     // gateway — read as "I was not told", so the caption falls back to
     // the install default rather than to a value this client made up.
     match result.get("session").cloned() {
         Some(v) => match serde_json::from_value::<SessionSnapshot>(v) {
-            Ok(snapshot) => state.apply_session_snapshot(snapshot),
+            Ok(snapshot) if mode_is_current => state.apply_session_snapshot(snapshot),
+            Ok(mut snapshot) => {
+                if let Some(current) = &state.session_snapshot {
+                    snapshot.mode.clone_from(&current.mode);
+                    snapshot.fixed_mode.clone_from(&current.fixed_mode);
+                }
+                state.apply_session_details(snapshot);
+            }
             Err(e) => state.add_system_message(format!(
                 "Session settings unreadable ({e}); showing install defaults."
             )),
@@ -2012,17 +2040,6 @@ fn execute_tools(state: &mut AppState, mode: Option<ToolProgressMode>) {
     }
 }
 
-/// The member-visible mode catalog returned by `config.get_tool_permissions`.
-#[derive(Debug, serde::Deserialize)]
-struct ModeCatalog {
-    modes: Vec<ModeCatalogEntry>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ModeCatalogEntry {
-    id: String,
-}
-
 #[derive(Debug, serde::Deserialize)]
 struct SessionPatchAck {
     session_key: String,
@@ -2039,49 +2056,10 @@ fn validate_mode_patch_ack(reply: Value, expected_session_key: &str) -> Result<(
     }
 }
 
-fn apply_mode_patch(
-    state: &mut AppState,
-    expected_session_key: &str,
-    expected_generation: u64,
-    value: &str,
-    reply: Value,
-) -> Result<(), String> {
-    if state.session_key != expected_session_key
-        || state.transcript_generation != expected_generation
-    {
-        return Err("session changed before mode patch was confirmed".into());
-    }
-    validate_mode_patch_ack(reply, expected_session_key)?;
-    state.record_local_knob(
-        SlashKnob::Mode,
-        (value != "default").then(|| value.to_string()),
-    );
-    Ok(())
-}
-
-async fn load_mode_choices(client: &AlephClient) -> Result<Vec<String>, String> {
-    let value = client
-        .call::<(), Value>("config.get_tool_permissions", None)
-        .await
-        .map_err(|error| error.to_string())?;
-    let catalog: ModeCatalog =
-        serde_json::from_value(value).map_err(|error| format!("invalid mode catalog: {error}"))?;
-    let choices = catalog
-        .modes
-        .into_iter()
-        .map(|entry| entry.id)
-        .filter(|id| !id.trim().is_empty())
-        .collect::<Vec<_>>();
-    if choices.is_empty() {
-        return Err("the gateway returned no modes".into());
-    }
-    Ok(choices)
-}
-
 /// Set (or report) one of this conversation's persisted knobs via
 /// `sessions.patch`.
 ///
-/// One handler for the family. Each knob writes the same
+/// Each knob writes the same
 /// `identity_meta.custom` bag the Panel pills and the run loop already use, so
 /// a value set here survives a restart and is read back by the attach snapshot
 /// — that contract is identical for all four. Writing a handler per knob is how
@@ -2100,66 +2078,25 @@ async fn execute_knob(
     knob: SlashKnob,
     value: Option<String>,
 ) {
-    if knob == SlashKnob::Mode
-        && value
-            .as_deref()
-            .is_some_and(|id| id.split_whitespace().count() > 1)
-    {
-        state.add_system_message("Use /mode <id> or /mode default.".into());
+    if knob == SlashKnob::Mode {
+        execute_mode(state, client, value).await;
         return;
     }
-    let mode_choices = if knob == SlashKnob::Mode && value.as_deref() != Some("default") {
-        match load_mode_choices(client).await {
-            Ok(choices) => Some(choices),
-            Err(error) => {
-                state.add_system_message(format!("/mode error: {error}"));
-                return;
-            }
-        }
-    } else {
-        None
-    };
-
     let Some(value) = value else {
         let current = current_knob_value(state, knob).map_or_else(
             || "follows the global default".to_string(),
             |v| format!("`{v}`"),
         );
-        let choices = mode_choices
-            .as_ref()
-            .map(|modes| modes.join("|"))
-            .unwrap_or_else(|| knob.choices().to_string());
         state.add_system_message(format!(
             "/{cmd} — {purpose}. Currently {current}. Usage: /{cmd} {choices}|default.",
             cmd = knob.command(),
             purpose = knob.purpose(),
+            choices = knob.choices(),
         ));
         return;
     };
 
-    if knob == SlashKnob::Mode && value != "default" {
-        let choices = mode_choices.as_ref().expect("mode choices loaded");
-        if !choices.iter().any(|choice| choice == &value) {
-            state.add_system_message(format!(
-                "/mode: unknown mode `{value}`. Choices: {}. Draft mode unchanged.",
-                choices.join("|"),
-            ));
-            return;
-        }
-    }
-
-    if knob == SlashKnob::Mode && state.session_key.is_empty() {
-        state.draft_mode = (value != "default").then_some(value.clone());
-        let shown = state.draft_mode.as_deref().map_or_else(
-            || "the global default".to_string(),
-            |mode| format!("`{mode}`"),
-        );
-        state.add_system_message(format!(
-            "Draft mode set to {shown}; it will apply to the first turn."
-        ));
-        return;
-    }
-
+    let stored = (value != "default").then(|| value.clone());
     if state.session_key.is_empty() {
         state.add_system_message(format!(
             "/{}: this conversation has no session yet — send a message first, then set it.",
@@ -2171,7 +2108,6 @@ async fn execute_knob(
     // `default` clears the override. JSON null is how both stores spell "remove
     // this key"; omitting it would mean "leave it alone".
     let session_key = state.session_key.clone();
-    let session_generation = state.transcript_generation;
     let wire = if value == "default" {
         Value::Null
     } else {
@@ -2185,23 +2121,8 @@ async fn execute_knob(
         .call::<_, Value>("sessions.patch", Some(params))
         .await
     {
-        Ok(reply) => {
-            if knob == SlashKnob::Mode {
-                if state.session_key != session_key
-                    || state.transcript_generation != session_generation
-                {
-                    return;
-                }
-                if let Err(error) =
-                    apply_mode_patch(state, &session_key, session_generation, &value, reply)
-                {
-                    state
-                        .add_system_message(format!("/mode error: {error}. Draft mode unchanged."));
-                    return;
-                }
-            } else {
-                state.record_local_knob(knob, (value != "default").then(|| value.clone()));
-            }
+        Ok(_) => {
+            state.record_local_knob(knob, stored);
             let shown = if value == "default" {
                 "the global default".to_string()
             } else {
@@ -2209,14 +2130,111 @@ async fn execute_knob(
             };
             state.add_system_message(format!("/{} now follows {shown}.", knob.command()));
         }
-        Err(e)
-            if knob != SlashKnob::Mode
-                || (state.session_key == session_key
-                    && state.transcript_generation == session_generation) =>
-        {
-            state.add_system_message(format!("/{} error: {e}", knob.command()));
+        Err(e) => state.add_system_message(format!("/{} error: {e}", knob.command())),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct ModePreset {
+    id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ModeCatalog {
+    mode: String,
+    modes: Vec<ModePreset>,
+}
+
+pub(super) fn session_mode_from_history(reply: Value) -> Option<aleph_protocol::SessionSnapshot> {
+    serde_json::from_value(reply.get("session")?.clone()).ok()
+}
+
+async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<String>) {
+    if let Some(fixed) = state
+        .session_snapshot
+        .as_ref()
+        .and_then(|s| s.fixed_mode.as_deref())
+    {
+        state.add_system_message(format!("This conversation is fixed to {fixed} mode."));
+        return;
+    }
+    let session_key = state.session_key.clone();
+    let generation = state.transcript_generation;
+    let revision = state.mode_revision;
+    let current = |state: &AppState| {
+        state.session_key == session_key
+            && state.transcript_generation == generation
+            && state.mode_revision == revision
+    };
+    let catalog: ModeCatalog = match client
+        .call::<(), ModeCatalog>("config.get_tool_permissions", None)
+        .await
+    {
+        Ok(catalog) if current(state) => catalog,
+        Err(error) if current(state) => {
+            state.add_system_message(format!("/mode error: {error}"));
+            return;
         }
-        Err(_) => {}
+        _ => return,
+    };
+    let choices = catalog
+        .modes
+        .iter()
+        .map(|preset| preset.id.as_str())
+        .chain(["default"])
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let inherited = format!("default ({})", catalog.mode);
+    let Some(value) = value else {
+        let shown = state.session_knobs().mode.unwrap_or(&inherited);
+        state.add_system_message(format!("Mode: {shown}. Usage: /mode {choices}"));
+        return;
+    };
+    if value != "default" && !catalog.modes.iter().any(|preset| preset.id == value) {
+        state.add_system_message(format!("Unknown mode {value:?}. Usage: /mode {choices}"));
+        return;
+    }
+    let selected = (value != "default").then_some(value);
+    let shown = selected.as_deref().unwrap_or(&inherited).to_owned();
+    if state.session_is_draft {
+        state.select_draft_mode(selected);
+        state.add_system_message(format!("Mode for the first turn: {shown}."));
+        return;
+    }
+    let params = json!({ "session_key": session_key, "metadata": { "session_mode": selected } });
+    let reply = client
+        .call::<_, Value>("sessions.patch", Some(params))
+        .await;
+    if !current(state) {
+        return;
+    }
+    if let Err(error) = reply
+        .map_err(|error| error.to_string())
+        .and_then(|reply| validate_mode_patch_ack(reply, &session_key))
+    {
+        state.add_system_message(format!("/mode error: {error}"));
+        return;
+    }
+    let reply = client
+        .call::<_, Value>(
+            "chat.history",
+            Some(json!({ "session_key": state.session_key, "limit": 1 })),
+        )
+        .await;
+    if !current(state) {
+        return;
+    }
+    let confirmed = reply
+        .ok()
+        .and_then(session_mode_from_history)
+        .is_some_and(|snapshot| {
+            let matches = snapshot.mode == selected;
+            state.apply_mode_snapshot(snapshot) && matches
+        });
+    if confirmed {
+        state.add_system_message(format!("Mode: {shown}."));
+    } else {
+        state.add_system_message("Could not confirm the persisted mode.".into());
     }
 }
 
@@ -4461,6 +4479,7 @@ mod attach_mode_tests {
         let snapshot = |generation| SessionAcquisition {
             session_key: key.into(),
             generation,
+            mode_revision: 0,
             history: json!({"messages": [
                 {"role":"user", "content":"question"},
                 {"role":"assistant", "content":"answer", "run_id":"r"}
@@ -4542,12 +4561,46 @@ mod attach_mode_tests {
     /// reaches this function, so it cannot leave the user on a blank screen at
     /// the exact moment the connection came back.
     #[test]
+    fn a_history_restore_cannot_overwrite_a_newer_mode() {
+        use aleph_protocol::SessionSnapshot;
+
+        let key = "agent:main:main:s1";
+        let mut state = AppState::new(key.into(), "m".into());
+        let old = SessionSnapshot {
+            session_key: key.into(),
+            mode: Some("work".into()),
+            total_tokens: 42,
+            ..Default::default()
+        };
+        let acquired = SessionAcquisition {
+            session_key: key.into(),
+            generation: state.transcript_generation,
+            mode_revision: state.mode_revision,
+            history: json!({"messages": [], "session": old}),
+            traces: None,
+        };
+        assert!(state.apply_mode_snapshot(SessionSnapshot {
+            session_key: key.into(),
+            mode: Some("code".into()),
+            ..Default::default()
+        }));
+        assert!(apply_acquired_session(
+            &mut state,
+            acquired,
+            AttachMode::Replace
+        ));
+        assert_eq!(state.session_knobs().mode, Some("code"));
+        assert_eq!(state.total_tokens, 42);
+    }
+
+    #[test]
     fn a_late_snapshot_cannot_replace_the_new_session() {
         let mut state = AppState::new("new".into(), "m".into());
         state.add_user_message("keep".into(), vec![]);
         let acquired = SessionAcquisition {
             session_key: "old".into(),
             generation: state.transcript_generation,
+            mode_revision: state.mode_revision,
             history: json!({"messages": []}),
             traces: None,
         };
@@ -5047,33 +5100,7 @@ mod last_run_face_tests {
     }
 
     #[test]
-    fn refused_mode_patch_preserves_existing_and_draft_values() {
-        let mut state = AppState::new("s1".into(), "model".into());
-        state.draft_mode = Some("design".into());
-        state.apply_session_snapshot(aleph_protocol::SessionSnapshot {
-            session_key: "s1".into(),
-            mode: Some("work".into()),
-            ..aleph_protocol::SessionSnapshot::default()
-        });
-        // The matching persisted value is reconciled, then the draft represents
-        // the next requested value whose patch will be refused.
-        state.draft_mode = Some("design".into());
-        let before = state.session_knobs().mode.map(str::to_owned);
-        let generation = state.transcript_generation;
-        let result = super::apply_mode_patch(
-            &mut state,
-            "s1",
-            generation,
-            "design",
-            json!({"session_key":"other", "updated":true}),
-        );
-        assert!(result.is_err());
-        assert_eq!(state.session_knobs().mode.map(str::to_owned), before);
-        assert_eq!(state.draft_mode.as_deref(), Some("design"));
-    }
-
-    #[test]
-    fn accepted_first_turn_clears_only_the_current_draft_mode() {
+    fn accepted_first_turn_keeps_the_draft_mode_until_history_confirms_it() {
         let mut state = AppState::new(String::new(), "model".into());
         state.draft_mode = Some("design".into());
         let generation = state.transcript_generation;
@@ -5081,6 +5108,7 @@ mod last_run_face_tests {
             &mut state,
             &aleph_protocol::AgentRunAccepted {
                 session_key: "canonical".into(),
+                run_id: "first-run".into(),
                 ..aleph_protocol::AgentRunAccepted::default()
             },
             "",
@@ -5088,6 +5116,12 @@ mod last_run_face_tests {
             generation,
         );
         assert_eq!(state.session_key, "canonical");
+        assert_eq!(state.draft_mode.as_deref(), Some("design"));
+        assert!(state.apply_mode_snapshot(SessionSnapshot {
+            session_key: "canonical".into(),
+            mode: Some("design".into()),
+            ..SessionSnapshot::default()
+        }));
         assert_eq!(state.draft_mode, None);
     }
 

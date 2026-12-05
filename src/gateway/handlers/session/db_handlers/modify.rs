@@ -462,6 +462,7 @@ fn first_invalid_knob(
 pub async fn handle_patch_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
+    runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
 ) -> JsonRpcResponse {
     let params = match &request.params {
         Some(Value::Object(map)) => map,
@@ -516,6 +517,16 @@ pub async fn handle_patch_db(
     // dropped every turn. `every_session_knob_is_validated_on_patch` pins the
     // table against the constants rather than against a remembered list.
     if let Some(bag) = params.get("metadata").and_then(Value::as_object) {
+        use crate::config::types::policies::MODE_SESSION_KEY;
+        use crate::teams::run_mode::{is_team_session, TEAM_RUN_MODE};
+
+        if bag.contains_key(MODE_SESSION_KEY) && is_team_session(&session_key) {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                format!("Team sessions use {} mode", TEAM_RUN_MODE.id()),
+            );
+        }
         // Keys this endpoint must refuse outright, before validation: writing
         // them here would be accepted, persisted, and then ignored for the rest
         // of the process's life.
@@ -559,7 +570,30 @@ pub async fn handle_patch_db(
         metadata: params.get("metadata").cloned(),
     };
 
-    match manager.patch_session(&session_key, &patch).await {
+    let mut mode_write_permit = None;
+    if patch
+        .metadata
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|bag| bag.contains_key(crate::config::types::policies::MODE_SESSION_KEY))
+    {
+        if let Some(runs) = runs {
+            match runs.lock_idle_session(&session_key.to_key_string()).await {
+                Ok(permit) => mode_write_permit = permit,
+                Err(_) => {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        aleph_protocol::jsonrpc::SESSION_BUSY,
+                        "Wait for the active turn to finish before changing mode",
+                    );
+                }
+            }
+        }
+    }
+
+    let outcome = manager.patch_session(&session_key, &patch).await;
+    drop(mode_write_permit);
+    match outcome {
         Ok(updated) => JsonRpcResponse::success(
             request.id,
             json!({
@@ -1392,14 +1426,14 @@ mod tests {
             id: Some(json!(1)),
         };
 
-        let rejected = handle_patch_db(patch(json!("strict")), Arc::clone(&store)).await;
+        let rejected = handle_patch_db(patch(json!("strict")), Arc::clone(&store), None).await;
         assert!(
             rejected.error.is_some(),
             "an unknown tier id must not persist"
         );
 
         for accepted in [json!("ask"), Value::Null] {
-            let response = handle_patch_db(patch(accepted.clone()), Arc::clone(&store)).await;
+            let response = handle_patch_db(patch(accepted.clone()), Arc::clone(&store), None).await;
             assert!(
                 response.error.is_none(),
                 "`{accepted}` is a legal exec_tier write: {:?}",
@@ -1430,6 +1464,7 @@ mod tests {
         let seeded = handle_patch_db(
             patch(json!({"session_mode": "work", "exec_tier": "ask", "fixture": "keep"})),
             Arc::clone(&store),
+            None,
         )
         .await;
         assert_eq!(seeded.result.as_ref(), Some(&ack));
@@ -1442,6 +1477,7 @@ mod tests {
             let updated = handle_patch_db(
                 patch(json!({"session_mode": requested})),
                 Arc::clone(&store),
+                None,
             )
             .await;
             if requested == json!("unknown") {
@@ -1454,6 +1490,65 @@ mod tests {
             assert_eq!(custom.get("session_mode"), Some(&expected));
             assert_eq!(custom.get("exec_tier"), Some(&json!("ask")));
             assert_eq!(custom.get("fixture"), Some(&json!("keep")));
+        }
+    }
+
+    #[tokio::test]
+    async fn session_mode_patch_preserves_team_policy_and_notifies_after_persistence() {
+        use crate::config::types::policies::MODE_SESSION_KEY;
+        use crate::gateway::{event_bus::GatewayEventBus, events::GatewayEventFrame};
+        use crate::teams::run_mode::TEAM_TASK_TASK_TYPE;
+
+        let temp = tempdir().unwrap();
+        let bus = Arc::new(GatewayEventBus::new());
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("patch_mode.db"),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_event_bus(Arc::clone(&bus));
+        let personal = SessionKey::main("personal");
+        let team = SessionKey::task("team", TEAM_TASK_TASK_TYPE, "member");
+        manager.get_or_create(&personal).await.unwrap();
+        manager.get_or_create(&team).await.unwrap();
+        let mut updates = bus.subscribe_typed();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+
+        for (key, value, allowed) in [
+            (&team, json!("chat"), false),
+            (&team, Value::Null, false),
+            (&personal, json!("missing"), false),
+            (&personal, json!("code"), true),
+            (&personal, Value::Null, true),
+        ] {
+            let session_key = key.to_key_string();
+            let request = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                method: "sessions.patch".into(),
+                params: Some(json!({
+                    "session_key": session_key,
+                    "metadata": { (MODE_SESSION_KEY): value },
+                })),
+                id: Some(json!(1)),
+            };
+            let response = handle_patch_db(request, Arc::clone(&store), None).await;
+            assert_eq!(response.error.is_none(), allowed, "{:?}", response.error);
+            let meta = store.get_metadata(key).await.unwrap().unwrap();
+            let snapshot = crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
+            if allowed {
+                assert!(matches!(
+                    updates.try_recv(),
+                    Ok(GatewayEventFrame::SessionUpdated { session_key: updated, .. })
+                        if updated == session_key
+                ));
+                assert_eq!(snapshot.mode.as_deref(), value.as_str());
+            } else {
+                assert!(matches!(
+                    updates.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ));
+                assert_eq!(snapshot.mode, None);
+            }
         }
     }
 
@@ -1601,7 +1696,7 @@ mod tests {
             let as_bob = CALLER_USER
                 .scope(
                     Some("u-bob".to_string()),
-                    handle_patch_db(req, store.clone()),
+                    handle_patch_db(req, store.clone(), None),
                 )
                 .await;
             assert_eq!(

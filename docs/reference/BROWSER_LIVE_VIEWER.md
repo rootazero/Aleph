@@ -76,7 +76,9 @@
 |---|---|---|
 | ① Agent tools | `src/builtin_tools/browser_tools/{open,navigate,tabs,present,operation_publish}.rs` · `src/browser/cdp_backend/operation.rs` · `src/browser/live/{resource,lifecycle,owner_registry}.rs` | 工具调用产生 operation record 与 `PreviewResource`；producer seam 在 turn context 下发布 / 关闭。Tool calls yield an operation record and a `PreviewResource`; the producer seam publishes/closes under the turn context. |
 | ② Gateway grant issuer / viewer transport | `src/browser/live/{grant,issuer,viewer_backend}.rs` · `src/gateway/handlers/browser_viewer.rs` · `src/gateway/server/browser_viewer_route.rs` · `shared/protocol/src/browser_live.rs` | 签发 / 撤销 grant（RPC）；`/viewer/browser/{consume,exchange,ws}` 认证与帧传输；wire 契约单一源。Issue/revoke grants (RPC); authenticated `consume`/`exchange`/`ws`; single-source wire contract. |
-| ③ Panel / TUI presentation | `interfaces/webchat/src/platform/wide/views/browser/{model,viewer}.rs` · `interfaces/webchat/src/components/workspace_panel.rs` · `interfaces/tui/src/viewer_launcher.rs` | 只渲染与本地输入收集（R2/R4）；Panel 是 `WorkspaceBody::Browser`，TUI 只有本地 launch seam。Render + local input only (R2/R4). |
+| ③ Panel / TUI presentation | `interfaces/panel/modules/BrowserViewer.tsx` · `interfaces/panel/modules/chat/DesignPreview.tsx` · `interfaces/tui/src/viewer_launcher.rs` | Standalone NSH Viewer 显示授权画面。原生 NSH Chat 为会话内的 Design Companion 提供点选。TUI 复用受信任启动入口。 / Standalone NSH Viewer displays authorized frames. Native NSH Chat provides selection for conversation-bound Design Companions. TUI uses the trusted launcher when available. |
+
+原生 Design 点选由 `browser.design_preview` 通过 Desktop IPC 使用独立的 `CaptureElement` 授权。公开的 Viewer grant 发放入口拒绝该权限。 / Native Design selection uses `browser.design_preview` over Desktop IPC and a distinct `CaptureElement` grant. Public Viewer grant issuance refuses that permission. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
 
 ## 2. 验收时的调用链 / Call chains at verification time
 

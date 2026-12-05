@@ -135,10 +135,11 @@ where
         // `Running` row that inflated the concurrent-run count and could
         // spuriously reject a sibling run. `simple.rs` already uses this
         // ordering (its own per-agent `try_start_run` gate, untouched).
-        if !self
+        let claimed = self
             .session_run_registry
-            .try_claim(&request.session_key, run_id)
-        {
+            .admit(&request.session_key, run_id, chat_cancellation)
+            .await?;
+        if !claimed {
             if loop_origin.is_some() {
                 return Err(ExecutionError::AgentBusy(
                     request.session_key.to_key_string(),

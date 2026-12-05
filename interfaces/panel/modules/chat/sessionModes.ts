@@ -1,10 +1,3 @@
-import type { PanelSdk } from "../../shell/sdk";
-
-/** Client-owned display copy for Core's mode catalogue. */
-export const MODE_LABELS: Record<string, [string, string]> = {
-  chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"],
-};
-
 /** The mode catalogue Core publishes through `config.get_tool_permissions`. */
 export type ModeCatalog = { ids: string[]; defaultId: string | null };
 
@@ -41,29 +34,4 @@ export function resolveModeValue(value: string, catalog: ModeCatalog | null):
     };
   }
   return { ok: true, value };
-}
-
-/** The display name of a mode id; an id the client does not know shows as itself. */
-export function modeLabel(id: string, chinese: boolean): string {
-  const label = MODE_LABELS[id];
-  return label ? label[chinese ? 0 : 1] : id;
-}
-
-/**
- * Read Core's mode catalogue. `null` when Core cannot answer, in which case
- * the client leaves the choice to Core.
- */
-export async function readModeCatalog(sdk: PanelSdk): Promise<ModeCatalog | null> {
-  try {
-    const catalog = await sdk.invoke("config.get_tool_permissions") as
-      { mode?: unknown; modes?: unknown } | null;
-    if (!Array.isArray(catalog?.modes)) return null;
-    const ids = catalog.modes
-      .map((row) => (row as { id?: unknown })?.id)
-      .filter((id): id is string => typeof id === "string" && id.length > 0);
-    const defaultId = typeof catalog?.mode === "string" && catalog.mode.length > 0 ? catalog.mode : null;
-    return sdk.active() ? { ids, defaultId } : null;
-  } catch {
-    return null;
-  }
 }

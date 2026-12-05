@@ -1,8 +1,9 @@
-import { cleanup, host, Image, platform, Scroll, signal, Text, View } from "nsh";
+import { cleanup, host, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import { ProjectWorkspace } from "../ProjectWorkspace";
 
 type Artifact = {
   id: string;
@@ -10,6 +11,7 @@ type Artifact = {
   size: number;
   text_preview: boolean;
   image_preview?: boolean;
+  browser_preview?: boolean;
 };
 
 type TextPreview = {
@@ -26,7 +28,10 @@ function isMarkdown(mime: string | undefined) {
   return mediaType === "text/markdown" || mediaType === "text/x-markdown";
 }
 
-export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; close: () => void }) {
+export function ConversationFiles(props: { sessionKey: string; projectId?: string | null; sdk: PanelSdk; close: () => void }) {
+  const workspace = signal(false);
+  const showWorkspace = () => workspace() ? props.projectId : null;
+  const openingBrowser = signal(false);
   const rows = signal<Artifact[] | null>(null);
   const preview = signal<Preview | null>(null);
   const selected = signal<Artifact | null>(null);
@@ -142,6 +147,26 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
 
   const nativeSave = PanelModel.nativeArtifactSaveAvailable();
 
+  async function openInBrowser(row: Artifact) {
+    const origin = props.sdk.connection().browser_origin;
+    if (!active() || !origin || !row.browser_preview || openingBrowser()) return;
+    openingBrowser.set(true);
+    failure.set(null);
+    try {
+      const result = await props.sdk.invoke("artifacts.list", { session_key: props.sessionKey }) as
+        { session_key?: string; items?: { id: string; url: string }[] } | null;
+      if (!active() || props.sdk.connection().browser_origin !== origin) return;
+      const url = result?.session_key === props.sessionKey && result.items?.find(({ id }) => id === row.id)?.url;
+      if (typeof url !== "string" || !url.startsWith("/artifact/")) throw new Error();
+      const { opened } = await openUrl(`${origin}${url}`);
+      if (!opened) throw new Error();
+    } catch {
+      if (active()) failure.set("Could not open this document in a browser.");
+    } finally {
+      if (active()) openingBrowser.set(false);
+    }
+  }
+
   async function download(row: Artifact) {
     if (!active() || downloading()) return;
     downloading.set(true);
@@ -178,60 +203,78 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
     <View class="flex-1 gap-2">
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="font-medium">Conversation files</Text>
-        <Button accessibilityLabel="Refresh conversation files" onPress={() => void refresh()}><Text>Refresh</Text></Button>
-        <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
-        <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
+        <If when={props.projectId}>
+          <Button onPress={() => workspace.set(!workspace())}>
+            <Text>{showWorkspace() ? "Published files" : "Project workspace"}</Text>
+          </Button>
+        </If>
+        <If when={!showWorkspace()}>
+          <Button accessibilityLabel="Refresh conversation files" onPress={() => void refresh()}><Text>Refresh</Text></Button>
+          <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
+          <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
+        </If>
         <Button accessibilityLabel="Close conversation files" onPress={props.close}><Text>Close</Text></Button>
       </View>
-      <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
-      <If when={exportStatus()}><Text accessibilityLiveRegion="polite">{exportStatus()}</Text></If>
-      <If when={selected()} else={
-        <Scroll class="flex-1" scrollbar>
-          <If when={!failure() && rows() === null}><Text>Loading files…</Text></If>
-          <If when={rows()?.length === 0}><Text>No files in this conversation.</Text></If>
-          <Each of={rows() ?? []} key={(row) => row.id}>
-            {(row) => (
-              <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2">
-                <View class="min-w-0 flex-1">
-                  <Text>{row().filename}</Text>
-                  <Text class="text-muted-foreground">{row().size.toLocaleString()} bytes</Text>
-                </View>
-                <If when={row().text_preview || row().image_preview}>
-                  <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
-                </If>
-                <If when={nativeSave || (platform.os === "web" && host.available())}>
-                  <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
-                    onPress={() => void download(row())}><Text>{nativeSave ? "Save As…" : "Download"}</Text></Button>
-                </If>
-              </View>
-            )}
-          </Each>
-        </Scroll>
-      }>
-        {(file) => (
-          <View class="flex-1 gap-2">
-            <Button class="self-start" onPress={clearPreview}><Text>Back to files</Text></Button>
-            <Text class="font-medium">{file().filename}</Text>
-            <If when={preview() === null}><Text>Loading preview…</Text></If>
-            <If when={imageSource()}>
-              {(src) => (
-                <Image src={src()} accessibilityLabel={`Image preview for ${file().filename}`}
-                  class="flex-1 object-contain"
-                  onError={() => failImage(src())} />
-              )}
-            </If>
-            <If when={textPreview()}>
-              {(text) => (
-                <Scroll class="flex-1" scrollbar>
-                  <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>
-                    <TextView markdown={text().content} options={{ html: false, mdx: false }} links="report" selectable />
+      <If when={!showWorkspace()}>
+        <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
+        <If when={exportStatus()}><Text accessibilityLiveRegion="polite">{exportStatus()}</Text></If>
+        <If when={selected()} else={
+          <Scroll class="flex-1" scrollbar>
+            <If when={!failure() && rows() === null}><Text>Loading files…</Text></If>
+            <If when={rows()?.length === 0}><Text>No files in this conversation.</Text></If>
+            <Each of={rows() ?? []} key={(row) => row.id}>
+              {(row) => (
+                <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2">
+                  <View class="min-w-0 flex-1">
+                    <Text>{row().filename}</Text>
+                    <Text class="text-muted-foreground">{row().size.toLocaleString()} bytes</Text>
+                  </View>
+                  <If when={row().text_preview || row().image_preview}>
+                    <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
                   </If>
-                  <If when={text().truncated}><Text class="text-muted-foreground">Preview truncated.</Text></If>
-                </Scroll>
+                  <If when={row().browser_preview && props.sdk.connection().browser_origin}>
+                    <Button accessibilityLabel={`Open ${row().filename} in browser`} disabled={openingBrowser()}
+                      onPress={() => void openInBrowser(row())}><Text>Open in browser</Text></Button>
+                  </If>
+                  <If when={nativeSave || (platform.os === "web" && host.available())}>
+                    <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
+                      onPress={() => void download(row())}><Text>{nativeSave ? "Save As…" : "Download"}</Text></Button>
+                  </If>
+                </View>
               )}
-            </If>
-          </View>
-        )}
+            </Each>
+          </Scroll>
+        }>
+          {(file) => (
+            <View class="flex-1 gap-2">
+              <Button class="self-start" onPress={clearPreview}><Text>Back to files</Text></Button>
+              <Text class="font-medium">{file().filename}</Text>
+              <If when={preview() === null}><Text>Loading preview…</Text></If>
+              <If when={imageSource()}>
+                {(src) => (
+                  <Image src={src()} accessibilityLabel={`Image preview for ${file().filename}`}
+                    class="flex-1 object-contain"
+                    onError={() => failImage(src())} />
+                )}
+              </If>
+              <If when={textPreview()}>
+                {(text) => (
+                  <Scroll class="flex-1" scrollbar>
+                    <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>
+                      <TextView markdown={text().content} options={{ html: false, mdx: false }} links="report" selectable />
+                    </If>
+                    <If when={text().truncated}><Text class="text-muted-foreground">Preview truncated.</Text></If>
+                  </Scroll>
+                )}
+              </If>
+            </View>
+          )}
+        </If>
+      </If>
+      <If when={showWorkspace()}>
+        {(id) => <Each of={[id()]} key={(projectId) => projectId}>
+          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} />}
+        </Each>}
       </If>
     </View>
   );

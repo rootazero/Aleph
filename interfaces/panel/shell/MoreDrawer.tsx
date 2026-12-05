@@ -10,7 +10,7 @@ export type MoreModulesProps = {
   alertCount: () => number;
 };
 
-export function MoreModules(props: MoreModulesProps) {
+export function MoreModules(props: MoreModulesProps & { settingsOpen?: () => boolean }) {
   const slots = () => props.view()?.slots.filter((slot) => slot.state === "live") ?? [];
   const label = (key: string) => props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
   return (
@@ -27,7 +27,7 @@ export function MoreModules(props: MoreModulesProps) {
       <Each of={slots()} key={(slot) => slot.key}>
         {(slot) => (
           <Button
-            class={`w-full justify-start ${props.view()?.layout.active === slot().key ? "bg-muted" : "active:bg-muted"}`}
+            class={`w-full justify-start ${!props.settingsOpen?.() && props.view()?.layout.active === slot().key ? "bg-muted" : "active:bg-muted"}`}
             accessibilityLabel={`More: ${label(slot().key)}`}
             onPress={() => props.navigate(slot().key)}
           >

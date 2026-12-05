@@ -1,6 +1,8 @@
 //! NSH bindings for the read-only Viewer session. The Web host owns browser I/O.
 
-use aleph_protocol::browser_live::{ConsumeFragmentNonceResponse, ExchangeViewerGrantResponse};
+use aleph_protocol::browser_live::{
+    ConsumeFragmentNonceResponse, ExchangeViewerGrantResponse, ViewerWsFrame,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use nsh_core::{prelude::*, JsonValue};
 use serde_json::json;
@@ -114,6 +116,25 @@ impl ViewerModel {
             JsonValue::Null,
             |frame| json!({"src": jpeg_data_url(frame.jpeg())}),
         )
+    }
+
+    /// Decode the same framed image over the authenticated Desktop RPC.
+    pub fn selection_frame(&self, encoded: String) -> JsonValue {
+        if encoded.len() > BINARY_MESSAGE_MAX_BYTES.div_ceil(3) * 4 {
+            return JsonValue::Null;
+        }
+        let Ok(bytes) = STANDARD.decode(encoded) else {
+            return JsonValue::Null;
+        };
+        let Ok(frame) = ViewerWsFrame::decode(&bytes) else {
+            return JsonValue::Null;
+        };
+        json!({
+            "src": jpeg_data_url(&frame.jpeg_payload),
+            "resource_id": frame.header.resource_id,
+            "viewport": frame.header.viewport_css_px,
+            "frame": frame.header.frame_ref(),
+        })
     }
 
     pub fn end(&mut self) -> JsonValue {

@@ -10,8 +10,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use super::ExecutionError;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::events::GatewayEventFrame;
+use crate::gateway::execution_adapter::{ChatRunCancellation, SessionBusy};
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Mutex;
 
@@ -19,6 +21,7 @@ use crate::sync_primitives::Mutex;
 #[derive(Default)]
 pub(super) struct SessionRunRegistry {
     running: Mutex<HashMap<String, String>>,
+    admission: crate::sync_primitives::KeyedAsyncLocks,
     /// Monotonic version stamped under the `running` lock on every effective
     /// claim/release, so a `(seq, keys)` snapshot is internally consistent and
     /// consumers can drop reordered/stale broadcasts.
@@ -54,7 +57,7 @@ impl SessionRunRegistry {
     /// emitted with the just-claimed run already gone — the Panel saw the
     /// release shadow its own claim. Consumers reconstruct ordering from `seq`
     /// alone, so the snapshot MUST be captured atomically with the seq bump in
-    /// `try_claim`/`release` and passed into this helper. The map lock is
+    /// `claim_slot`/`release` and passed into this helper. The map lock is
     /// never held across `publish_frame` (which serializes and broadcasts);
     /// the seq bump + snapshot capture happens under the lock, then the lock
     /// drops and we publish.
@@ -66,9 +69,8 @@ impl SessionRunRegistry {
 
     /// Re-publish the CURRENT running set under a FRESH sequence number.
     ///
-    /// [`Self::try_claim`]'s broadcast is the first statement of
-    /// `ExecutionEngine::admit_run`, several `.await` points before
-    /// `AgentInstance::ensure_session` writes the session's row. The
+    /// [`Self::admit`] broadcasts before `AgentInstance::ensure_session`
+    /// writes the session's row. The
     /// per-connection projection
     /// (`event_visibility::EventVisibilityIndex::project_for`) drops any
     /// element whose row cannot be resolved — the fail-closed direction, and
@@ -94,6 +96,37 @@ impl SessionRunRegistry {
         self.publish_snapshot(seq, snap);
     }
 
+    pub(super) async fn admit(
+        &self,
+        session_key: &SessionKey,
+        run_id: &str,
+        cancellation: Option<&ChatRunCancellation>,
+    ) -> Result<bool, ExecutionError> {
+        let slot = self.admission.slot(&session_key.to_key_string());
+        let _permit = slot.lock().await;
+        if let Some(cancellation) = cancellation {
+            cancellation.check()?;
+        }
+        Ok(self.claim_slot(session_key, run_id))
+    }
+
+    pub(super) async fn lock_idle_session(
+        &self,
+        session_key: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, SessionBusy> {
+        let permit = self.admission.slot(session_key).lock_owned().await;
+        if self.run_id_for(session_key).is_some() {
+            return Err(SessionBusy);
+        }
+        Ok(permit)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn try_claim(&self, session_key: &SessionKey, run_id: &str) -> bool {
+        self.claim_slot(session_key, run_id)
+    }
+
     /// Atomically claim this session's single run slot. `true` = claimed,
     /// `false` = a run is already active on this session (caller routes the
     /// message to the per-session `BusyInputMode` steer/interrupt/queue path).
@@ -101,8 +134,7 @@ impl SessionRunRegistry {
     /// **Audit fix**: the snapshot is captured under the same lock as the
     /// seq bump so a racing `release` cannot erase the claim's broadcast
     /// (see [`Self::publish_snapshot`] for the full TOCTOU description).
-    #[must_use]
-    pub(super) fn try_claim(&self, session_key: &SessionKey, run_id: &str) -> bool {
+    fn claim_slot(&self, session_key: &SessionKey, run_id: &str) -> bool {
         let key = session_key.to_key_string();
         let (seq, snap) = {
             let mut map = self.running.lock().unwrap_or_else(|e| e.into_inner());
@@ -212,6 +244,24 @@ mod tests {
     /// this registry must not contend on.
     fn sk(agent: &str, conv: &str) -> SessionKey {
         SessionKey::peer(agent, conv)
+    }
+
+    #[tokio::test]
+    async fn idle_write_and_run_admission_serialize_only_the_same_session() {
+        let registry = SessionRunRegistry::default();
+        let session = sk("main", "edited");
+        let sibling = sk("main", "other");
+        let key = session.to_key_string();
+        let write = registry.lock_idle_session(&key).await.unwrap();
+        let admission = registry.admit(&session, "new-run", None);
+        let mut admission = std::pin::pin!(admission);
+        assert!(futures::poll!(&mut admission).is_pending());
+        assert!(registry.admit(&sibling, "other-run", None).await.unwrap());
+        drop(write);
+        assert!(admission.await.unwrap());
+        assert!(registry.lock_idle_session(&key).await.is_err());
+        registry.release(&session, "new-run");
+        assert!(registry.lock_idle_session(&key).await.is_ok());
     }
 
     #[test]

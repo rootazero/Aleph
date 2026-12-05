@@ -247,22 +247,6 @@ fn is_active_document(mime: &str) -> bool {
     )
 }
 
-/// Whether Aleph's own renderer produced these bytes.
-///
-/// HTML is only ever served `inline` when the answer is yes: those documents
-/// come from [`crate::export`], which emits no `<script>` at all, so serving
-/// them same-origin as the Panel is safe. HTML that merely *passed through*
-/// Aleph — a file the user uploaded, bytes a tool returned — downloads instead,
-/// whatever it claims to be. The `match` is exhaustive on purpose: a fifth
-/// origin has to answer this question rather than inherit a default.
-const fn is_aleph_rendered(origin: crate::artifacts::ArtifactOrigin) -> bool {
-    use crate::artifacts::ArtifactOrigin as O;
-    match origin {
-        O::Export | O::Deliverable => true,
-        O::Inbound | O::Outbound => false,
-    }
-}
-
 /// `Content-Disposition` for a record.
 ///
 /// Images render in place, and a document Aleph rendered itself — an exported
@@ -273,8 +257,7 @@ const fn is_aleph_rendered(origin: crate::artifacts::ArtifactOrigin) -> bool {
 /// newline reaching a header value verbatim is a breakout.
 fn content_disposition(record: &ArtifactRecord) -> String {
     let base = base_mime(&record.mime_type);
-    let inline =
-        base.starts_with("image/") || (is_aleph_rendered(record.origin) && base == "text/html");
+    let inline = base.starts_with("image/") || record.is_rendered_html();
     let kind = if inline { "inline" } else { "attachment" };
     named_content_disposition(kind, &record.filename)
 }

@@ -3,10 +3,9 @@
 the TSX Panel in the NSH shell over Desktop IPC (macOS) and in Chrome over
 Web v1.
 
-Desktop is driven with System Events keystrokes and clicks; its outcome is
-read back from the shell's storage file and from window screenshots (NSH
-views expose no accessibility tree this script can query). Chrome is driven
-by `web-prefs.cjs`.
+Desktop is driven with System Events keystrokes and macOS accessibility
+labels. The receipt reads the shell's stored preferences and captures window
+screenshots. Chrome is driven by `web-prefs.cjs`.
 
 Reuses the S2 fixture (`qa/nsh_s2_shell/run.py`): temporary HOME/ALEPH_HOME,
 random port (never 18790), self-signed TLS. Never touches an installed service.
@@ -29,23 +28,7 @@ _spec.loader.exec_module(s2)
 
 PREFS_KEY = 'aleph.panel.prefs.v1'
 
-# Settings buttons, in points from the window's top left corner (title bar
-# included), as laid out at the default text size, density and corners. Only
-# changes that move nothing (mode, accent, corners) are clicked before text
-# size, which moves everything below it.
-SETTINGS_CLICKS = [
-    ('Mode Dark', 409, 115),
-    ('Accent Ocean', 346, 167),
-    ('Corners Round', 485, 271),
-    ('Text size Large', 495, 219),
-]
-
-# The palette lists the shell's commands, then one "Open X" per menu entry:
-# palette, settings, scheme, reconnect, nine slots, Overview, Sessions, Chat,
-# Capabilities.
-OPEN_CAPABILITIES_ROW = 16
-
-KEY_ESCAPE, KEY_RETURN, KEY_DOWN, KEY_COMMA = 53, 36, 125, 43
+KEY_ESCAPE, KEY_RETURN, KEY_COMMA = 53, 36, 43
 
 
 def system_events(pid, body):
@@ -94,23 +77,42 @@ def write_prefs(desktop, prefs):
     desktop.storage.write_text(json.dumps(entries), encoding='utf-8')
 
 
-def edit_from_ui(desktop, clicker, shots):
-    """Palette by keyboard, then Settings by mod+, and clicks on its buttons."""
+def press(ax, pid, *choices):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        result = subprocess.run([str(ax), 'list', str(pid)], capture_output=True, text=True, timeout=5)
+        if result.returncode == 0:
+            labels = {label for row in json.loads(result.stdout) for label in row['labels']}
+            choice = next((choice for choice in choices if choice in labels), None)
+            if choice:
+                subprocess.run([str(ax), 'press', str(pid), choice], check=True, timeout=5)
+                return
+        time.sleep(0.2)
+    raise RuntimeError(f'No visible accessibility control for {choices}')
+
+
+def edit_from_ui(desktop, ax, shots):
+    """Open Capabilities from the palette and edit the Appearance page."""
 
     def action(pid):
         shots.append(capture(desktop, pid, 'edit-start'))
         command(pid, 'k')
         shots.append(capture(desktop, pid, 'edit-palette'))
-        key_code(pid, KEY_DOWN, OPEN_CAPABILITIES_ROW)
-        key_code(pid, KEY_RETURN)
-        time.sleep(1)
+        press(ax, pid, 'Open Capabilities', '打开能力')
         shots.append(capture(desktop, pid, 'edit-palette-ran'))
         command(pid, KEY_COMMA)
+        press(ax, pid, 'Settings page: Appearance', '设置页：外观')
         shots.append(capture(desktop, pid, 'edit-settings'))
-        x, y = (int(v) for v in system_events(pid, '  get position of window 1').split(','))
-        for _label, dx, dy in SETTINGS_CLICKS:
-            subprocess.run([str(clicker), str(x + dx), str(y + dy)], check=True, timeout=10)
-            time.sleep(1)
+        press(ax, pid, 'Mode dark')
+        press(ax, pid, 'Mode glass')
+        press(ax, pid, 'Chat tools and pages', '聊天工具与页面')
+        press(ax, pid, 'More: Settings', '更多：设置')
+        press(ax, pid, 'Settings page: Appearance', '设置页：外观')
+        shots.append(capture(desktop, pid, 'edit-glass'))
+        s2.require(stored_prefs(desktop)['appearance']['mode'] == 'glass',
+                   'Desktop did not persist Glass while keeping Settings usable')
+        for control in ('Mode dark', 'Accent ocean', 'Corners round', 'Text size large'):
+            press(ax, pid, control)
 
     return action
 
@@ -161,10 +163,10 @@ def input_source():
     return result.stdout.strip()
 
 
-def desktop_phase(desktop, clicker, gateway, report):
+def desktop_phase(desktop, ax, gateway, report):
     ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
     shots = []
-    phases = [desktop.run('edit', ipc, settle=6, action=edit_from_ui(desktop, clicker, shots))]
+    phases = [desktop.run('edit', ipc, settle=6, action=edit_from_ui(desktop, ax, shots))]
     edited = stored_prefs(desktop)
     s2.require(edited is not None, 'Desktop stored no preferences after the Settings clicks')
     expected = {'mode': 'dark', 'accent': 'ocean', 'roundness': 'round', 'fontScale': 'large'}
@@ -257,7 +259,7 @@ def receipt(args):
             gateway = s2.Gateway(args.server, root, env, port, log)
             try:
                 gateway.start('gw-1.sock')
-                desktop_phase(desktop, args.click, gateway, report)
+                desktop_phase(desktop, args.ax, gateway, report)
                 report['web'] = web_phase(args, gateway, root, env, port, aleph, out)
                 print('PASS web: appearance restore, palette, rebinding, conflict, invalid key, offline Settings',
                       flush=True)
@@ -274,13 +276,13 @@ def main():
     parser.add_argument('--shell', type=Path, required=True, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, required=True, help='compiled qa/nsh_s2_shell/winlist.swift')
-    parser.add_argument('--click', type=Path, required=True, help='compiled qa/nsh_prefs/click.swift')
+    parser.add_argument('--ax', type=Path, required=True, help='compiled qa/nsh_s2_shell/session_restart_ax.swift')
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
     if sys.platform != 'darwin':
         parser.error('the desktop surface is macOS-only')
-    for name in ('server', 'shell', 'web', 'winlist', 'click', 'node_modules'):
+    for name in ('server', 'shell', 'web', 'winlist', 'ax', 'node_modules'):
         setattr(args, name, getattr(args, name).resolve(strict=True))
     receipt(args)
 

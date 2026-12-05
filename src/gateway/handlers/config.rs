@@ -1115,7 +1115,7 @@ struct UpdateToolPermissionsParams {
     #[serde(default)]
     pub exec_tier: Option<String>,
 
-    /// Session usage mode id (`chat` / `work` / `code`) — optional partial
+    /// Session usage mode id (`chat` / `work` / `code` / `design`) — optional partial
     /// update of the global default mode.
     #[serde(default)]
     pub mode: Option<String>,
@@ -1178,14 +1178,15 @@ pub async fn handle_update_tool_permissions(
         Some(id) => match crate::config::types::policies::SessionMode::from_id(id) {
             Some(m) => Some(m),
             None => {
-                let choices = crate::config::types::policies::SessionMode::ALL
-                    .iter()
-                    .map(|mode| mode.id())
-                    .collect::<Vec<_>>();
                 return JsonRpcResponse::error(
                     request.id,
                     INVALID_PARAMS,
-                    format!("Unknown mode '{id}' (expected {})", choices.join(" / ")),
+                    format!(
+                        "Unknown mode '{id}' (expected {})",
+                        crate::config::types::policies::SessionMode::available_ids()
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    ),
                 );
             }
         },

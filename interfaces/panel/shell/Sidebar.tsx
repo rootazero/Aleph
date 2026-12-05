@@ -6,6 +6,8 @@ import { Button } from "nsh/base";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import type { PanelView } from "./view";
+import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
+import { glassChrome } from "./prefs";
 
 const CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
   connecting: "Connecting",
@@ -81,6 +83,7 @@ export function Sidebar(props: SidebarModulesProps & {
   connection: () => ConnectionState;
   onSettings: () => void;
   onMore: () => void;
+  theme: ThemePickerProps;
   pendingApprovals: () => number;
   onWidth?: (width: number) => void;
 }) {
@@ -99,6 +102,7 @@ export function Sidebar(props: SidebarModulesProps & {
   return (
     <View
       class={`${props.compact() ? "w-14" : "w-52"} border-r border-sidebar-border bg-sidebar p-2 ${DENSITY_CLASSES[props.density()].gap}`}
+      style={glassChrome(props.theme.mode())}
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
@@ -120,6 +124,7 @@ export function Sidebar(props: SidebarModulesProps & {
           <Text class="text-muted-foreground">{connectionLabel()}</Text>
         </If>
       </View>
+      <ThemePicker {...props.theme} placement="top" />
       <Button onPress={props.onSettings} accessibilityLabel={settingsText()}
         class={`${row()} ${props.settingsOpen() ? "bg-sidebar-accent" : "active:bg-muted"}`}>
         <Text class="text-sidebar-foreground">{shown(settingsText())}</Text>

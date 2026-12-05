@@ -19,7 +19,7 @@ function languageOption(value: Language): Language {
   return null;
 }
 
-export function GatewayGeneral(props: { sdk: PanelSdk; onLanguage(language: Language): void }) {
+export function GatewayGeneral(props: { sdk: PanelSdk; showHeading: boolean; onLanguage(language: Language): void }) {
   const { sdk } = props;
   const config = signal<GeneralConfig | null>(null);
   const pending = signal(false);
@@ -83,22 +83,30 @@ export function GatewayGeneral(props: { sdk: PanelSdk; onLanguage(language: Lang
   void perform(read);
 
   return (
-    <View class="gap-2">
-      <Text class="text-lg text-foreground">{text("General", "通用")}</Text>
+    <View class="gap-3 rounded-(--radius) border border-border bg-card p-3">
+      <If when={props.showHeading}><Text class="text-lg text-foreground">{text("General", "通用")}</Text></If>
       <If when={config()}>
         <Text class="text-muted-foreground">{text("Language", "语言")}</Text>
         <View class="flex-row flex-wrap gap-2">
           <Each of={options} key={(option) => option.en}>
-            {(option) => <Button accessibilityLabel={text(option().en, option().zh)}
-              disabled={pending() || readRequired() || languageOption(config()?.language ?? null) === option().value}
-              onPress={() => choose(option().value)}>
-              <Text>{text(option().en, option().zh)}</Text>
-            </Button>}
+            {(option) => {
+              const chosen = () => languageOption(config()?.language ?? null) === option().value;
+              const label = () => text(option().en, option().zh);
+              return <Button accessibilityLabel={label()} disabled={pending() || readRequired() || chosen()}
+                class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
+                onPress={() => choose(option().value)}>
+                <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>{chosen() ? `${label()} ✓` : label()}</Text>
+              </Button>;
+            }}
           </Each>
         </View>
-        <Button disabled={pending() || readRequired()} onPress={reload}><Text>{text("Reload configuration", "重载配置")}</Text></Button>
       </If>
-      <Button disabled={pending()} onPress={() => void perform(read)}><Text>{text("Refresh general settings", "刷新通用设置")}</Text></Button>
+      <View class="flex-row flex-wrap gap-2">
+        <If when={config()}><Button disabled={pending() || readRequired()} onPress={reload}
+          class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Reload configuration", "重载配置")}</Text></Button></If>
+        <Button disabled={pending()} onPress={() => void perform(read)}
+          class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Refresh general settings", "刷新通用设置")}</Text></Button>
+      </View>
       <If when={notice()}>{(message) => <Text accessibilityLiveRegion="polite">{message()}</Text>}</If>
       <If when={error()}>{(message) => <Text class="text-destructive" accessibilityLiveRegion="polite">{message()}</Text>}</If>
     </View>

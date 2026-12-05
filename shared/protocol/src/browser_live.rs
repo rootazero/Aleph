@@ -324,6 +324,100 @@ pub enum ViewerClientMessage {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewerFrameRef {
+    pub connection_epoch: u64,
+    pub stream_epoch: u64,
+    pub seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureElementRequest {
+    pub resource_id: String,
+    pub frame: ViewerFrameRef,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl CaptureElementRequest {
+    pub fn matches_frame(&self, header: &ViewerWsFrameHeader) -> bool {
+        self.resource_id == header.resource_id
+            && self.frame == header.frame_ref()
+            && (0.0..f64::from(header.viewport_css_px.width)).contains(&self.x)
+            && (0.0..f64::from(header.viewport_css_px.height)).contains(&self.y)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CssRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+// Base64 and its JSON envelope must fit the viewer and draft transports.
+pub const MAX_CAPTURE_IMAGE_BASE64: usize = 240 * 1024;
+pub const DESIGN_PREVIEW_METHOD: &str = "browser.design_preview";
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesignPreviewRequest {
+    pub session_key: String,
+    pub operation: DesignPreviewOperation,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesignPreviewOperation {
+    List,
+    Decide {
+        request: DecideResourceRequest,
+    },
+    Open {
+        resource_id: String,
+    },
+    Frame {
+        viewer_id: String,
+    },
+    Capture {
+        viewer_id: String,
+        request: CaptureElementRequest,
+    },
+    Close {
+        viewer_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CaptureScreenshot {
+    Image { jpeg_base64: String },
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureElementResult {
+    pub locator: String,
+    pub page_url: String,
+    pub bounds: CssRect,
+    pub screenshot: CaptureScreenshot,
+}
+
+impl ViewerWsFrameHeader {
+    pub fn frame_ref(&self) -> ViewerFrameRef {
+        ViewerFrameRef {
+            connection_epoch: self.connection_epoch,
+            stream_epoch: self.stream_epoch,
+            seq: self.seq,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InputRejectReason {
     StaleConnection,
@@ -363,6 +457,7 @@ pub enum ViewerPermission {
     Frames,
     HumanInput,
     Navigate,
+    CaptureElement,
 }
 
 fn serialize_permissions<S>(
@@ -389,7 +484,7 @@ where
     let permissions = Vec::<ViewerPermission>::deserialize(deserializer)?;
     if permissions.windows(2).any(|pair| pair[0] >= pair[1]) {
         return Err(<D::Error as serde::de::Error>::custom(
-            "viewer permissions must be unique and ordered frames, human_input, navigate",
+            "viewer permissions must be unique and in canonical order",
         ));
     }
     Ok(permissions)
@@ -1143,6 +1238,71 @@ mod tests {
         let encoded = serde_json::to_vec(value).expect("serialize wire value");
         let decoded = serde_json::from_slice::<T>(&encoded).expect("deserialize wire value");
         assert_eq!(&decoded, value);
+    }
+
+    #[test]
+    fn element_selection_requires_the_exact_displayed_frame_and_a_finite_point() {
+        let header = ViewerWsFrameHeader {
+            version: 1,
+            resource_id: "resource-5".into(),
+            binding: viewer_binding(),
+            connection_epoch: 11,
+            stream_epoch: 13,
+            seq: 17,
+            captured_at_ms: 1_799_000_000_000,
+            viewport_css_px: ViewportCssPx {
+                width: 1280,
+                height: 720,
+            },
+            content_type: "image/jpeg".into(),
+        };
+        let request = CaptureElementRequest {
+            resource_id: header.resource_id.clone(),
+            frame: header.frame_ref(),
+            x: 1279.5,
+            y: 719.5,
+        };
+        round_trip(&request);
+        assert!(request.matches_frame(&header));
+        for (x, y) in [
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+            (-0.1, 0.0),
+            (1280.0, 0.0),
+            (0.0, 720.0),
+        ] {
+            assert!(!CaptureElementRequest {
+                x,
+                y,
+                ..request.clone()
+            }
+            .matches_frame(&header));
+        }
+        for frame in [
+            ViewerFrameRef {
+                connection_epoch: 12,
+                ..request.frame
+            },
+            ViewerFrameRef {
+                stream_epoch: 14,
+                ..request.frame
+            },
+            ViewerFrameRef {
+                seq: 16,
+                ..request.frame
+            },
+        ] {
+            assert!(!CaptureElementRequest {
+                frame,
+                ..request.clone()
+            }
+            .matches_frame(&header));
+        }
+        assert!(!CaptureElementRequest {
+            resource_id: "resource-6".into(),
+            ..request
+        }
+        .matches_frame(&header));
     }
 
     #[test]

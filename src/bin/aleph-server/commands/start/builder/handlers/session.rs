@@ -130,12 +130,17 @@ pub(in crate::commands::start) fn register_session_handlers(
         session_handlers::handle_set_project_root_db,
         session_store
     );
-    register_handler!(
-        server,
-        "sessions.patch",
-        session_handlers::handle_patch_db,
-        session_store
-    );
+    {
+        let store = Arc::clone(session_store);
+        let runs = run_manager.clone();
+        server
+            .handlers_mut()
+            .register("sessions.patch", move |req| {
+                let store = Arc::clone(&store);
+                let runs = runs.clone();
+                async move { session_handlers::handle_patch_db(req, store, runs).await }
+            });
+    }
     register_handler!(
         server,
         "sessions.preview",

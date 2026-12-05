@@ -195,6 +195,55 @@ fn pending_redaction_resource_cannot_be_issued() {
 }
 
 #[test]
+fn capture_requires_matching_owned_design_resource() {
+    let f = fixture(Duration::from_secs(600));
+    let issue = |user, session, resource: &PreviewResource| {
+        f.state
+            .issue_selection(user, session, resource.resource_id.clone())
+    };
+    assert!(issue(USER, "session-one", &f.resource).is_err());
+    let mut design = f.draft.clone();
+    design.kind = PreviewKind::DesignCompanion;
+    design.source = PreviewSource::ManagedTool;
+    design.redaction = RedactionStatus::Pending;
+    let pending = f.resources.publish(design.clone()).unwrap();
+    assert_eq!(
+        f.state.design_resources(USER, "session-one"),
+        vec![pending.clone()]
+    );
+    assert!(issue(USER, "session-one", &pending).is_err());
+
+    design.redaction = RedactionStatus::Safe;
+    let resource = f.resources.publish(design).unwrap();
+    assert!(f
+        .state
+        .design_resources("another-user", "session-one")
+        .is_empty());
+    assert!(f.state.design_resources(USER, "session-two").is_empty());
+    assert!(issue("another-user", "session-one", &resource).is_err());
+    assert!(issue(USER, "session-two", &resource).is_err());
+    assert!(f
+        .state
+        .issue(
+            USER,
+            request(
+                &resource,
+                vec![ViewerPermission::Frames, ViewerPermission::CaptureElement]
+            )
+        )
+        .is_err());
+    let grant = issue(USER, "session-one", &resource).unwrap();
+    assert_eq!(
+        grant.permissions,
+        vec![ViewerPermission::Frames, ViewerPermission::CaptureElement]
+    );
+    f.resources
+        .close(&resource.resource_id, ClosedReason::TargetClosed)
+        .unwrap();
+    assert!(issue(USER, "session-one", &resource).is_err());
+}
+
+#[test]
 fn permissions_narrow_without_implicitly_adding_frames_and_ttl_clamps() {
     let f = fixture(Duration::from_secs(600));
     for permissions in [
@@ -251,7 +300,11 @@ fn issue_recheck_revokes_minted_grant_on_close_or_revision_change() {
         let f = fixture(Duration::from_secs(600));
         let (resource, grant) = f
             .state
-            .mint(USER, request(&f.resource, vec![ViewerPermission::Frames]))
+            .mint(
+                USER,
+                request(&f.resource, vec![ViewerPermission::Frames]),
+                None,
+            )
             .unwrap();
         let id = grant.grant_id.clone();
         let nonce = grant.nonce.clone();

@@ -12,6 +12,7 @@ mod browser_workspace;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;
+mod design_preview;
 mod flood_guard;
 pub(crate) mod handler;
 mod metrics_endpoint;

@@ -1,5 +1,6 @@
 import { expect, test } from "nsh/test";
-import { modeLabel, parseModeCommand, resolveModeValue } from "./sessionModes";
+import { modeLabel } from "./modeCommands";
+import { parseModeCommand, resolveModeValue } from "./sessionModes";
 
 test("the mode command matches exactly", () => {
   expect(parseModeCommand("/mode")).toEqual({ kind: "help" });
@@ -33,5 +34,6 @@ test("an unreadable catalogue leaves the choice to Core", () => {
 test("a mode label falls back to the id Core named", () => {
   expect(modeLabel("code", false)).toBe("Code");
   expect(modeLabel("code", true)).toBe("编程");
-  expect(modeLabel("design", false)).toBe("design");
+  expect(modeLabel("design", false)).toBe("Design");
+  expect(modeLabel("future", false)).toBe("future");
 });

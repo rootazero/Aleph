@@ -46,48 +46,24 @@
 //! directory is already a diagnosed fault (`doctor`'s
 //! `core/duplicate-instance`), not a case to be locked against here.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use crate::gateway::session_store::error::SessionStoreError;
 use crate::gateway::session_store::types::SessionMetadata;
-
-/// Prune dead slots once the table reaches this size.
-///
-/// A slot whose `Arc` is gone has no live critical section, so dropping it
-/// cannot split a lock in two. The bound only exists so a long-lived server
-/// that touches many short-lived sessions does not accumulate one `Weak` per
-/// key forever.
-const PRUNE_AT: usize = 128;
+use crate::sync_primitives::KeyedAsyncLocks;
 
 /// Per-session-key write locks for `metadata.json`.
 #[derive(Debug, Default)]
-pub(crate) struct MetaLocks {
-    slots: std::sync::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
-}
+pub(crate) struct MetaLocks(KeyedAsyncLocks);
 
 impl MetaLocks {
-    pub(crate) fn new() -> Self {
-        Self::default()
+    fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.0.slot(key)
     }
 
-    /// Resolve the lock for `key`, creating it if no live holder exists.
-    ///
-    /// Upgrade-or-insert happens under the table's own mutex, so two tasks
-    /// racing on the same key always end up with the same `Arc` — the check
-    /// and the insert cannot interleave.
-    fn slot(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(live) = slots.get(key).and_then(Weak::upgrade) {
-            return live;
-        }
-        if slots.len() >= PRUNE_AT {
-            slots.retain(|_, w| w.strong_count() > 0);
-        }
-        let fresh = Arc::new(tokio::sync::Mutex::new(()));
-        slots.insert(key.to_string(), Arc::downgrade(&fresh));
-        fresh
+    pub(crate) fn new() -> Self {
+        Self::default()
     }
 
     /// Exclude metadata and directory mutations for a key, without reading the document.
@@ -126,7 +102,7 @@ impl MetaLocks {
     /// pruning bound.
     #[cfg(test)]
     pub(crate) fn slot_count(&self) -> usize {
-        self.slots.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.0.slot_count()
     }
 }
 
@@ -420,11 +396,11 @@ mod tests {
     #[tokio::test]
     async fn dead_slots_are_reclaimed() {
         let locks = MetaLocks::new();
-        for i in 0..(PRUNE_AT * 3) {
+        for i in 0..(KeyedAsyncLocks::PRUNE_AT * 3) {
             drop(locks.slot(&format!("agent:main:s{i}")));
         }
         assert!(
-            locks.slot_count() <= PRUNE_AT,
+            locks.slot_count() <= KeyedAsyncLocks::PRUNE_AT,
             "slot table kept {} entries",
             locks.slot_count()
         );

@@ -196,7 +196,7 @@ pub(super) struct PreparedProviderViewer {
 }
 
 impl PreparedProviderViewer {
-    fn current(&self) -> bool {
+    pub(super) fn current(&self) -> bool {
         let attachment = &self.transport.attachment;
         !*self.transport.close.borrow()
             && !self.transport.lease.is_closed()
@@ -206,6 +206,39 @@ impl PreparedProviderViewer {
                 &attachment.binding.target,
                 attachment.generation,
             ) == Some(attachment.document_epoch)
+    }
+
+    pub(super) fn close_signal(&self) -> watch::Sender<bool> {
+        self.transport.close.clone()
+    }
+
+    pub(super) async fn selection(
+        &self,
+        input: ViewerInput,
+    ) -> Result<ViewerInputReply, BrowserError> {
+        let unavailable = || BrowserError::ActionFailed("preview is no longer available".into());
+        let mut revoked = self.transport.close.subscribe();
+        if !self.current() {
+            return Err(unavailable());
+        }
+        let request = Request::ViewerInput {
+            attachment: self.transport.attachment.clone(),
+            input,
+        };
+        let reply = tokio::select! {
+            biased;
+            _ = revoked.changed() => return Err(unavailable()),
+            result = tokio::time::timeout(CONTROL_TIMEOUT, self.transport.runtime.execute(&self.transport.lease, request)) => result,
+        };
+        if !self.current() {
+            return Err(unavailable());
+        }
+        match reply {
+            Ok(Ok(Reply::ViewerInput { result })) => Ok(result),
+            _ => Err(BrowserError::ActionFailed(
+                "preview changed or could not be captured; refresh it and try again".into(),
+            )),
+        }
     }
 
     pub async fn run(mut self, socket: &mut WebSocket, grants: &ViewerGrantStore, grant_id: &str) {
