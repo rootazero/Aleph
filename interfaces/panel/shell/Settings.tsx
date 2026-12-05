@@ -32,7 +32,7 @@ import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, MATERIALS, THEME_MODES } from "./prefs";
 
 const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
-import type { PanelView } from "./view";
+import type { LayoutSave, PanelView } from "./view";
 
 /** One command's row on the Shortcuts list. */
 export type ShortcutRow = {
@@ -117,6 +117,7 @@ const AXES: Axis[] = [
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
+import { PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
@@ -135,6 +136,8 @@ export function Settings(props: {
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
   onHidden: (key: string, hidden: boolean) => void;
+  layoutSave: () => LayoutSave;
+  onRetryLayout: () => void;
   shortcuts: () => ShortcutRow[];
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
@@ -187,7 +190,7 @@ export function Settings(props: {
           </Button>
         </If>
         <If when={page}>
-          <Text class="mb-2 text-2xl font-bold text-foreground">
+          <Text class={`mb-2 ${PANEL_HEADING}`}>
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
         </If>
@@ -306,13 +309,16 @@ export function Settings(props: {
           </Each>
         </If>
         <If when={shows("menu")}>
-          <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
-            {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
+          <If when={props.view()} else={<Text class="text-muted-foreground">
+            {props.chinese() ? "连接 Aleph 后可调整页签。" : "Connect to Aleph to arrange the menu."}
+          </Text>}>
+            {(current) => <LayoutEditor view={current()} chinese={props.chinese} save={props.layoutSave}
+              onRetry={props.onRetryLayout} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
         </If>
         <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
-        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
         <If when={sdk && shows("plugins")}>
           {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}

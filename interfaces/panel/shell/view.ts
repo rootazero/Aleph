@@ -18,6 +18,8 @@ export type Slot = {
   renderer: "tsx" | "dom";
 };
 
+export type LayoutSave = "idle" | "saving" | "saved" | "failed" | "unread";
+
 export type PanelView = {
   revision: number;
   projectGeneration: number;

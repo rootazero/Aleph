@@ -456,6 +456,24 @@ fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
         tokens.insert(name.to_owned(), Value::from(palette.primary));
     }
     tokens.insert("sidebar-accent".to_owned(), Value::from(palette.selected));
+    // sRGB equivalents of the original Panel's OKLCH surface and text roles.
+    for (name, light, dark_color) in [
+        ("background", "#f8fbfb", "#0e0911"),
+        ("sidebar", "#f4f7f9", "#0a050f"),
+        ("card", "#ffffff", "#1f1924"),
+        ("popover", "#fafcfd", "#1a151e"),
+        ("muted", "#edf1f2", "#1d1821"),
+        ("accent", "#edf1f2", "#1d1821"),
+        ("border", "#dadfe1", "#332e38"),
+        ("sidebar-border", "#dadfe1", "#332e38"),
+        ("input", "#dadfe1", "#332e38"),
+        ("muted-foreground", "#595f61", "#828789"),
+    ] {
+        tokens.insert(name.to_owned(), Value::from(if dark { dark_color } else { light }));
+    }
+    for name in ["foreground", "sidebar-foreground", "card-foreground", "popover-foreground", "accent-foreground"] {
+        tokens.insert(name.to_owned(), Value::from(if dark { "#f2f6f7" } else { "#18141b" }));
+    }
     for name in ["primary-foreground", "sidebar-primary-foreground"] {
         tokens.insert(name.to_owned(), Value::from(palette.on_primary));
     }

@@ -1,5 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Input } from "nsh/base";
+import { PANEL_FIELD, SidebarAction, SidebarLabel } from "./panelLook";
 import { SETTINGS_GROUPS, settingsPage, type SettingsSection } from "./settingsSections";
 
 export function SettingsSidebar(props: {
@@ -25,11 +26,10 @@ export function SettingsSidebar(props: {
               {(page) => {
                 const active = () => settingsPage(props.section())?.[0] === page()[0];
                 const label = () => page()[locale() + 1];
-                return <Button accessibilityLabel={`${props.chinese() ? "设置页：" : "Settings page: "}${label()}`}
-                  accessibilityState={{ selected: active() }} onPress={() => props.select(page()[0])}
-                  class={`w-full justify-start rounded-(--radius) px-2 py-1.5 ${active() ? "bg-sidebar-accent" : "hover:bg-muted focus-visible:bg-muted"}`}>
-                  <Text class="text-sm text-sidebar-foreground">{label()}</Text>
-                </Button>;
+                return <SidebarAction label={`${props.chinese() ? "设置页：" : "Settings page: "}${label()}`}
+                  selected={active()} onPress={() => props.select(page()[0])}>
+                  <SidebarLabel>{label()}</SidebarLabel>
+                </SidebarAction>;
               }}
             </Each>
           </View>}
@@ -41,13 +41,12 @@ export function SettingsSidebar(props: {
 
   return <View class={props.inline ? "gap-2" : "flex-1 min-h-0 gap-2"}>
     <If when={!props.inline}>
-      <Button accessibilityLabel={props.chinese() ? "设置页：概览" : "Settings page: Overview"}
-        accessibilityState={{ selected: props.section() === "all" }} onPress={() => props.select("all")}
-        class={`w-full justify-start rounded-(--radius) px-2 py-1.5 ${props.section() === "all" ? "bg-sidebar-accent" : "hover:bg-muted focus-visible:bg-muted"}`}>
-        <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "概览" : "Overview"}</Text>
-      </Button>
+      <SidebarAction label={props.chinese() ? "设置页：概览" : "Settings page: Overview"}
+        selected={props.section() === "all"} onPress={() => props.select("all")}>
+        <SidebarLabel>{props.chinese() ? "概览" : "Overview"}</SidebarLabel>
+      </SidebarAction>
     </If>
-    <Input class="rounded-(--radius) border border-sidebar-border bg-background px-2 py-1.5 text-sm text-foreground"
+    <Input class={PANEL_FIELD}
       accessibilityLabel={searchLabel()} placeholder={searchLabel()} value={query()} onChange={({ value }) => query.set(value)} />
     <If when={props.inline} else={<Scroll class="flex-1 min-h-0" scrollbar>{pageList()}</Scroll>}>
       {pageList()}
