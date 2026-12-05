@@ -31,7 +31,7 @@ export function ChatSidebar(props: MoreModulesProps & {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const row = "flex-row items-center justify-start gap-2 rounded-lg px-2 py-1 hover:bg-muted focus-visible:bg-muted";
   return (
-    <View class="w-[230px] shrink-0 gap-1.5 border-r border-sidebar-border bg-sidebar px-2 pb-1" style={glassChrome(props.theme.mode()) ?? workbenchPalette()?.sidebar}
+    <View class="w-[230px] shrink-0 gap-1.5 border-r border-sidebar-border bg-sidebar px-2 pb-1" style={glassChrome(props.theme.mode(), props.theme.material()) ?? workbenchPalette(props.theme.material())?.sidebar}
       onLayout={({ bounds }) => props.onWidth(bounds.size.width)} testID="desktop-chat-sidebar">
       <View class="flex-row items-center gap-2 px-1 py-1">
         <View class="size-5 items-center justify-center rounded-full" style={{ backgroundColor: "#2874b6" }}>
@@ -84,7 +84,7 @@ export function ChatSidebar(props: MoreModulesProps & {
         <Popover open={menuOpen()} onOpenChange={({ open }) => menuOpen.set(open)}
           placement="top" align="start" offset={4} margin={4}
           popupClass="rounded-lg border border-sidebar-border bg-popover p-1 shadow-lg"
-          popupStyle={{ width: menuWidth(), ...glassChrome(props.theme.mode()) }}
+          popupStyle={{ width: menuWidth(), ...glassChrome(props.theme.mode(), props.theme.material()) }}
           trigger={
             <Button class={row} accessibilityLabel={label("聊天工具与页面", "Chat tools and pages")}>
               <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? label("聊天", "Chat")}</Text>

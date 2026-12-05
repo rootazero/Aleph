@@ -1076,6 +1076,28 @@ test("settings general renders native autostart receipts independently of Gatewa
   expect(web.host.calls().filter((call) => call.name.startsWith("aleph.autostart."))).toEqual([]);
 });
 
+test("settings appearance keeps Glass and material independent", async () => {
+  const original = JSON.stringify({ version: 1, appearance: { mode: "glass" } });
+  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: original } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("Glass ✓");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.material).toBe(undefined);
+  await app.press("label:Material liquid");
+  await app.waitFor("Liquid Glass ✓");
+  const saved = (await app.storage())[PREFS_KEY];
+  expect(JSON.parse(saved).appearance).toMatchObject({ mode: "glass", material: "liquid" });
+
+  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: saved } });
+  await web.host.send("aleph.route.changed", { settings: "appearance" });
+  await web.waitFor("Liquid Glass ✓");
+  await web.waitFor("Glass ✓");
+  await web.press("label:Mode light");
+  await web.press("label:Material aurora");
+  await web.waitFor("Light ✓");
+  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+});
+
 test("theme picker and Appearance apply one Panel theme", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");

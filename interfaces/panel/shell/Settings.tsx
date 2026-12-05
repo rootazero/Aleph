@@ -28,7 +28,7 @@ import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
-import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, THEME_MODES } from "./prefs";
+import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, MATERIALS, THEME_MODES } from "./prefs";
 
 const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
 import type { PanelView } from "./view";
@@ -45,6 +45,7 @@ export type ShortcutRow = {
 type Axis = {
   axis: keyof Prefs["appearance"];
   title: string;
+  chinese?: string;
   options: readonly { value: string; label: string; chinese?: string }[];
 };
 
@@ -52,7 +53,14 @@ const AXES: Axis[] = [
   {
     axis: "mode",
     title: "Mode",
+    chinese: "模式",
     options: THEME_MODES,
+  },
+  {
+    axis: "material",
+    title: "Material",
+    chinese: "材质",
+    options: MATERIALS,
   },
   {
     axis: "accent",
@@ -232,11 +240,12 @@ export function Settings(props: {
           <Each of={AXES} key={(axis) => axis.axis}>
             {(axis) => (
               <View class={`rounded-(--radius) border border-border bg-card p-3 ${gap()}`}>
-                <Text class="text-muted-foreground">{axis().title}</Text>
+                <Text class="text-muted-foreground">{props.chinese() ? axis().chinese ?? axis().title : axis().title}</Text>
                 <View class={`flex-row flex-wrap ${gap()}`}>
                   <Each of={axis().options} key={(option) => option.value}>
                     {(option) => {
-                      const chosen = () => props.prefs().appearance[axis().axis] === option().value;
+                      const chosen = () => (props.prefs().appearance[axis().axis] ?? "default") === option().value;
+                      const label = () => props.chinese() ? option().chinese ?? option().label : option().label;
                       return (
                         <Button
                           accessibilityLabel={`${axis().title} ${option().value}`}
@@ -244,7 +253,7 @@ export function Settings(props: {
                           class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
                         >
                           <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
-                            {chosen() ? `${option().label} ✓` : option().label}
+                            {chosen() ? `${label()} ✓` : label()}
                           </Text>
                         </Button>
                       );

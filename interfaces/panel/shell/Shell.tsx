@@ -357,6 +357,7 @@ export function Shell() {
 
   const themePicker = {
     mode: () => prefs()?.appearance.mode ?? "system" as const,
+    material: () => prefs()?.appearance.material,
     chinese,
     select: (mode: Prefs["appearance"]["mode"]) => changeAppearance("mode", mode),
   };
@@ -582,6 +583,7 @@ export function Shell() {
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
   const desktopChatControls = {
     chinese,
+    material: themePicker.material,
     showSidebar: chatSidebarOpen,
     toggleSidebar: () => chatSidebarOpen.update((open) => !open),
     openAlerts: () => showPhoneOverlay("alerts"),
@@ -596,7 +598,7 @@ export function Shell() {
   if (platform.os !== "web" && host.available()) {
     effect(() => {
       const width = prefs() && !readerMode() && (!desktopWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
-      const colors = desktopWorkbench() ? workbenchPalette()?.chrome : undefined;
+      const colors = desktopWorkbench() ? workbenchPalette(themePicker.material())?.chrome : undefined;
       void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark", colors }).catch(() => {});
     });
   }
