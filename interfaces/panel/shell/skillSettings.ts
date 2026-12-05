@@ -16,7 +16,8 @@ export type SkillStatus = {
   install_options?: { id: string; label: string }[];
   [key: string]: unknown;
 };
-type CatalogResult = { skills: SkillStatus[]; catalog?: string };
+type CatalogResult = { skills: SkillStatus[]; catalog?: string; catalog_revision?: number | null };
+type CatalogEvent = { scope?: string; detail?: { state?: string; catalog_revision?: number } };
 type Change = { enabled: boolean } | { scope: SkillScope } | { api_key: string };
 type Transaction = { id: number; connection: object };
 
@@ -26,12 +27,13 @@ export function createSkillSettings(sdk: PanelSdk) {
   const busy = signal(false);
   const issue = signal("");
   const manageable = () => sdk.active() && catalog() === "ready" && skills().length > 0;
-  const activation = createCapabilitySettings(sdk, manageable);
+  const activation = createCapabilitySettings(sdk, manageable, false);
   let disposed = false;
   let epoch = 0;
   let transaction: Transaction | null = null;
   let queuedRead: boolean | null = null;
-  let eventPending = false;
+  let eventPending: boolean | number = false;
+  let coveredRevision: number | null = null;
 
   const active = () => !disposed && sdk.active();
   const current = (request: Transaction) => active() && transaction === request &&
@@ -41,6 +43,8 @@ export function createSkillSettings(sdk: PanelSdk) {
     if (!Array.isArray(result?.skills)) throw new Error("Invalid skill status");
     skills.set(result.skills);
     catalog.set(result.catalog ?? "ready");
+    coveredRevision = catalog() === "ready" && Number.isSafeInteger(result.catalog_revision)
+      ? result.catalog_revision! : null;
     if (manageable()) void activation.refresh();
   }
 
@@ -56,6 +60,7 @@ export function createSkillSettings(sdk: PanelSdk) {
       ) as CatalogResult;
       if (!current(request)) return;
       apply(result);
+      return result;
     } catch (error) {
       if (!current(request)) return;
       issue.set(error instanceof RpcError && error.code === -32000
@@ -64,12 +69,12 @@ export function createSkillSettings(sdk: PanelSdk) {
     }
   }
 
-  function begin(): Transaction | null {
+  function begin(clearIssue = true): Transaction | null {
     if (!active() || transaction) return null;
     const request = { id: ++epoch, connection: sdk.connectionScope() };
     transaction = request;
     busy.set(true);
-    issue.set("");
+    if (clearIssue) issue.set("");
     return request;
   }
 
@@ -80,7 +85,8 @@ export function createSkillSettings(sdk: PanelSdk) {
     if (!active()) return;
     const nextRead = queuedRead;
     queuedRead = null;
-    const nextEvent = eventPending && catalog() === "ready";
+    const nextEvent = eventPending === true ||
+      (typeof eventPending === "number" && (coveredRevision === null || eventPending > coveredRevision));
     eventPending = false;
     // One authoritative read covers every passive event observed by this transaction.
     if (nextRead !== null) void read(nextRead);
@@ -93,7 +99,7 @@ export function createSkillSettings(sdk: PanelSdk) {
       queuedRead = queuedRead === null ? refresh : queuedRead || refresh;
       return;
     }
-    const request = begin();
+    const request = begin(refresh);
     if (!request) return;
     try {
       await performRead(request, refresh);
@@ -122,12 +128,11 @@ export function createSkillSettings(sdk: PanelSdk) {
       project(result.skill);
       return;
     }
-    await performRead(request, false);
-    if (!current(request)) return;
-    // This authoritative snapshot also covers events queued during the write.
-    // Do not launch another read in release(), which would clear a mismatch.
+    // Read from Core after all events received so far. Later events retain their revisions.
     eventPending = false;
-    const confirmed = skills().find((row) => row.id === skillId);
+    const snapshot = await performRead(request, false);
+    if (!current(request)) return;
+    const confirmed = snapshot?.skills.find((row) => row.id === skillId);
     if (!matchingReceipt(confirmed, skillId, change)) {
       throw new Error("The Gateway did not confirm the requested skill setting.");
     }
@@ -199,17 +204,25 @@ export function createSkillSettings(sdk: PanelSdk) {
     }
   }
 
-  const requestPassiveRead = () => {
-    if (transaction) eventPending = true;
-    else if (catalog() === "ready") void read(false);
-  };
   const off = sdk.on("tools.changed", ({ topic, data }) => {
-    if (topic === "tools.changed" && (data as { scope?: string } | null)?.scope === "skills") requestPassiveRead();
+    const event = data as CatalogEvent | null;
+    if (topic !== "tools.changed" || event?.scope !== "skills" || event.detail?.state === "Starting") return;
+    const revision = event.detail?.catalog_revision;
+    const versioned = event.detail?.state === "Ready" && typeof revision === "number" && Number.isSafeInteger(revision);
+    if (versioned && coveredRevision !== null && revision <= coveredRevision) return;
+    if (!transaction) {
+      if (event.detail?.state || catalog() === "ready") void read(false);
+    } else if (!versioned) {
+      eventPending = true;
+    } else if (eventPending !== true) {
+      eventPending = Math.max(eventPending || 0, revision);
+    }
   });
   const offStale = sdk.on("connection.stale", () => {
     // A passive status read is safe in every catalog state and is required to
     // establish the replacement connection before any activation list read.
     if (!active()) return;
+    coveredRevision = null;
     if (transaction) {
       queuedRead = queuedRead === null ? false : queuedRead;
       eventPending = false;
@@ -222,6 +235,7 @@ export function createSkillSettings(sdk: PanelSdk) {
     transaction = null;
     queuedRead = null;
     eventPending = false;
+    coveredRevision = null;
     busy.set(false);
   });
   void read(false);

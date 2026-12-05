@@ -6,7 +6,7 @@ import {
   type CapabilitySetting,
 } from "./capabilitySettings";
 
-export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean = () => true) {
+export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean = () => true, observeChanges = true) {
   const items = signal<CapabilitySetting[]>([]);
   const loading = signal(true);
   const loadError = signal("");
@@ -77,12 +77,12 @@ export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean =
       // The notice and authoritative readback are owned by setWithReceipt.
     }
   };
-  const unsubscribe = sdk.on("config.changed", () => { if (canLoad()) void refresh(); });
-  const unsubscribeStale = sdk.on("connection.stale", () => { if (canLoad()) void refresh(); });
+  const unsubscribe = observeChanges ? sdk.on("config.changed", () => { if (canLoad()) void refresh(); }) : undefined;
+  const unsubscribeStale = observeChanges ? sdk.on("connection.stale", () => { if (canLoad()) void refresh(); }) : undefined;
   cleanup(() => {
     active = false;
-    unsubscribe();
-    unsubscribeStale();
+    unsubscribe?.();
+    unsubscribeStale?.();
   });
   if (canLoad()) void refresh();
   return { items, loading, loadError, unsupported, writing, notice, refresh, set, setWithReceipt };
