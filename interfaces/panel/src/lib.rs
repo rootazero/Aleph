@@ -508,12 +508,14 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-type ArtifactSaveFuture =
+type FileSaveFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
 use aleph_protocol::artifact::ArtifactSource;
 
-type ArtifactSaver = fn(String, String, ArtifactSource) -> ArtifactSaveFuture;
+type ArtifactSaver = fn(String, String, ArtifactSource) -> FileSaveFuture;
+type MemoryExportSaver = fn(String) -> FileSaveFuture;
 static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
+static MEMORY_EXPORT_SAVER: std::sync::OnceLock<MemoryExportSaver> = std::sync::OnceLock::new();
 
 async fn save_artifact(
     session_key: String,
@@ -529,6 +531,10 @@ async fn save_artifact(
 /// Install the desktop host operation for a user-selected artifact destination.
 pub fn install_artifact_saver(saver: ArtifactSaver) {
     let _ = ARTIFACT_SAVER.set(saver);
+}
+
+pub fn install_memory_export_saver(saver: MemoryExportSaver) {
+    let _ = MEMORY_EXPORT_SAVER.set(saver);
 }
 
 /// The Panel model the TSX shell reads: projection, layout and its edits.
@@ -703,6 +709,16 @@ impl PanelModel {
 
     pub fn native_artifact_save_available() -> bool {
         ARTIFACT_SAVER.get().is_some()
+    }
+
+    pub fn native_memory_export_available() -> bool {
+        MEMORY_EXPORT_SAVER.get().is_some()
+    }
+
+    /// Returns false if the user cancels the native save dialog.
+    pub async fn save_native_memory_export(content: String) -> Result<bool, String> {
+        let saver = MEMORY_EXPORT_SAVER.get().ok_or("Native file saving is unavailable")?;
+        saver(content).await
     }
 
     /// Returns false if the user cancels the native save dialog.

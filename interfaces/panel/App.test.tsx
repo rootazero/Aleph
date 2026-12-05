@@ -2711,6 +2711,38 @@ test("Creating a project waits for Core and refreshes the returned project", asy
   expect(rpcCalls(app, "projects.get")).toBe(1);
 });
 
+test("Agent directory filters authorized channel bindings and keeps the roster on denial", async () => {
+  let allowed = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Main Agent" }, { id: "quality", name: "Release reviewer", emoji: "🔍" },
+    ] }),
+    "agents.bindings": () => allowed
+      ? { bindings: { quality: ["release-channel"], external: ["hidden-channel"] } }
+      : new FixtureRefusal("This method requires administrator permission."),
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("release-channel");
+  expect(app.shows("hidden-channel")).toBe(false);
+  expect(app.shows("🔍 Release reviewer")).toBe(true);
+  await app.press("Channel");
+  expect(app.shows("label:Open agent Main Agent")).toBe(false);
+  expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+  await app.press("Standalone");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  allowed = false;
+  await app.press("label:Refresh agents");
+  await app.waitFor("label:Open agent Release reviewer");
+  expect(app.shows("Standalone")).toBe(false);
+  expect(app.shows("release-channel")).toBe(false);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
@@ -2793,7 +2825,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("label:Agent channels");
   await app.waitFor("release-channel");
   expect(app.texts()).not.toContain("another-channel");
-  expect(rpcParams(app, "agents.bindings")).toEqual([{}]);
+  expect(rpcParams(app, "agents.bindings")).toEqual([{}, {}]);
   await app.press("label:Agent teams");
   await app.waitFor("Release team");
   expect(app.texts()).toContain("active · Leader review · 2 members");
@@ -3300,6 +3332,87 @@ test("Vault searches raw records on submit and resets the page to the filtered c
   expect(app.shows("reference/reuses-final-record")).toBe(false);
 });
 
+test("Dashboard exports the authorized memory snapshot and reports a truncated result", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "memory.listFacts": () => ({ facts: [{ id: "first", content: "First note" }], total: 1001 }) }),
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+  } } });
+  await app.press("Export memory facts");
+  await app.waitFor("Exported 1 of 1001 available memory facts.");
+  expect(rpcParams(app, "memory.listFacts")).toEqual([{ agent_id: "main", limit: 1000, offset: 0 }]);
+  const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport");
+  const { exported_at, ...content } = JSON.parse((save?.data as { content: string }).content);
+  expect(typeof exported_at).toBe("string");
+  expect(content).toEqual({
+    export_type: "memory_facts", total_facts: 1, available_facts: 1001, truncated: true,
+    facts: [{ id: "first", content: "First note" }],
+  });
+});
+
+test("Memory tools use the selected Agent and dispose a previous partition report", async () => {
+  let resolveTrace: ((result: unknown) => void) | undefined;
+  const partition = (params: unknown) => (params as { agent_id: string }).agent_id;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Primary partition", is_default: true },
+      { id: "research", name: "Research partition" },
+    ] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.curated.list": (params) => ({ entries: [{ text: `${partition(params)} entry`, chars: 12 }],
+      usage_chars: 12, usage_pct: 6, limit: 200, legacy: false }),
+    "memory.trace": () => ({ target: "", write_decisions: [] }),
+    "memory.list_corrections": (params) => ({ corrections: [
+      { id: "c1", content: `${partition(params)} feedback`, status: "pending" },
+    ] }),
+    "memory.retrieve_with_trace": () => new Promise((resolve) => { resolveTrace = resolve; }),
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.waitFor("Primary partition");
+  await app.press("Primary partition");
+  await app.press("Research partition");
+  await app.press("Curated memory");
+  await app.waitFor("research entry");
+  await app.press("label:Close curated memory");
+  await app.press("Show write decisions");
+  expect(rpcParams(app, "memory.trace")).toEqual([
+    { agent_id: "research", target: "", kind: "write_decision", max_results: 20 },
+  ]);
+  await app.press("Hide write decisions");
+  await app.press("Memory diagnostics");
+  await app.press("Load corrections");
+  await app.waitFor("pending · research feedback");
+  expect(rpcParams(app, "memory.list_corrections")).toEqual([
+    { agent_id: "research", limit: 25, include_distilled: true },
+  ]);
+  await app.type("label:Memory trace query", "alpha");
+  const tracing = app.press("Run retrieval trace");
+  try {
+    await app.waitUntil(() => resolveTrace !== undefined);
+    await app.waitFor("Loading memory report…");
+    const choosing = app.press("Research partition");
+    await app.waitFor("Primary partition");
+    const switched = app.press("Primary partition");
+    await app.waitFor("Memory diagnostics");
+    resolveTrace?.({ results: [], trace: { stages: [{ name: "old partition", duration_ms: 1, input_count: 0, output_count: 0 }] } });
+    await Promise.all([choosing, switched]);
+  } finally {
+    resolveTrace?.({ results: [], trace: { stages: [] } });
+    await tracing;
+  }
+  await app.press("Memory diagnostics");
+  expect(app.shows("old partition · 0 → 0 · 1 ms")).toBe(false);
+  expect(app.shows("pending · research feedback")).toBe(false);
+  expect(rpcParams(app, "memory.retrieve_with_trace")).toEqual([
+    { agent_id: "research", query: "alpha", limit: 10 },
+  ]);
+  await app.press("Load corrections");
+  await app.waitFor("pending · main feedback");
+});
+
 test("Memory opens the scoped write ledger on demand and clears it before another read", async () => {
   let denied = false;
   const base = gateway({
@@ -3760,6 +3873,29 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("label:Release team");
   await app.waitFor("label:Message team");
   expect(rpcParams(app, "teams.chat.history")).toEqual([{ team_id: "team-1" }]);
+});
+
+test("team mentions match authorized member names and complete by keyboard", async () => {
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.get": () => ({ team: { id: "team-1" }, members: [{ agent_id: "quality" }] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Main Agent" }, { id: "quality", name: "Release reviewer" },
+      { id: "external", name: "Unrelated reviewer" },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  const input = "label:Message team";
+  await app.type(input, "Please @review");
+  await app.waitFor("label:Mention Release reviewer (@quality)");
+  expect(app.shows("label:Mention Unrelated reviewer (@external)")).toBe(false);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.value(input)).toBe("Please @quality ");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
 });
 
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {

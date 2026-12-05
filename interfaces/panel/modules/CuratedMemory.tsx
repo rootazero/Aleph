@@ -27,7 +27,8 @@ function readSnapshot(value: unknown): CuratedSnapshot {
   return snapshot;
 }
 
-export function CuratedMemory(props: { sdk: PanelSdk; close: () => void }) {
+export function CuratedMemory(props: { sdk: PanelSdk; agentId: string; close: () => void }) {
+  const agentId = props.agentId;
   const snapshot = signal<CuratedSnapshot | null>(null);
   const failed = signal(false);
   const action = signal<EntryAction | null>(null);
@@ -53,7 +54,7 @@ export function CuratedMemory(props: { sdk: PanelSdk; close: () => void }) {
     const content = draft();
     if (selected.kind === "edit" && (!content.trim() || content === selected.entry.text)) return;
     if (attempt?.content !== content) attempt = { content, key: newIdempotencyKey() };
-    const params = { agent_id: "main", old_text: selected.entry.text, idempotency_key: attempt.key };
+    const params = { agent_id: agentId, old_text: selected.entry.text, idempotency_key: attempt.key };
     saving.set(true);
     writeError.set(null);
     try {
@@ -74,7 +75,7 @@ export function CuratedMemory(props: { sdk: PanelSdk; close: () => void }) {
 
   async function load() {
     try {
-      const response = await props.sdk.invoke("memory.curated.list", { agent_id: "main" });
+      const response = await props.sdk.invoke("memory.curated.list", { agent_id: agentId });
       if (mounted && props.sdk.active()) snapshot.set(readSnapshot(response));
     } catch {
       if (mounted && props.sdk.active()) failed.set(true);
