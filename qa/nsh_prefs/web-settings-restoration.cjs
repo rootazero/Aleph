@@ -161,6 +161,23 @@ async function checkConversationFilter(page, drain, checks) {
   checks.push('conversation filter keeps results during IME preedit and applies committed text');
 }
 
+async function checkMemoryExport(page, drain, checks) {
+  await page.evaluate(() => { location.hash = '#/dashboard/overview'; });
+  const action = button(page, 'Export memory facts');
+  await wait(action);
+  drain();
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), click(action)]);
+  assert.equal(download.suggestedFilename(), 'aleph-memory.json');
+  const document = JSON.parse(await fs.readFile(await download.path(), 'utf8'));
+  assert.equal(document.export_type, 'memory_facts');
+  assert.equal(document.facts.length, document.total_facts);
+  assert(document.total_facts <= 1000);
+  assert(Number.isSafeInteger(document.available_facts) && document.available_facts >= document.total_facts);
+  assert.equal(document.truncated, document.available_facts > document.total_facts);
+  assert.deepEqual(drain().filter(method => method === 'memory.listFacts'), ['memory.listFacts']);
+  checks.push('Dashboard downloads the Core-authorized memory snapshot with explicit truncation metadata');
+}
+
 async function effects(page, out, drain, report) {
   const receipts = report.effects;
   const screenshot = (name) => page.screenshot({ path: path.join(out, `web-${name}.png`) });
@@ -199,7 +216,7 @@ async function effects(page, out, drain, report) {
   await screenshot('en-compact-general');
   await page.setViewportSize({ width: 1100, height: 760 });
   await click(button(page, 'Reload configuration'));
-  const reload = page.getByText(/^(Configuration reloaded|Subsystems that failed to reload policies\.terminal)$/).first();
+  const reload = page.getByText(/^(Configuration reloaded|Subsystems that failed to reload policies\.terminal(?:, memory\.dreaming\.graph_recompute)?)$/).first();
   await wait(reload);
   receipts.push(`Gateway language write/readback, compact navigation, and reload result: ${await reload.textContent()}`);
 
@@ -323,6 +340,7 @@ async function run(filename) {
       report.effects.push('paired Panel discovers capabilities from the live Core');
       await checkMember(browser, base, fixture.memberTicket, report.effects);
       await checkConversationFilter(page, drain, report.effects);
+      await checkMemoryExport(page, drain, report.effects);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await effects(page, fixture.out, drain, report);
     }

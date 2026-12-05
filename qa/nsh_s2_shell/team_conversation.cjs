@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const { chromium, expect } = require('@playwright/test');
+const { chromium, expect } = require('playwright/test');
 
 async function main() {
   const { origin, ticket, spki, width = 1100 } = JSON.parse(readFileSync(0, 'utf8'));
@@ -49,10 +49,13 @@ async function main() {
   };
   try {
     if (ticket) {
+      await page.goto(conversations);
+      await page.getByPlaceholder('Pairing ticket or device token').fill(ticket);
       const exchange = page.waitForResponse(response => new URL(response.url()).pathname === '/v1/session');
-      await page.goto(`${origin}/?bt=${encodeURIComponent(ticket)}#/chat`);
+      await button('Pair with ticket').click();
       assert.equal((await exchange).status(), 204);
-      await expect(page.getByPlaceholder('Message Aleph')).toBeVisible();
+      if (width === 390) await expect(button('Team conversations')).toBeVisible();
+      else await expect(page.getByPlaceholder('Message Aleph')).toBeVisible();
     } else {
       await page.goto(conversations);
     }
@@ -65,9 +68,12 @@ async function main() {
     await button('Cobalt team fixture').click();
     if (width === 390) await expect(page).toHaveURL(`${origin}/v1/panel/#/chat`);
     await expect(page.getByText('No team messages yet', { exact: true })).toBeVisible();
-    await composer.fill('@m');
-    await button('@main').click();
-    await expect(composer).toHaveValue('@main ');
+    await composer.fill('Please @m later');
+    await composer.press('Home');
+    for (const _ of 'Please @m') await composer.press('ArrowRight');
+    await expect(page.getByRole('button', { name: /^Mention .*\(@main\)$/ })).toBeVisible();
+    await composer.press('Enter');
+    await expect(composer).toHaveValue('Please @main later');
     assert.equal(calls.filter(call => call.method === 'teams.chat.send').length, 0);
     await composer.fill(message);
     await button('Send to team').click();

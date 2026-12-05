@@ -61,6 +61,19 @@ def port_is_open(port):
         return False
 
 
+def pair_desktop(window, ticket, wait, click, find):
+    from pywinauto import keyboard
+
+    window.set_focus()
+    wait('Authorize this device')
+    edit = until(lambda: next((field for field in window.descendants(control_type='Edit')
+                              if field.element_info.element.CurrentIsPassword), None), 'masked native pairing input')
+    edit.click_input()
+    keyboard.send_keys(ticket)
+    click('Authorize')
+    until(lambda: find('Connected') or find('正常'), 'paired Desktop chat')
+
+
 def desktop_replay(child, out, baseline, ticket, restart):
     from pywinauto import Desktop, keyboard
     import pywinauto.timings
@@ -107,13 +120,7 @@ def desktop_replay(child, out, baseline, ticket, restart):
 
     routes = ROUTES if not baseline else {**ROUTES, 'Shortcuts': ('Shortcut for Command palette', '快捷键', '命令面板 的快捷键')}
 
-    wait('Authorize this device')
-    edit = until(lambda: next((field for field in window.descendants(control_type='Edit')
-                              if field.element_info.element.CurrentIsPassword), None), 'masked native pairing input')
-    edit.click_input()
-    keyboard.send_keys(ticket)
-    click('Authorize')
-    until(lambda: find('Connected') or find('正常'), 'paired Desktop chat')
+    pair_desktop(window, ticket, wait, click, find)
     click('Settings' if find('Settings', actionable=True) else '外观与设置')
     general = until(lambda: find('Settings page: General', actionable=True)
                     or find('设置页：常规', actionable=True), 'open Settings navigation')
@@ -215,7 +222,11 @@ def main():
     parser.add_argument('--node-modules', type=Path)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--session-count', type=int, choices=(100, 1000))
+    parser.add_argument('--web-benchmark', action='store_true', help='measure one paired Web workload')
     args = parser.parse_args()
+    if args.web_benchmark and (not args.web or not args.session_count):
+        parser.error('--web-benchmark needs --web and --session-count')
     if bool(args.shell) == bool(args.web):
         parser.error('provide one product surface per isolated profile')
     if args.web and not args.node_modules:
@@ -236,7 +247,8 @@ def main():
     port = s2.fixture_port()
     env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home), 'APPDATA': str(roaming),
            'LOCALAPPDATA': str(local), 'ALEPH_HOME': str(aleph), 'NO_PROXY': '127.0.0.1,localhost'}
-    s2.write_config(aleph, port, args.web, tls_enabled=bool(args.web))
+    replay_memory_export = bool(args.web and not args.web_benchmark and not args.baseline)
+    s2.write_config(aleph, port, args.web, memory_enabled=replay_memory_export, tls_enabled=bool(args.web))
     with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
         config.write('\n[general]\nlanguage = "en"\n')
         if args.web:
@@ -245,9 +257,10 @@ def main():
                 config.write(f'\n[gateway.rate_limit.{scope}]\nmax_requests = 2000\n')
     report = {'baseline': args.baseline, 'platform': sys.platform, 'server_sha256': s2.sha256(args.server)}
     provider = None
-    if args.web:
-        if not args.baseline:
-            report['session_fixture_sha256'] = s2.seed_panel_filter_sessions(aleph, 100)
+    session_count = args.session_count or (100 if args.web and not args.baseline else None)
+    if session_count is not None:
+        report['session_fixture_sha256'] = s2.seed_panel_filter_sessions(aleph, session_count)
+    if args.web and not args.web_benchmark:
         provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
                                             root / 'web-release', out / 'provider.log')
     core_argv = [str(args.server), '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only', 'start']
@@ -282,7 +295,10 @@ def main():
                     fixture = {'origin': f'https://127.0.0.1:{port}', 'out': str(out), 'baseline': args.baseline,
                                'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                                'ticket': s2.pairing_ticket(args.server, root, env)}
-                    if not args.baseline:
+                    if args.web_benchmark:
+                        fixture.update(count=session_count, digest=report['session_fixture_sha256'],
+                                       chrome=os.environ.get('ALEPH_BROWSER_LIVE_CHROME_PATH'))
+                    elif not args.baseline:
                         with sqlite3.connect(aleph / 'data' / 'security.db') as database:
                             database.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                              "VALUES ('u-settings-member', 'Settings QA', 'member', 'active', 1700000000)")
@@ -291,8 +307,9 @@ def main():
                     fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
                     node_env = {**os.environ, 'NODE_PATH': str(args.node_modules)}
                     report['web_index_sha256'] = s2.sha256(args.web / 'index.html')
+                    driver = 'web-panel-benchmark.cjs' if args.web_benchmark else 'web-settings-restoration.cjs'
                     try:
-                        subprocess.run(['node', str(HERE / 'web-settings-restoration.cjs'), str(fixture_path)],
+                        subprocess.run(['node', str(HERE / driver), str(fixture_path)],
                                        env=node_env, check=True, timeout=420)
                     finally:
                         fixture_path.unlink()

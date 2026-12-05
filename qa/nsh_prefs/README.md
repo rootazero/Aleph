@@ -2,6 +2,11 @@
 
 For the four restored Settings pages, run `windows-settings.py` against Windows Remote or the packaged Chrome Panel. The runbook includes paired navigation samples, feature checks, and commands. / 四个恢复后的设置页用 `windows-settings.py` 在 Windows Remote 或打包 Chrome Panel 复测。验收记录包含成对导航样本、功能检查和命令。[运行记录 / Runbook](../../docs/superpowers/runs/2026-12-05-nsh-panel-settings-restoration-verification.md)
 
+For Panel latency, run each revision with the same pinned Core binary and run Chrome and Windows serially. The drivers use isolated profiles and seed identical directories of 100 or 1,000 conversations. Redirect stdout to a separate log per revision and fixture. / Panel 延迟测试使用同一个固定的 Core 二进制，Chrome 与 Windows 串行运行。驱动使用隔离资料目录，并写入相同的 100 或 1,000 条会话。按版本和夹具分别保留标准输出日志。[Panel 恢复验收 / Panel restoration verification](../../docs/superpowers/runs/2026-12-05-nsh-panel-ui-restoration-verification.md)
+
+- Chrome Web uses `windows-settings.py --web-benchmark --web <packaged-panel-directory> --node-modules <playwright-node-modules> --server <core-exe> --out <output>` with `--session-count 100` and `--session-count 1000` in separate invocations. Set `ALEPH_BROWSER_LIVE_CHROME_PATH` to the chosen Chrome executable. / Chrome 两次分别传入会话规模，并通过该环境变量固定 Chrome 二进制。
+- Windows uses `uv run --no-project --python 3.14 --with pywinauto==0.6.9 --with pillow python qa/nsh_prefs/desktop-panel-benchmark.py --shell <shell-exe> --server <core-exe> --out <output>`. The default covers both fixture sizes and all three metrics. `--warm-only` measures filtering and tab switching. `--cold-only` measures fresh-process startup. / Windows 默认覆盖两种规模和三项指标。`--warm-only` 测过滤和页签切换，`--cold-only` 测新进程启动。
+
 Real-device check of the two-column TSX Panel and its personal preferences
 (appearance, shortcuts, filter focus) on macOS Desktop (NSH shell over
 Desktop IPC) and in Chrome (Web v1), against one isolated Gateway.
