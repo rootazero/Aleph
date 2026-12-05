@@ -1278,7 +1278,9 @@ test("Settings confirms Gateway reply delivery and clears the value on denied re
   await app.press("Complete reply");
   await app.waitFor("Reply delivery saved.");
   await app.waitFor("Current mode: Complete reply");
-  expect(rpcParams(app, "behavior_config.update")).toEqual([{ output_mode: "instant" }]);
+  const updates = rpcParams(app, "behavior_config.update") as { output_mode: string; idempotency_key: string }[];
+  expect(updates.map((update) => update.output_mode)).toEqual(["instant"]);
+  expect(updates[0].idempotency_key.length > 0).toBe(true);
   expect(rpcCalls(app, "behavior_config.get")).toBe(2);
   denied = true;
   await app.press("Refresh reply delivery");

@@ -49,6 +49,7 @@ export function ShortcutEditor(props: {
     props.onRecord(null);
     recordButton?.focus();
   };
+  let captureFocused = false;
   const cancel = () => {
     feedback.set(null);
     endRecording();
@@ -83,7 +84,12 @@ export function ShortcutEditor(props: {
         <Text class="text-muted-foreground">{current()}</Text>
         <Button ref={(node) => { recordButton = node; }}
           accessibilityLabel={t(`Record shortcut for ${title()}`, `录入 ${title()} 的快捷键`)}
-          onPress={() => { captured.set(""); feedback.set(null); props.onRecord(props.row().id); }}>
+          onPress={() => {
+            captureFocused = false;
+            captured.set("");
+            feedback.set(null);
+            props.onRecord(props.row().id);
+          }}>
           <Text>{t("Record shortcut", "录入快捷键")}</Text>
         </Button>
         <Input value={draft()} onChange={({ value }) => { draft.set(value); feedback.set(null); }}
@@ -104,9 +110,11 @@ export function ShortcutEditor(props: {
       <If when={recording()}>
         <SettingsRow>
           <View focusable captureKeys="all" onKeyDown={onKeyDown}
-            ref={(node) => {
-              captureTarget = node;
-              if (node) requestAnimationFrame(() => { if (recording() && captureTarget === node) node.focus(); });
+            ref={(node) => { captureTarget = node; }}
+            onLayout={({ bounds }) => {
+              if (captureFocused || !recording() || !captureTarget || !bounds.size.width || !bounds.size.height) return;
+              captureFocused = true;
+              captureTarget.focus();
             }}
             accessibilityLabel={t(`Shortcut recording for ${title()}`, `正在录入 ${title()} 的快捷键`)}
             class="rounded-(--radius) border border-input bg-background px-2 py-1 focus:border-primary">
