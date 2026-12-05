@@ -15,6 +15,7 @@ function TranscriptItem(props: {
   row: () => ChatRow | undefined;
   reveal: () => RevealPhase;
   typingSpeed: () => number;
+  onRevealPending: (pending: boolean) => void;
   reader: (key: string) => Reader | undefined;
   diagram: (source: string) => Diagram;
   diff: DiffSource;
@@ -43,7 +44,8 @@ function TranscriptItem(props: {
         <View class="gap-1 py-2">
           <Text class="text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
           <If when={body()?.role === "assistant"} else={<Text class="text-foreground">{body()?.text}</Text>}>
-            <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()} typingSpeed={props.typingSpeed} layout={props.diagram} />
+            <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
+              typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             <If when={body()?.settled_run_id}>
               {(run) => <Button class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                 onPress={() => props.onThoughts(run())}><Text>Thought blocks</Text></Button>}
@@ -75,6 +77,7 @@ export function TranscriptList(props: {
   session: () => string | null;
   revealPhase: (key: string) => RevealPhase;
   typingSpeed: () => number;
+  onRevealPending: (key: string, pending: boolean) => void;
   sdk: PanelSdk;
   fullscreen: () => string | null;
   setFullscreen: (key: string | null) => void;
@@ -269,6 +272,7 @@ export function TranscriptList(props: {
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
   const renderItem = (key: () => string) => <TranscriptItem row={() => props.row(key())?.()}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
+    onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
     bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />;
   cleanup(() => {
