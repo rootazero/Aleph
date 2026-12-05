@@ -27,6 +27,8 @@ export function GatewaySkills(props: { sdk: PanelSdk; capabilitySettings?: Capab
   const busy = signal(false);
   const status = signal<string | null>(null);
   const confirmation = signal<string | null>(null);
+  const source = signal("");
+  const removePending = signal(false);
   let disposed = false;
   let statusQueued = false;
   const active = () => !disposed && sdk.active();
@@ -75,8 +77,6 @@ export function GatewaySkills(props: { sdk: PanelSdk; capabilitySettings?: Capab
       }
     } catch (error) {
       if (!active()) return;
-      skills.set([]);
-      selectedId.set(null);
       status.set(error instanceof RpcError && error.code === -32000
         ? "Skills require administrator permission."
         : change ? "The Gateway did not confirm the skill change." : "Skill status is unavailable.");
@@ -91,6 +91,33 @@ export function GatewaySkills(props: { sdk: PanelSdk; capabilitySettings?: Capab
     }
   }
 
+  async function manage(method: "skills.install" | "skills.remove", params: Record<string, string>) {
+    if (busy() || !active()) return;
+    busy.set(true);
+    status.set(null);
+    confirmation.set(null);
+    try {
+      const result = await sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() }) as { count?: number; ok?: boolean };
+      if (!active()) return;
+      if (method === "skills.install" && (!Number.isInteger(result?.count) || result.count! < 1)) {
+        throw new Error("The Gateway did not confirm an installed skill.");
+      }
+      if (method === "skills.remove" && result?.ok !== true) {
+        throw new Error("The Gateway did not confirm skill removal.");
+      }
+      if (method === "skills.remove") selectedId.set(null);
+      source.set("");
+      removePending.set(false);
+      busy.set(false);
+      await load(true);
+      if (active() && !status()) confirmation.set(method === "skills.install" ? "Skills installed and refreshed." : "Skill removed and refreshed.");
+    } catch (error) {
+      if (active()) status.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (active()) busy.set(false);
+    }
+  }
+
   return (
     <View class="gap-2">
       <Text class="text-lg text-foreground">Skills</Text>
@@ -99,6 +126,10 @@ export function GatewaySkills(props: { sdk: PanelSdk; capabilitySettings?: Capab
           <Button disabled={busy()} onPress={() => void load()}><Text>Refresh skill status</Text></Button>
           <If when={busy()}><Text>Loading skill status…</Text></If>
           <If when={status() || confirmation()}><Text>{status() || confirmation()}</Text></If>
+          <View class="flex-row flex-wrap gap-2">
+            <Input accessibilityLabel="Skill source URL or path" placeholder="Git URL, ZIP URL, or local path" value={source()} disabled={busy()} autoCorrect={false} onChange={({ value }) => source.set(value)} />
+            <Button disabled={busy() || !source().trim()} onPress={() => void manage("skills.install", { url: source().trim() })}><Text>Install skills</Text></Button>
+          </View>
           <If when={selected()} else={
             <View class="gap-2">
               <If when={!busy() && !status() && skills().length === 0}><Text>No skills are installed.</Text></If>
@@ -127,6 +158,15 @@ export function GatewaySkills(props: { sdk: PanelSdk; capabilitySettings?: Capab
                 if (skill) void load(true, { id: skill.id, params: { enabled: skill.disabled } });
               }}><Text>{selected()?.disabled ? "Enable skill" : "Disable skill"}</Text></Button>
             </If>
+            <If when={removePending()}>
+              <Text>Remove {selected()?.name}?</Text>
+              <Button disabled={busy()} onPress={() => {
+                const skill = selected();
+                if (skill) void manage("skills.remove", { skill_id: skill.id });
+              }}><Text>Confirm skill removal</Text></Button>
+              <Button disabled={busy()} onPress={() => removePending.set(false)}><Text>Cancel skill removal</Text></Button>
+            </If>
+            <Button disabled={busy()} onPress={() => removePending.set(true)}><Text>Remove skill</Text></Button>
             <View class="flex-row flex-wrap gap-2">
               <Each of={scopes}>
                 {(scope) => (
