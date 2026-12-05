@@ -38,7 +38,7 @@ const TARGET_PROP: &str = "gateway";
 const WINDOW_TOP: &str = "windowTop";
 const AUTOSTART: &str = "autostart";
 
-const PANEL_APP_ID: &str = "com.aleph.panel";
+pub(crate) const PANEL_APP_ID: &str = "com.aleph.panel";
 const BUNDLE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../interfaces/panel/out-bundle/bundle.js"

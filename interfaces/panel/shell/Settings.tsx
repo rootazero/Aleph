@@ -116,6 +116,7 @@ const AXES: Axis[] = [
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
+import { PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
@@ -169,7 +170,7 @@ export function Settings(props: {
           </Button>
         </If>
         <If when={page}>
-          <Text class="mb-2 text-2xl font-bold text-foreground">
+          <Text class={`mb-2 ${PANEL_HEADING}`}>
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
         </If>
@@ -305,7 +306,7 @@ export function Settings(props: {
         <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
         <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
-        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
         <If when={sdk && shows("plugins")}>
           {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}

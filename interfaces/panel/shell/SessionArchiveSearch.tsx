@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { archiveDate } from "./SessionArchiveFormat";
 import type { PanelSdk } from "./sdk";
 
 type Match = { session_id: string; agent_id: string; started_at: number; excerpt: string };
@@ -56,7 +57,7 @@ export function SessionArchiveSearch(props: {
       <Each of={matches() ?? []} key={(match) => match.session_id}>
         {(match) => <View class="gap-1 rounded-md border border-border p-2">
           <Text>{match().session_id}</Text>
-          <Text class="text-sm text-muted-foreground">{`${match().agent_id} · ${new Date(match().started_at * 1000).toLocaleString()}`}</Text>
+          <Text class="text-sm text-muted-foreground">{`${match().agent_id} · ${archiveDate(match().started_at, props.chinese?.() ?? false)}`}</Text>
           <Text class="text-sm text-muted-foreground">{match().excerpt}</Text>
           <Button accessibilityLabel={t(`Preview search result ${match().session_id}`, `预览搜索结果 ${match().session_id}`)} onPress={() => props.onSelect(match().session_id)}>
             <Text>{t("Preview transcript", "预览对话记录")}</Text>
