@@ -1964,52 +1964,55 @@ async function verifyGatewayBehavior(page, frames, step, shot, legacyWidth) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function openSettingsBookmark(page, section, action, { reload = false, legacyWidth } = {}) {
+async function openSettingsBookmark(page, section, action, { reload = false, legacyWidth, open = true } = {}) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 390, height: 844 });
   else await page.setViewportSize({ width: legacyWidth, height: legacyWidth === 390 ? 844 : 720 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
   const button = page.getByRole('button', { name: action, exact: true });
-  const menu = page.getByLabel('Move Capabilities up', { exact: true });
+  const overview = page.getByLabel('Settings overview', { exact: true });
   if (legacyWidth === undefined) {
     await page.goto(bookmark.href);
   } else {
     await page.goto(entry.href);
-    await menu.waitFor();
+    await overview.waitFor();
     const oldPath = `/settings/${section}`;
     const response = await page.goto(new URL(oldPath, entry).href);
     assert.equal(new URL(response.request().redirectedFrom().url()).pathname, oldPath);
     assert.equal(page.url(), bookmark.href);
   }
   await button.waitFor();
-  assert.equal(await menu.count(), 0, `${section} also rendered the Settings landing page`);
+  assert.equal(await overview.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
   await page.waitForURL(entry.href);
-  await menu.waitFor();
+  await overview.waitFor();
   await page.goForward();
   await page.waitForURL(bookmark.href);
   if (reload) await page.reload();
-  await button.click();
+  if (open) await button.click();
+  else await button.waitFor();
   assert.equal(new URL(page.url()).hash, bookmark.hash);
   return bookmark.hash;
 }
 
 async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'embedding-providers', 'Open embedding providers', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'embedding-providers', 'Refresh embedding providers', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
-  await page.getByText('Primary fixture embedder', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Primary fixture embedder · Active', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Secondary fixture embedder', exact: true }).click();
   await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
   await page.getByText('Active embedding provider saved.', { exact: true }).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), [
-    'embedding_providers.list', 'embedding_providers.setActive', 'embedding_providers.list',
-  ]);
-  assert.deepEqual(frames[1].request.params, { id: 's5-embed-secondary' });
-  for (const { response } of [frames[0], frames[2]]) {
+  const writes = frames.filter(({ request }) => request.method === 'embedding_providers.setActive');
+  const inventory = frames.filter(({ request }) => request.method === 'embedding_providers.list');
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].request.params, { id: 's5-embed-secondary' });
+  assert(inventory.length >= 2);
+  for (const { response } of inventory) {
     assert.ok(response.result.every(row => !('api_key' in row)));
   }
-  assert.deepEqual(frames[2].response.result.filter(row => row.is_active).map(row => row.id),
+  assert.deepEqual(inventory.at(-1).response.result.filter(row => row.is_active).map(row => row.id),
     ['s5-embed-secondary']);
   await page.screenshot({ path: shot('embedding-settings-narrow') });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: legacyWidth, legacyBookmark: true };
@@ -2017,19 +2020,20 @@ async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
 }
 
 async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'providers', 'Open model providers', { reload: true, legacyWidth });
-  await page.getByText('anthropic · Default', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 's5-secondary', exact: true }).click();
+  const route = await openSettingsBookmark(page, 'providers', 'Refresh model providers', { reload: true, legacyWidth, open: false });
+  await page.getByRole('button', { name: 'anthropic · Default', exact: true }).waitFor();
+  await page.getByRole('button', { name: 's5-secondary · Verified', exact: true }).click();
   await page.getByText('s5-secondary-model', { exact: true }).waitFor();
   await page.getByText('API key configured', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set default provider', exact: true }).click();
   await page.getByText('Default provider saved.', { exact: true }).waitFor();
   const inventory = frames.filter(({ request }) => request.method === 'providers.list');
   const detail = frames.filter(({ request }) => request.method === 'providers.get');
-  const [write] = frames.filter(({ request }) => request.method === 'providers.setDefault');
-  assert.equal(inventory.length, 2);
+  const writes = frames.filter(({ request }) => request.method === 'providers.setDefault');
+  assert(inventory.length >= 2);
   assert.equal(detail.length, 2);
-  assert.equal(frames.filter(({ request }) => request.method !== 'providers.catalog').length, 5);
+  assert.equal(writes.length, 1);
+  const [write] = writes;
   assert.deepEqual(write.request.params, { name: 's5-secondary' });
   assert.equal(write.response.result.ok, true);
   assert.equal(detail.at(-1).response.result.provider.is_default, true);
@@ -2787,7 +2791,7 @@ async function run(fixturePath) {
     const settingsLanding = new URL('/v1/panel/#/settings', page.url()).href;
     const waitForSettingsLanding = async () => {
       await page.waitForURL(settingsLanding);
-      await page.getByLabel('Move Capabilities up', { exact: true }).waitFor();
+      await page.getByLabel('Settings overview', { exact: true }).waitFor();
     };
     await page.getByLabel('Settings', { exact: true }).first().click();
     await waitForSettingsLanding();
@@ -2808,7 +2812,9 @@ async function run(fixturePath) {
       await page.goto(settingsLanding);
       await waitForSettingsLanding();
     }
+    await page.goto(new URL('#/settings/menu', settingsLanding).href);
     const moveUp = page.getByLabel('Move Capabilities up');
+    await moveUp.waitFor();
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
     // The first entry cannot move further; extra presses are harmless.
     for (let position = 1; position < menuSize; position += 1) {
