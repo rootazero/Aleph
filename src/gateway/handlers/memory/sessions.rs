@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn archive_preview_authorizes_the_transcript_and_preserves_utf8_at_the_limit() {
+    async fn archive_preview_authorizes_sections_and_preserves_utf8_at_the_limit() {
         let temp = TempDir::new().unwrap();
         let archive = Arc::new(MarkdownSessionStore::new(temp.path()).await.unwrap());
         let gateway = test_store(&temp);
@@ -576,6 +576,17 @@ mod tests {
         tokio::fs::write(folder.join("tool_outputs.md"), "Synthetic tool output.\n")
             .await
             .unwrap();
+        let attachment = archive
+            .store_attachment(
+                &id,
+                crate::memory::store::session::Attachment {
+                    data: vec![1, 2, 3],
+                    mime_type: "image/png".into(),
+                    original_name: None,
+                },
+            )
+            .await
+            .unwrap();
         for (params, expected) in [
             (
                 json!({ "session_id": id }),
@@ -584,6 +595,20 @@ mod tests {
             (
                 json!({ "session_id": id, "section": "tool_outputs" }),
                 json!({ "session_id": id, "text": "Synthetic tool output.\n", "truncated": false }),
+            ),
+            (
+                json!({ "session_id": id, "section": "attachments" }),
+                json!({ "session_id": id, "attachments": [{
+                    "attachment_id": attachment.attachment_id,
+                    "filename": attachment.file_path.file_name().unwrap().to_str().unwrap(),
+                    "mime_type": "image/png",
+                    "size_bytes": 3,
+                }] }),
+            ),
+            (
+                json!({ "session_id": id, "section": "attachment_chunk", "attachment_id": attachment.attachment_id, "offset": 1 }),
+                json!({ "filename": attachment.file_path.file_name().unwrap().to_str().unwrap(),
+                    "size": 3, "offset": 1, "data": "AgM=" }),
             ),
         ] {
             for caller in ["u-alice", "u-bob"] {
@@ -690,6 +715,8 @@ enum ArchivePreviewSection {
     #[default]
     Transcript,
     ToolOutputs,
+    Attachments,
+    AttachmentChunk,
 }
 
 #[derive(Deserialize)]
@@ -697,6 +724,9 @@ struct ArchivePreviewParams {
     session_id: String,
     #[serde(default)]
     section: ArchivePreviewSection,
+    attachment_id: Option<String>,
+    #[serde(default)]
+    offset: u64,
 }
 
 /// Return an authorized, bounded archive preview without storage paths.
@@ -732,6 +762,58 @@ pub async fn handle_preview(
         }
         ArchivePreviewSection::ToolOutputs => {
             store.read_tool_outputs_preview(&params.session_id).await
+        }
+        ArchivePreviewSection::Attachments => {
+            return match store.list_attachments(&params.session_id).await {
+                Ok(attachments) => {
+                    let attachments: Vec<_> = attachments
+                        .into_iter()
+                        .map(|attachment| {
+                            let filename = std::path::Path::new(&attachment.file_path)
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(&attachment.attachment_id);
+                            json!({
+                                "attachment_id": attachment.attachment_id,
+                                "filename": filename,
+                                "mime_type": attachment.mime_type,
+                                "size_bytes": attachment.size_bytes,
+                            })
+                        })
+                        .collect();
+                    JsonRpcResponse::success(
+                        request.id,
+                        json!({ "session_id": params.session_id, "attachments": attachments }),
+                    )
+                }
+                Err(_) => JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Archive attachments are unavailable",
+                ),
+            };
+        }
+        ArchivePreviewSection::AttachmentChunk => {
+            use aleph_protocol::artifact::ReadChunkResult;
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let Some(id) = params.attachment_id.as_deref() else {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing attachment ID");
+            };
+            let Ok((filename, size, bytes)) = store
+                .read_attachment_chunk(&params.session_id, id, params.offset)
+                .await
+            else {
+                return visibility::not_found_response(request.id);
+            };
+            return JsonRpcResponse::success(
+                request.id,
+                json!(ReadChunkResult {
+                    filename,
+                    size,
+                    offset: params.offset,
+                    data: STANDARD.encode(bytes),
+                }),
+            );
         }
     };
     match preview {

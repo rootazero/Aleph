@@ -53,6 +53,7 @@ fn make_surface(context: ComponentContext) -> Box<dyn NativeComponent> {
         return Box::new(RefusedSurface);
     };
     let channel = HostChannel::default();
+    let autostart = context.clone();
     let window_top = context.clone();
     super::bind_window_top(&channel, move |data| {
         window_top.emit(super::WINDOW_TOP, data)
@@ -78,6 +79,7 @@ fn make_surface(context: ComponentContext) -> Box<dyn NativeComponent> {
         context,
         host: None,
         target: None,
+        autostart,
         _claim: claim,
     })
 }
@@ -88,6 +90,7 @@ struct PanelSurface {
     context: ComponentContext,
     host: Option<Rc<panel_host::Handle>>,
     target: Option<panel_host::Target>,
+    autostart: ComponentContext,
     _claim: Claim,
 }
 
@@ -107,6 +110,8 @@ impl PanelSurface {
             || {},
         ) {
             Ok(host) => {
+                let context = self.autostart.clone();
+                host.bind_autostart(move |id| context.emit(super::AUTOSTART, id));
                 let host = Rc::new(host);
                 SURFACE_HOST.with_borrow_mut(|slot| *slot = Rc::downgrade(&host));
                 self.host = Some(host);

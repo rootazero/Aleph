@@ -31,7 +31,7 @@ function utcDate(value: string): number | null {
   return date.getTime() / 1000;
 }
 
-export function SessionArchive(props: { sdk: PanelSdk }) {
+export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void }) {
   const { sdk } = props;
   const opened = signal(false);
   const result = signal<Page | null>(null);
@@ -124,9 +124,11 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
           <Button onPress={close}><Text>Close session history</Text></Button>
           <If when={!preview() && !search()} else={
             <If when={search()} else={
-              <SessionArchivePreview sdk={sdk} sessionId={preview() ?? ""} onClose={() => preview.set(null)} />
+              <SessionArchivePreview sdk={sdk} sessionId={preview() ?? ""} onClose={() => preview.set(null)}
+                onChatOpened={props.onChatOpened} />
             }>
-              <SessionArchiveSearch sdk={sdk} agentId={agent().trim()} onClose={() => search.set(false)} />
+              <SessionArchiveSearch sdk={sdk} agentId={agent().trim()} onClose={() => search.set(false)}
+                onChatOpened={props.onChatOpened} />
             </If>
           }>
             <Button onPress={() => search.set(true)}><Text>Search session history</Text></Button>

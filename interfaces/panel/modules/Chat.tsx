@@ -10,6 +10,7 @@ import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
+import type { Appearance } from "../shell/prefs";
 import { workbenchPalette } from "../shell/workbenchPalette";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
@@ -112,6 +113,7 @@ export function Chat(props: {
   showPixelCompanion: () => boolean;
   desktop?: {
     chinese: () => boolean;
+    material: () => Appearance["material"];
     showSidebar: () => boolean;
     toggleSidebar: () => void;
     openAlerts: () => void;
@@ -1112,7 +1114,7 @@ export function Chat(props: {
   }
 
   return (
-    <View class="flex-1 flex-row" style={desktop() ? workbenchPalette()?.background : undefined}>
+    <View class="flex-1 flex-row" style={desktop() ? workbenchPalette(props.desktop?.material())?.background : undefined}>
       <If when={showBrowser() && sdk.connection().native_browser_workspace}>
         <BrowserWorkspace sdk={sdk} close={() => showBrowser.set(false)} />
       </If>
@@ -1332,7 +1334,7 @@ export function Chat(props: {
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : desktop()
           ? "gap-2 rounded-xl border border-input bg-sidebar p-2" : "flex-row items-end gap-2"}
-          style={desktop() ? { ...workbenchPalette()?.composer, boxShadow: "0 2px 5px #00000018" } : undefined}>
+          style={desktop() ? { ...workbenchPalette(props.desktop?.material())?.composer, boxShadow: "0 2px 5px #00000018" } : undefined}>
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}

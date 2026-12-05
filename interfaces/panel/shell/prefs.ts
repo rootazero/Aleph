@@ -16,8 +16,15 @@ export const THEME_MODES = [
   { value: "glass", label: "Glass", chinese: "玻璃" },
 ] as const;
 
-export function glassChrome(mode: ThemeMode) {
-  if (mode !== "glass") return;
+export const MATERIALS = [
+  { value: "default", label: "Default", chinese: "默认" },
+  { value: "luxe", label: "Luxe Frost", chinese: "奢华磨砂" },
+  { value: "liquid", label: "Liquid Glass", chinese: "液态玻璃" },
+  { value: "aurora", label: "Aurora Haze", chinese: "极光浓雾" },
+] as const;
+
+export function glassChrome(mode: ThemeMode, material?: Appearance["material"]) {
+  if (mode !== "glass" || material) return;
   const chrome = {
     backgroundColor: "rgba(32, 33, 59, 0.72)",
     backdropFilter: "blur(23px) saturate(1.6)",
@@ -37,6 +44,7 @@ export type Density = "compact" | "cozy" | "spacious";
 
 export type Appearance = {
   mode: ThemeMode;
+  material?: Exclude<(typeof MATERIALS)[number]["value"], "default">;
   accent: Accent;
   fontScale: FontScale;
   roundness: Roundness;

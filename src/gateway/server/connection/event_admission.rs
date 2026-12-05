@@ -569,10 +569,22 @@ mod tests {
                 "topic": "cron.job.changed",
                 "data": {"job_id": "fixture-job", "change": "updated"}
             }),
+            json!({
+                "topic": "memory.reembed.progress",
+                "data": {"task_id": "fixture-task", "completed": 1, "total": 2}
+            }),
+            json!({
+                "topic": "memory.reembed.completed",
+                "data": {"task_id": "fixture-task", "facts_updated": 2}
+            }),
         ];
         for store in [Some(fixture.store.clone()), None] {
             fixture.ctx.session_store = store;
             for frame in &frames {
+                assert!(super::v1_event_admitted(
+                    &frame.to_string(),
+                    fixture.ctx.session_store.is_some()
+                ));
                 assert_eq!(admit(&fixture, "alice", frame).await, EventVerdict::Skip);
                 assert!(matches!(
                     admit(&fixture, "bob", frame).await,

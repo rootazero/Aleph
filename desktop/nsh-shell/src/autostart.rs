@@ -19,36 +19,45 @@ impl Reader {
     }
 
     pub(crate) async fn query(&self) -> AutostartStatus {
+        match self.permit.clone().try_acquire_owned() {
+            Ok(permit) => self.query_with_permit(&std::sync::Arc::new(permit)).await,
+            Err(_) => AutostartStatus::Failed {},
+        }
+    }
+
+    async fn query_with_permit(
+        &self,
+        permit: &std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> AutostartStatus {
         let Ok(identity) = self.identity.as_ref() else {
             return AutostartStatus::Unavailable {
                 reason: AutostartUnavailableReason::IdentityMismatch,
             };
         };
-        let Ok(permit) = self.permit.clone().try_acquire_owned() else {
-            return AutostartStatus::Failed {};
-        };
         #[cfg(not(target_os = "macos"))]
         {
             // Windows and Linux: nsh reads this copy's login item; it has no
             // pending-approval state to report.
-            let _ = identity;
-            let enabled = nsh_core::element::desktop::launch_at_login().await;
-            drop(permit);
-            if enabled {
+            let _ = (identity, permit);
+            if nsh_core::element::desktop::launch_at_login().await {
                 AutostartStatus::Enabled {}
             } else {
                 AutostartStatus::Disabled {}
             }
         }
         #[cfg(target_os = "macos")]
-        self.query_macos(identity.clone(), permit).await
+        self.query_macos(identity.clone(), permit.clone()).await
     }
 
     /// Turn launching at login on or off, then read the status back. A copy
     /// whose status cannot be read (not an app bundle, another identity)
     /// is not written to.
     pub(crate) async fn set(&self, enabled: bool) -> AutostartStatus {
-        let before = self.query().await;
+        let Ok(permit) = self.permit.clone().try_acquire_owned() else {
+            return AutostartStatus::Failed {};
+        };
+        let permit = std::sync::Arc::new(permit);
+        let before = self.query_with_permit(&permit).await;
         if matches!(
             before,
             AutostartStatus::Unavailable { .. } | AutostartStatus::Failed {}
@@ -56,7 +65,7 @@ impl Reader {
             return before;
         }
         match set_launch_at_login(enabled).await {
-            Ok(()) => self.query().await,
+            Ok(()) => self.query_with_permit(&permit).await,
             Err(LaunchAtLoginError::Unavailable) => AutostartStatus::Unavailable {
                 reason: AutostartUnavailableReason::ApiUnavailable,
             },
@@ -71,7 +80,7 @@ impl Reader {
     async fn query_macos(
         &self,
         identity: String,
-        permit: tokio::sync::OwnedSemaphorePermit,
+        permit: std::sync::Arc<tokio::sync::OwnedSemaphorePermit>,
     ) -> AutostartStatus {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let worker = std::thread::Builder::new()

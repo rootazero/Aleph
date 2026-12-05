@@ -23,7 +23,7 @@ type Offer = {
   unavailable_reason?: string;
 };
 type Browse = { plugins: Offer[]; problems: { marketplace: string; reason: string }[] };
-type Update = { ok: boolean; updated?: boolean; to?: string; runtimeError?: string | null };
+type Update = { ok?: boolean; updated?: boolean; to?: string; runtimeError?: string | null; selector?: string; plugin?: Plugin };
 
 export function GatewayPlugins({ sdk, capabilitySettings }: { sdk: PanelSdk; capabilitySettings?: CapabilitySettingsModel | null }) {
   const market = signal<Marketplace[]>([]);
@@ -31,6 +31,7 @@ export function GatewayPlugins({ sdk, capabilitySettings }: { sdk: PanelSdk; cap
   const browse = signal<Browse | null>(null);
   const query = signal("");
   const source = signal("");
+  const installSource = signal("");
   const pending = signal(false);
   const refreshRequired = signal(false);
   const message = signal("");
@@ -82,10 +83,19 @@ export function GatewayPlugins({ sdk, capabilitySettings }: { sdk: PanelSdk; cap
         throw error;
       }
       if (!active()) return;
-      if (result.ok !== true) throw Error("Core did not confirm the change.");
+      const installing = method === "plugin.install";
+      const installedSelector = result.plugin?.selector ?? result.selector;
+      if (result.ok !== true && !(installing && installedSelector)) throw Error("Core did not confirm the change.");
       refreshRequired.set(true);
-      message.set(result.runtimeError || (result.updated === false ? "Already on the latest version." : label));
       await readInventory();
+      if (!active()) return;
+      if (installing) {
+        if (!installedSelector || !plugins().some((plugin) => plugin.selector === installedSelector)) {
+          throw Error("Core did not confirm the installed plugin in the inventory.");
+        }
+        installSource.set("");
+      }
+      message.set(result.runtimeError || (result.updated === false ? "Already on the latest version." : label));
       if (browse() && active()) await readOffers();
     });
   }
@@ -114,6 +124,12 @@ export function GatewayPlugins({ sdk, capabilitySettings }: { sdk: PanelSdk; cap
         </View>
       )}</If>
       <Text class="text-foreground">Installed plugins</Text>
+      <Input accessibilityLabel="Plugin install source" placeholder="Git URL or marketplace name" value={installSource()}
+        autoCorrect={false} onChange={({ value }) => installSource.set(value)} />
+      <Button disabled={blocked() || !installSource().trim()} onPress={() => {
+        const target = installSource().trim();
+        confirm("plugin.install", { source: target }, `Install ${target}?`, "Plugin installed.");
+      }}><Text>Install from source</Text></Button>
       <Each of={plugins()} key={plugin => plugin.selector ?? `${plugin.origin}/${plugin.name}`}>
         {plugin => {
           const target = () => ({ name: plugin().name, selector: plugin().selector });

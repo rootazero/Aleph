@@ -15,6 +15,15 @@ type Policies = {
   overrides?: Record<string, Permission>;
 };
 type Group = { name: string; tools: { name: string; description: string }[] };
+type Grant = {
+  fingerprint: string;
+  tool: string;
+  summary: string;
+  scope: "session" | "always";
+  granted_at_ms: number;
+  granted_by?: string;
+  session_key?: string;
+};
 type Patch = Partial<Pick<Policies, "exec_tier" | "mode" | "default" | "overrides">>;
 
 export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
@@ -25,6 +34,10 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
   const pending = signal(false);
   const needsRefresh = signal(false);
   const tierConfirmation = signal<Preset | null>(null);
+  const grants = signal<Grant[] | null>(null);
+  const grantConfirmation = signal<Grant | null>(null);
+  const grantsPending = signal(false);
+  const grantsStatus = signal("");
   const status = signal("");
   let mounted = true;
   cleanup(() => { mounted = false; });
@@ -36,6 +49,53 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
     defaultPermission.set(reply.default ?? null);
     overrides.set(reply.overrides ?? {});
     needsRefresh.set(false);
+  }
+
+  async function refreshGrants() {
+    if (!active() || grantsPending()) return;
+    grantsPending.set(true);
+    grantsStatus.set("");
+    try {
+      const reply = await sdk.invoke("exec.grants.list") as { grants?: unknown };
+      if (!Array.isArray(reply?.grants) || !reply.grants.every((row) => row && typeof row === "object"
+        && typeof (row as Grant).fingerprint === "string" && typeof (row as Grant).tool === "string"
+        && typeof (row as Grant).summary === "string" && ((row as Grant).scope === "session" || (row as Grant).scope === "always"))) {
+        throw new Error("The Gateway returned an unreadable standing grant list.");
+      }
+      if (active()) grants.set(reply.grants as Grant[]);
+    } catch (failure) {
+      if (active()) grantsStatus.set((failure as Error).message);
+    } finally {
+      if (active()) grantsPending.set(false);
+    }
+  }
+
+  async function revokeGrant(grant: Grant) {
+    if (!active() || grantsPending()) return;
+    grantsPending.set(true);
+    grantsStatus.set("");
+    grantConfirmation.set(null);
+    const params: Record<string, unknown> = { fingerprint: grant.fingerprint, scope: grant.scope };
+    if (grant.scope === "session" && grant.session_key) params.session_key = grant.session_key;
+    try {
+      const result = await sdk.invoke("exec.grant.revoke", params) as { ok?: unknown };
+      if (result?.ok !== true) throw new Error("The Gateway did not confirm grant revocation.");
+      const reply = await sdk.invoke("exec.grants.list") as { grants?: unknown };
+      if (!Array.isArray(reply?.grants)) throw new Error("Grant was revoked, but the Gateway did not confirm the updated list.");
+      if (!active()) return;
+      const remaining = reply.grants as Grant[];
+      grants.set(remaining);
+      if (remaining.some((row) => row.fingerprint === grant.fingerprint && row.scope === grant.scope
+        && (grant.scope === "always" || row.session_key === grant.session_key))) {
+        grantsStatus.set("The Gateway did not confirm grant revocation. Refresh the list to check its state.");
+      } else {
+        grantsStatus.set("Standing grant revoked.");
+      }
+    } catch (failure) {
+      if (active()) grantsStatus.set((failure as Error).message);
+    } finally {
+      if (active()) grantsPending.set(false);
+    }
   }
 
   async function perform(patch?: Patch) {
@@ -89,9 +149,35 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
   }
 
   void perform();
+  void refreshGrants();
   return (
     <View class="gap-4">
       <Text role="header">Policies</Text>
+      <View class="gap-2">
+        <Text role="header">Standing execution grants</Text>
+        <Button disabled={grantsPending()} onPress={() => void refreshGrants()}><Text>Refresh standing grants</Text></Button>
+        <If when={!!grantsStatus()}>{() => <Text accessibilityLiveRegion="polite">{grantsStatus()}</Text>}</If>
+        <If when={grants() !== null}>{() => <View class="gap-2">
+          <If when={grants()?.length === 0}><Text>No standing grants.</Text></If>
+          <Each of={grants() ?? []} key={(grant) => `${grant.scope}:${grant.fingerprint}:${grant.session_key ?? ""}`}>
+            {grant => <View class="rounded border border-border gap-2 p-3">
+              <Text>{grant().summary}</Text>
+              <Text>{grant().tool} · {grant().scope === "always" ? "Always" : "This session"}</Text>
+              <Text>Granted {new Date(grant().granted_at_ms).toLocaleString()}{grant().granted_by ? ` by ${grant().granted_by}` : ""}</Text>
+              <Button disabled={grantsPending()} accessibilityLabel={`Revoke grant for ${grant().summary}`}
+                onPress={() => grantConfirmation.set(grant())}><Text>Revoke standing grant</Text></Button>
+            </View>}
+          </Each>
+        </View>}</If>
+        <If when={grantConfirmation() !== null}>{() => <View class="gap-2">
+          <Text>Revoke {grantConfirmation()?.summary}?</Text>
+          <Button disabled={grantsPending()} onPress={() => grantConfirmation.set(null)}><Text>Cancel grant revocation</Text></Button>
+          <Button disabled={grantsPending()} accessibilityLabel="Confirm grant revocation"
+            onPress={() => { const grant = grantConfirmation(); if (grant) void revokeGrant(grant); }}>
+            <Text>Confirm grant revocation</Text>
+          </Button>
+        </View>}</If>
+      </View>
       <Button disabled={pending()} onPress={() => void perform()}><Text>Refresh policies</Text></Button>
       <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
       <If when={policies() !== null}>

@@ -29,6 +29,7 @@ const rootFontSize = (page) => page.evaluate(() => document.documentElement.styl
 // Settings is reachable from the sidebar; its own page repeats the label on
 // its heading row, so take the sidebar entry (first in the document).
 const openSettings = (page) => page.getByLabel('Settings', { exact: true }).first().click();
+const settingsPage = (page, label) => page.getByLabel(`Settings page: ${label}`, { exact: true });
 const menuEntry = (page, label) => page.getByLabel(`Open ${label}`, { exact: true }).first();
 const palette = (page) => page.getByLabel('Command search');
 
@@ -70,16 +71,18 @@ async function run(fixturePath) {
 
     // 2. Appearance: every axis changed from Settings, then applied.
     await openSettings(page);
-    await page.getByText('Appearance').waitFor({ timeout: 15000 });
-    for (const label of ['Mode dark', 'Accent ocean', 'Corners round', 'Text size large', 'Density cozy']) {
+    await page.getByLabel('Settings overview', { exact: true }).waitFor({ timeout: 15000 });
+    await page.screenshot({ path: shot('settings-overview') });
+    await settingsPage(page, 'Appearance').click();
+    for (const label of ['Mode dark', 'Material luxe', 'Accent ocean', 'Corners round', 'Text size large', 'Density cozy']) {
       await page.getByLabel(label, { exact: true }).click();
     }
     await page.getByText('Large ✓').waitFor({ timeout: 5000 });
     const edited = await storedPrefs(page);
-    const { mode, accent, roundness, fontScale, density } = edited.appearance;
+    const { mode, material, accent, roundness, fontScale, density } = edited.appearance;
     assert.deepEqual(
-      { mode, accent, roundness, fontScale, density },
-      { mode: 'dark', accent: 'ocean', roundness: 'round', fontScale: 'large', density: 'cozy' },
+      { mode, material, accent, roundness, fontScale, density },
+      { mode: 'dark', material: 'luxe', accent: 'ocean', roundness: 'round', fontScale: 'large', density: 'cozy' },
     );
     // FontScale::Large is 1.25 × the 16px root.
     assert.equal(await rootFontSize(page), '20px');
@@ -106,6 +109,7 @@ async function run(fixturePath) {
 
     // 5. Rebind the palette to mod+j: the new key opens it, the old one no longer does.
     await openSettings(page);
+    await settingsPage(page, 'Shortcuts').click();
     const paletteShortcut = page.getByLabel('Shortcut for Command palette', { exact: true });
     await paletteShortcut.fill('mod+j');
     await paletteShortcut.press('Enter');
@@ -124,6 +128,7 @@ async function run(fixturePath) {
     // 6. A second command on the same key: the earlier one keeps it, the
     //    later row names the owner and its key does not take effect.
     await openSettings(page);
+    await settingsPage(page, 'Shortcuts').click();
     const settingsShortcut = page.getByLabel('Shortcut for Settings', { exact: true });
     await settingsShortcut.fill('mod+j');
     await settingsShortcut.press('Enter');
@@ -157,7 +162,7 @@ async function run(fixturePath) {
     assert.equal(answer.value, 'stopped');
     await page.getByText('Disconnected from Aleph').waitFor({ timeout: 60000 });
     await openSettings(page);
-    await page.getByText('Appearance').waitFor({ timeout: 10000 });
+    await settingsPage(page, 'Appearance').click();
     await page.getByLabel('Mode light', { exact: true }).click();
     await page.waitForTimeout(300);
     assert.equal((await storedPrefs(page)).appearance.mode, 'light');

@@ -10,6 +10,7 @@ import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
 import { GatewayExecution } from "./GatewayExecution";
 import { GatewayGeneral } from "./GatewayGeneral";
+import { LaunchAtLogin } from "./LaunchAtLogin";
 import { GatewayNetwork } from "./GatewayNetwork";
 import { GatewaySecurity } from "./GatewaySecurity";
 import { GatewayPolicies } from "./GatewayPolicies";
@@ -27,7 +28,7 @@ import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
-import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, THEME_MODES } from "./prefs";
+import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, MATERIALS, THEME_MODES } from "./prefs";
 
 const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
 import type { PanelView } from "./view";
@@ -44,6 +45,7 @@ export type ShortcutRow = {
 type Axis = {
   axis: keyof Prefs["appearance"];
   title: string;
+  chinese?: string;
   options: readonly { value: string; label: string; chinese?: string }[];
 };
 
@@ -51,7 +53,14 @@ const AXES: Axis[] = [
   {
     axis: "mode",
     title: "Mode",
+    chinese: "模式",
     options: THEME_MODES,
+  },
+  {
+    axis: "material",
+    title: "Material",
+    chinese: "材质",
+    options: MATERIALS,
   },
   {
     axis: "accent",
@@ -106,13 +115,17 @@ const AXES: Axis[] = [
 ];
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
+import { SettingsOverview } from "./SettingsOverview";
+import { SettingsSidebar } from "./SettingsSidebar";
 
-const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["all", "browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
+const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
 
 
 export function Settings(props: {
   section: () => SettingsSection;
   chinese: () => boolean;
+  sidebarVisible: () => boolean;
+  openSection: (section: SettingsSection) => void;
   prefs: () => Prefs;
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
@@ -126,29 +139,33 @@ export function Settings(props: {
   onBinding: (id: string, binding: Binding | null) => void;
   gatewaySdk: () => PanelSdk | null;
   onGatewayLanguage: (language: string | null) => void;
+  onArchiveChatOpened: () => void;
 }) {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
     ? createCapabilitySettings(sdk) : null;
-  const pluginsOpen = signal(false);
-  const workspacesOpen = signal(false);
-  const channelsOpen = signal(false);
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
-  const mcpOpen = signal(false);
-  const acpOpen = signal(false);
-  const searchOpen = signal(false);
-  const rerankingOpen = signal(false);
-  const generationOpen = signal(false);
-  const policiesOpen = signal(false);
-  const securityOpen = signal(false);
+  const showsChannels = () => shows("channels") || channelPlatform() !== "";
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
-  const shows = (section: SettingsSection) => props.section() === "all" || props.section() === section;
+  const shows = (section: SettingsSection) => props.section() === section;
   return (
     <Scroll class="flex-1" scrollbar>
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
+        <If when={!directPage}>
+          {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
+          <If when={!props.sidebarVisible()}>
+            <SettingsSidebar inline section={props.section} chinese={props.chinese} select={props.openSection} />
+          </If>
+        </If>
+        <If when={directPage && !props.sidebarVisible()}>
+          <Button class="self-start" accessibilityLabel={props.chinese() ? "返回设置" : "Back to Settings"}
+            onPress={() => props.openSection("all")}>
+            <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
+          </Button>
+        </If>
         <If when={page}>
           <Text class="mb-2 text-2xl font-bold text-foreground">
             {page?.[props.chinese() ? 2 : 1]}
@@ -161,7 +178,10 @@ export function Settings(props: {
           <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
         </If>
         <If when={sdk && shows("general")}>
-          {() => sdk && <GatewayGeneral sdk={sdk} showHeading={props.section() === "all"} onLanguage={props.onGatewayLanguage} />}
+          {() => sdk && <GatewayGeneral sdk={sdk} showHeading={false} onLanguage={props.onGatewayLanguage} />}
+        </If>
+        <If when={shows("general")}>
+          <LaunchAtLogin chinese={props.chinese} />
         </If>
         <If when={sdk && shows("browser")}>
           {() => sdk && <GatewayBrowser sdk={sdk} />}
@@ -184,86 +204,49 @@ export function Settings(props: {
         <If when={sdk && shows("network")}>
           {() => sdk && <GatewayNetwork sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => workspacesOpen.set(!workspacesOpen())}>
-            <Text>{workspacesOpen() ? "Close workspace settings" : "Open workspace settings"}</Text>
-          </Button>
-        </If>
-        <If when={sdk && (props.section() === "workspaces" || (props.section() === "all" && workspacesOpen()))}>
+        <If when={sdk && shows("workspaces")}>
           {() => sdk && <GatewayWorkspaces sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => mcpOpen.set(!mcpOpen())}><Text>{mcpOpen() ? "Close MCP settings" : "Open MCP settings"}</Text></Button>
-        </If>
-        <If when={sdk && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
+        <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp sdk={sdk} />}
         </If>
-        <If when={capabilities && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
+        <If when={capabilities && shows("mcp")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["mcp"]} title="MCP server availability" />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => acpOpen.set(!acpOpen())}><Text>{acpOpen() ? "Close ACP settings" : "Open ACP settings"}</Text></Button>
-        </If>
-        <If when={sdk && (props.section() === "acp" || (props.section() === "all" && acpOpen()))}>
+        <If when={sdk && shows("acp")}>
           {() => sdk && <GatewayAcp sdk={sdk} capabilitySettings={capabilities} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => searchOpen.set(!searchOpen())}><Text>{searchOpen() ? "Close Search settings" : "Open Search settings"}</Text></Button>
-        </If>
-        <If when={sdk && (props.section() === "search" || (props.section() === "all" && searchOpen()))}>
+        <If when={sdk && shows("search")}>
           {() => sdk && <GatewaySearch sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => rerankingOpen.set(!rerankingOpen())}>
-            <Text>{rerankingOpen() ? "Close reranking settings" : "Open reranking settings"}</Text>
-          </Button>
-        </If>
-        <If when={sdk && (props.section() === "reranking-providers" || (props.section() === "all" && rerankingOpen()))}>
+        <If when={sdk && shows("reranking-providers")}>
           {() => sdk && <GatewayReranking sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => generationOpen.set(!generationOpen())}>
-            <Text>{generationOpen() ? "Close generation settings" : "Open generation settings"}</Text>
-          </Button>
-        </If>
-        <If when={sdk && (props.section() === "generation-providers" || (props.section() === "all" && generationOpen()))}>
+        <If when={sdk && shows("generation-providers")}>
           {() => sdk && <GatewayGeneration sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => policiesOpen.set(!policiesOpen())}>
-            <Text>{policiesOpen() ? "Close policies" : "Open policies"}</Text>
-          </Button>
-        </If>
-        <If when={sdk && (props.section() === "policies" || (props.section() === "all" && policiesOpen()))}>
+        <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => securityOpen.set(!securityOpen())}>
-            <Text>{securityOpen() ? "Close security settings" : "Open security settings"}</Text>
-          </Button>
-        </If>
-        <If when={sdk && (props.section() === "security" || (props.section() === "all" && securityOpen()))}>
+        <If when={sdk && shows("security")}>
           {() => sdk && <GatewaySecurity sdk={sdk} />}
         </If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => channelsOpen.set(!channelsOpen())}><Text>{channelsOpen() ? "Close Channels settings" : "Open Channels settings"}</Text></Button>
-        </If>
-        <If when={sdk && (props.section() === "channels" || channelPlatform() !== "" || (props.section() === "all" && channelsOpen()))}>
+        <If when={sdk && showsChannels()}>
           {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} />}
         </If>
-        <If when={capabilities && (props.section() === "channels" || channelPlatform() !== "" || (props.section() === "all" && channelsOpen()))}>
+        <If when={capabilities && showsChannels()}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === "" || item.origin === channelPlatform()} title="Configured channels" />}
         </If>
         <If when={shows("appearance")}>
-          <If when={!directPage}><Text class="text-lg text-foreground">Appearance</Text></If>
           <Each of={AXES} key={(axis) => axis.axis}>
             {(axis) => (
               <View class={`rounded-(--radius) border border-border bg-card p-3 ${gap()}`}>
-                <Text class="text-muted-foreground">{axis().title}</Text>
+                <Text class="text-muted-foreground">{props.chinese() ? axis().chinese ?? axis().title : axis().title}</Text>
                 <View class={`flex-row flex-wrap ${gap()}`}>
                   <Each of={axis().options} key={(option) => option.value}>
                     {(option) => {
-                      const chosen = () => props.prefs().appearance[axis().axis] === option().value;
+                      const chosen = () => (props.prefs().appearance[axis().axis] ?? "default") === option().value;
+                      const label = () => props.chinese() ? option().chinese ?? option().label : option().label;
                       return (
                         <Button
                           accessibilityLabel={`${axis().title} ${option().value}`}
@@ -271,7 +254,7 @@ export function Settings(props: {
                           class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
                         >
                           <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
-                            {chosen() ? `${option().label} ✓` : option().label}
+                            {chosen() ? `${label()} ✓` : label()}
                           </Text>
                         </Button>
                       );
@@ -304,13 +287,11 @@ export function Settings(props: {
         </If>
 
         <If when={shows("shortcuts")}>
-          <If when={!directPage}><Text class="text-lg text-foreground">Shortcuts</Text></If>
           <Each of={props.shortcuts()} key={(row) => row.id}>
             {(row) => <ShortcutEditor row={row} labelOf={props.labelOf} onBinding={props.onBinding} />}
           </Each>
         </If>
         <If when={shows("menu")}>
-          <If when={!directPage}><Text class="text-lg text-foreground">Menu</Text></If>
           <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
             {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
@@ -319,12 +300,9 @@ export function Settings(props: {
         <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
         <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
-        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
-        <If when={sdk && props.section() === "all"}>
-          <Button onPress={() => pluginsOpen.set(!pluginsOpen())}><Text>{pluginsOpen() ? "Close plugin settings" : "Open plugin settings"}</Text></Button>
-        </If>
-        <If when={sdk && (props.section() === "plugins" || (props.section() === "all" && pluginsOpen()))}>
+        <If when={sdk && shows("plugins")}>
           {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>

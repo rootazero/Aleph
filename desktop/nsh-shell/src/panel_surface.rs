@@ -3,16 +3,16 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::rc::Weak;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use nsh_base::theme;
 use nsh_core::color::rgb;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::prelude::{
-    native, px, view, AdaptiveColor, AnyElement, Interactive, IntoElement, ParentElement, Signal,
-    Styled,
+    AdaptiveColor, AnyElement, Interactive, IntoElement, ParentElement, Signal, Styled, native, px,
+    view,
 };
 use nsh_engine::HostChannel;
 use serde::Deserialize;
@@ -36,6 +36,7 @@ use windows as platform;
 const SURFACE: &str = "aleph/panel-surface";
 const TARGET_PROP: &str = "gateway";
 const WINDOW_TOP: &str = "windowTop";
+const AUTOSTART: &str = "autostart";
 
 const PANEL_APP_ID: &str = "com.aleph.panel";
 const BUNDLE: &str = include_str!(concat!(
@@ -64,8 +65,8 @@ fn install_host(local_socket: Option<OsString>) -> bool {
     if LOCAL_SOCKET.set(local_socket).is_err() {
         return false;
     }
-    aleph_panel_ui::install_artifact_saver(|session_key, id| {
-        Box::pin(save_artifact(session_key, id))
+    aleph_panel_ui::install_artifact_saver(|session_key, id, source| {
+        Box::pin(save_artifact(session_key, id, source))
     });
     true
 }
@@ -86,14 +87,18 @@ pub(crate) fn activate_packaged() {
 #[cfg(feature = "packaged-tsx-panel")]
 pub(crate) use platform::register_components as register_packaged_components;
 
-async fn save_artifact(session_key: String, id: String) -> Result<bool, String> {
+async fn save_artifact(
+    session_key: String,
+    id: String,
+    source: aleph_protocol::artifact::ArtifactSource,
+) -> Result<bool, String> {
     use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
 
     let binding = host_call(panel_host::artifact_save::BINDING_METHOD, Value::Null)
         .await
         .map_err(|_| "The desktop Panel has stopped")?;
     let binding = binding.as_str().ok_or("The desktop Panel has stopped")?;
-    let save = panel_host::artifact_save::prepare(binding, session_key, id).await?;
+    let save = panel_host::artifact_save::prepare(binding, session_key, id, source).await?;
     let Some(path) = pick_save_path(SaveDialog::new().file_name(save.filename())).await? else {
         return Ok(false);
     };
@@ -187,15 +192,24 @@ pub(crate) fn render(gateway: Option<String>, top: Signal<Option<WindowTop>>) ->
     nsh_core::prelude::cleanup(move || {
         top.try_set(None);
     });
+    let autostart = panel_host::AutostartTasks::default();
     native(SURFACE)
         .prop(TARGET_PROP, Value::String(gateway.unwrap_or_default()))
-        .on_native_event(move |event: &nsh_core::element::NativeEvent| {
-            if event.name.as_ref() == WINDOW_TOP {
-                if let Ok(chrome) = serde_json::from_value(event.data.clone()) {
-                    top.try_set(Some(chrome));
+        .on_native_event(
+            move |event: &nsh_core::element::NativeEvent| match event.name.as_ref() {
+                WINDOW_TOP => {
+                    if let Ok(chrome) = serde_json::from_value(event.data.clone()) {
+                        top.try_set(Some(chrome));
+                    }
                 }
-            }
-        })
+                AUTOSTART => {
+                    if let Ok(id) = serde_json::from_value(event.data.clone()) {
+                        autostart.apply(id);
+                    }
+                }
+                _ => {}
+            },
+        )
         .flex_1()
         .into_element()
 }

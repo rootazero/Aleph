@@ -357,6 +357,7 @@ export function Shell() {
 
   const themePicker = {
     mode: () => prefs()?.appearance.mode ?? "system" as const,
+    material: () => prefs()?.appearance.material,
     chinese,
     select: (mode: Prefs["appearance"]["mode"]) => changeAppearance("mode", mode),
   };
@@ -398,7 +399,7 @@ export function Shell() {
     if (open === settingsOpen()) return;
     const replace = phoneOverlay() !== null || !open;
     phoneOverlay.set(null);
-    const section = desktopWorkbench() ? "general" : "all";
+    const section = "all";
     settingsSection.set(open ? section : null);
     if (platform.os === "web" && host.available() && view()) {
       navigateWeb(open ? { settings: section } : { section: null }, replace);
@@ -582,6 +583,7 @@ export function Shell() {
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
   const desktopChatControls = {
     chinese,
+    material: themePicker.material,
     showSidebar: chatSidebarOpen,
     toggleSidebar: () => chatSidebarOpen.update((open) => !open),
     openAlerts: () => showPhoneOverlay("alerts"),
@@ -596,7 +598,7 @@ export function Shell() {
   if (platform.os !== "web" && host.available()) {
     effect(() => {
       const width = prefs() && !readerMode() && (!desktopWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
-      const colors = desktopWorkbench() ? workbenchPalette()?.chrome : undefined;
+      const colors = desktopWorkbench() ? workbenchPalette(themePicker.material())?.chrome : undefined;
       void host.call("aleph.windowTop", { sidebarWidth: width, dark: colorScheme() === "dark", colors }).catch(() => {});
     });
   }
@@ -620,7 +622,7 @@ export function Shell() {
                 <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
                   density={() => current().density} chinese={chinese} onOpen={openModule} />
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "general"} chinese={chinese} select={selectSettingsSection} />
+                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection} />
               </If>
             </ChatSidebar>
           </If>
@@ -669,6 +671,8 @@ export function Shell() {
                 {(item) => <Settings
                 section={() => item().section}
                 chinese={chinese}
+                sidebarVisible={showWorkbenchSidebar}
+                openSection={selectSettingsSection}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
@@ -689,6 +693,10 @@ export function Shell() {
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
                 onGatewayLanguage={(language) => gatewayLanguage.set(language)}
+                onArchiveChatOpened={() => {
+                  settingsSection.set(null);
+                  if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
+                }}
               />}
               </Each>
             </If>

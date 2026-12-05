@@ -392,20 +392,25 @@ pub async fn handle_remove(
             );
         }
 
-        // Remove provider
-        cfg.memory.embedding.providers.retain(|p| p.id != params.id);
+        let mut candidate = cfg.clone();
+        candidate
+            .memory
+            .embedding
+            .providers
+            .retain(|p| p.id != params.id);
 
         // Save to file BEFORE the credential goes away. The other order leaves
         // a configured provider whose key has been deleted — a broken provider
         // the operator never asked for. This order can only leave an orphan
         // credential, which is inert.
-        if let Err(e) = cfg.save_incremental(&["memory"]) {
+        if let Err(e) = candidate.save_embedding_provider_removal(&params.id) {
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
                 format!("Failed to save config: {e}"),
             );
         }
+        *cfg = candidate;
 
         // The credential is now an orphan: it can no longer be loaded, but it
         // is still a live secret until it is deleted. A vault failure here
@@ -588,7 +593,9 @@ pub async fn handle_test(
                     p.id == provider_config.id
                         && p.api_base == provider_config.api_base
                         && p.models == provider_config.models
-                        && p.api_key == provider_config.api_key
+                        && p.dimensions == provider_config.dimensions
+                        && p.preset == provider_config.preset
+                        && resolve_api_key(&p.id, &vault) == provider_config.api_key
                 }) {
                     p.verified = true;
                     if let Err(e) = cfg.save_incremental(&["memory"]) {
@@ -759,6 +766,49 @@ mod tests {
         );
         let response = handle_get(request, config, vault).await;
         assert!(response.is_error());
+    }
+
+    #[tokio::test]
+    async fn stored_embedding_probe_verifies_the_live_vault_credential() {
+        use serde_json::json;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
+        let (_vault_scratch, vault) = test_vault();
+        vault.generate_token().unwrap();
+        let endpoint = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .and(header("Authorization", "Bearer embedding-fixture"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]
+            })))
+            .expect(1)
+            .mount(&endpoint)
+            .await;
+        vault
+            .store_secret(&vault_key("siliconflow"), "embedding-fixture")
+            .unwrap();
+        let mut config = config_with_siliconflow();
+        let provider = &mut config.memory.embedding.providers[0];
+        provider.preset = EmbeddingPreset::Ollama;
+        provider.api_base = endpoint.uri();
+        provider.dimensions = 3;
+        assert!(provider.api_key.is_none());
+        let config = Arc::new(RwLock::new(config));
+        let request = JsonRpcRequest::with_id(
+            "embedding_providers.test",
+            Some(json!({ "id": "siliconflow" })),
+            json!(1),
+        );
+        let response = handle_test(request, Arc::clone(&config), vault).await;
+        assert_eq!(response.result.unwrap()["success"], true);
+        assert!(config.read().await.memory.embedding.providers[0].verified);
+        let saved = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
+        assert!(saved.contains("verified = true"));
+        assert!(!saved.contains("embedding-fixture"));
     }
 
     #[tokio::test]

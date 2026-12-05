@@ -8,7 +8,7 @@ use tracing::{error, info};
 
 use super::helpers::{
     build_provider_config_for_persistence, normalize_optional_string, provider_info_row,
-    resolve_api_key, save_config, vault_key,
+    resolve_api_key, save_config, save_config_with_removal, vault_key,
 };
 use super::parse_params;
 use super::types::{
@@ -522,7 +522,9 @@ async fn delete_provider_inner(
         // durably committed. If the config write fails the provider still
         // exists on disk with its credential intact and the caller gets an
         // error, so the state remains consistent and the operation is retryable.
-        if let Err(e) = save_config(&cfg_candidate, &sections).await {
+        if let Err(e) =
+            save_config_with_removal(&cfg_candidate, &sections, Some(&params.name)).await
+        {
             error!(error = %e, "Failed to save config");
             return JsonRpcResponse::error(
                 request.id,

@@ -512,8 +512,21 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
 
 type ArtifactSaveFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
-type ArtifactSaver = fn(String, String) -> ArtifactSaveFuture;
+use aleph_protocol::artifact::ArtifactSource;
+
+type ArtifactSaver = fn(String, String, ArtifactSource) -> ArtifactSaveFuture;
 static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
+
+async fn save_artifact(
+    session_key: String,
+    id: String,
+    source: ArtifactSource,
+) -> Result<bool, String> {
+    let saver = ARTIFACT_SAVER
+        .get()
+        .ok_or("Native file saving is unavailable")?;
+    saver(session_key, id, source).await
+}
 
 /// Install the desktop host operation for a user-selected artifact destination.
 pub fn install_artifact_saver(saver: ArtifactSaver) {
@@ -526,6 +539,21 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Present the selected provider's refresh result using the shared verdict.
+    pub fn provider_model_refresh(result: JsonValue, provider: String) -> Option<JsonValue> {
+        use aleph_protocol::providers::{ModelsRefreshResult, RefreshOutcome};
+        let result = serde_json::from_value::<ModelsRefreshResult>(result).ok()?;
+        let row = result.providers.into_iter().find(|row| row.provider == provider)?;
+        let outcome = match row.outcome() {
+            RefreshOutcome::Live => "live",
+            RefreshOutcome::Stale => "stale",
+            RefreshOutcome::NotApplicable => "unavailable",
+            RefreshOutcome::Failed => "failed",
+        };
+        let models: Vec<_> = row.models.into_iter().map(|model| model.id).collect();
+        Some(serde_json::json!({ "outcome": outcome, "models": models, "error": row.error }))
+    }
+
     /// Decode the canonical paired-device roster before rendering any row.
     pub fn paired_devices(result: JsonValue) -> Option<JsonValue> {
         let roster =
@@ -681,10 +709,15 @@ impl PanelModel {
 
     /// Returns false if the user cancels the native save dialog.
     pub async fn save_native_artifact(session_key: String, id: String) -> Result<bool, String> {
-        let saver = ARTIFACT_SAVER
-            .get()
-            .ok_or("Native file saving is unavailable")?;
-        saver(session_key, id).await
+        save_artifact(session_key, id, ArtifactSource::Conversation).await
+    }
+
+    /// Save a file from the session archive through the native save dialog.
+    pub async fn save_native_archive_attachment(
+        session_key: String,
+        id: String,
+    ) -> Result<bool, String> {
+        save_artifact(session_key, id, ArtifactSource::Archive).await
     }
 
     /// Explain the Gateway policy for transcripts after an unbind.
@@ -903,6 +936,10 @@ impl PanelModel {
         PanelPrefs {
             appearance: Appearance {
                 mode: ThemeMode::from_storage(read("mode")),
+                material: legacy
+                    .get("material")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok()),
                 accent: Accent::from_storage(read("accent")),
                 font_scale: FontScale::from_storage(read("fontScale")),
                 roundness: Roundness::from_storage(read("roundness")),
@@ -1364,13 +1401,39 @@ mod tests {
             "ocean"
         );
         assert_eq!(
-            PanelModel::set_appearance(stored.clone(), "material".into(), "liquid".into()),
+            PanelModel::set_appearance(stored.clone(), "material".into(), "unknown".into()),
             None
         );
         assert_eq!(
             PanelModel::set_appearance(stored, "fontScale".into(), "huge".into()),
             None
         );
+    }
+
+    #[test]
+    fn explicit_material_changes_surface_tokens_and_restores_the_legacy_glass_default() {
+        let glass = PanelModel::set_appearance(default_stored(), "mode".into(), "glass".into())
+            .expect("known mode");
+        let original = PanelModel::prefs(Some(glass.clone()));
+        let mut backgrounds = std::collections::HashSet::new();
+        for material in ["luxe", "liquid", "aurora"] {
+            let stored =
+                PanelModel::set_appearance(glass.clone(), "material".into(), material.into())
+                    .expect("known material");
+            let view = PanelModel::prefs(Some(stored.clone()));
+            assert_eq!(view["appearance"]["mode"], "glass");
+            assert_eq!(view["appearance"]["material"], material);
+            let colors = &view["theme"]["cssVars"]["dark"];
+            let background = colors["background"].as_str().expect("background color");
+            assert!(backgrounds.insert(background.to_owned()));
+            assert_ne!(
+                colors["background"],
+                original["theme"]["cssVars"]["dark"]["background"]
+            );
+            let reset = PanelModel::set_appearance(stored, "material".into(), "default".into())
+                .expect("clear material");
+            assert_eq!(PanelModel::prefs(Some(reset)), original);
+        }
     }
 
     #[test]
