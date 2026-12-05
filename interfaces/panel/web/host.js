@@ -304,6 +304,34 @@ export async function createHost(player, env = globalThis) {
     return { blob: new Blob(chunks), filename };
   }
 
+  function downloadBlob(blob, filename) {
+    const url = env.URL.createObjectURL(blob);
+    const link = env.document.createElement("a");
+    try {
+      link.href = url;
+      link.download = filename;
+      env.document.body.append(link);
+      link.click();
+    } finally {
+      link.remove();
+      env.setTimeout(() => env.URL.revokeObjectURL(url), 1_000);
+    }
+    return { ok: true };
+  }
+
+  function saveMemoryExport(data) {
+    if (state.state !== "connected" || !isVisible() || !env.document?.body || typeof data?.content !== "string") {
+      return failure(HOST_UNAVAILABLE, "memory export unavailable");
+    }
+    try {
+      const blob = new Blob([data.content], { type: "application/json" });
+      if (blob.size > 8 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "memory export is too large");
+      return downloadBlob(blob, "aleph-memory.json");
+    } catch {
+      return failure(HOST_UNAVAILABLE, "memory export unavailable");
+    }
+  }
+
   async function downloadArtifact(data) {
     const boundSocket = socket;
     const current = () => state.state === "connected" && socket === boundSocket && isVisible();
@@ -332,18 +360,7 @@ export async function createHost(player, env = globalThis) {
         blob = await response.blob();
       }
       if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, "file download unavailable");
-      const url = env.URL.createObjectURL(blob);
-      const link = env.document.createElement("a");
-      try {
-        link.href = url;
-        link.download = filename;
-        env.document.body.append(link);
-        link.click();
-      } finally {
-        link.remove();
-        env.setTimeout(() => env.URL.revokeObjectURL(url), 1_000);
-      }
-      return { ok: true };
+      return downloadBlob(blob, filename);
     } catch {
       return failure(HOST_UNAVAILABLE, "conversation download unavailable");
     }
@@ -781,6 +798,8 @@ export async function createHost(player, env = globalThis) {
           return setFontScale(data);
         case "aleph.downloadArtifact":
           return downloadArtifact(data);
+        case "aleph.saveMemoryExport":
+          return saveMemoryExport(data);
         case "aleph.voice.availability":
         case "aleph.voice.capture":
         case "aleph.voice.finish":
