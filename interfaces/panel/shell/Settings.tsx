@@ -232,10 +232,7 @@ export function Settings(props: {
           {() => sdk && <GatewaySecurity sdk={sdk} />}
         </If>
         <If when={sdk && showsChannels()}>
-          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} />}
-        </If>
-        <If when={capabilities && showsChannels()}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === null || item.origin === channelPlatform()} title={props.chinese() ? "已配置的频道" : "Configured channels"} />}
+          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
         </If>
         <If when={shows("appearance")}>
           <Each of={AXES} key={(axis) => axis.axis}>

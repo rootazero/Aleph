@@ -80,22 +80,24 @@ export function CapabilityActivation(props: {
   kinds: readonly string[];
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
+  chinese?: () => boolean;
 }) {
+  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
   const state = (item: CapabilitySetting) => {
     const observed = item.configured_enabled !== item.effective_enabled
-      ? (item.effective_enabled ? "Currently enabled" : "Currently disabled")
+      ? (item.effective_enabled ? t("Currently enabled", "当前已启用") : t("Currently disabled", "当前未启用"))
       : undefined;
     return [item.origin, ...item.aliases, item.runtime_state.replaceAll("_", " "), observed, item.blocked_reason].filter(Boolean).join(" · ");
   };
   return (
     <View class="gap-2">
       <If when={props.title}><Text class="text-lg text-foreground">{props.title}</Text></If>
-      <If when={props.model.loading()}><Text class="text-muted-foreground">Loading capability settings…</Text></If>
+      <If when={props.model.loading()}><Text class="text-muted-foreground">{t("Loading capability settings…", "正在加载能力设置…")}</Text></If>
       <If when={props.model.loadError() && !props.model.unsupported()}>
         <View class="gap-1">
           <Text class="text-muted-foreground">{props.model.loadError()}</Text>
-          <Button onPress={() => void props.model.refresh()}><Text>Retry capability settings</Text></Button>
+          <Button onPress={() => void props.model.refresh()}><Text>{t("Retry capability settings", "重试加载能力设置")}</Text></Button>
         </View>
       </If>
       <Each of={selected()} key={(item) => item.id}>

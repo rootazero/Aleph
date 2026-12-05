@@ -1541,6 +1541,166 @@ test("Channels routes and catalog show the right platform", async () => {
   await unknown.waitFor("label:Discord");
 });
 
+test("Channels editor keeps secret and selection scope", async () => {
+  const fixture = { "team.alpha": { has_bot_token: true, groups_allowed: true }, team: { bot_username: "sibling_bot" } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [
+      { id: "team.alpha", name: "Legacy instance", channel_type: "telegram", status: "stopped" },
+      { id: "team", name: "Sibling", channel_type: "telegram", status: "stopped" },
+    ] }),
+    "config.get": () => fixture,
+    "channel.pairing.list": () => new FixtureRefusal("Pairing unavailable"),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+    "config.patch": (params) => {
+      expect(params).toMatchObject({ path: "channels", channel_id: "team.alpha", patch: { bot_username: "legacy_bot", groups_allowed: false } });
+      expect(Object.keys((params as { patch: object }).patch).sort()).toEqual(["bot_username", "groups_allowed"]);
+      Object.assign(fixture["team.alpha"], { bot_username: "legacy_bot", groups_allowed: false });
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Telegram");
+  await app.waitFor("Credential stored. Leave blank to keep it.");
+  await app.waitFor("text:Error: Pairing unavailable");
+  await app.type("label:Bot Username", "legacy_bot");
+  await app.press("role:switch[Allow Groups]");
+  await app.press("label:team · Stopped");
+  await app.waitFor("Sibling");
+  await app.press("label:team.alpha · Stopped");
+  await app.press("Refresh channels");
+  await app.press("Save channel settings");
+  await app.waitFor("Channel change read back from Core.");
+  expect(rpcParams(app, "config.patch")).toHaveLength(1);
+  expect(fixture.team.bot_username).toBe("sibling_bot");
+});
+
+test("Channels lifecycle shows its actual result", async () => {
+  const rows: { id: string; name: string; channel_type: string; status: string }[] = [];
+  const config: Record<string, unknown> = {};
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: rows }),
+    "config.get": () => config,
+    "channel.create": (params) => {
+      expect(params).toMatchObject({ id: "fixture", type: "webhook", config: { enabled: false } });
+      rows.push({ id: "fixture", name: "Fixture", channel_type: "webhook", status: "stopped" });
+      config.fixture = { enabled: false };
+      return { status: "pending_config" };
+    },
+    "channel.start": () => { rows[0].status = "connected"; return { status: "started" }; },
+    "channel.stop": () => { rows[0].status = "stopped"; return { status: "stopped" }; },
+    "channel.pairing.list": () => ({ requests: [] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Webhook");
+  await app.waitFor("No configured instances.");
+  await app.press("Add instance");
+  await app.type("label:Channel ID", "fixture");
+  await app.press("Create channel");
+  await app.waitFor("Channel created. Configure and enable it to start.");
+  await app.press("Start channel");
+  await app.waitFor("Channel started.");
+  await app.waitFor("label:fixture · Connected");
+  await app.press("Stop channel");
+  await app.waitFor("Channel stopped.");
+  expect(rpcParams(app, "config.get").filter(params => params.section === "channels")).toHaveLength(2);
+});
+
+test("Channels pairing reads back pending and approved senders", async () => {
+  let pending = [{ code: "one", sender_id: "Sender waiting" }];
+  const senders: { sender_id: string }[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
+    "config.get": () => ({ telegram: {} }),
+    "channel.pairing.list": () => ({ requests: pending }),
+    "channel.pairing.approved": () => ({ senders }),
+    "channel.pairing.approve": (params) => {
+      expect(params).toMatchObject({ channel: "telegram", code: "one" });
+      pending = [];
+      senders.push({ sender_id: "Authorized sender" });
+      return { success: true };
+    },
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Telegram");
+  await app.waitFor("Sender waiting");
+  await app.press("Use pairing code");
+  await app.press("Approve pairing");
+  await app.waitFor("Authorized sender");
+  await app.waitFor("No pending requests.");
+  expect(rpcParams(app, "config.get").filter(params => params.section === "channels")).toHaveLength(1);
+});
+
+test("Channels Discord drilldown and agent binding use the selected instance", async () => {
+  const snowflake = "9007199254740993";
+  const guild = "9007199254740995";
+  const id = "discord.legacy";
+  const fixture = { [id]: { has_bot_token: true, allowed_channels: [] as string[] } };
+  let bindings: Record<string, string[]> = {};
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [{ id, name: "Discord fixture", channel_type: "discord", status: "stopped" }] }),
+    "config.get": () => fixture,
+    "channel.pairing.list": () => ({ requests: [] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+    "agents.list": () => ({ agents: [{ id: "trader", name: "Trader" }] }),
+    "agents.bindings": () => ({ bindings }),
+    "channels.set_agent": (params) => {
+      expect(params).toMatchObject({ channel_id: id });
+      bindings = (params as { agent_id?: string }).agent_id ? { trader: [id] } : {};
+      return { success: true };
+    },
+    "discord.validate_token": () => ({ valid: true, bot_name: "QA bot", bot_id_text: snowflake }),
+    "discord.list_guilds": (params) => {
+      expect(params).toMatchObject({ channel_id: id });
+      return { guilds: [{ guild_id_text: guild, name: "QA guild" }] };
+    },
+    "discord.list_channels": (params) => {
+      expect(params).toMatchObject({ channel_id: id, guild_id: guild });
+      return { channels: [{ channel_id_text: snowflake, name: "General room" }] };
+    },
+    "discord.audit_permissions": () => ({ permissions: [{ name: "Send Messages", has: false, required: true }], fix_suggestions: [] }),
+    "config.patch": (params) => {
+      expect(params).toMatchObject({ path: "channels", channel_id: id, patch: { allowed_channels: [snowflake] } });
+      fixture[id].allowed_channels = [snowflake];
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Discord");
+  await app.type("label:Bot Token", "qa-token");
+  await app.press("Validate Discord bot");
+  await app.waitFor("Verified bot: QA bot");
+  await app.waitFor(snowflake);
+  await app.press("Load Discord servers");
+  await app.waitFor("role:combobox[Discord server]");
+  await app.press("role:combobox[Discord server]");
+  await app.press("role:option[QA guild]");
+  await app.waitFor("General room");
+  await app.press("role:checkbox[General room]");
+  await app.press("Audit Discord permissions");
+  await app.waitFor("Send Messages · Required");
+  await app.press("Save channel settings");
+  await app.waitFor("Channel change read back from Core.");
+  await app.press("Load channel agents");
+  await app.waitFor("role:combobox[Channel agent]");
+  await app.press("role:combobox[Channel agent]");
+  await app.press("role:option[Trader]");
+  await app.waitFor("Channel agent confirmed.");
+  expect(bindings).toEqual({ trader: [id] });
+  await app.press("role:combobox[Channel agent]");
+  await app.press("role:option[Use default agent]");
+  await app.waitFor("Channel agent confirmed.");
+  expect(bindings).toEqual({});
+});
+
 test("Gateway channels surface a refused pairing rejection", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
@@ -1553,7 +1713,6 @@ test("Gateway channels surface a refused pairing rejection", async () => {
   await app.press("label:Settings");
   await app.press("label:Settings page: Channels");
   await app.press("label:Telegram");
-  await app.press("telegram · Stopped");
   await app.waitFor("sender-1");
   await app.press("Reject");
   await app.waitFor("text:Error: Fixture pairing refusal");
@@ -2015,9 +2174,11 @@ test("Web Settings bookmarks render only their matching shared section", async (
   await app.waitFor("Appearance");
   expect(app.shows("Shortcuts")).toBe(false);
   await app.host.send("aleph.route.changed", { settings: "channels/telegram" });
+  await app.waitFor("No configured instances.");
+  await app.press("Add instance");
   await app.waitFor("label:Channel ID");
   expect(app.shows("label:Mode light")).toBe(false);
-  expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
+  expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels", snowflake_ids: "string" });
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("label:Settings overview");
   expect(app.shows("label:Mode light")).toBe(false);
