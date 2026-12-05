@@ -1,6 +1,6 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, Text, View } from "nsh";
 import { Button, Slider } from "nsh/base";
 import type { BindingProblem } from "./commands";
 import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
@@ -51,6 +51,8 @@ export function Settings(props: {
   onAppearance: (axis: string, value: string) => void;
   resetAppearance: () => void;
   onDiffViewMode: (mode: DiffViewMode) => void;
+  typingSpeed: () => number;
+  previewTypingSpeed: (speed: number | null) => void;
   onTypingSpeed: (speed: number) => void;
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
@@ -58,12 +60,12 @@ export function Settings(props: {
   shortcuts: () => ShortcutRow[];
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => BindingProblem | null;
-  onCaptureFocus: (id: string, focused: boolean) => void;
+  activeRecorder: () => string | null;
+  onRecord: (id: string | null) => void;
   gatewaySdk: () => PanelSdk | null;
   gatewayGeneral: GatewayGeneralState;
   onArchiveChatOpened: () => void;
 }) {
-  const activeRecorder = signal<string | null>(null);
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
@@ -71,7 +73,10 @@ export function Settings(props: {
     ? createCapabilitySettings(sdk) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
   const showsChannels = () => shows("channels") || channelPlatform() !== "";
-  cleanup(() => sdk?.dispose());
+  cleanup(() => {
+    sdk?.dispose();
+    props.previewTypingSpeed(null);
+  });
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === section;
   return (
@@ -169,9 +174,8 @@ export function Settings(props: {
 
         <If when={shows("shortcuts")}>
           <Each of={props.shortcuts()} key={(row) => row.id}>
-            {(row) => <ShortcutEditor row={row} chinese={props.chinese} activeRecorder={activeRecorder}
-              onRecord={activeRecorder.set} labelOf={props.labelOf} onBinding={props.onBinding}
-              onCaptureFocus={props.onCaptureFocus} />}
+            {(row) => <ShortcutEditor row={row} chinese={props.chinese} activeRecorder={props.activeRecorder}
+              onRecord={props.onRecord} labelOf={props.labelOf} onBinding={props.onBinding} />}
           </Each>
         </If>
         <If when={shows("menu")}>
@@ -188,12 +192,13 @@ export function Settings(props: {
               {props.chinese() ? "控制聊天中逐步显示回复的速度。" : "Control how fast progressive replies appear in Chat."}
             </Text>
             <Slider accessibilityLabel={props.chinese() ? "打字速度" : "Typing speed"}
-              min={50} max={400} step={10} value={props.prefs().typingSpeed}
+              min={50} max={400} step={10} value={props.typingSpeed()}
               trackClass="h-6 justify-center" indicatorClass="h-1.5 rounded-full bg-muted"
               rangeClass="rounded-full bg-primary" thumbClass="size-4 rounded-full border border-border bg-background"
+              onChange={({ value }) => { if (typeof value === "number") props.previewTypingSpeed(value); }}
               onChangeEnd={({ value }) => { if (typeof value === "number") props.onTypingSpeed(value); }} />
             <Text class="text-foreground">
-              {props.chinese() ? `${props.prefs().typingSpeed} 字符/秒` : `${props.prefs().typingSpeed} characters/s`}
+              {props.chinese() ? `${props.typingSpeed()} 字符/秒` : `${props.typingSpeed()} characters/s`}
             </Text>
           </SettingsGroup>
         </If>

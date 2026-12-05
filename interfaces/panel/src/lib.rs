@@ -970,7 +970,7 @@ impl PanelModel {
     }
 
     /// Representative colors from the same palettes used by the running Panel.
-    pub fn appearance_swatches() -> serde_json::Value {
+    pub fn appearance_swatches() -> JsonValue {
         let accent = Accent::ALL.map(|accent| (accent.id(), accent.swatch()));
         let material = [
             ("default", None),

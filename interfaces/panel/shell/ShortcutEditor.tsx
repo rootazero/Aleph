@@ -18,7 +18,6 @@ export function ShortcutEditor(props: {
   onRecord: (id: string | null) => void;
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => BindingProblem | null;
-  onCaptureFocus: (id: string, focused: boolean) => void;
 }) {
   const draft = signal("");
   const captured = signal("");
@@ -45,11 +44,8 @@ export function ShortcutEditor(props: {
     if (problem) return t(`Reserved by the system: ${problem.reserved}`, `系统保留：${problem.reserved}`);
     return null;
   };
-  const id = props.row().id;
-  const captureFocus = (focused: boolean) => props.onCaptureFocus(id, focused);
-  cleanup(() => captureFocus(false));
+  cleanup(() => { if (recording()) props.onRecord(null); });
   const endRecording = () => {
-    captureFocus(false);
     props.onRecord(null);
     recordButton?.focus();
   };
@@ -108,7 +104,6 @@ export function ShortcutEditor(props: {
       <If when={recording()}>
         <SettingsRow>
           <View focusable captureKeys="all" onKeyDown={onKeyDown}
-            onFocus={() => captureFocus(true)} onBlur={() => captureFocus(false)}
             ref={(node) => {
               captureTarget = node;
               if (node) requestAnimationFrame(() => { if (recording() && captureTarget === node) node.focus(); });
