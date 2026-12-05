@@ -1766,15 +1766,18 @@ test("Gateway plugins keep inventory after install and uninstall refusals", asyn
   await app.press("label:Settings");
   await app.press("label:Settings page: Plugins");
   await app.waitFor("fixture-plugin 1.0.0");
+  await app.press("Install Plugin");
   await app.press("Search marketplaces");
   await app.press("label:Install plugin fixture-plugin from fixture");
   await app.press("Confirm plugin change");
   await app.waitFor("Fixture installation refused");
+  await app.press("Cancel");
   expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
-  await app.press("Remove");
+  await app.press("label:Remove plugin fixture-plugin");
   await app.press("Confirm plugin change");
   await app.waitFor("Fixture uninstall refused");
   expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
+  await app.press("Install Plugin");
   await app.type("label:Plugin install source", "https://plugins.invalid/direct.git");
   await app.press("Install from source");
   await app.press("Confirm plugin change");
@@ -1799,6 +1802,73 @@ async function openPluginSettings(answers: Answers, rpc?: ReturnType<typeof gate
   return app;
 }
 
+test("Plugin Settings opens the catalog on demand and cancels without writing", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [] }),
+    "plugin.marketplace.browse": () => ({ plugins: [settingsOffer], problems: [] }),
+  });
+  expect(app.shows("Install from source")).toBe(false);
+  expect(rpcCalls(app, "plugin.marketplace.browse")).toBe(0);
+  await app.press("Install Plugin");
+  await app.waitFor("catalog-name 1.0.0");
+  await app.type("label:Plugin install source", "catalog-name");
+  await app.press("Cancel");
+  expect(app.shows("Install from source")).toBe(false);
+  expect(rpcCalls(app, "plugin.install")).toBe(0);
+  await app.press("Install Plugin");
+  await app.waitFor("catalog-name 1.0.0");
+  expect(rpcCalls(app, "plugin.marketplace.browse")).toBe(1);
+});
+
+test("Plugin Settings uses the Gateway language for marketplace actions", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "general_config.get": () => ({ language: "zh-CN" }),
+      "plugins.list": () => ({ plugins: [] }),
+      "plugin.marketplace.list": () => ({ marketplaces: [] }),
+      "plugin.marketplace.browse": () => ({ plugins: [settingsOffer], problems: [] }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "plugins" }),
+  } } });
+  await app.press("安装插件");
+  await app.press("label:从 second-market 安装插件 catalog-name");
+  expect(app.shows("从 second-market 安装 catalog-name？")).toBe(true);
+  await app.press("取消");
+  await app.press("取消");
+  expect(rpcCalls(app, "plugin.marketplace.install")).toBe(0);
+});
+
+test("Plugin Settings retains the install source until Core confirms the exact row", async () => {
+  let reads = 0;
+  const app = await openPluginSettings({
+    "plugins.list": () => ++reads === 1 ? { plugins: [settingsPlugin] } : new FixtureRefusal("Fixture inventory unreadable"),
+    "plugin.marketplace.browse": () => ({ plugins: [], problems: [] }),
+    "plugin.install": () => ({ ok: true, plugin: { selector: settingsPlugin.selector } }),
+  });
+  await app.waitFor("manifest-id 1.0.0");
+  await app.press("Install Plugin");
+  await app.type("label:Plugin install source", "catalog-name");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Core did not confirm the installed plugin in the inventory.");
+  expect(app.shows("Plugin installed.")).toBe(false);
+  expect(app.shows("Install from source")).toBe(true);
+  expect(rpcCalls(app, "plugin.install")).toBe(1);
+});
+
+test("Plugin Settings renders protected marketplaces without a removal action", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [{
+      name: "official", type: "git", source: "fixture://official", removable: false,
+      unremovable_reason: "Fixture protected marketplace",
+    }] }),
+  });
+  await app.waitFor("Fixture protected marketplace");
+  expect(app.shows("Remove marketplace")).toBe(false);
+});
+
 test("Plugin Settings inventories settle independently", async () => {
   const app = await openPluginSettings({
     "plugins.list": () => ({ plugins: [settingsPlugin] }),
@@ -1819,6 +1889,7 @@ test("Plugin Settings offer installs reconcile the exact receipt", async () => {
       return { ok: true, selector: settingsPlugin.selector };
     },
   });
+  await app.press("Install Plugin");
   await app.press("Search marketplaces");
   await app.press("label:Install plugin catalog-name from second-market");
   await app.press("Confirm plugin change");
@@ -1843,7 +1914,7 @@ test("Plugin Settings registration survives sync and list errors", async () => {
   });
   await app.type("label:Marketplace source", "fixture://market");
   await app.press("Add marketplace");
-  await app.waitFor("Fixture sync failed");
+  await app.waitFor("Marketplace added. Initial sync failed: Fixture sync failed");
   expect(app.shows("canonical-market")).toBe(true);
   expect(rpcCalls(app, "plugin.marketplace.update")).toBe(1);
 });
@@ -1859,13 +1930,14 @@ test("Plugin Settings unknown writes require the affected inventory", async () =
     installs++;
     return Promise.resolve({ error: { code: -32090, message: "Fixture receipt lost" } });
   });
+  await app.press("Install Plugin");
   await app.type("label:Plugin install source", "catalog-name");
   await app.press("Install from source");
   await app.press("Confirm plugin change");
   await app.waitFor("The outcome is unknown. Refresh plugins before repeating the change.");
   expect(installs).toBe(1);
-  await app.press("Refresh plugins");
-  await app.waitFor("Unrelated market outage");
+  await app.press("id:plugin-install-dialog >> Refresh plugins");
+  await app.waitFor("The outcome is unknown. Refresh plugins before repeating the change.");
   await app.press("Install from source");
   await app.press("Confirm plugin change");
   expect(installs).toBe(2);
@@ -1893,7 +1965,7 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
       : { result: { item: { ...item, revision: "project-3" }, outcome: "applied" } };
   });
   await app.waitFor("Fixture protected capability");
-  expect(app.shows("Fixture runtime diagnostic")).toBe(true);
+  expect(app.shows("Runtime · Fixture runtime diagnostic")).toBe(true);
   await app.press("label:Fixture project plugin");
   await app.waitFor("This setting changed. Review its current value and try again.");
   await app.press("label:Fixture project plugin");
