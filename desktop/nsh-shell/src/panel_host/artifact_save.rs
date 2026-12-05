@@ -62,12 +62,12 @@ impl SaveScope {
         Ok(())
     }
 
-    pub(crate) async fn save_export(self, destination: PathBuf, content: String) -> Result<(), String> {
+    pub(crate) async fn save_export(self, destination: PathBuf, content: Vec<u8>) -> Result<(), String> {
         let runtime = self.shared.runtime.clone();
         let job = runtime.spawn(async move {
             self.ensure_current(&self.shared.link())?;
             let (mut file, pending) = PendingFile::open(destination).await?;
-            file.write_all(content.as_bytes()).await.map_err(file_error)?;
+            file.write_all(&content).await.map_err(file_error)?;
             file.sync_all().await.map_err(file_error)?;
             drop(file);
             let link = self.shared.link();

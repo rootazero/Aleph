@@ -36,7 +36,7 @@ export function MemoryExport(props: { sdk: PanelSdk }) {
         facts: page.facts,
       }, null, 2);
       let saved: boolean;
-      if (PanelModel.nativeMemoryExportAvailable()) {
+      if (PanelModel.nativeExportAvailable()) {
         saved = await PanelModel.saveNativeMemoryExport(content);
       } else {
         const response = await host.call("aleph.saveMemoryExport", { content }) as { ok?: boolean } | null;

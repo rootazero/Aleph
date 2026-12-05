@@ -137,7 +137,7 @@ export function Chat(props: {
   const showFiles = signal(false);
   const routedCanvas = signal(props.canvasRoute?.() ?? null);
   const showCanvas = signal(routedCanvas() !== null);
-  const canvasOpen = () => showCanvas() && (routedCanvas() !== null || horizontalSizeClass() !== "compact");
+  const canvasOpen = showCanvas;
   effect(() => {
     const canvas = props.canvasRoute?.() ?? null;
     batch(() => {
@@ -1285,8 +1285,10 @@ export function Chat(props: {
               <If when={!desktop() && sdk.connection().native_browser_workspace}>
                 <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showBrowser.set(true)}><Text>Browser</Text></Button>
               </If>
-              <If when={!desktop() && horizontalSizeClass() !== "compact"}>
-                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
+              <If when={!desktop()}>
+                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showCanvas.set(true)}>
+                  <Text>{chinese() ? "打开画布库" : "Open Canvas library"}</Text>
+                </Button>
               </If>
             </View>
           </View>
