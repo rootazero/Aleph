@@ -7,7 +7,7 @@
 //! *which tool-presentation surface the turn gets* — the chat / work / code
 //! usage mode.
 //!
-//! Precedence (highest first):
+//! Team sessions always run in Work. For other sessions, precedence is:
 //! 1. the value the request carried (composer mode pill / `chat.send` `mode`
 //!    param / the model's own `session_set_mode` call),
 //! 2. the value previously stamped on the session,
@@ -50,11 +50,15 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             Some(cfg) => cfg.read().await.policies.mode,
             None => SessionMode::default(),
         };
-        let requested = request
-            .metadata
-            .get(MODE_SESSION_KEY)
-            .map(String::as_str)
-            .and_then(SessionMode::from_id);
+        let requested = if crate::teams::run_mode::is_team_session(&request.session_key) {
+            Some(crate::teams::run_mode::TEAM_RUN_MODE)
+        } else {
+            request
+                .metadata
+                .get(MODE_SESSION_KEY)
+                .map(String::as_str)
+                .and_then(SessionMode::from_id)
+        };
         let stored = self.session_mode(&request.session_key).await;
 
         if let Some(mode) = super::knob_to_stamp(requested, stored, request.is_resume()) {
@@ -139,6 +143,28 @@ mod tests {
             resolve_session_mode(global, Some(SessionMode::Chat), Some(SessionMode::Code)),
             SessionMode::Chat
         );
+    }
+
+    #[tokio::test]
+    async fn team_run_mode_is_fixed_at_execution() {
+        use crate::gateway::execution_engine::tests::{gate_test_request, test_engine};
+        use crate::gateway::router::SessionKey;
+        use crate::teams::run_mode::{TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE};
+
+        let engine = test_engine();
+        let mut personal = gate_test_request(&SessionKey::main("main"), "personal");
+        personal
+            .metadata
+            .insert(MODE_SESSION_KEY.into(), "code".into());
+        assert_eq!(engine.resolve_turn_mode(&personal).await, SessionMode::Code);
+
+        for task_type in [TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE] {
+            let key = SessionKey::task("main", task_type, "task-1");
+            let mut team = gate_test_request(&key, "team");
+            assert_eq!(engine.resolve_turn_mode(&team).await, SessionMode::Work);
+            team.metadata = personal.metadata.clone();
+            assert_eq!(engine.resolve_turn_mode(&team).await, SessionMode::Work);
+        }
     }
 
     #[test]

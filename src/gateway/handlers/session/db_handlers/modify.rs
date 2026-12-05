@@ -517,6 +517,16 @@ pub async fn handle_patch_db(
     // dropped every turn. `every_session_knob_is_validated_on_patch` pins the
     // table against the constants rather than against a remembered list.
     if let Some(bag) = params.get("metadata").and_then(Value::as_object) {
+        use crate::config::types::policies::MODE_SESSION_KEY;
+        use crate::teams::run_mode::{is_team_session, TEAM_RUN_MODE};
+
+        if bag.contains_key(MODE_SESSION_KEY) && is_team_session(&session_key) {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                format!("Team sessions use {} mode", TEAM_RUN_MODE.id()),
+            );
+        }
         // Keys this endpoint must refuse outright, before validation: writing
         // them here would be accepted, persisted, and then ignored for the rest
         // of the process's life.
@@ -1429,6 +1439,65 @@ mod tests {
                 "`{accepted}` is a legal exec_tier write: {:?}",
                 response.error
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn session_mode_patch_preserves_team_policy_and_notifies_after_persistence() {
+        use crate::config::types::policies::MODE_SESSION_KEY;
+        use crate::gateway::{event_bus::GatewayEventBus, events::GatewayEventFrame};
+        use crate::teams::run_mode::TEAM_TASK_TASK_TYPE;
+
+        let temp = tempdir().unwrap();
+        let bus = Arc::new(GatewayEventBus::new());
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("patch_mode.db"),
+            ..Default::default()
+        })
+        .unwrap()
+        .with_event_bus(Arc::clone(&bus));
+        let personal = SessionKey::main("personal");
+        let team = SessionKey::task("team", TEAM_TASK_TASK_TYPE, "member");
+        manager.get_or_create(&personal).await.unwrap();
+        manager.get_or_create(&team).await.unwrap();
+        let mut updates = bus.subscribe_typed();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+
+        for (key, value, allowed) in [
+            (&team, json!("chat"), false),
+            (&team, Value::Null, false),
+            (&personal, json!("missing"), false),
+            (&personal, json!("code"), true),
+            (&personal, Value::Null, true),
+        ] {
+            let session_key = key.to_key_string();
+            let request = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                method: "sessions.patch".into(),
+                params: Some(json!({
+                    "session_key": session_key,
+                    "metadata": { (MODE_SESSION_KEY): value },
+                })),
+                id: Some(json!(1)),
+            };
+            let response = handle_patch_db(request, Arc::clone(&store), None).await;
+            assert_eq!(response.error.is_none(), allowed, "{:?}", response.error);
+            let meta = store.get_metadata(key).await.unwrap().unwrap();
+            let snapshot = crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
+            if allowed {
+                assert!(matches!(
+                    updates.try_recv(),
+                    Ok(GatewayEventFrame::SessionUpdated { session_key: updated, .. })
+                        if updated == session_key
+                ));
+                assert_eq!(snapshot.mode.as_deref(), value.as_str());
+            } else {
+                assert!(matches!(
+                    updates.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ));
+                assert_eq!(snapshot.mode, None);
+            }
         }
     }
 

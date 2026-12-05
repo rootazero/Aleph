@@ -109,15 +109,15 @@ export function GatewayCredentials({ sdk }: { sdk: PanelSdk }) {
   }
 
   void run();
-  return <View class="stack-md">
+  return <View class="gap-4">
     <Text role="header">Gateway credentials</Text>
     <Button disabled={pending()} onPress={() => void run()}><Text>Refresh paired devices</Text></Button>
     <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
-    <If when={devices() !== null}>{() => <View class="stack-md">
+    <If when={devices() !== null}>{() => <View class="gap-4">
       <If when={token() === null}>
         <Button disabled={blocked()} onPress={reveal}><Text>Show Gateway token</Text></Button>
       </If>
-      <If when={token() !== null}>{() => <View class="stack-sm">
+      <If when={token() !== null}>{() => <View class="gap-2">
         <Text>{token()}</Text>
         <Button onPress={() => copy(token() ?? "")}><Text>Copy Gateway token</Text></Button>
         <Button onPress={() => token.set(null)}><Text>Hide Gateway token</Text></Button>
@@ -127,7 +127,7 @@ export function GatewayCredentials({ sdk }: { sdk: PanelSdk }) {
       <Input accessibilityLabel="Pairing user ID" value={principal()} disabled={blocked()}
         onChange={({ value }) => principal.set(value)} />
       <Button disabled={blocked() || !principal().trim()} onPress={pair}><Text>Create pairing ticket</Text></Button>
-      <If when={ticket() !== null}>{() => <View class="stack-sm">
+      <If when={ticket() !== null}>{() => <View class="gap-2">
         <Text>{ticket()?.ticket}</Text>
         <Text>Expires {new Date(ticket()?.expires_at ?? 0).toLocaleTimeString()}.</Text>
         <Button onPress={() => copy(ticket()?.ticket ?? "")}><Text>Copy pairing code</Text></Button>
@@ -138,7 +138,7 @@ export function GatewayCredentials({ sdk }: { sdk: PanelSdk }) {
       </View>}</If>
       <Text role="header">Paired devices</Text>
       <If when={devices()?.length === 0}><Text>No paired devices.</Text></If>
-      <Each of={devices() ?? []}>{device => <View class="stack-sm">
+      <Each of={devices() ?? []}>{device => <View class="gap-2">
         <Text>{device().device_name} {device().connected ? "(connected)" : "(offline)"}</Text>
         <Text>{device().device_id} {device().owner ?? ""}</Text>
         <If when={device().last_seen_at !== undefined && device().last_seen_at !== null}>{() =>
@@ -149,7 +149,7 @@ export function GatewayCredentials({ sdk }: { sdk: PanelSdk }) {
           <Text>Revoke device {device().device_name}</Text>
         </Button>
       </View>}</Each>
-      <If when={confirmation() !== null}>{() => <View class="stack-sm">
+      <If when={confirmation() !== null}>{() => <View class="gap-2">
         <Text>{confirmation()?.type === "rotate"
           ? "Rotation disconnects every paired device, including this one if it is paired."
           : "This device must pair again to reconnect."}</Text>

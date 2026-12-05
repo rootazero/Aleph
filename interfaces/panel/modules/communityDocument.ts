@@ -4,7 +4,7 @@ export const communityDocument = String.raw`<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none'; base-uri 'none'; object-src 'none'">
-<style>body{margin:0;font:system-ui,sans-serif;color-scheme:light dark}main{display:flex;gap:8px}#content{flex:1;min-width:0}#sidebar:empty{display:none}</style>
+<style>body{margin:0;font-family:system-ui,sans-serif;color:var(--foreground);background:var(--background)}main{display:flex;gap:.5rem}#content{flex:1;min-width:0}#sidebar:empty{display:none}input,button,select,textarea{font:inherit}</style>
 </head><body><main><aside id="sidebar"></aside><section id="content" tabindex="-1"></section></main>
 <script>
 (() => {
@@ -17,6 +17,22 @@ export const communityDocument = String.raw`<!doctype html>
   let handle;
   let next = 0;
   let context;
+
+  const themeTokens = ['background', 'foreground', 'primary', 'primary-foreground',
+    'card', 'card-foreground', 'muted', 'muted-foreground', 'border', 'ring',
+    'sidebar', 'sidebar-foreground', 'radius'];
+  const applyTheme = (theme) => {
+    context.theme = theme;
+    const root = document.documentElement;
+    root.style.colorScheme = theme.scheme;
+    root.style.fontSize = String(theme.fontScale * 100) + '%';
+    root.dataset.theme = theme.mode;
+    for (const name of themeTokens) {
+      const value = theme.palette[name];
+      if (typeof value === 'string') root.style.setProperty('--' + name, value);
+    }
+    window.dispatchEvent(new Event('panelthemechange'));
+  };
 
   const sync = (value) => {
     if (value && typeof value.then === 'function') {
@@ -76,7 +92,7 @@ export const communityDocument = String.raw`<!doctype html>
         subscribeTerminal: subscribe,
         connection: () => ({ connected: !disposed, epoch: context.epoch }),
         navigate: (key) => { if (!disposed) send({ kind: 'navigate', key }); },
-        theme: () => ({ ...context.theme }),
+        theme: () => ({ ...context.theme, palette: { ...context.theme.palette } }),
         locale: () => document.documentElement.lang,
       });
       const content = document.getElementById('content');
@@ -105,10 +121,12 @@ export const communityDocument = String.raw`<!doctype html>
     }
     if (value.kind === 'start' && !started) {
       started = true;
-      context = value.context;
+      context = { epoch: value.context.epoch };
+      applyTheme(value.context.theme);
       void mount();
       return;
     }
+    if (value.kind === 'theme' && started) { applyTheme(value.theme); return; }
     if (value.kind === 'reply') {
       const call = pending.get(value.id);
       if (!call) return;
