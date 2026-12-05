@@ -117,7 +117,8 @@ pub async fn handle_validate_token(request: JsonRpcRequest) -> JsonRpcResponse {
 
     match api::validate_token(token).await {
         Ok(identity) => {
-            let value = serde_json::to_value(&identity).unwrap_or(json!({}));
+            let mut value = serde_json::to_value(&identity).unwrap_or(json!({}));
+            value["bot_id_text"] = json!(identity.bot_id.to_string());
             JsonRpcResponse::success(request.id, value)
         }
         Err(e) => JsonRpcResponse::error(
