@@ -146,6 +146,7 @@ export function Settings(props: {
   reembed: ReembedJob;
   onGatewayLanguage: (language: string | null) => void;
   onArchiveChatOpened: () => void;
+  openRuntimes: () => void;
 }) {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
@@ -204,10 +205,10 @@ export function Settings(props: {
           <LaunchAtLogin chinese={props.chinese} />
         </If>
         <If when={sdk && shows("browser")}>
-          {() => sdk && <GatewayBrowser sdk={sdk} />}
+          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} openRuntimes={props.openRuntimes} />}
         </If>
         <If when={capabilities && shows("browser")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("execution")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title="Execution capabilities" />}

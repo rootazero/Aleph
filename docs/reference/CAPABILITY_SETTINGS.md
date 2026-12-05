@@ -30,6 +30,10 @@ An opaque revision accompanies each item. A client submits the last observed rev
 
 每个条目附带不透明的修订号。客户端切换时一并提交最近看到的修订号。遇到冲突后刷新，由操作员核对当前设置。回执区分已应用、需要重启、应用失败和无变更。`configured_enabled` 表示持久化意图，`effective_enabled`、`runtime_state` 和 `blocked_reason` 反映观测到的运行时准入。
 
+The Web and Desktop IPC Panel sends `idempotency_key` with each `capabilities.settings.set` request. The Gateway uses this key to deduplicate mutation attempts before handing `id`, `enabled`, and `revision` to Core. Strict Gateway mode requires the key. [RPC adapter](../../src/gateway/handlers/capability_settings.rs) · [Panel client](../../interfaces/panel/shell/capabilitySettings.ts)
+
+Web 和 Desktop IPC Panel 的每个 `capabilities.settings.set` 请求都携带 `idempotency_key`。Gateway 先按此键对写入尝试去重，再把 `id`、`enabled` 与 `revision` 交给 Core。严格模式要求携带该键。[RPC 适配](../../src/gateway/handlers/capability_settings.rs) · [Panel 客户端](../../interfaces/panel/shell/capabilitySettings.ts)
+
 The same scope and activation rules govern slash suggestions and dispatch. `/mcp:<server-id>` lists the visible tools offered by that server. An operator can choose a listed tool explicitly. `/cron` and `/loop` resolve through the built-in catalog. Use the row’s canonical ID for a TOML entry, for example `"builtin:cron_manage" = false` under `[commands.builtin_enabled]` for `/cron`.
 
 斜杠建议和分流应用同一套作用域与启停规则。`/mcp:<server-id>` 列出该服务可见的工具，操作员可以显式选择工具。`/cron` 与 `/loop` 经内置命令目录解析。TOML 使用条目的 canonical ID，例如在 `[commands.builtin_enabled]` 下用 `"builtin:cron_manage" = false` 禁用 `/cron`。
