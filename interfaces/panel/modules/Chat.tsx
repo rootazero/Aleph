@@ -1075,7 +1075,7 @@ export function Chat(props: {
       report(failure);
     }
   };
-  sdk.commands.register({ id: "stop", label: "Stop reply", keywords: ["abort", "cancel"], run: () => void stop() });
+  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => void stop() });
 
   const showBrowser = signal(false);
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";

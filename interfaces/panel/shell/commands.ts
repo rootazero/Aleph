@@ -7,8 +7,6 @@ import { PanelModel } from "aleph/panel";
 import type { CommandSpec } from "./sdk";
 import type { PanelView } from "./view";
 
-export type Command = CommandSpec & { group: "shell" | "menu" | "module" };
-
 // The shape `PanelModel.resolveBindings` returns (`src/lib.rs`).
 export type ResolvedKey = {
   id: string;
@@ -69,19 +67,21 @@ const SLOT_SHORTCUTS = 9;
  */
 export function shellCommands(
   actions: {
-    palette(): void;
+    focusFilter(): void;
     settings(): void;
     toggleScheme(): void;
     reconnect(): void;
     openSlot(index: number): void;
   },
   web: boolean,
-): Command[] {
-  const commands: Command[] = [
-    { id: "shell.palette", label: "Command palette", keywords: ["search"], defaultKey: "mod+k", run: actions.palette, group: "shell" },
-    { id: "shell.settings", label: "Settings", keywords: ["preferences"], defaultKey: "mod+,", run: actions.settings, group: "shell" },
-    { id: "shell.scheme", label: "Toggle light and dark", keywords: ["theme", "mode"], run: actions.toggleScheme, group: "shell" },
-    { id: "shell.reconnect", label: "Reconnect to Aleph", keywords: ["connect"], run: actions.reconnect, group: "shell" },
+  chinese: boolean,
+): CommandSpec[] {
+  const commands: CommandSpec[] = [
+    // Keep the key used by existing device preferences.
+    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: "mod+k", run: actions.focusFilter },
+    { id: "shell.settings", label: "Settings", defaultKey: "mod+,", run: actions.settings },
+    { id: "shell.scheme", label: "Toggle light and dark", run: actions.toggleScheme },
+    { id: "shell.reconnect", label: "Reconnect to Aleph", run: actions.reconnect },
   ];
   for (let index = 0; index < SLOT_SHORTCUTS; index += 1) {
     commands.push({
@@ -89,26 +89,24 @@ export function shellCommands(
       label: `Open menu entry ${index + 1}`,
       defaultKey: web ? undefined : `mod+${index + 1}`,
       run: () => actions.openSlot(index),
-      group: "shell",
     });
   }
   return commands;
 }
 
 /** One "Open X" per live menu entry, community tabs included. */
-export function menuCommands(view: PanelView | null, open: (key: string) => void): Command[] {
+export function menuCommands(view: PanelView | null, open: (key: string) => void): CommandSpec[] {
   if (!view) return [];
   return view.slots
     .filter((slot) => slot.state === "live")
     .map((slot) => {
       const label = view.tabs.find((tab) => tab.key === slot.key)?.label ?? slot.key;
-      return { id: `open:${slot.key}`, label: `Open ${label}`, keywords: [slot.key], run: () => open(slot.key), group: "menu" as const };
+      return { id: `open:${slot.key}`, label: `Open ${label}`, run: () => open(slot.key) };
     });
 }
 
-/** Each command's key for the stored preferences. */
-/** What key resolution needs of a command: no callback. */
-export type KeyedCommand = Pick<Command, "id" | "label" | "defaultKey">;
+/** What key resolution needs of a command. */
+export type KeyedCommand = Pick<CommandSpec, "id" | "label" | "defaultKey">;
 
 export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedKey[] {
   const listed = commands.map((command) => ({ id: command.id, defaultKey: command.defaultKey ?? null }));
@@ -120,7 +118,7 @@ export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedK
  * key the platform reserves (⌘Q) throws, and only that command loses its key.
  * `failures` maps such a command to the platform's message.
  */
-export function bindCommands(commands: Command[], resolved: ResolvedKey[]): { unbind(): void; failures: Map<string, string> } {
+export function bindCommands(commands: CommandSpec[], resolved: ResolvedKey[]): { unbind(): void; failures: Map<string, string> } {
   const byId = new Map(commands.map((command) => [command.id, command]));
   const unbinders: (() => void)[] = [];
   const failures = new Map<string, string>();

@@ -32,7 +32,9 @@ export function ListFilter(props: {
     props.onChange(value);
   };
   const unregister = props.registerFocus?.(() => {
-    if (!input || !laidOut || composing()) return false;
+    if (!input || !laidOut) return false;
+    // The active filter already owns focus while the input method composes.
+    if (composing()) return true;
     input.reveal({ vertical: "nearest", animated: false });
     input.focus();
     return true;

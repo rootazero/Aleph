@@ -220,14 +220,19 @@ async function effects(page, out, drain, report) {
   receipts.push('Gateway reply mode readback, live speed feedback during drag, and persisted speed after reload');
 
   await route(page, 'shortcuts');
-  await click(labeled(page, 'Record shortcut for Command palette'));
+  await click(labeled(page, 'Record shortcut for Focus filter'));
   await wait(text(page, 'Press the keys to record'));
   await page.keyboard.press('Control+Shift+Y');
-  await click(labeled(page, 'Save shortcut for Command palette'));
+  await click(labeled(page, 'Save shortcut for Focus filter'));
+  await route(page);
+  const settingsFilter = page.getByPlaceholder('Search settings', { exact: true });
+  await wait(settingsFilter);
   await page.keyboard.press('Control+Shift+Y');
-  await wait(labeled(page, 'Command search'));
+  await page.keyboard.type('appearance');
+  assert.equal(await settingsFilter.inputValue(), 'appearance');
   await page.keyboard.press('Escape');
-  await click(labeled(page, 'Reset shortcut for Command palette'));
+  await route(page, 'shortcuts');
+  await click(labeled(page, 'Reset shortcut for Focus filter'));
   receipts.push('record, invoke and reset a Panel-only shortcut');
 
   report.progressiveReply = {};
@@ -277,7 +282,7 @@ async function run(filename) {
       general: button(page, 'English'),
       appearance: labeled(page, 'Mode dark'),
       behavior: button(page, 'Configure reply delivery'),
-      shortcuts: labeled(page, 'Shortcut for Command palette'),
+      shortcuts: labeled(page, fixture.baseline ? 'Shortcut for Command palette' : 'Shortcut for Focus filter'),
     };
     for (let index = 0; index < 7; index++) {
       for (const [section, probe] of Object.entries(probes)) {

@@ -23,9 +23,7 @@ use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
 use shared_ui_logic::prefs::appearance::{
     theme_tokens, Accent, Appearance, Density, FontScale, Material, Roundness, ThemeMode,
 };
-use shared_ui_logic::prefs::commands::{
-    rank, resolve_bindings, CommandKey, KeyProblem, KeySource, RankItem,
-};
+use shared_ui_logic::prefs::commands::{resolve_bindings, CommandKey, KeyProblem, KeySource};
 use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
@@ -1060,25 +1058,6 @@ impl PanelModel {
             .collect();
         JsonValue::Array(rows)
     }
-
-    /// Ids of the palette items matching `query`, best first.
-    /// `items` is `[{ id, label, keywords? }]`.
-    pub fn rank_commands(query: String, items: JsonValue) -> Vec<String> {
-        let listed = items.as_array().cloned().unwrap_or_default();
-        let rows: Vec<RankItem<'_>> = listed
-            .iter()
-            .map(|item| RankItem {
-                id: text_field(item, "id"),
-                label: text_field(item, "label"),
-                keywords: item
-                    .get("keywords")
-                    .and_then(JsonValue::as_array)
-                    .map(|words| words.iter().filter_map(JsonValue::as_str).collect())
-                    .unwrap_or_default(),
-            })
-            .collect();
-        rank(&query, &rows).into_iter().map(str::to_owned).collect()
-    }
 }
 
 #[module]
@@ -1534,18 +1513,5 @@ mod tests {
         assert_eq!(rows[1]["problem"], json!({ "conflict": "shell.palette" }));
         assert_eq!(rows[2]["key"], JsonValue::Null);
         assert_eq!(rows[2]["problem"], "invalid");
-    }
-
-    #[test]
-    fn rank_commands_filters() {
-        let items = json!([
-            { "id": "open:chat", "label": "Open Chat" },
-            { "id": "shell.settings", "label": "Settings", "keywords": ["preferences"] },
-        ]);
-        assert_eq!(
-            PanelModel::rank_commands("pref".into(), items.clone()),
-            vec!["shell.settings".to_owned()]
-        );
-        assert_eq!(PanelModel::rank_commands(String::new(), items).len(), 2);
     }
 }
