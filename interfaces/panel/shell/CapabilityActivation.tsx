@@ -47,6 +47,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       if (!active) return;
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
       notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      return true;
     } catch (error) {
       if (!active) return;
       const conflict = capabilityRevisionConflict(error);
@@ -81,6 +82,8 @@ export function CapabilityActivation(props: {
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
   chinese?: () => boolean;
+  disabled?: () => boolean;
+  onApplied?: () => void;
 }) {
   const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
@@ -103,7 +106,8 @@ export function CapabilityActivation(props: {
       <Each of={selected()} key={(item) => item.id}>
         {(item) => (
           <View class="gap-1">
-            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
+            <Checkbox checked={item().configured_enabled} disabled={props.disabled?.() || !item().editable || props.model.writing() !== null || !!props.model.loadError()}
+              onChange={({ checked }) => void props.model.set(item(), checked).then(applied => { if (applied) props.onApplied?.(); })}>
               <Text>{item().label}</Text>
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>
