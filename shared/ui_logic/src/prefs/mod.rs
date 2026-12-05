@@ -136,6 +136,8 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
     let appearance = &mut prefs.appearance;
     let applied = match axis {
         "mode" => parse::<ThemeMode>(value).map(|v| appearance.mode = v),
+        "material" if value == "default" => Some(appearance.material = None),
+        "material" => parse::<appearance::Material>(value).map(|v| appearance.material = Some(v)),
         "accent" => parse::<Accent>(value).map(|v| appearance.accent = v),
         "fontScale" => parse::<FontScale>(value).map(|v| appearance.font_scale = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),

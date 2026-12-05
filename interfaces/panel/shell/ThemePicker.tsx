@@ -1,9 +1,10 @@
 import { signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
-import { glassChrome, THEME_MODES, type ThemeMode } from "./prefs";
+import { glassChrome, THEME_MODES, type Appearance, type ThemeMode } from "./prefs";
 
 export type ThemePickerProps = {
   mode: () => ThemeMode;
+  material: () => Appearance["material"];
   chinese: () => boolean;
   select: (mode: ThemeMode) => void;
 };
@@ -14,7 +15,7 @@ export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bot
   return <Popover open={open()} onOpenChange={({ open: next }) => open.set(next)}
     placement={props.placement ?? "bottom"} align="start" offset={4}
     popupClass="w-40 rounded-lg border border-border bg-popover p-1 shadow-lg"
-    popupStyle={glassChrome(props.mode())}
+    popupStyle={glassChrome(props.mode(), props.material())}
     trigger={<Button accessibilityLabel={title()} class="rounded-md p-1 hover:bg-muted focus-visible:bg-muted">
       <Text class="text-base text-sidebar-foreground" accessibilityElementsHidden>◐</Text>
     </Button>}>

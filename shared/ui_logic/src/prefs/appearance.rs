@@ -3,7 +3,7 @@
 //! Storage names retain compatibility with the retired Leptos Panel.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 use crate::transcript::SemanticColor;
 
@@ -331,12 +331,26 @@ pub enum PixelCompanion {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Material {
+    Luxe,
+    Liquid,
+    Aurora,
+}
+
 /// Appearance preferences stored by the Panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Appearance {
     #[serde(default, deserialize_with = "stored_theme_mode")]
     pub mode: ThemeMode,
+    #[serde(
+        default,
+        deserialize_with = "stored_material",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub material: Option<Material>,
     pub accent: Accent,
     pub font_scale: FontScale,
     pub roundness: Roundness,
@@ -349,6 +363,12 @@ fn stored_theme_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Theme
     Ok(ThemeMode::from_storage(value.as_str()))
 }
 
+fn stored_material<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Material>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(input)?).ok())
+}
+
 /// NSH default corner radius, in rem. Roundness multiplies it.
 const BASE_RADIUS_REM: f32 = 0.625;
 
@@ -358,6 +378,7 @@ const BASE_RADIUS_REM: f32 = 0.625;
 #[must_use]
 pub fn theme_tokens(appearance: &Appearance) -> Value {
     let radius = BASE_RADIUS_REM * appearance.roundness.factor();
+    let mut light = scheme_tokens(appearance.accent.palette(false), false);
     let mut dark = scheme_tokens(appearance.accent.palette(true), true);
     if appearance.mode == ThemeMode::Glass {
         dark.as_object_mut()
@@ -377,13 +398,56 @@ pub fn theme_tokens(appearance: &Appearance) -> Value {
                 ("sidebar-border".into(), json!("#414264")),
             ]);
     }
+    if let Some(material) = appearance.material {
+        apply_material(&mut light, material, false);
+        apply_material(&mut dark, material, true);
+    }
     json!({
         "cssVars": {
             "theme": { "radius": format!("{radius}rem") },
-            "light": scheme_tokens(appearance.accent.palette(false), false),
+            "light": light,
             "dark": dark,
         }
     })
+}
+
+fn apply_material(tokens: &mut Value, material: Material, dark: bool) {
+    // Use solid sRGB surfaces for NSH renderers without backdrop compositing.
+    let [background, sidebar, card, popover, muted, border] = match (material, dark) {
+        (Material::Luxe, false) => [
+            "#f7f5f9", "#f0ecf4", "#fcfbfd", "#fefcff", "#ebe7f0", "#dcd6e4",
+        ],
+        (Material::Liquid, false) => [
+            "#f3f1f9", "#e9e7f7", "#f8f7ff", "#fcfbff", "#e6e3f3", "#d3cbe8",
+        ],
+        (Material::Aurora, false) => [
+            "#faf2f8", "#f3e6f1", "#fdf8fc", "#fffafe", "#f0e1ed", "#e3cfe0",
+        ],
+        (Material::Luxe, true) => [
+            "#191724", "#242133", "#2d293d", "#353044", "#363245", "#454052",
+        ],
+        (Material::Liquid, true) => [
+            "#171429", "#201c36", "#282442", "#332e4c", "#352e50", "#4c4268",
+        ],
+        (Material::Aurora, true) => [
+            "#211526", "#2f1d35", "#3a2540", "#452d4c", "#462e49", "#5c4360",
+        ],
+    };
+    tokens
+        .as_object_mut()
+        .expect("scheme tokens are an object")
+        .extend(
+            [
+                ("background", background),
+                ("sidebar", sidebar),
+                ("card", card),
+                ("popover", popover),
+                ("muted", muted),
+                ("border", border),
+                ("sidebar-border", border),
+            ]
+            .map(|(name, color)| (name.into(), json!(color))),
+        );
 }
 
 fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
