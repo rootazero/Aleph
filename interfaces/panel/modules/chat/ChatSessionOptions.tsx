@@ -2,10 +2,9 @@ import { cleanup, Scroll, signal, Text } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 import { ComposerPopover, composerActionClass } from "./ComposerPopover";
-import { readModeCatalog } from "./modeCommands";
+import { modeLabel, readModeCatalog } from "./modeCommands";
 
 const LABELS: Record<string, [string, string]> = {
-  chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"],
   on: ["开启", "On"], off: ["关闭", "Off"],
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
 };
@@ -30,8 +29,11 @@ export function ChatSessionOptions(props: {
   cleanup(() => { generation += 1; });
 
   const title = () => TITLES[props.kind][props.chinese ? 0 : 1];
-  const name = (value: string | null) => value
-    ? LABELS[value]?.[props.chinese ? 0 : 1] ?? value : (props.chinese ? "默认" : "Default");
+  const name = (value: string | null) => {
+    if (!value) return props.chinese ? "默认" : "Default";
+    if (props.kind === "mode") return modeLabel(value, props.chinese);
+    return LABELS[value]?.[props.chinese ? 0 : 1] ?? value;
+  };
 
   async function open() {
     const request = ++generation;
