@@ -283,7 +283,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "acp.create",
     "acp.update",
     "acp.delete",
+    "acp.set_enabled",
     "acp.test",
+    "acp.presets_meta",
     "acp.sessions.list",
     "acp.sessions.cancel",
     "acp.sessions.shutdown",
@@ -323,6 +325,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "workspace.unarchive",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
     aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD,
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     aleph_protocol::memory_graph::GRAPH_QUERY_METHOD,
     aleph_protocol::memory_graph::GRAPH_SEARCH_METHOD,
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
@@ -459,6 +463,29 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
         "config.patch",
         Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn v1_acp_settings_mount_admin_read_and_idempotent_write() {
+    use crate::gateway::lane::Lane;
+    use crate::gateway::method_admin::method_requires_admin;
+    use crate::gateway::protocol::JsonRpcRequest;
+    use aleph_protocol::capability_settings::{LIST_METHOD, SET_METHOD};
+    use serde_json::json;
+
+    for method in ["acp.presets_meta", LIST_METHOD] {
+        let request = JsonRpcRequest::with_id(method, None, json!(1));
+        assert!(v1_request_mounted(&request), "{method}");
+        assert!(method_requires_admin(method), "{method}");
+        assert_eq!(Lane::for_method(method), Lane::Query, "{method}");
+    }
+    for method in ["acp.set_enabled", SET_METHOD] {
+        let request = JsonRpcRequest::with_id(method, None, json!(2));
+        assert!(v1_request_mounted(&request), "{method}");
+        assert!(method_requires_admin(method), "{method}");
+        assert!(Lane::for_method(method).needs_idempotency(), "{method}");
+    }
 }
 
 #[cfg(test)]

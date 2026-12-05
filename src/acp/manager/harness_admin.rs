@@ -33,7 +33,6 @@ impl AcpAdapterManager {
     pub fn from_entries(entries: HashMap<String, AcpAdapterEntry>) -> Self {
         let registrations = entries
             .into_iter()
-            .filter(|(_, entry)| entry.enabled)
             .map(|(id, entry)| {
                 let registration = HarnessRegistration::new(&id, entry);
                 (id, registration)

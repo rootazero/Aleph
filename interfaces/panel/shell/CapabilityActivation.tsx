@@ -12,7 +12,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   const loadError = signal("");
   const unsupported = signal(false);
   const writing = signal<string | null>(null);
-  const notice = signal<{ id: string; text: string } | null>(null);
+  const notice = signal<{ id: string; text: string; failed?: boolean } | null>(null);
   let active = true;
   let revision = 0;
   let reloadPending = false;
@@ -38,7 +38,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
     }
   };
   const set = async (item: CapabilitySetting, enabled: boolean) => {
-    if (!item.editable || writing() || loadError()) return;
+    if (!item.editable || writing() || loading() || loadError()) return;
     writing.set(item.id);
     notice.set(null);
     ++revision;
@@ -46,12 +46,14 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       const receipt = await setCapabilitySetting(sdk, item, enabled);
       if (!active) return;
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
-      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt), failed: receipt.outcome === "apply_failed" });
     } catch (error) {
       if (!active) return;
       const conflict = capabilityRevisionConflict(error);
-      notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
+      notice.set({ id: item.id, failed: true,
+        text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
       reloadPending = true;
+      loading.set(true);
     } finally {
       if (active) {
         writing.set(null);
@@ -101,7 +103,7 @@ export function CapabilityActivation(props: {
       <Each of={selected()} key={(item) => item.id}>
         {(item) => (
           <View class="gap-1">
-            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
+            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || props.model.loading() || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
               <Text>{item().label}</Text>
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>
