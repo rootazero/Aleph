@@ -1,9 +1,9 @@
 use std::num::NonZeroU64;
 
 use aleph_protocol::browser_live::{
-    BrowserLiveState, BrowserTargetBinding, ClosedReason, ControlRequest, ControlResult,
-    HumanInputRequest, HumanInputResult, InterventionEnd, InterventionSummary, ViewerBinding,
-    ViewerPermission, ViewerWsFrameHeader,
+    BrowserLiveState, BrowserTargetBinding, CaptureElementRequest, CaptureElementResult,
+    ClosedReason, ControlRequest, ControlResult, HumanInputRequest, HumanInputResult,
+    InterventionEnd, InterventionSummary, ViewerBinding, ViewerPermission, ViewerWsFrameHeader,
 };
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,8 @@ pub enum ViewerInput {
     Input { input: HumanInputRequest },
     Take { request: ControlRequest },
     Cede { request: ControlRequest },
+    SelectFrame,
+    CaptureElement { request: CaptureElementRequest },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +41,8 @@ pub enum ViewerInput {
 pub enum ViewerInputReply {
     Input { result: HumanInputResult },
     Control { result: ControlResult },
+    SelectionFrame { frame: ViewerFrame },
+    CapturedElement { result: CaptureElementResult },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

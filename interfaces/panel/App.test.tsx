@@ -2918,11 +2918,12 @@ test("desktop team previews only enrich teams from the authorized directory", as
   expect(rpcParams(app, "teams.chat.history")).toEqual([{ team_id: "team-1" }]);
 });
 
-test("desktop slash suggestions use the selected agent's command catalogue", async () => {
+test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
+  let noteCommand = "find";
   const { handlers } = chatGateway({
     "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }, { id: "work", name: "Work Agent" }], default_id: "main" }),
     "commands.list": () => ({ commands: [{ name: "notes", is_namespace: true, hint: "Notes", children: [
-      { name: "find", hint: "Find notes", param_hint: "<query>" },
+      { name: noteCommand, hint: "Find notes", param_hint: "<query>" },
     ] }] }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
@@ -2930,13 +2931,176 @@ test("desktop slash suggestions use the selected agent's command catalogue", asy
   await app.press("label:Agent for new conversations: Main Agent");
   await app.press("Work Agent");
   await app.type("label:Message", "/no");
-  await app.press("label:/notes find");
+  await app.waitFor("label:/notes find");
+  await app.clear("label:Message");
+  noteCommand = "lookup";
+  await app.type("label:Message", "/no");
+  await app.press("label:/notes lookup");
   await app.type("label:Message", "release");
-  expect(rpcParams(app, "commands.list").at(0)).toEqual({ interface: "panel", agent_id: "work" });
+  expect(rpcParams(app, "commands.list").slice(0, 2)).toEqual([
+    { interface: "panel", agent_id: "work" }, { interface: "panel", agent_id: "work" },
+  ]);
   expect(rpcParams(app, "chat.send")).toHaveLength(0);
   await app.submit("label:Message");
   expect(rpcParams(app, "chat.send").map(({ agent_id, message }) => [agent_id, message]))
-    .toEqual([["work", "/notes find release"]]);
+    .toEqual([["work", "/notes lookup release"]]);
+});
+
+test("Chat Design mode aliases persist and reset without sending a model turn", async () => {
+  let mode: string | null = "work";
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [
+      ...["chat", "work", "code", "design"].map((id) => ({ name: id, mode_action: { kind: "set", id } })),
+      { name: "mode", mode_action: { kind: "configure" } },
+    ] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode } }),
+    "sessions.patch": (params) => {
+      mode = (params as { metadata: { session_mode: string | null } }).metadata.session_mode;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/design");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Design");
+  await app.type("label:Message", "/mode default");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Default");
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { session_mode: "design" } },
+    { session_key: "s-1", metadata: { session_mode: null } },
+  ]);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.type("label:Message", "/mode");
+  await app.submit("label:Message");
+  await app.waitFor("Current mode default. /mode chat | work | code | design | default");
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
+});
+
+test("Chat Design captures stay in the originating draft and send through image attachments", async () => {
+  const tuple = { connection_epoch: 4, stream_epoch: 8, seq: 12 };
+  const header = new TextEncoder().encode(JSON.stringify({
+    version: 1, resource_id: "prototype", ...tuple, captured_at_ms: 7,
+    viewport_css_px: { width: 320, height: 240 }, content_type: "image/jpeg",
+    binding: { principal: { identity_type: "user", user_id: "fixture" },
+      task: { session_key: "s-1", run_id: "r-1" },
+      target: { profile: "managed", browser_session_id: "browser", target_id: "tab" } },
+  }));
+  // A minimal payload is enough for the headless layout and the native frame codec.
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const frame = new Uint8Array(8 + header.length + jpeg.length);
+  const sizes = new DataView(frame.buffer);
+  sizes.setUint32(0, header.length);
+  sizes.setUint32(4, jpeg.length);
+  frame.set(header, 8);
+  frame.set(jpeg, 8 + header.length);
+  const encoded = btoa(String.fromCharCode(...frame));
+  const screenshot = btoa(String.fromCharCode(...jpeg));
+  const capture = {
+    locator: ":root > body > button", page_url: "https://prototype.test/",
+    bounds: { x: 10, y: 20, width: 100, height: 40 },
+    screenshot: { status: "image", jpeg_base64: screenshot },
+  };
+  let captureStarted!: () => void;
+  let releaseCapture!: () => void;
+  const started = new Promise<void>((resolve) => { captureStarted = resolve; });
+  const held = new Promise<void>((resolve) => { releaseCapture = resolve; });
+  let attempts = 0;
+  let canStartManaged = false;
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [
+      { name: "design", mode_action: { kind: "set", id: "design" } },
+      { name: "mode", mode_action: { kind: "configure" } },
+    ] }),
+    "chat.history": (params) => {
+      const key = (params as { session_key: string }).session_key;
+      return { session_key: key, messages: [{ role: "assistant", content: key === "s-1" ? "Earlier answer" : "Other answer" }],
+        session: { mode: "design" } };
+    },
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 1 },
+      { key: "s-2", label: "Other draft", message_count: 1 },
+    ] }),
+    "browser.design_preview": async (params) => {
+      const { session_key, operation } = params as { session_key: string; operation: { action: string; request: unknown } };
+      expect(session_key).toBe("s-1");
+      switch (operation.action) {
+        case "list": return {
+          managed_launch_supported: canStartManaged,
+          resources: canStartManaged ? [{ resource_id: "prototype", redaction: "safe", revision: 1 }] : [],
+        };
+        case "open": return { viewer_id: "viewer" };
+        case "frame": return { frame: encoded };
+        case "close": return { closed: true };
+        case "capture":
+          expect(operation.request).toMatchObject({ resource_id: "prototype", frame: tuple });
+          if (++attempts === 1) { captureStarted(); await held; }
+          if (attempts === 2 || attempts === 3) return { ...capture, screenshot: { status: "unavailable" } };
+          return capture;
+        default: throw new Error(`Unexpected preview operation ${operation.action}`);
+      }
+    },
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) });
+  const openPreview = async () => {
+    await app.press("Prototype preview");
+    await app.waitFor("Open preview 1");
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+  };
+  const openSession = async (label: string) => {
+    const target = `label:Open chat ${label}`;
+    if (!app.shows(target)) await app.press("label:Open Sessions");
+    await app.press(target);
+  };
+  await app.press("Prototype preview");
+  await app.waitFor("This platform cannot start managed prototypes.");
+  await app.press("Close preview");
+  canStartManaged = true;
+  await openPreview();
+  const firstPick = app.press("id:design-preview-frame");
+  try {
+    await started;
+    await openSession("Other draft");
+    await app.waitFor("Other answer");
+  } finally {
+    releaseCapture();
+    await firstPick;
+  }
+  expect(app.shows(capture.locator)).toBe(false);
+  await openSession("Release notes");
+  await app.waitFor("Earlier answer");
+  expect(app.shows(capture.locator)).toBe(false);
+  await openPreview();
+  await app.press("id:design-preview-frame");
+  await app.waitFor("Screenshot unavailable.");
+  expect(app.shows(capture.locator)).toBe(false);
+  await app.press("Select again");
+  expect(app.shows(capture.locator)).toBe(false);
+  await app.press("id:design-preview-frame");
+  await app.waitFor("Keep element details");
+  await app.press("Keep element details");
+  await app.waitFor(capture.locator);
+  await app.press(`label:Remove ${capture.locator}`);
+  await app.press("id:design-preview-frame");
+  await app.waitFor(capture.locator);
+  for (const command of ["/design", "/mode"]) {
+    await app.type("label:Message", command);
+    await app.submit("label:Message");
+    await app.waitUntil(() => app.texts().some((value) => value.includes("Your draft and attachments were kept")));
+    expect(app.value("label:Message")).toBe(command);
+    expect(app.shows(capture.locator)).toBe(true);
+    expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
+    expect(rpcParams(app, "chat.send")).toHaveLength(0);
+    await app.clear("label:Message");
+  }
+  await app.type("label:Message", "Increase the button contrast");
+  await app.press("Send");
+  const [sent] = rpcParams(app, "chat.send");
+  expect(sent.session_key).toBe("s-1");
+  expect(sent.message).toContain(capture.locator);
+  expect(sent.attachments).toEqual([{ name: "design-element-2.jpg", mime_type: "image/jpeg", data: screenshot }]);
 });
 
 async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}) {

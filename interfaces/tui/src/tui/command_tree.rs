@@ -13,6 +13,7 @@ pub struct CommandEntry {
     pub is_namespace: bool,
     pub param_hint: Option<String>,
     pub children: Vec<Self>,
+    pub mode_action: Option<aleph_protocol::commands::ModeAction>,
 }
 
 /// A flattened display item for the command palette, produced from
@@ -139,6 +140,9 @@ impl CommandEntry {
             is_namespace,
             param_hint,
             children,
+            mode_action: val
+                .get("mode_action")
+                .and_then(|value| serde_json::from_value(value.clone()).ok()),
         })
     }
 
@@ -286,6 +290,7 @@ mod tests {
                 name: "session".into(),
                 hint: "Session management".into(),
                 is_namespace: true,
+                mode_action: None,
                 param_hint: None,
                 children: vec![],
             },
@@ -293,6 +298,7 @@ mod tests {
                 name: "search".into(),
                 hint: "Web search".into(),
                 is_namespace: false,
+                mode_action: None,
                 param_hint: Some("<query>".into()),
                 children: vec![],
             },
@@ -314,6 +320,7 @@ mod tests {
             CommandEntry {
                 name: "session".into(),
                 hint: String::new(),
+                mode_action: None,
                 is_namespace: true,
                 param_hint: None,
                 children: vec![],
@@ -321,6 +328,7 @@ mod tests {
             CommandEntry {
                 name: "search".into(),
                 hint: String::new(),
+                mode_action: None,
                 is_namespace: false,
                 param_hint: None,
                 children: vec![],
@@ -338,11 +346,13 @@ mod tests {
         let ns = CommandEntry {
             name: "session".into(),
             hint: "Session management".into(),
+            mode_action: None,
             is_namespace: true,
             param_hint: None,
             children: vec![
                 CommandEntry {
                     name: "new".into(),
+                    mode_action: None,
                     hint: "Start new session".into(),
                     is_namespace: false,
                     param_hint: Some("[topic]".into()),
@@ -350,6 +360,7 @@ mod tests {
                 },
                 CommandEntry {
                     name: "list".into(),
+                    mode_action: None,
                     hint: "List all sessions".into(),
                     is_namespace: false,
                     param_hint: None,

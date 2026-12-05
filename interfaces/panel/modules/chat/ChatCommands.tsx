@@ -3,13 +3,22 @@ import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 
 type Command = { name: string; hint: string; param_hint?: string };
-type CommandGroup = Command & { children?: Command[]; is_namespace: boolean };
+export type ModeAction = { kind: "set"; id: string } | { kind: "configure" };
+export type CommandGroup = Command & { children?: Command[]; is_namespace: boolean; mode_action?: ModeAction };
 type Choice = Omit<Command, "name"> & { syntax: string };
+
+export async function loadChatCommands(sdk: PanelSdk, agent: string | null): Promise<CommandGroup[]> {
+  const result = await sdk.invoke("commands.list", {
+    interface: "panel", ...(agent ? { agent_id: agent } : {}),
+  }) as { commands?: CommandGroup[] } | null;
+  if (!Array.isArray(result?.commands)) throw new Error("Missing command catalog");
+  return result.commands;
+}
 
 export function ChatCommands(props: {
   sdk: PanelSdk;
   draft: () => string;
-  agent: () => string | null;
+  load: () => Promise<CommandGroup[]>;
   chinese: () => boolean;
   select: (text: string) => void;
 }) {
@@ -22,10 +31,7 @@ export function ChatCommands(props: {
   async function load() {
     error.set(null);
     try {
-      const agent = props.agent();
-      const { commands } = await props.sdk.invoke("commands.list", {
-        interface: "panel", ...(agent ? { agent_id: agent } : {}),
-      }) as { commands: CommandGroup[] };
+      const commands = await props.load();
       if (!mounted || !props.sdk.active()) return;
       choices.set(commands.flatMap((group) => group.is_namespace
         ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))

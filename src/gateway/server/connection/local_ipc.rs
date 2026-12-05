@@ -504,6 +504,7 @@ async fn execute(
     if !super::v1_request_mounted(request)
         && !is_native_capture_method(&request.method)
         && request.method != aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD
+        && request.method != aleph_protocol::browser_live::DESIGN_PREVIEW_METHOD
     {
         return serialize(&JsonRpcResponse::error(
             request.id.clone(),

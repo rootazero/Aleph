@@ -1,6 +1,7 @@
 import { cleanup, Image, signal, Text, View, type Modifiers } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
+import { viewportPoint } from "./viewportPoint";
 
 type Tab = { id: string; generation: number; engine: string; url: string; warning?: string | null };
 type Frame = { document_epoch: number; viewport: { width: number; height: number }; jpeg_base64_chunks: string[] };
@@ -164,14 +165,8 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; close: () => void }) {
   function pagePoint(position: { x: number; y: number }) {
     const current = frame();
     if (!current) return null;
-    const viewport = current.viewport;
-    const { width, height } = box();
-    const scale = Math.min(width / viewport.width, height / viewport.height);
-    if (scale <= 0) return null;
-    const x = (position.x - (width - viewport.width * scale) / 2) / scale;
-    const y = (position.y - (height - viewport.height * scale) / 2) / scale;
-    if (x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return null;
-    return { x_css_px: x, y_css_px: y };
+    const point = viewportPoint(position, box(), current.viewport);
+    return point && { x_css_px: point.x, y_css_px: point.y };
   }
 
   void run(list);

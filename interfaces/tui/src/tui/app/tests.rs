@@ -72,7 +72,11 @@ fn session_updated_does_not_render_or_change_run() {
             origin_channel: None,
             origin_run_id,
         });
-        assert!(matches!(action, Action::None));
+        if session_key == "s" {
+            assert!(matches!(action, Action::RefreshSessionMode(key) if key == "s"));
+        } else {
+            assert!(matches!(action, Action::None));
+        }
         assert_eq!(state.session_key, "s");
         assert_eq!(state.current_run.as_deref(), Some("active-run"));
         assert_eq!(state.messages, original_transcript);

@@ -21,6 +21,7 @@ use crate::gateway::execution_adapter::{ChatRunCancellation, ExecutionAdapter};
 pub struct SimpleExecutionEngine {
     config: ExecutionEngineConfig,
     active_runs: Arc<RwLock<HashMap<String, ActiveRun>>>,
+    admission: crate::sync_primitives::KeyedAsyncLocks,
     event_bus: Option<Arc<crate::gateway::event_bus::GatewayEventBus>>,
 }
 
@@ -50,6 +51,7 @@ impl SimpleExecutionEngine {
         Self {
             config,
             active_runs: Arc::new(RwLock::new(HashMap::new())),
+            admission: Default::default(),
             event_bus: None,
         }
     }
@@ -167,6 +169,9 @@ impl SimpleExecutionEngine {
             prepare_session().await?;
         }
 
+        let admission_slot = self.admission.slot(&request.session_key.to_key_string());
+        let admission_permit = admission_slot.lock().await;
+
         // Atomically check Idle and transition to Running to close the TOCTOU
         // window between an is_idle() probe and the later set_state(Running).
         let started = if chat_cancellation.is_some() {
@@ -211,6 +216,8 @@ impl SimpleExecutionEngine {
                 },
             );
         }
+
+        drop(admission_permit);
 
         let turn_id = uuid::Uuid::new_v4();
         let execute_registered = async {
@@ -643,6 +650,24 @@ impl ExecutionAdapter for SimpleExecutionEngine {
         // run-lifetime ConcurrencyLimiter. Return an explicit zeroed snapshot so
         // metrics don't read as a plausible "0 of N slots" from a real limiter.
         super::ConcurrencySnapshot::default()
+    }
+
+    async fn lock_idle_session(
+        &self,
+        session_key: &str,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::gateway::execution_adapter::SessionBusy,
+    > {
+        let permit = self.admission.slot(session_key).lock_owned().await;
+        let busy = self.active_runs.read().await.values().any(|run| {
+            matches!(run.state, RunState::Running)
+                && run.request.session_key.to_key_string() == session_key
+        });
+        if busy {
+            return Err(crate::gateway::execution_adapter::SessionBusy);
+        }
+        Ok(Some(permit))
     }
 
     fn running_sessions(&self) -> Vec<String> {

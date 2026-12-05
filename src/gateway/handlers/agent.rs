@@ -773,6 +773,16 @@ impl AgentRunManager {
         self.execution_adapter.active_run_for_session(session_key)
     }
 
+    pub(crate) async fn lock_idle_session(
+        &self,
+        session_key: &str,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::gateway::execution_adapter::SessionBusy,
+    > {
+        self.execution_adapter.lock_idle_session(session_key).await
+    }
+
     /// How long the run in flight has been running, in milliseconds.
     ///
     /// Same registry-vs-`active_runs` split as

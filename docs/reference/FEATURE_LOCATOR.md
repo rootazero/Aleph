@@ -1712,6 +1712,8 @@ Core starts a managed upstream host for Pi and DeepSeek Harness packages with ex
 - **共同边界 / Shared boundary**：Gateway 持有资源和授权，Provider 执行 CDP。Panel/TUI 仅做 I/O。必须显式配置有效的 `[gateway] browser_viewer_origin`。资源初始为 `Pending`，用户经 `browser.viewer.resource.decide` 执行 revision CAS 才能标记 `Safe`。 / The provider owns CDP. Gateway owns the grants. Panel/TUI are I/O only. The default is deny-only. Routes validate the exact binding, owner, generation, and document epoch. [Browser Provider](BROWSER_PROVIDER.md)
 <!-- browser-live-docs:end -->
 
+- **设计点选 / Design selection** — `browser.design_preview` 经 Desktop IPC 打开当前会话下已批准的受管预览。Provider 使用冻结帧与文档代际校验元素截图。 / The native Design picker opens an approved conversation-bound companion and the provider binds element crops to the frozen frame and document epoch. [DESIGN_WORKFLOW.md](DESIGN_WORKFLOW.md)
+
 ### 3.12b 原生桌面浏览工作区 / Native desktop browser workspace
 
 - **入口 / Entry**：原生 Local NSH 的 Chat → Browser，沿同账户 Desktop IPC 调用 `browser.workspace`。 / Native Local NSH opens Chat → Browser through same-account Desktop IPC. [Panel](../../interfaces/panel/modules/chat/BrowserWorkspace.tsx) · [Gateway](../../src/gateway/server/browser_workspace.rs)
@@ -3652,12 +3654,11 @@ On the isolated branch, all 30 Act tests passed. The scoped dispatch suite passe
   - **F4 · 入站 reaction 转上下文（能力增强，2026-07-20 followup）**：F1 之前把**所有** tapback 丢弃；F4 让 **add** tapback（2000–2005）以**结构化 reaction 形态**上浮为上下文信号——**完全复用 Aleph 既有约定**（Telegram `reaction_handler.rs` / Matrix `events.rs`）：转成普通 `InboundMessage`，`text = "Reacted with: <emoji>"` + `reply_to` = 被反应消息 + `metadata = [MessageMeta::Reaction{emojis}]`，走**中心权限门**（群里无 mention 的 reaction 仍被中心闸丢，只有 DM/被 @ 才触发一轮），由模型（R7）自决是否回应。**单一来源**：新 `src/gateway/interfaces/imessage/reaction.rs` 持规范 `(code,name,emoji)` 表 + `tapback_code`/`tapback_emoji`/`is_reaction_type`/`reaction_emoji`（兼容 BlueBubbles 的 int `2000` 与 string `"love"` 两形态、`-` 前缀/3000–3005 removal→None），`src/gateway/interfaces/imessage/bluebubbles/outbound/reaction.rs` 委托之（消除数字码重复）。两传输连线：BlueBubbles `mapper.rs` 加 `reaction_emoji` 字段 + `MappedMessage::is_routable()`（webhook/poll 共用单闸，remove 自然丢）；本地 `db.rs` SQL 放行 2000–2005 + `reaction_target_guid` 从 `p:N/GUID` 剥前缀。**remove tapback（取消反应）丢弃**（噪声，不值一轮）。零新增 config（对齐 Telegram，R3/P6）。
 - **打磨话术**：「iMessage 是**双传输纯 I/O 频道**（`src/gateway/interfaces/imessage/`）：改收发协议在 `bluebubbles/`（REST `api.rs` / webhook / poll）或 `db.rs`+`sender.rs`（本地 macOS）。**门控别写进频道层**——DM/群/mention 是 `inbound_router::permission` 单源，频道只做协议映射。'它回复了我点的爱心'＝本地 `db.rs` 漏 `associated_message_type`/`item_type` 过滤（F1）；'群里不 @ 也回 / 或配了唤醒词不生效'＝别在 bb 传输层加正则 mention 闸（已删，走中心 `require_mention`+`bot_name`，F2）；'附件塞满硬盘'＝`staging.rs` 清扫（F5）；'我点的爱心 AI 感知不到 / reaction 要成上下文'＝add tapback 经 `src/gateway/interfaces/imessage/reaction.rs` 上浮为 `Reacted with: <emoji>`（F4，remove 丢弃、零 config、对齐 Telegram）；tapback/typing/已读没反应＝先查 `server/info` 的 `private_api` 是否为真（缺失即降级）。」
 
-### 5.16 会话模式 (Session Mode: chat / work / code)
-- **口语关键词**：会话模式、三大模式、chat/work/code、聊天/工作/编码模式、模式选择器、mode pill、切到编码模式、"聊天时别摆一堆开发工具"、工具面瘦身
-- **代码锚点**：`src/config/types/policies/session_mode.rs::SessionMode` 定义 Chat、Work、Code。模式控制工作方式，不等于执行授权；后者见 §5.12。
-- **职责**：用户显式选择的**工具呈现面静态分区** + 一行 prompt 语域 + 右栏默认行为，与 ExecTier/ThinkLevel 正交（模式不授予不拒绝任何权限）。chat 收起重族（desktop/browser/media/team/自动化等，`tool_search` 可发现+晋升）并把 dev 工具折出 schema 常驻核；work＝字节等价旧行为（默认）；code 加 `apply_patch`/`ctx_search` 进常驻核、收起 desktop/media。R10 渐进披露例外的标准形状：内容盲、模型可随时越过、零 harness 行。
-- **状态**：✅ v1 已实现 + v2 深化轮（均 2026-07-21）。v2=Workflow 调研（Codex/Claude/Kimi/国产 + GitHub OSS 二轮）+ 3 路审计 19 项确认发现全修：P1 Panel 重发回滚 `session_set_mode`、P2 tool_search 折叠未快照、P2 pill/右栏 stale、词边界+MCP 豁免匹配、空核守卫、slash 快路径 stamp、子代理 mode line、voice 模块撞名改名（`voice_mode.rs`）、Settings 全局模式面、侧栏徽标、team pill 收起、旧核隐藏 pill。刻意不做：per-mode 模型绑定 / PromptMode 联动 / mode↔tier 联动 / 自定义模式 / per-mode compaction / channel clamp。~~v1 已知限制（右栏只认会话覆盖）~~已修：`ChatState.global_mode` 接进事件层。backlog 见 MODE_SYSTEM.md §4。
-- **打磨话术**：「模式相关只动 `session_mode.rs` 一处（分区表+prompt line 同文件防漂移）。'工具不见了'→ 先分清软硬：模式延迟是软分区（`tool_search` 一次即回），tier Deny 才是硬隐藏。'切了没生效'→ 分区下一轮重建，查 `resolve_turn_mode` 三级来源与 `custom["session_mode"]` 实值。'模型切了又跳回'→ 查新 send 路径是否重携 pill 缓存（只许首条消息载运）。'MCP 工具被收'→ 不应发生，`__` 名整体豁免。新家族想被 chat/code 收起：改族表（词边界），要留族内成员学 media 改精确名，绝不建第二张表。任何按消息内容选模式的代码都是 R7/R10-#2 违规。」
+### 5.16 会话模式 / Session modes
+
+- **入口 / Entry** — NSH Panel（桌面与 Web）的撰写器提供 Chat、Work、Code、Design。Panel 与 TUI 接受 `/chat`、`/work`、`/code`、`/design` 和 `/mode <id>`。`/mode default` 清除会话覆盖，裸 `/mode` 显示可用模式。 / The NSH Panel composer exposes all four modes. Panel and TUI share the same direct aliases, mode configuration, and reset.
+- **权威 / Authority** — Core 将 `SessionMode` 投影到 `config.get_tool_permissions` 和 `commands.list`。首条消息取草稿模式。已有会话通过 `sessions.patch` 更新并回读，Core 统一裁决活跃轮次。/ Core projects one catalog into the picker and slash menu. Draft mode travels on the first send. Saved mode uses a patch and readback, coordinated with run admission. [MODE_SYSTEM.md](MODE_SYSTEM.md)
+- **设计工作流 / Design workflow** — 原生 NSH Chat 在受管预览中点选元素并将截图放入当前草稿。设计评审复用 Canvas，离线流程图通过现有交付物下载。 / Native NSH Chat attaches selected preview elements to the current draft, reuses Canvas for review, and downloads offline flowcharts through deliverables. [DESIGN_WORKFLOW.md](DESIGN_WORKFLOW.md)
 
 ### 5.17 Agent 身份与签名操作账本 (Agent Identity & Signed Operation Ledger)
 - **口语关键词**：每个 agent 独立密钥、签名日志、操作记录、审计链、防篡改、谁做的、非否认、agent 指纹、密钥轮转/撤销、验链、子代理算谁的、委派归属、`agent_identity`、`aleph-server identity`、**导出链交给审计方、离站验证、钉指纹、不信任本机也能验**、**哪个人做的 / principal / 记录里只有 agent 没有人**、**谁能扮演哪个 agent / `allowed_users` / 换个 agent 就换一套权限 / 「不是我干的，是别人用这个 agent 干的」**
@@ -4590,10 +4591,13 @@ Panel 的 Teams 功能开关要求 `teams.list` 与 `teams.list_tasks` 都已挂
   - **存储**：`src/artifacts/{mod,store}.rs`（`ArtifactStore`：`put`/`list`/`read`/`purge_session`，`shared()` 进程级实例，`<data_dir>/artifacts/<encoded_session>/<uuid>.{bin,json}`，sidecar 即真相、无索引无表；`eviction_rank` 让 200 上限先淘汰非交付物）
   - **采集**：`src/tools/scoped/artifact_harvest.rs`（`_media` 唯一采集点，挂在 `dispatch.rs::apply_layer_two`；**两条车道都从这里发车**——artifact store ∥ 本 run 的频道投递队列 `PendingMedia`，后者经 `gateway/media.rs::with_pending_media` 在 `src/gateway/execution_engine/run_loop/mod.rs` 的 run 边界发布为 task-local）+ 入站附件（`src/gateway/execution_engine/run_loop/inner.rs`）
   - **渲染**：`src/export/`——`page.rs`（**两份文档共享**：文档外壳 + CSP + 页头 + 附件网格 + 字节预算）、`document.rs`（**交付物**：标题 + 一段 Markdown + figures）、`session_html.rs`（**对话记录**）、`markdown.rs`（sanitizer：raw HTML 转义 + scheme allowlist）、`collect.rs`（预算内读字节，两份文档共用）、`export.css`（`.prose` 共享排版 / `.msg-body` 仅气泡 chrome / `.doc` 交付物版式）
-  - **生产者（新）**：`src/builtin_tools/artifact_publish.rs`（`artifact_publish{title, content, figures[]}` → 渲染 → `ArtifactOrigin::Deliverable` 入库 → ping）
+  - **生产者 / Publisher** — `artifact_publish` 将 Markdown、`figures` 和可选流程图 `diagram` 发布为 `ArtifactOrigin::Deliverable`，并发出产物更新事件。 / Publishes Markdown, figures, and an optional offline flowchart as a deliverable and emits an artifact update. [Tool](../../src/builtin_tools/artifact_publish.rs)
   - **RPC / 字节路由**：`src/gateway/handlers/artifacts.rs`（`artifacts.list` + **`artifacts.read_text`**（512 KB 上限、UTF-8 边界截断、非文本 fail-loud）+ `session.export_html`，`embeddable_records` 决定 transcript 能嵌什么）、`src/gateway/lane.rs::override_for`（**`fs.read_file`/`artifacts.read_text` 显式钉 Query 车道**——`read_*` 后缀不匹配任何 Query token，不写进来纯读会落 Mutate 并被幂等键守卫拒掉）、`src/gateway/server/artifact_route.rs`（`GET /artifact/{cap}/{id}/{filename}`；**`content_disposition` 决定"渲染还是下载"——`is_aleph_rendered(origin)` 穷尽 match，新增 origin 必须就地作答**）、`src/gateway/security/artifact_caps.rs`、`src/gateway/event_emitter/artifact_ping.rs`
-  - **Panel**：`interfaces/webchat/src/components/artifacts/`——`mod.rs`（面板编排 + `settle` 单一落定路径 + 自动打开 + `PendingOpen` 被拦横幅 + `newly_arrived`/`artifact_ids` 纯函数）、`deliverable.rs`（`partition_deliverables` / `first_unseen_deliverable` / `DeliverableCard`）、`row.rs`、**`preview.rs`**（`PreviewTarget::{Image,Text}` + `for_item` 单一路由谓词，ex-`lightbox.rs`）、`files.rs`；`interfaces/webchat/src/api/artifacts.rs`（`ArtifactsApi::{list,read_text,export_html}` + `ArtifactItem::{is_deliverable,is_text,is_markdown}` + `TextPreview`）；`interfaces/webchat/src/state/layout.rs`（**`unseen_artifacts` + `note_artifacts(count)`** —— 右栏徽标，由产物列表差分驱动；⚠️ 2026-09-12 起产物面板是右栏的 **`WorkspaceBody::Artifacts` 体**之一，与 Canvas 体共用一个 tab 条——体机制见 §6.10「画布入右栏」块 / CANVAS.md §6，`auto_reveal_decision` 刻意在已 Split 时**不**重跑 `set_layout`，就是为了不清掉这个徽标）
+  - **Panel** — `ConversationFiles.tsx` 读取产物并提供下载。Chat 撰写器复用附件路径提交 Design 截图。 / `ConversationFiles.tsx` lists and downloads artifacts. The Chat composer sends Design crops through its attachment path. [Conversation files](../../interfaces/panel/modules/chat/ConversationFiles.tsx) · [Draft attachments](../../interfaces/panel/modules/chat/draftAttachments.ts)
   - **桌面壳**：`desktop/nsh-shell/src/external_link.rs::is_internal`（`/artifact/` 前缀判外部 → 交给系统浏览器，不占用壳唯一的 webview）
+
+#### Historical / 历史记录：产物工作区重构（2026-07）
+
 - **职责**：右栏＝**这次会话产出了什么**，四类同栏但第一类不同级——**交付物**（模型主动发布的成品，置顶 + 自动开浏览器）/ 入站附件 / 出站工具媒体 / 工作区文件树。**右栏不再镜像工具调用**：那与聊天列的折叠内容逐字重复，旧的 `components/inspector/` 整套已删。
 - **一行能点开什么，只有一个谓词**（`preview.rs::PreviewTarget::for_item`）：图片 → 面内图片视图；可读文本（`is_previewable_text`）→ 面内文本视图（Markdown 走 Panel 自己的净化渲染器，其余 `<pre>` 打源码）；**其余（PDF / 压缩包 / 已渲染文档）保持外链**，交给真正的查看器。别在别处再写第二份「这行能不能点」的判断——那正是 offer/serve 漂移的入口。
 - **折叠态的右栏是本节的第二条主线**：默认布局就是 `ChatOnly`（`translateX(100%)` + `opacity:0` + `pointer-events:none`）。推论有两条，round-3 之前**两条都是活的缺陷**：① 新产物必须**被宣告**，否则面板是个没人知道装了东西的房间——这是徽标的职责；② **被拦兜底横幅长在面板里**，面板收着时提供它等于提供沉默，所以「自动打开被拒」现在同时把面板打开（模型已经判定这份文档值得打断用户，浏览器拒绝弹窗不该替它推翻这个判断）。
@@ -4602,7 +4606,6 @@ Panel 的 Teams 功能开关要求 `teams.list` 与 `teams.list_tasks` 都已挂
   - `artifact_publish` ＝ **交付物**（deliverable）。适合「把结果给我」。**模型主动调用**，新到达时自动在浏览器打开。
   - 把前者当成后者是这一节存在的原因：把聊天记录递给要报告的人，等于把答案埋进产生它的过程里。
 - **自动打开的三条纪律**：① **不是启发式**——core 只在模型调了 `artifact_publish` 时才标 `deliverable`，"值不值得打断用户"是模型的判断，Panel 只执行（R7）；② **seen 集** 让任何其它产物触发的 re-read 不会重开同一份；③ **首次列表只播种不打开**——打开一个旧会话不该弹出它上周的报告。`window.open` 被拦时返回 `null`（不抛），据此降级成一次点击的横幅，而不是降级成沉默。
-#### Historical / 历史记录：产物工作区重构（2026-07）
 
 - **状态**：✅ 已实现。**产物面板重构（2026-07-26，参照 `/Volumes/TBU4/Github/pi` 的 `packages/coding-agent/src/core/export-html/`）**：右栏从"上下文检查器"（工具详情/成本/推理/计划四面）换成产物面板 + 持久 store + 能力字节路由 + 零 `<script>` 的 HTML 导出。**刻意不移植 pi 的做法**：pi 的导出器是 3 个 `<script>`（vendored marked/highlight + 1864 行 app JS）+ `session-data` JSON 岛的富交互 transcript 浏览器；Aleph 的导出是**零 script**，因此能带 `default-src 'none'` CSP——导出与 Panel **同源**，这是转义万一有洞时的兜底，加一个 `<script>` 就把这条论证全部作废。**交付物轮（2026-07-26，本轮）**：pi 侧**没有**"最终产出物"这个概念（它只有 transcript 导出），所以这一轮不是移植是超越。落地 7 项——① 线格词表下沉 `shared/protocol/src/artifact.rs`（topic 曾在 core/Panel 各写一遍，漂移无声）；② `ArtifactStore::shared()` 收口 + **eviction 排序加 origin 秩**（此前纯按时间，一次生成 200 张草图就会把会话赖以存在的那份报告删掉）；③ `src/export/` 拆 `page.rs`（共享壳/CSP/预算）+ `document.rs`（交付物）+ `session_html.rs`（记录），排版选择器 `.msg-body` → 共享 `.prose`；④ `collect_artifacts` 把"预算内读字节"从 handler 提出来（写错的方式是先全读再判上限——那样文档有界而进程无界）；⑤ 新工具 `artifact_publish`（三处注册 + `content_gen` 分组 + 三模式常驻）；⑥ Panel 交付物置顶 + 自动打开 + 导出按钮正名；⑦ 顺带修 `MessageRecord` 时间戳单位（见下）。**顺带修的预存 bug**：`MessageRecord.timestamp` 单位在 store 内部就不一致（file backend 写 `timestamp_millis()`，同文件的 `created_at` 写 `timestamp()`，trait 文档说秒），**五处**读取点各自按秒格式化 → 导出里的 58536 年、侧栏里 7 月对话显示「03-02」。归一落在类型上（`MessageRecord::instant`/`rfc3339`），字段文档改成"单位有歧义、不要直接读"；**没动源头**——那个值同时是 `before` 分页游标，改它要连全部存量会话一起迁移，是另一个决定。**真机 QA（2026-07-27，Chrome 插件驱动）全过**，抓出并修掉 3 个缺陷：① **交付物被当附件下载**——`content_disposition` 的 inline 白名单只点名 `Export`，新 origin 落进 `attachment`；CJK 标题让症状更隐蔽（ASCII 兜底名退化成 `__________.html`，唯一表征是下载栏里多个文件）。修成 `is_aleph_rendered` 穷尽 match；② 工具返回串宣称「已在用户浏览器中打开」，而 `window.open` 被拦时用户看到的是横幅——模型照抄成事实回给用户，改成只说这侧确知的事；③ Panel `origin_badge_class` 的 `deliverable` 臂**永远到不了**（`partition_deliverables` 先把它捞走），按 R10 撤回。**两条自动打开路径都实证过**：popup 被拦 → 横幅兜底；新会话首发 → 真的自弹标签页（标签标题＝文档标题「红色方块生成实验报告」，与 transcript 标签的会话标题并排，一眼分得清）。
 
@@ -4616,7 +4619,7 @@ Panel 的 Teams 功能开关要求 `teams.list` 与 `teams.list_tasks` 都已挂
   - **熵减**：`deliverable_ids` CUT ——`known` 一个集合同时回答「徽标数过这行没有」和「这份交付物提示过没有」，因为对同一份 listing 而言这本来就是同一个问题；两个集合＝两次种下去忘一个的机会。
 #### 当前排查入口 / Current entry
 
-- 给用户交付成品走 `ArtifactPublishTool`；会话转录导出用于重读过程。Leptos 的产物视图在 `interfaces/webchat/src/components/artifacts/`。
+- 当前 NSH Chat 在 [ConversationFiles.tsx](../../interfaces/panel/modules/chat/ConversationFiles.tsx) 打开交付物，可下载模型通过 `artifact_publish` 发布的 Markdown 和离线流程图。导出会话转录走 `session.export_html`。 / The active NSH Panel downloads Markdown and offline flowchart deliverables from Conversation Files. Conversation transcripts use `session.export_html`. [Design workflow](DESIGN_WORKFLOW.md)
 
 #### Historical / 历史记录：媒体排空与投递接线（2026-07-27）
 
@@ -4903,6 +4906,8 @@ round-2 结尾留了三条，本轮全部收掉。共同形状：**三条都不�
   - **`compact_session` 只有 sqlite 有**（file backend 没有对应动词），所以那一半的跨 backend 一致性无从断言，只有 `/undo` 有。
 
 ### 6.10 白板画布 (Whiteboard Canvas · 2026-08-17，画廊入左栏轮同日 · 2026-09-12 画布入右栏 + 手绘/矢量/动画基础设施)
+
+- **Design 评审 / Design review** — 原生 NSH 的 `CanvasEditor.tsx` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和修订冲突检查。 / The active NSH editor and the model’s canvas tool share Core’s CanvasStore and revision checks. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Store](../../src/canvas/store.rs)
 
 > 子系统参考（架构/数据模型/并发协议/安全边界/刻意不做清单的全文）在 [CANVAS.md](CANVAS.md)；spec 母本与逐条偏差记录在 `docs/superpowers/specs/2026-08-16-panel-canvas-whiteboard-design.md`，第二轮 spec 在 `2026-09-12-canvas-right-pane-and-drawing-infra-design.md`（D0–D10）。本节只做落点索引。
 

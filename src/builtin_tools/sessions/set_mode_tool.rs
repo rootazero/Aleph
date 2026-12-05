@@ -1,6 +1,6 @@
 //! Session set-mode tool — switch the current session's usage mode.
 //!
-//! Lets the LLM switch chat / work / code conversationally ("进入编码模式"),
+//! Lets the LLM switch chat / work / code / design conversationally ("进入编码模式"),
 //! complementing the Panel composer's mode pill (R8: Everything is a Tool).
 //! Writes the same `identity_meta.custom["session_mode"]` carrier the pill
 //! writes through `sessions.patch`, so the next turn's `resolve_turn_mode`
@@ -22,9 +22,7 @@ use crate::tools::AlephTool;
 /// Arguments for the `session_set_mode` tool
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct SessionSetModeArgs {
-    /// Target usage mode: "chat" (lightweight conversation), "work"
-    /// (multi-step productivity, the default), or "code" (software
-    /// development).
+    /// Target usage mode: chat, work, code, or design.
     pub mode: String,
 
     /// Injected by registry — serialized session key (internal, hidden from LLM schema)
@@ -59,7 +57,8 @@ impl AlephTool for SessionSetModeTool {
     const DESCRIPTION: &'static str =
         "Switch this session's usage mode: 'chat' (quick Q&A and conversation, \
          no artifacts), 'work' (multi-step productivity and deliverables — the \
-         default), or 'code' (repo-focused software engineering). Each mode \
+         default), 'code' (repo-focused software engineering), or 'design' \
+         (visual feedback, prototypes, and design deliverables). Each mode \
          presents a different tool surface; the switch takes effect on the \
          NEXT turn, so finish or end the current turn after switching. Call it \
          only when the user asks to switch; you may *suggest* a switch when \
@@ -81,8 +80,9 @@ impl AlephTool for SessionSetModeTool {
         // id must not silently persist as a junk override.
         let mode = SessionMode::from_id(args.mode.trim()).ok_or_else(|| {
             crate::error::AlephError::tool(format!(
-                "session_set_mode: unknown mode '{}' (expected chat / work / code)",
-                args.mode
+                "session_set_mode: unknown mode '{}' (expected {})",
+                args.mode,
+                SessionMode::available_ids().collect::<Vec<_>>().join(" / ")
             ))
         })?;
 

@@ -1,13 +1,13 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, platform, signal, type InputRef, type Signal, Text, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, type InputRef, type Signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
-import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
-import { ChatCommands } from "./chat/ChatCommands";
+import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
 import { workbenchPalette } from "../shell/workbenchPalette";
@@ -20,6 +20,7 @@ import { TeamConversationView, type TeamConversation } from "./chat/TeamConversa
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
+import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
@@ -29,7 +30,7 @@ import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
-import { createDraftAttachments } from "./chat/draftAttachments";
+import { createDraftAttachments, draftAttachmentImage, draftAttachmentName } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
@@ -224,6 +225,7 @@ export function Chat(props: {
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
+  const designPreviewOpen = signal(false);
   const desktopDrafts = new Map<string | null, {
     text: string; files: ReturnType<typeof attachments.files>; mode: string | null; tier: string | null; memory: string | null;
   }>();
@@ -233,6 +235,15 @@ export function Chat(props: {
   const selectedModel = signal<ChatModelChoice | null>(null);
   const reasoning = signal<string | null>(null);
   const sessionMode = signal<string | null>(null);
+  const inheritedMode = signal<string | null>(null);
+  const effectiveMode = () => sessionMode() ?? inheritedMode();
+  effect(() => {
+    if (!sdk.connection().native_browser_workspace) return;
+    void sdk.invoke("config.get_tool_permissions").then((result) => {
+      const mode = (result as { mode?: unknown } | null)?.mode;
+      if (sdk.active() && typeof mode === "string") inheritedMode.set(mode);
+    }).catch(() => { /* The mode picker can retry the catalog request. */ });
+  });
   const sessionTier = signal<string | null>(null);
   const sessionMemory = signal<string | null>(null);
   const savingSessionOption = signal(false);
@@ -619,6 +630,7 @@ export function Chat(props: {
     const restored = desktopDrafts.get(key);
     desktopDrafts.delete(key);
     attachments.replace(restored?.files ?? []);
+    designPreviewOpen.set(false);
     companionComplete.set(false);
     composing = false;
     showFiles.set(false);
@@ -704,9 +716,22 @@ export function Chat(props: {
 
   // Store-level updates cover both renames and deletes. Only a current
   // conversation missing from a fresh, valid list proves that it was deleted.
+  let modeRead = 0;
   const stopSessionUpdates = sdk.on("stream.session_updated", ({ data }) => {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
-    if (sessionKey() && update?.session_key === sessionKey() && !update.origin_run_id) void refreshTitle(true);
+    const key = sessionKey();
+    if (!key || update?.session_key !== key || update.origin_run_id) return;
+    void refreshTitle(true);
+    if (!hasSessionRecord || savingSessionOption()) return;
+    const epoch = conversationEpoch;
+    const request = ++modeRead;
+    void sdk.invoke("chat.history", { session_key: key, limit: 1 }).then((result) => {
+      const history = result as History;
+      if (sdk.active() && epoch === conversationEpoch && request === modeRead &&
+        !savingSessionOption() && history?.session_key === key && history.session) {
+        sessionMode.set(history.session.mode ?? null);
+      }
+    }).catch(() => { /* The current snapshot remains usable after a failed refresh. */ });
   });
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
@@ -719,6 +744,7 @@ export function Chat(props: {
       option.set(value);
       return true;
     }
+    ++modeRead;
     savingSessionOption.set(true);
     notice.set(null);
     try {
@@ -739,7 +765,8 @@ export function Chat(props: {
           historyFailed.set(true);
         }
         const label = { think_level: "reasoning depth", session_mode: "mode", exec_tier: "execution permissions", memory_mode: "memory setting" }[field];
-        notice.set(`Could not confirm the conversation’s ${label}.`);
+        notice.set(failure instanceof RpcError && failure.code === SESSION_BUSY
+          ? failure.message : `Could not confirm the conversation’s ${label}.`);
       }
       return false;
     } finally {
@@ -750,14 +777,30 @@ export function Chat(props: {
   const canSend = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
     !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown();
 
+  let draftRevision = 0;
+  effect(() => { draft(); ++draftRevision; });
+
+  function beginDesignCapture() {
+    if (!canSend() || !attachments.available()) return null;
+    const revision = draftRevision;
+    const epoch = conversationEpoch;
+    const navigation = childNavigation;
+    const text = draft();
+    const files = attachments.files();
+    return (capture: DesignCapture) => canSend() && designPreviewOpen() && effectiveMode() === "design" &&
+      revision === draftRevision && epoch === conversationEpoch && navigation === childNavigation &&
+      text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
+  }
+
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
     if (!text || !canSend()) return "refused";
     const key = sessionKey();
     // Normally the composer prevents switching during a send. An external
     // delete is the exception, so its late result must not reopen the old key.
     const sendIsStale = () => key !== null && key !== sessionKey();
+    const message = canvasAttachments ? text : attachments.withDesignFeedback(text);
     const params: Record<string, unknown> = {
-      message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
+      message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
@@ -791,7 +834,7 @@ export function Chat(props: {
     }
     ++historyRequest;
     loading.set(false);
-    apply(model.beginSend(text, Date.now()) as Patch);
+    apply(model.beginSend(message, Date.now()) as Patch);
     if (!canvasAttachments) draft.set("");
     try {
       const result = await sdk.sendChat(params);
@@ -837,7 +880,59 @@ export function Chat(props: {
     }
   };
 
-  const send = () => sendMessage(draft().trim());
+  let catalog: { agent: string | null; promise: Promise<CommandGroup[]> } | null = null;
+  const commands = () => {
+    const agent = sessionKey() ? null : newChatAgent();
+    if (catalog?.agent === agent) return catalog.promise;
+    const promise = loadChatCommands(sdk, agent).finally(() => {
+      if (catalog?.promise === promise) catalog = null;
+    });
+    catalog = { agent, promise };
+    return promise;
+  };
+
+  const send = async () => {
+    const text = draft().trim();
+    const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
+    if (!match) return sendMessage(text);
+    const epoch = conversationEpoch;
+    const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
+    let entries: CommandGroup[];
+    try {
+      entries = await commands();
+    } catch {
+      if (unchanged()) notice.set(chinese() ? "无法读取命令，请重试。" : "Could not read commands. Try again.");
+      return;
+    }
+    if (!unchanged()) return;
+    const mode = entries.find((entry) => entry.name === match[1].toLowerCase())?.mode_action;
+    if (!mode) return sendMessage(text);
+    const argument = match[2]?.trim().toLowerCase() ?? "";
+    const modes = entries.flatMap((entry) => entry.mode_action?.kind === "set" ? [entry.mode_action.id] : []);
+    const usage = `/mode ${[...modes, "default"].join(" | ")}`;
+    if (attachments.files().length) {
+      notice.set(chinese() ? `请单独提交模式命令，草稿和附件已保留。${usage}`
+        : `Submit the mode command on its own. Your draft and attachments were kept. ${usage}`);
+      return;
+    }
+    if (mode.kind === "configure" && !argument) {
+      const current = effectiveMode() ?? "default";
+      notice.set(chinese() ? `当前模式 ${current}。${usage}` : `Current mode ${current}. ${usage}`);
+      draft.set("");
+      return;
+    }
+    if ((mode.kind === "set" && argument) ||
+      (mode.kind === "configure" && argument !== "default" && !modes.includes(argument))) {
+      notice.set(chinese() ? `模式命令用法 ${usage}` : `Mode command usage ${usage}`);
+      return;
+    }
+    if (!canSend()) {
+      notice.set(chinese() ? "当前轮次结束后可切换模式。" : "Change mode after the current turn finishes.");
+      return;
+    }
+    const value = mode.kind === "set" ? mode.id : argument === "default" ? null : argument;
+    if (await selectSessionOption("session_mode", value) && unchanged()) draft.set("");
+  };
 
   const stop = async () => {
     const runId = activeRun();
@@ -900,7 +995,7 @@ export function Chat(props: {
     disabled={composersBlocked()} compact={desktop()} chinese={desktop() && chinese()} />;
   const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={desktop()} chinese={desktop() && chinese()}
     select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
-  const attach = () => <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+  const attach = () => <Button disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}
     class={desktop() ? "size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted" : undefined}>
     <Text class={desktop() ? "text-sm text-muted-foreground" : undefined}>{desktop() ? "📎" : "Attach files"}</Text>
@@ -1046,6 +1141,11 @@ export function Chat(props: {
                     accessibilityLabel="Open conversation files"><Text>Files</Text></Button>
                 </If>
               </If>
+              <If when={sessionKey() && historyReady() && effectiveMode() === "design" && sdk.connection().native_browser_workspace}>
+                <Button onPress={() => designPreviewOpen.update((open) => !open)} class={composerActionClass}>
+                  <Text>{chinese() ? "原型预览" : "Prototype preview"}</Text>
+                </Button>
+              </If>
               <If when={!desktop() && sdk.connection().native_browser_workspace}>
                 <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showBrowser.set(true)}><Text>Browser</Text></Button>
               </If>
@@ -1073,6 +1173,11 @@ export function Chat(props: {
           </View>
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
+        <If when={designPreviewOpen() && !fullscreen() && !showFiles() && historyReady() &&
+          effectiveMode() === "design" && sdk.connection().native_browser_workspace ? sessionKey() : null}>
+          {(key) => <DesignPreview sdk={sdk} sessionKey={key()} chinese={chinese} beginCapture={beginDesignCapture}
+            close={() => designPreviewOpen.set(false)} />}
+        </If>
         <If when={showFiles() ? sessionKey() : null}>
           {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
@@ -1155,8 +1260,12 @@ export function Chat(props: {
             <Each of={attachments.files()} key={(entry) => entry.id}>
               {(entry) => (
                 <View class="flex-row items-center gap-2">
-                  <Text class="flex-1">{entry().file.name}</Text>
-                  <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${entry().file.name}`}
+                  <If when={draftAttachmentImage(entry())}>{(src) => (
+                    <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
+                      accessibilityLabel={chinese() ? "已选元素截图" : "Selected element screenshot"} />
+                  )}</If>
+                  <Text class="flex-1">{draftAttachmentName(entry())}</Text>
+                  <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
                     onPress={() => attachments.remove(entry().id)}>
                     <Text>Remove</Text>
                   </Button>
@@ -1174,7 +1283,7 @@ export function Chat(props: {
           style={desktop() ? { ...workbenchPalette()?.composer, boxShadow: "0 2px 5px #00000018" } : undefined}>
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
-            <ChatCommands sdk={sdk} draft={draft} agent={() => sessionKey() ? null : newChatAgent()}
+            <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} select={(text) => {
                 batch(() => { dismissedCommandDraft.set(text); draft.set(text); });
                 focusComposer();
@@ -1225,7 +1334,7 @@ export function Chat(props: {
                 {companion()}
                 <ComposerProjects sdk={sdk} chinese={chinese()} />
                 {pickModel()}
-                <ChatSessionOptions sdk={sdk} kind="mode" value={sessionMode()} chinese={chinese()}
+                <ChatSessionOptions sdk={sdk} kind="mode" value={sessionMode()} chinese={chinese()} inherited={inheritedMode.set}
                   select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
                 <ChatSessionOptions sdk={sdk} kind="exec_tier" value={sessionTier()} chinese={chinese()}
                   select={(value) => selectSessionOption("exec_tier", value)} disabled={composersBlocked() || savingSessionOption()} />

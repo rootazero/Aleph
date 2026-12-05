@@ -462,6 +462,7 @@ fn first_invalid_knob(
 pub async fn handle_patch_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
+    runs: Option<Arc<crate::gateway::handlers::agent::AgentRunManager>>,
 ) -> JsonRpcResponse {
     let params = match &request.params {
         Some(Value::Object(map)) => map,
@@ -559,7 +560,30 @@ pub async fn handle_patch_db(
         metadata: params.get("metadata").cloned(),
     };
 
-    match manager.patch_session(&session_key, &patch).await {
+    let mut mode_write_permit = None;
+    if patch
+        .metadata
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|bag| bag.contains_key(crate::config::types::policies::MODE_SESSION_KEY))
+    {
+        if let Some(runs) = runs {
+            match runs.lock_idle_session(&session_key.to_key_string()).await {
+                Ok(permit) => mode_write_permit = permit,
+                Err(_) => {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        aleph_protocol::jsonrpc::SESSION_BUSY,
+                        "Wait for the active turn to finish before changing mode",
+                    );
+                }
+            }
+        }
+    }
+
+    let outcome = manager.patch_session(&session_key, &patch).await;
+    drop(mode_write_permit);
+    match outcome {
         Ok(updated) => JsonRpcResponse::success(
             request.id,
             json!({
@@ -1392,14 +1416,14 @@ mod tests {
             id: Some(json!(1)),
         };
 
-        let rejected = handle_patch_db(patch(json!("strict")), Arc::clone(&store)).await;
+        let rejected = handle_patch_db(patch(json!("strict")), Arc::clone(&store), None).await;
         assert!(
             rejected.error.is_some(),
             "an unknown tier id must not persist"
         );
 
         for accepted in [json!("ask"), Value::Null] {
-            let response = handle_patch_db(patch(accepted.clone()), Arc::clone(&store)).await;
+            let response = handle_patch_db(patch(accepted.clone()), Arc::clone(&store), None).await;
             assert!(
                 response.error.is_none(),
                 "`{accepted}` is a legal exec_tier write: {:?}",
@@ -1552,7 +1576,7 @@ mod tests {
             let as_bob = CALLER_USER
                 .scope(
                     Some("u-bob".to_string()),
-                    handle_patch_db(req, store.clone()),
+                    handle_patch_db(req, store.clone(), None),
                 )
                 .await;
             assert_eq!(

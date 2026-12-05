@@ -163,7 +163,7 @@ pub enum LocalCommand {
 pub enum SessionKnob {
     /// Tool-approval gate: `ask` | `auto` | `full`.
     ExecTier,
-    /// Tool-presentation register: `chat` | `work` | `code`.
+    /// Tool-presentation register from the Core command catalog.
     Mode,
     /// Reasoning depth: `off` | `minimal` | `low` | `medium` | `high` | `xhigh`.
     Think,
@@ -207,7 +207,7 @@ impl SessionKnob {
     pub const fn choices(self) -> &'static str {
         match self {
             Self::ExecTier => "plan|ask|auto|full",
-            Self::Mode => "chat|work|code",
+            Self::Mode => "<mode>",
             Self::Think => "off|minimal|low|medium|high|xhigh",
             Self::Memory => "on|off",
         }

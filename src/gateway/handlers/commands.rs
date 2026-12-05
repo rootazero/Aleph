@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse};
+use crate::config::types::policies::SessionMode;
 use crate::tool_metadata::{ChannelType, ToolCatalog, UnifiedTool};
+use aleph_protocol::commands::ModeAction;
 
 /// Map a client-supplied `interface` hint to a [`ChannelType`] for visibility
 /// filtering. Unknown or absent values yield `None`, meaning "no filter — list
@@ -71,6 +73,7 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
                 param_hint: tool.param_hint.clone(),
                 source_type: Some(tool.source.label().to_lowercase()),
                 internal_id: Some(tool.id.clone()),
+                mode_action: None,
                 children: Vec::new(),
             })
         })
@@ -120,6 +123,7 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
             param_hint: None,
             source_type: None,
             internal_id: None,
+            mode_action: None,
             children,
         });
     }
@@ -133,6 +137,7 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
             param_hint: tool.param_hint,
             source_type: Some(tool.source.label().to_lowercase()),
             internal_id: Some(tool.id),
+            mode_action: None,
             children: Vec::new(),
         });
     }
@@ -141,6 +146,40 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
     result.extend(alias_nodes);
 
     result
+}
+
+fn add_mode_commands(tree: &mut Vec<CommandTreeNode>) {
+    tree.retain(|node| node.name != "mode" && SessionMode::from_id(&node.name).is_none());
+    let choices = SessionMode::ALL.map(SessionMode::id).join("|");
+    tree.extend(
+        SessionMode::ALL
+            .into_iter()
+            .map(|mode| {
+                let id = mode.id().to_owned();
+                (
+                    id.clone(),
+                    format!("Switch session mode to {id}"),
+                    None,
+                    ModeAction::Set { id },
+                )
+            })
+            .chain(std::iter::once((
+                "mode".into(),
+                "Show or set the session mode".into(),
+                Some(format!("[{choices}|default]")),
+                ModeAction::Configure,
+            )))
+            .map(|(name, hint, param_hint, action)| CommandTreeNode {
+                name,
+                is_namespace: false,
+                hint,
+                param_hint,
+                source_type: Some("builtin".into()),
+                internal_id: None,
+                mode_action: Some(action),
+                children: Vec::new(),
+            }),
+    );
 }
 
 /// Render a human-readable `/help` listing of user-facing slash commands.
@@ -263,12 +302,12 @@ pub async fn handle_list_from_registry(
     // existing `visible_channels` / `list_for_channel` infrastructure (e.g.
     // confirmation-requiring tools are hidden from channels lacking a
     // confirmation UI) into the live `commands.list` RPC.
-    let channel = request
+    let interface = request
         .params
         .as_ref()
         .and_then(|p| p.get("interface"))
-        .and_then(|v| v.as_str())
-        .and_then(channel_from_interface);
+        .and_then(|v| v.as_str());
+    let channel = interface.and_then(channel_from_interface);
 
     use crate::extension::{
         plugin_target::PluginAccess,
@@ -359,7 +398,14 @@ pub async fn handle_list_from_registry(
             }
         }
     }
-    let tree = build_command_tree(tools);
+    let mut tree = build_command_tree(tools);
+    if interface.is_some_and(|interface| {
+        ["panel", "webchat", "web", "tui"]
+            .iter()
+            .any(|name| interface.trim().eq_ignore_ascii_case(name))
+    }) {
+        add_mode_commands(&mut tree);
+    }
 
     JsonRpcResponse::success(
         request.id,
@@ -683,6 +729,48 @@ mod tests {
         // Standalone commands come after namespaces
         assert_eq!(tree[2].name, "search");
         assert!(!tree[2].is_namespace);
+    }
+
+    #[test]
+    fn mode_commands_reserve_exact_aliases() {
+        let tool = UnifiedTool::new(
+            "design",
+            "design",
+            "Other design tool",
+            crate::tool_metadata::ToolSource::Builtin,
+        )
+        .with_aliases(["chat", "mode", "design_draft"]);
+        let mut tree = build_command_tree(vec![tool]);
+        assert!(tree
+            .iter()
+            .any(|node| node.name == "design" && node.internal_id.is_some()));
+        add_mode_commands(&mut tree);
+        let actions: Vec<_> = tree
+            .iter()
+            .filter_map(|node| {
+                node.mode_action
+                    .as_ref()
+                    .map(|action| (node.name.as_str(), action))
+            })
+            .collect();
+        assert_eq!(
+            actions.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            ["chat", "work", "code", "design", "mode"]
+        );
+        assert_eq!(
+            actions[3].1,
+            &ModeAction::Set {
+                id: "design".into()
+            }
+        );
+        assert_eq!(actions[4].1, &ModeAction::Configure);
+        assert!(tree
+            .iter()
+            .filter(|node| node.name != "design_draft")
+            .all(|node| node.internal_id.is_none()));
+        assert!(tree
+            .iter()
+            .any(|node| node.name == "design_draft" && node.internal_id.is_some()));
     }
 
     #[test]

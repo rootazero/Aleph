@@ -17,6 +17,7 @@
 pub(crate) mod control;
 pub(crate) mod navigation_gate;
 pub(crate) mod owner_registry;
+pub(crate) mod selection;
 pub(crate) mod session;
 pub mod stream_hub;
 

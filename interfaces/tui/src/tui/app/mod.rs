@@ -67,6 +67,8 @@ pub enum Action {
     LocalCommand(LocalCommand),
     /// Send a gateway command (slash command forwarded as chat message)
     GatewayCommand(String),
+    /// Refresh the active conversation settings after a store event.
+    RefreshSessionMode(String),
     /// Cancel a running agent run
     CancelRun(String),
 

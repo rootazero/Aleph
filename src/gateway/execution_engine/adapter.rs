@@ -139,6 +139,19 @@ where
         (Some(seq), keys)
     }
 
+    async fn lock_idle_session(
+        &self,
+        session_key: &str,
+    ) -> Result<
+        Option<tokio::sync::OwnedMutexGuard<()>>,
+        crate::gateway::execution_adapter::SessionBusy,
+    > {
+        self.session_run_registry
+            .lock_idle_session(session_key)
+            .await
+            .map(Some)
+    }
+
     fn active_run_for_session(&self, session_key: &str) -> Option<String> {
         Self::active_run_for_session(self, session_key)
     }
