@@ -1133,6 +1133,92 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.waitFor("Secondary provider · Default");
 });
 
+test("settings providers confirms CRUD and preserves a masked secret", async () => {
+  const current = new Map<string, { name: string; enabled: boolean; verified: boolean; models: string[]; has_api_key: boolean; is_default: boolean }>();
+  const calls: { method: string; params: unknown }[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "providers.list": () => ({ providers: [...current.values()] }),
+    "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
+    "providers.create": (params) => {
+      calls.push({ method: "providers.create", params });
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string } };
+      current.set(name, { name, enabled: config.enabled, verified: false, models: config.models,
+        has_api_key: Boolean(config.api_key), is_default: false });
+      return { success: true };
+    },
+    "providers.update": (params) => {
+      calls.push({ method: "providers.update", params });
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string } };
+      const prior = current.get(name)!;
+      current.set(name, { ...prior, enabled: config.enabled, models: config.models,
+        has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
+      return { success: true };
+    },
+    "providers.delete": (params) => {
+      calls.push({ method: "providers.delete", params });
+      current.delete((params as { name: string }).name);
+      return { success: true };
+    },
+    "providers.test": () => ({ success: true, latency_ms: 12 }),
+    "providers.modelsRefresh": () => ({ providers: [{ name: "custom", models: ["model-v2"], status: "updated" }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Model providers");
+  await app.press("Open model providers");
+  await app.press("Add model provider");
+  await app.type("label:Provider name", "custom");
+  await app.type("label:Provider models", "model-v1");
+  await app.type("label:Provider API key", "secret-one");
+  await app.press("Save model provider");
+  await app.waitFor("Model provider saved.");
+  expect(current.get("custom")?.has_api_key).toBe(true);
+  await app.press("custom");
+  await app.press("Edit model provider");
+  await app.type("label:Provider models", "model-v2");
+  await app.press("Save model provider");
+  await app.waitFor("Model provider saved.");
+  const update = calls.find((call) => call.method === "providers.update")!.params as { config: Record<string, unknown> };
+  expect(update.config.api_key).toBeUndefined();
+  expect(current.get("custom")?.has_api_key).toBe(true);
+  await app.press("Test model provider connection");
+  await app.waitFor("Connection test succeeded.");
+  await app.press("Refresh provider model catalog");
+  await app.waitFor("model-v2");
+  await app.press("Delete model provider");
+  await app.waitFor("Model provider deleted.");
+  expect(current.has("custom")).toBe(false);
+});
+
+test("settings embedding distinguishes a started job from completion", async () => {
+  let providers = [{ id: "fixture", name: "Fixture", preset: "open_ai", api_base: "https://embedding.test/v1",
+    model: "embed-v1", dimensions: 3, enabled: true, verified: true, is_active: true, has_api_key: true }];
+  let started = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.presets": () => [{ preset: "open_ai", id: "openai", name: "OpenAI",
+      api_base: "https://api.openai.com/v1", model: "text-embedding-3-small", dimensions: 1536 }],
+    "embedding_providers.list": () => providers,
+    "embedding_providers.add": (params) => { providers = [...providers, (params as { config: typeof providers[number] }).config]; return { success: true }; },
+    "embedding_providers.update": () => ({ success: true }),
+    "embedding_providers.remove": (params) => { providers = providers.filter((row) => row.id !== (params as { id: string }).id); return { success: true }; },
+    "embedding_providers.test": () => ({ success: true, message: "Connection successful" }),
+    "memory.reembed": () => { started = true; return { status: "started", task_id: "job-1" }; },
+    "memory.reembed.cancel": () => ({ status: "cancelled" }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.press("Open embedding providers");
+  await app.waitFor("Fixture");
+  await app.press("Re-embed memories");
+  await app.waitFor("Re-embedding started.");
+  expect(started).toBe(true);
+  expect(app.shows("Re-embedding completed.")).toBe(false);
+  await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
+    task_id: "job-1", facts_updated: 4, facts_total: 4, errors: 0,
+  } });
+  await app.waitFor("Re-embedding completed.");
+});
+
+
 test("Settings confirms the active embedding provider against the current Core directory", async () => {
   let current = "primary";
   const provider = (id: string, name: string, verified = true) => ({
