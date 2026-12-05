@@ -598,7 +598,7 @@ fn local_panel(
 ) -> AnyElement {
     let phase = signal(service.phase());
     let mut changes = service.subscribe();
-    spawn(async move {
+    let watch_phase = spawn(async move {
         loop {
             // The view that owns `phase` is gone after a switch away.
             if !phase.try_set(changes.borrow_and_update().clone()) {
@@ -609,6 +609,7 @@ fn local_panel(
             }
         }
     });
+    cleanup(move || watch_phase.cancel());
     view()
         .flex_1()
         .child(
