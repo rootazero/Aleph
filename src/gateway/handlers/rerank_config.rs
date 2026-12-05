@@ -42,6 +42,25 @@ fn resolve_api_key(provider_name: &str, vault: &SharedTokenManager) -> Option<St
     super::resolve_vault_secret(&vault_key(provider_name), vault)
 }
 
+fn effective_api_key(config: &RerankConfig, vault: &SharedTokenManager) -> String {
+    let submitted = config.api_key.trim();
+    if submitted.is_empty() {
+        resolve_api_key(&provider_name(&config.provider), vault).unwrap_or_default()
+    } else {
+        submitted.to_string()
+    }
+}
+
+/// Verification belongs to the exact rerank connection, including the
+/// credential that was resolved when the probe or edit began.
+fn same_connection_identity(left: &RerankConfig, right: &RerankConfig) -> bool {
+    left.provider == right.provider
+        && left.api_base == right.api_base
+        && left.models == right.models
+        && left.timeout_ms == right.timeout_ms
+        && left.api_key == right.api_key
+}
+
 /// Handle `rerank_config.get` request
 ///
 /// If params contains `"provider": "jina"`, reports whether that provider has a
@@ -101,42 +120,39 @@ pub async fn handle_update(
         }
     };
 
-    // Store API key in vault if provided (keyed by provider name)
-    let provider_name = provider_name(&rerank_config.provider);
-    if !rerank_config.api_key.is_empty() {
-        if let Err(e) = vault.store_secret(&vault_key(&provider_name), &rerank_config.api_key) {
-            error!(error = %e, "Failed to store rerank API key in vault");
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                "Failed to store rerank API key",
-            );
-        }
-    }
-    // Clear api_key before saving to config (it's in vault now)
-    rerank_config.api_key = String::new();
-
+    let name = provider_name(&rerank_config.provider);
     {
         let mut cfg = config.write().await;
+        let mut previous = cfg.memory.rerank.clone();
+        previous.api_key = effective_api_key(&previous, &vault);
+        let submitted_api_key = rerank_config.api_key.trim();
+        let mut next_identity = rerank_config.clone();
+        next_identity.api_key = effective_api_key(&rerank_config, &vault);
 
-        // Reset verified if provider changed
-        let provider_changed = cfg.memory.rerank.provider != rerank_config.provider;
-        if provider_changed {
-            rerank_config.verified = false;
-        } else {
-            // Preserve existing verified status
-            rerank_config.verified = cfg.memory.rerank.verified;
+        if !submitted_api_key.is_empty() {
+            if let Err(e) = vault.store_secret(&vault_key(&name), submitted_api_key) {
+                error!(error = %e, "Failed to store rerank API key in vault");
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Failed to store rerank API key",
+                );
+            }
         }
+        rerank_config.api_key = String::new();
+        rerank_config.verified =
+            previous.verified && same_connection_identity(&previous, &next_identity);
+        let mut candidate = cfg.clone();
+        candidate.memory.rerank = rerank_config;
 
-        cfg.memory.rerank = rerank_config;
-
-        if let Err(e) = cfg.save_incremental(&["memory.rerank"]) {
+        if let Err(e) = candidate.save_incremental(&["memory.rerank"]) {
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
                 format!("Failed to save config: {e}"),
             );
         }
+        *cfg = candidate;
     }
 
     // Broadcast event
@@ -177,13 +193,13 @@ pub async fn handle_test(
         }
     };
 
-    // If no api_key in request, fall back to vault (keyed by provider)
-    if config.api_key.is_empty() {
-        let provider_name = provider_name(&config.provider);
-        if let Some(key) = resolve_api_key(&provider_name, &vault) {
-            config.api_key = key;
-        }
-    }
+    let was_saved = {
+        let cfg = config_store.read().await;
+        config.api_key = effective_api_key(&config, &vault);
+        let mut saved = cfg.memory.rerank.clone();
+        saved.api_key = effective_api_key(&saved, &vault);
+        same_connection_identity(&config, &saved)
+    };
 
     let provider = rerank::build_provider(&config);
 
@@ -202,12 +218,19 @@ pub async fn handle_test(
         .await
     {
         Ok(results) => {
-            // Persist verified=true on success
-            {
+            // Persist verification only while the saved connection and its
+            // effective Vault credential still match the successful probe.
+            if was_saved {
                 let mut cfg = config_store.write().await;
-                cfg.memory.rerank.verified = true;
-                if let Err(e) = cfg.save_incremental(&["memory.rerank"]) {
-                    error!(error = %e, "Failed to save rerank verified status");
+                let mut saved = cfg.memory.rerank.clone();
+                saved.api_key = effective_api_key(&saved, &vault);
+                if !saved.verified && same_connection_identity(&config, &saved) {
+                    let mut candidate = cfg.clone();
+                    candidate.memory.rerank.verified = true;
+                    match candidate.save_incremental(&["memory.rerank"]) {
+                        Ok(()) => *cfg = candidate,
+                        Err(e) => error!(error = %e, "Failed to save rerank verified status"),
+                    }
                 }
             }
 
@@ -392,5 +415,220 @@ mod tests {
         assert!(cfg.memory.enabled);
         assert_eq!(cfg.memory.rrf_k, 42);
         assert_eq!(cfg.memory.bm25_bonus_weight, 0.33);
+    }
+
+    fn rerank_test_params(api_base: &str) -> serde_json::Value {
+        json!({
+            "enabled": true,
+            "provider": "vllm",
+            "api_base": api_base,
+            "api_key": "",
+            "models": ["rerank-model"],
+            "timeout_ms": 2_000,
+            "rerank_weight": 0.7
+        })
+    }
+
+    async fn spawn_rerank_probe() -> (
+        String,
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback rerank probe");
+        let address = listener.local_addr().unwrap();
+        let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept rerank probe");
+            let mut request = vec![0_u8; 8192];
+            let read = socket.read(&mut request).await.expect("read rerank probe");
+            assert!(read > 0, "rerank probe sent an empty request");
+            let _ = request_tx.send(());
+            let _ = release_rx.await;
+            let body = r#"{"results":[{"index":0,"relevance_score":1.0}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write rerank probe response");
+        });
+        (format!("http://{address}"), request_rx, release_tx, server)
+    }
+
+    #[tokio::test]
+    async fn rerank_probe_only_verifies_matching_config() {
+        let _guard = crate::utils::paths::ALEPH_HOME_TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous_home = std::env::var_os("ALEPH_HOME");
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: the process-wide ALEPH_HOME guard is held for the whole test.
+        unsafe { std::env::set_var("ALEPH_HOME", home.path()) };
+
+        let config = Arc::new(RwLock::new(Config::default()));
+        let event_bus = Arc::new(GatewayEventBus::new());
+        let store = Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap());
+        let vault_dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            store,
+            vault_dir.path().join("rerank-probe.vault"),
+        ));
+        let _ = vault.generate_token();
+        vault.store_secret("rerank:vllm", "initial-key").unwrap();
+
+        let (api_base, request_rx, release_tx, server) = spawn_rerank_probe().await;
+        let update = JsonRpcRequest::with_id(
+            "rerank_config.update",
+            Some(rerank_test_params(&api_base)),
+            json!(1),
+        );
+        let response =
+            handle_update(update, config.clone(), event_bus.clone(), vault.clone()).await;
+        assert!(response.is_success(), "update failed: {:?}", response.error);
+        release_tx.send(()).unwrap();
+        let test = JsonRpcRequest::with_id(
+            "rerank_config.test",
+            Some(rerank_test_params(&api_base)),
+            json!(1),
+        );
+        let response = handle_test(test, config.clone(), vault.clone()).await;
+        assert!(response.result.unwrap()["success"].as_bool().unwrap());
+        request_rx.await.unwrap();
+        server.await.unwrap();
+        assert!(config.read().await.memory.rerank.verified);
+
+        // A delayed success must not verify a newer connection edit.
+        let (api_base, request_rx, release_tx, server) = spawn_rerank_probe().await;
+        {
+            let mut cfg = config.write().await;
+            cfg.memory.rerank.api_base = api_base.clone();
+            cfg.memory.rerank.verified = false;
+        }
+        let test = JsonRpcRequest::with_id(
+            "rerank_config.test",
+            Some(rerank_test_params(&api_base)),
+            json!(1),
+        );
+        let probe = tokio::spawn(handle_test(test, config.clone(), vault.clone()));
+        request_rx.await.unwrap();
+        config.write().await.memory.rerank.timeout_ms = 2_001;
+        release_tx.send(()).unwrap();
+        let response = probe.await.unwrap();
+        assert!(response.result.unwrap()["success"].as_bool().unwrap());
+        server.await.unwrap();
+        assert!(!config.read().await.memory.rerank.verified);
+
+        // Nor may it verify the same connection fields with a rotated credential.
+        let (api_base, request_rx, release_tx, server) = spawn_rerank_probe().await;
+        {
+            let mut cfg = config.write().await;
+            cfg.memory.rerank.api_base = api_base.clone();
+            cfg.memory.rerank.timeout_ms = 2_000;
+        }
+        let test = JsonRpcRequest::with_id(
+            "rerank_config.test",
+            Some(rerank_test_params(&api_base)),
+            json!(1),
+        );
+        let probe = tokio::spawn(handle_test(test, config.clone(), vault.clone()));
+        request_rx.await.unwrap();
+        vault.store_secret("rerank:vllm", "rotated-key").unwrap();
+        release_tx.send(()).unwrap();
+        let response = probe.await.unwrap();
+        assert!(response.result.unwrap()["success"].as_bool().unwrap());
+        server.await.unwrap();
+        assert!(!config.read().await.memory.rerank.verified);
+
+        match previous_home {
+            // SAFETY: restoring the prior value while ALEPH_HOME_TEST_GUARD is held.
+            Some(value) => unsafe { std::env::set_var("ALEPH_HOME", value) },
+            // SAFETY: restoring the prior value while ALEPH_HOME_TEST_GUARD is held.
+            None => unsafe { std::env::remove_var("ALEPH_HOME") },
+        }
+    }
+
+    #[tokio::test]
+    async fn rerank_update_invalidates_only_changed_connection_identity() {
+        let _guard = crate::utils::paths::ALEPH_HOME_TEST_GUARD
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous_home = std::env::var_os("ALEPH_HOME");
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: the process-wide ALEPH_HOME guard is held for the whole test.
+        unsafe { std::env::set_var("ALEPH_HOME", home.path()) };
+
+        let config = Arc::new(RwLock::new(Config::default()));
+        config.write().await.memory.rerank = RerankConfig {
+            enabled: true,
+            provider: RerankProviderType::Vllm,
+            api_base: "http://127.0.0.1:18080".into(),
+            models: vec!["rerank-model".into()],
+            timeout_ms: 2_000,
+            rerank_weight: 0.7,
+            verified: true,
+            ..Default::default()
+        };
+        let event_bus = Arc::new(GatewayEventBus::new());
+        let store = Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap());
+        let vault_dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            store,
+            vault_dir.path().join("rerank-update.vault"),
+        ));
+        let _ = vault.generate_token();
+        vault.store_secret("rerank:vllm", "initial-key").unwrap();
+
+        // Display/runtime flags are not connection identity; a blank key keeps
+        // the existing Vault credential and preserves verification.
+        let mut params = rerank_test_params("http://127.0.0.1:18080");
+        params["rerank_weight"] = json!(0.9);
+        let update = JsonRpcRequest::with_id("rerank_config.update", Some(params), json!(1));
+        let response =
+            handle_update(update, config.clone(), event_bus.clone(), vault.clone()).await;
+        assert!(response.is_success(), "update failed: {:?}", response.error);
+        assert!(config.read().await.memory.rerank.verified);
+
+        for (field, value) in [
+            ("api_base", json!("http://127.0.0.1:18081")),
+            ("models", json!(["other-model"])),
+            ("timeout_ms", json!(2_001)),
+            ("api_key", json!("rotated-key")),
+        ] {
+            config.write().await.memory.rerank.verified = true;
+            let current = config.read().await.memory.rerank.clone();
+            let mut params = rerank_test_params(&current.api_base);
+            params["models"] = json!(current.models);
+            params["timeout_ms"] = json!(current.timeout_ms);
+            params["rerank_weight"] = json!(current.rerank_weight);
+            params[field] = value;
+            let update = JsonRpcRequest::with_id("rerank_config.update", Some(params), json!(1));
+            let response =
+                handle_update(update, config.clone(), event_bus.clone(), vault.clone()).await;
+            assert!(
+                response.is_success(),
+                "{field} update failed: {:?}",
+                response.error
+            );
+            assert!(
+                !config.read().await.memory.rerank.verified,
+                "{field} must invalidate verification"
+            );
+        }
+
+        match previous_home {
+            // SAFETY: restoring the prior value while ALEPH_HOME_TEST_GUARD is held.
+            Some(value) => unsafe { std::env::set_var("ALEPH_HOME", value) },
+            // SAFETY: restoring the prior value while ALEPH_HOME_TEST_GUARD is held.
+            None => unsafe { std::env::remove_var("ALEPH_HOME") },
+        }
     }
 }

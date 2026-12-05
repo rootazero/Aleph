@@ -7,7 +7,7 @@ use tokio::sync::RwLock;
 use tracing::{error, info};
 
 use super::helpers::{
-    build_provider_config_for_persistence, normalize_optional_string, provider_info_row,
+    build_provider_config_for_persistence, provider_info_row, provider_matches_tested_snapshot,
     resolve_api_key, save_config, save_config_with_removal, vault_key,
 };
 use super::parse_params;
@@ -591,84 +591,66 @@ pub async fn handle_test(
         Err(e) => return e,
     };
 
-    let provider_name = params.name;
-    let config = params.config;
-
-    // If no api_key in request, fall back to vault
-    let effective_api_key = {
-        let inline_key = normalize_optional_string(config.api_key.clone());
-        if inline_key.is_none() {
-            if let Some(ref name) = provider_name {
-                resolve_api_key(name, &vault)
-            } else {
-                None
+    let TestParams { name, config } = params;
+    let (mut tested, was_saved) = {
+        let cfg = config_store.read().await;
+        let saved = name.as_ref().and_then(|name| cfg.providers.get(name));
+        let saved_api_key = name
+            .as_deref()
+            .and_then(|name| resolve_api_key(name, &vault));
+        let mut tested = match build_provider_config_for_persistence(
+            name.as_deref().unwrap_or_default(),
+            config,
+            &cfg.presets_override,
+            saved,
+        ) {
+            Ok(config) => config,
+            Err(error) => {
+                return JsonRpcResponse::success(
+                    request.id,
+                    json!(TestResult::from(crate::providers::probe::ProbeOutcome {
+                        success: false,
+                        error: Some(error),
+                        latency_ms: None,
+                    })),
+                );
             }
-        } else {
-            inline_key
-        }
+        };
+        tested.api_key = tested.api_key.or_else(|| saved_api_key.clone());
+        let was_saved = saved.is_some_and(|saved| {
+            provider_matches_tested_snapshot(&tested, saved, saved_api_key.as_deref())
+        });
+        (tested, was_saved)
     };
 
-    // Convert JSON config to runtime ProviderConfig
-    let provider_config = ProviderConfig {
-        protocol: config.protocol,
-        api_key: effective_api_key,
-        models: config.models.clone(),
-        base_url: config.base_url,
-        color: config.color.unwrap_or_else(|| "#808080".to_string()),
-        timeout_seconds: config.timeout_seconds.unwrap_or(300),
-        enabled: config.enabled,
-        max_tokens: config.max_tokens,
-        context_window: None,
-        temperature: config.temperature,
-        top_p: config.top_p,
-        top_k: config.top_k,
-        frequency_penalty: None,
-        presence_penalty: None,
-        stop_sequences: None,
-        thinking_level: None,
-        media_resolution: None,
-        repeat_penalty: None,
-        system_prompt_mode: None,
-        model_behavior: None,
-        verified: false,
-        service_tier: None,
-        stream_idle_timeout_secs: None,
-        cache_retention: None,
-        response_format: None,
-        parallel_tool_calls: None,
-        seed: None,
-        logprobs: None,
-        top_logprobs: None,
-        metadata_user_id: None,
-        effort: None,
-        server_context_editing: Default::default(),
-        model_defs: vec![],
-    };
-
-    // Probe connectivity (shared with the bulk `providers.healthcheck` probe),
-    // bounded by the shared per-provider deadline so a hung endpoint can't
-    // stall the RPC.
-    let result = TestResult::from(probe_provider_bounded("test", provider_config).await);
-
-    // On success, persist verified=true and reset health. Only `providers.test`
-    // mutates state; the bulk healthcheck is read-only.
-    if result.success {
-        if let Some(ref name) = provider_name {
-            let mut cfg = config_store.write().await;
-            if let Some(p) = cfg.providers.get_mut(name) {
-                p.verified = true;
-                if let Err(e) = save_config(&cfg, &["providers"]).await {
-                    error!(error = %e, "Failed to save config after test");
+    // Keep the snapshot with the probe so late replies cannot verify a different edit.
+    tested.verified = false;
+    let result = TestResult::from(probe_provider_bounded("test", tested.clone()).await);
+    if let Some(name) = name.filter(|_| result.success && was_saved) {
+        let mut cfg = config_store.write().await;
+        let api_key = resolve_api_key(&name, &vault);
+        if let Some(saved) = cfg
+            .providers
+            .get(&name)
+            .filter(|saved| provider_matches_tested_snapshot(&tested, saved, api_key.as_deref()))
+        {
+            let mut committed = saved.verified;
+            if !committed {
+                let mut candidate = cfg.clone();
+                if let Some(record) = candidate.providers.get_mut(&name) {
+                    record.verified = true;
+                }
+                match save_config(&candidate, &["providers"]).await {
+                    Ok(()) => {
+                        *cfg = candidate;
+                        committed = true;
+                    }
+                    Err(e) => error!(error = %e, "Failed to save config after test"),
                 }
             }
-            // Reset the circuit breaker that decides whether a request is even
-            // dialed, so a rotated credential is tried again immediately instead
-            // of staying shut out for the full 10-minute permanent-failure
-            // cooldown despite "Test connection" going green. (There used to be
-            // a second reset here, against a registry health map that fed only
-            // the `ModelResolved` badge and gated no dial; that map is gone.)
-            if let Some(health) = crate::providers::failover::global_health() {
-                if health.reset(name).await {
+            if let Some(health) = crate::providers::failover::global_health().filter(|_| committed)
+            {
+                if health.reset(&name).await {
                     info!(provider = %name, "connection test passed; failover circuit reset");
                 }
             }
@@ -811,7 +793,7 @@ pub async fn handle_models_refresh(
                     request.id,
                     INVALID_PARAMS,
                     format!("invalid params: {e}"),
-                )
+                );
             }
         },
         _ => ModelsRefreshParams::default(),
@@ -1154,7 +1136,7 @@ pub async fn handle_catalog(
                     request.id,
                     INVALID_PARAMS,
                     format!("invalid params: {e}"),
-                )
+                );
             }
         },
         _ => CatalogParams::default(),
