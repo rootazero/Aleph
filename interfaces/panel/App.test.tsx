@@ -2162,6 +2162,115 @@ test("Web capability settings route uses the checkbox receipt and keeps MCP sepa
   expect(app.shows("Scheduled jobs")).toBe(false);
 });
 
+test("MCP settings join the saved definition and availability and preserve exact arguments", async () => {
+  const server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["two words", ""], env: { API_TOKEN: "" }, enabled: false, usage: { calls: 3, idle_days: 1 } };
+  const capability = {
+    id: "mcp:fixture", kind: "mcp", category: "MCP", label: "Fixture capability", origin: "Local",
+    aliases: [], configured_enabled: true, effective_enabled: true, runtime_state: "available",
+    editable: true, revision: "mcp-1",
+  };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "mcp_config.list": () => ({ servers: [server] }),
+      "mcp_config.get": () => ({ server }),
+      "mcp_config.update": () => ({ server }),
+      "capabilities.settings.list": () => ({ items: [capability] }),
+      "capabilities.settings.set": () => ({ item: { ...capability, configured_enabled: false }, outcome: "applied" }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.waitFor("3 calls · 1 idle day");
+  await app.press("label:Available to agents: Fixture capability");
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([{ id: "mcp:fixture", enabled: false, revision: "mcp-1" }]);
+  await app.press("label:Open MCP server fixture");
+  await app.waitFor("Edit Fixture MCP");
+  await app.press("Remove MCP server");
+  await app.waitFor("Remove Fixture MCP?");
+  await app.press("Cancel removal");
+  await app.press("Save MCP server");
+  await app.waitUntil(() => rpcCalls(app, "mcp_config.update") === 1);
+  expect(rpcParams(app, "mcp_config.update").map(({ idempotency_key, ...params }) => params)).toEqual([{
+    id: "fixture", config: { command: "fixture", args: ["two words", ""], env: { API_TOKEN: "" }, enabled: false },
+  }]);
+  expect(rpcCalls(app, "mcp_config.delete")).toBe(0);
+});
+
+test("MCP settings retain each successful source when the other read fails", async () => {
+  const server = { id: "fixture", name: "Fixture MCP", command: "fixture", enabled: false, usage: { calls: 0 } };
+  const item = {
+    id: "mcp:fixture", kind: "mcp", category: "MCP", label: "Fixture capability", origin: "Local",
+    aliases: [], configured_enabled: true, effective_enabled: true, runtime_state: "available",
+    editable: true, revision: "mcp-1",
+  };
+  let definitionsFail = true;
+  let capabilitiesFail = false;
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "general_config.get": () => ({ language: "zh-CN" }),
+      "mcp_config.list": () => definitionsFail ? new FixtureRefusal("Fixture definition read failed") : { servers: [server] },
+      "mcp_config.get": () => ({ server }),
+      "capabilities.settings.list": () => capabilitiesFail ? new FixtureRefusal("Fixture Capability read failed") : { items: [item] },
+      "capabilities.settings.set": () => ({ item: { ...item, configured_enabled: false }, outcome: "applied" }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.waitFor("Fixture definition read failed");
+  await app.waitFor("其他 MCP 服务");
+  await app.press("label:Fixture capability");
+  expect(rpcCalls(app, "capabilities.settings.set")).toBe(1);
+
+  definitionsFail = false;
+  capabilitiesFail = true;
+  await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await app.waitFor("Fixture Capability read failed");
+  await app.waitFor("0 次调用");
+  expect(app.shows("其他 MCP 服务")).toBe(false);
+  await app.press("label:打开 MCP 服务 fixture");
+  await app.waitFor("编辑 Fixture MCP");
+});
+
+test("MCP settings keep rejected edits and reconcile an uncertain save", async () => {
+  let server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["a b", ""], enabled: false };
+  let completeStaleRead: (value: { servers: Array<typeof server> }) => void = () => {};
+  const staleRead = new Promise<{ servers: Array<typeof server> }>(resolve => { completeStaleRead = resolve; });
+  let reads = 0;
+  let writes = 0;
+  const base = gateway({
+    "mcp_config.list": () => ++reads === 2 ? staleRead : { servers: [server] },
+    "mcp_config.get": () => ({ server }),
+  });
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "mcp_config.update") return base["aleph.rpc"](call);
+      if (++writes === 1) return { error: { code: -32602, message: "Fixture rejected the definition" } };
+      server = { ...server, name: "Committed fixture", command: "committed-fixture" };
+      return { error: { code: -32603, message: "The write needs reconciliation", data: { reason: "mcp_config_outcome_unknown" } } };
+    },
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.waitFor("Usage unavailable");
+  await app.press("label:Open MCP server fixture");
+  await app.press("Save MCP server");
+  await app.waitFor("Fixture rejected the definition");
+  expect(app.shows("Edit Fixture MCP")).toBe(true);
+  await app.press("Save MCP server");
+  await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  const staleEvent = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitUntil(() => rpcCalls(app, "mcp_config.list") === 2);
+  const newestEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await newestEvent;
+  completeStaleRead({ servers: [{ ...server, name: "Stale fixture" }] });
+  await staleEvent;
+  await app.waitFor("Committed fixture");
+  expect(app.shows("Stale fixture")).toBe(false);
+  expect(app.shows("Edit Fixture MCP")).toBe(false);
+  const writesReceived = rpcParams(app, "mcp_config.update");
+  const expected = { id: "fixture", config: { command: "fixture", args: ["a b", ""], env: {}, enabled: false } };
+  expect(writesReceived.map(({ idempotency_key, ...params }) => params)).toEqual([expected, expected]);
+  expect(new Set(writesReceived.map(({ idempotency_key }) => idempotency_key)).size).toBe(2);
+});
+
 test("Desktop capability settings refresh a conflict and ignore a late older list", async () => {
   const item = {
     id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",

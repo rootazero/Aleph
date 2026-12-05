@@ -18,6 +18,7 @@ pub use config::McpPersistentConfig;
 pub(crate) use handle::test_support;
 pub use handle::McpManagerHandle;
 pub(crate) use handle::PluginMcpServer;
+pub(crate) use provider_management::PersistedDefinitions;
 pub use types::{
     HealthStatus, McpManagerConfig, McpManagerEvent, McpServerInfo, McpServerStatusDetail,
     McpTransportType, ServerHealth,

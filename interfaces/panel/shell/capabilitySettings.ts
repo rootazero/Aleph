@@ -41,11 +41,12 @@ export function capabilityRevisionConflict(error: unknown): boolean {
   return "kind" in error.data && error.data.kind === "revision_conflict";
 }
 
-export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt): string {
+export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt, chinese = false): string {
+  if (receipt.message) return receipt.message;
   switch (receipt.outcome) {
-    case "applied": return receipt.message ?? "Saved.";
-    case "unchanged": return receipt.message ?? "Already saved.";
-    case "restart_required": return receipt.message ?? "Saved. Restart the Gateway to apply this change.";
-    case "apply_failed": return receipt.message ?? "Saved. The Gateway could not apply this change.";
+    case "applied": return chinese ? "已保存。" : "Saved.";
+    case "unchanged": return chinese ? "已保存此设置。" : "Already saved.";
+    case "restart_required": return chinese ? "已保存。重启 Gateway 后生效。" : "Saved. Restart the Gateway to apply this change.";
+    case "apply_failed": return chinese ? "已保存，Gateway 应用变更失败。" : "Saved. The Gateway could not apply this change.";
   }
 }

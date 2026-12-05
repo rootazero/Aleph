@@ -61,8 +61,9 @@ def port_is_open(port):
         return False
 
 
-def desktop_replay(child, out, baseline, ticket, restart):
+def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False):
     from pywinauto import Desktop, keyboard
+    from pywinauto.uia_defines import NoPatternInterfaceError
     import pywinauto.timings
 
     pywinauto.timings.Timings.fast()
@@ -97,8 +98,91 @@ def desktop_replay(child, out, baseline, ticket, restart):
                 image.save(out / 'desktop-last.png')
             raise
 
+    def activate(control):
+        if mcp_settings:
+            try:
+                control.invoke()
+                return
+            except NoPatternInterfaceError:
+                pass
+        control.click_input()
+
     def click(name):
-        wait(name, actionable=True, enabled=True).click_input()
+        activate(wait(name, actionable=True, enabled=True))
+
+    def enter_mcp_value(label, value):
+        fields = until(lambda: [node for node in window.descendants(control_type='Edit')
+                                if node.element_info.name == label and node.is_enabled()],
+                       f'MCP editor field {label!r}')
+        for field in fields:
+            try:
+                field.iface_value.SetValue(value)
+            except NoPatternInterfaceError:
+                continue
+            until(lambda: field.get_value() == value, f'MCP editor value {label!r}')
+            return
+        fields[0].click_input()
+        keyboard.send_keys('^a', vk_packet=False)
+        keyboard.send_keys(value, with_spaces=True, pause=0.10, vk_packet=False)
+
+    def replay_mcp():
+        server_id = 'windows-fixture'
+        definitions = out / 'profile' / 'aleph' / 'mcp_config.json'
+
+        def saved_servers():
+            return json.loads(definitions.read_text(encoding='utf-8'))['servers']
+
+        click('Settings page: MCP')
+        wait('No MCP servers.')
+        click('New MCP server')
+        wait('Create MCP server')
+        enter_mcp_value('Server name', server_id)
+        enter_mcp_value('Command', 'fixture')
+        discovery = until(lambda: next((node for node in window.descendants(control_type='CheckBox')
+                                        if node.element_info.name == 'Discover automatically'), None),
+                          'automatic discovery checkbox')
+        discovery.toggle()
+        until(lambda: discovery.get_toggle_state() == 0, 'automatic discovery disabled')
+        click('Save MCP server')
+        wait('On-demand discovery')
+        wait(server_id)
+        wait('fixture')
+        created = saved_servers()[server_id]
+        assert created['command'] == 'fixture' and not created['auto_start'], created
+        window.capture_as_image().save(out / 'desktop-mcp-en.png')
+        click(f'Open MCP server {server_id}')
+        wait(f'Edit {server_id}')
+        window.capture_as_image().save(out / 'desktop-mcp-editor.png')
+        window.set_focus()
+        close_button = wait('Close editor', actionable=True, enabled=True)
+        close_button.set_focus()
+        until(close_button.has_keyboard_focus, 'native MCP dialog focus')
+        keyboard.send_keys('{ESC}', vk_packet=False)
+        until(lambda: find(f'Edit {server_id}') is None, 'Escape closes the MCP editor')
+        click(f'Open MCP server {server_id}')
+        enter_mcp_value('Arguments', '--native-round-trip')
+        click('Save MCP server')
+        wait('fixture --native-round-trip')
+        assert saved_servers()[server_id]['args'] == ['--native-round-trip']
+        click(f'Remove MCP server {server_id}')
+        wait(f'Remove {server_id}?')
+        click('Cancel removal')
+        wait(f'Open MCP server {server_id}', actionable=True, enabled=True)
+        assert server_id in saved_servers()
+        click(f'Remove MCP server {server_id}')
+        click('Confirm removal')
+        wait('No MCP servers.')
+        assert server_id not in saved_servers()
+        click('Settings page: General')
+        click('Chinese')
+        click('设置页：MCP')
+        wait('暂无 MCP 服务。')
+        window.capture_as_image().save(out / 'desktop-mcp-zh.png')
+        wide = window.rectangle()
+        return {'window_px': [wide.width(), wide.height()], 'effects': [
+            'paired native MCP route', 'create, read and update a definition', 'Escape closes editor',
+            'cancel and confirm removal', 'Chinese route and empty state',
+        ]}
 
     wait('Authorize this device')
     edit = until(lambda: next(iter(window.descendants(control_type='Edit')), None), 'native pairing input')
@@ -109,10 +193,12 @@ def desktop_replay(child, out, baseline, ticket, restart):
     click('Settings' if find('Settings', actionable=True) else '外观与设置')
     general = until(lambda: find('Settings page: General', actionable=True)
                     or find('设置页：常规', actionable=True), 'open Settings navigation')
-    general.click_input()
+    activate(general)
     wait('Settings page: General', actionable=True)
     wait('English')
     print('Paired Desktop and opened Settings', flush=True)
+    if mcp_settings:
+        return replay_mcp()
     wide = window.rectangle()
     timings = {page: [] for page in ROUTES}
     for _ in range(7):
@@ -196,7 +282,10 @@ def main():
     parser.add_argument('--node-modules', type=Path)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--mcp-settings', action='store_true', help='replay MCP settings in the paired Windows shell')
     args = parser.parse_args()
+    if args.mcp_settings and (not args.shell or args.baseline):
+        parser.error('--mcp-settings requires the restored Windows shell')
     if bool(args.shell) == bool(args.web):
         parser.error('provide one product surface per isolated profile')
     if args.web and not args.node_modules:
@@ -253,7 +342,8 @@ def main():
                             return child
 
                         try:
-                            report['desktop'] = desktop_replay(restart(), out, args.baseline, ticket, restart)
+                            report['desktop'] = desktop_replay(restart(), out, args.baseline, ticket, restart,
+                                                               mcp_settings=args.mcp_settings)
                         finally:
                             if child is not None:
                                 stop(child)
