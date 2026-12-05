@@ -77,6 +77,8 @@ fn provider_info_round_trips_context_window() {
         max_tokens: None,
         context_window: Some(200_000),
         temperature: None,
+        top_p: None,
+        top_k: None,
         is_default: false,
         verified: false,
         model_defs: vec![],
@@ -1213,4 +1215,210 @@ async fn a_provider_with_no_address_is_unsupported_not_missing_credential() {
     let row = refresh_one(config, "my-relay").await;
     assert!(!row.ok);
     assert_eq!(row.kind, Some(DiscoveryFailureKind::Unsupported));
+}
+
+fn provider_test_request(base_url: &str) -> JsonRpcRequest {
+    JsonRpcRequest::with_id(
+        "providers.test",
+        Some(json!({
+            "name": "task2-provider-verification",
+            "config": {
+                "protocol": "openai",
+                "enabled": true,
+                "model": "gpt-4o",
+                "base_url": base_url,
+                "timeout_seconds": 30
+            }
+        })),
+        json!(1),
+    )
+}
+
+async fn spawn_provider_probe() -> (
+    String,
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback provider probe");
+    let address = listener.local_addr().unwrap();
+    let (request_tx, request_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept provider probe");
+        let mut request = vec![0_u8; 8192];
+        let read = socket
+            .read(&mut request)
+            .await
+            .expect("read provider probe");
+        assert!(read > 0, "provider probe sent an empty request");
+        let _ = request_tx.send(());
+        let _ = release_rx.await;
+        let events = concat!(
+            "data: {\"id\":\"chatcmpl-task2\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"pong\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-task2\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            events.len(),
+            events
+        );
+        socket
+            .write_all(response.as_bytes())
+            .await
+            .expect("write provider probe response");
+    });
+    (
+        format!("http://{address}/v1"),
+        request_rx,
+        release_tx,
+        server,
+    )
+}
+
+#[tokio::test]
+async fn named_provider_probe_only_verifies_matching_config() {
+    use crate::providers::failover::{global_health, register_global_health, FailoverHealth};
+    use std::time::Duration;
+
+    let _guard = crate::utils::paths::ALEPH_HOME_TEST_GUARD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let previous_home = std::env::var_os("ALEPH_HOME");
+    let (_home_scratch, home) = crate::utils::scratch::scratch_root();
+    tokio::fs::create_dir_all(&home).await.unwrap();
+    std::env::set_var("ALEPH_HOME", &home);
+
+    let name = "task2-provider-verification";
+    let mut initial = ProviderConfig::test_config("gpt-4o");
+    initial.protocol = Some("openai".into());
+    let mut stored = Config::default();
+    stored.providers.insert(name.into(), initial);
+    let config = Arc::new(RwLock::new(stored));
+    let (_vault_scratch, vault) = test_vault();
+
+    let (base_url, request_rx, release_tx, server) = spawn_provider_probe().await;
+    let update = JsonRpcRequest::with_id(
+        "providers.update",
+        Some(json!({
+            "name": name,
+            "config": {
+                "protocol": "openai",
+                "enabled": true,
+                "model": "gpt-4o",
+                "base_url": base_url,
+                "timeout_seconds": 30,
+                "api_key": "initial-key"
+            }
+        })),
+        json!(1),
+    );
+    let event_bus = Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+    let response = handle_update(update, config.clone(), event_bus, vault.clone()).await;
+    assert!(response.is_success(), "update failed: {:?}", response.error);
+
+    let health = global_health().cloned().unwrap_or_else(|| {
+        register_global_health(FailoverHealth::default());
+        global_health().expect("global health registered").clone()
+    });
+    health.open_for_test(name, Duration::from_secs(300)).await;
+    release_tx.send(()).unwrap();
+    let response = handle_test(
+        provider_test_request(&base_url),
+        config.clone(),
+        vault.clone(),
+    )
+    .await;
+    assert!(response.is_success(), "probe failed: {:?}", response.error);
+    assert!(response.result.unwrap()["success"].as_bool().unwrap());
+    request_rx.await.unwrap();
+    server.await.unwrap();
+    assert!(config.read().await.providers[name].verified);
+    assert!(health
+        .snapshot()
+        .await
+        .iter()
+        .all(|row| row.provider != name));
+
+    // A response for an earlier edit must not verify or heal the newly saved record.
+    let (base_url, request_rx, release_tx, server) = spawn_provider_probe().await;
+    {
+        let mut cfg = config.write().await;
+        let provider = cfg.providers.get_mut(name).unwrap();
+        provider.base_url = Some(base_url.clone());
+        provider.verified = false;
+    }
+    health.open_for_test(name, Duration::from_secs(300)).await;
+    let probe = tokio::spawn(handle_test(
+        provider_test_request(&base_url),
+        config.clone(),
+        vault.clone(),
+    ));
+    request_rx.await.unwrap();
+    config
+        .write()
+        .await
+        .providers
+        .get_mut(name)
+        .unwrap()
+        .timeout_seconds = 31;
+    release_tx.send(()).unwrap();
+    let response = probe.await.unwrap();
+    assert!(response.result.unwrap()["success"].as_bool().unwrap());
+    server.await.unwrap();
+    assert!(!config.read().await.providers[name].verified);
+    assert_eq!(
+        health
+            .snapshot()
+            .await
+            .iter()
+            .find(|row| row.provider == name)
+            .unwrap()
+            .circuit,
+        "open"
+    );
+
+    // The effective Vault credential is part of the tested identity too.
+    let (base_url, request_rx, release_tx, server) = spawn_provider_probe().await;
+    {
+        let mut cfg = config.write().await;
+        let provider = cfg.providers.get_mut(name).unwrap();
+        provider.timeout_seconds = 30;
+        provider.base_url = Some(base_url.clone());
+    }
+    health.open_for_test(name, Duration::from_secs(300)).await;
+    let probe = tokio::spawn(handle_test(
+        provider_test_request(&base_url),
+        config.clone(),
+        vault.clone(),
+    ));
+    request_rx.await.unwrap();
+    vault
+        .store_secret(&format!("ai:{name}"), "rotated-key")
+        .unwrap();
+    release_tx.send(()).unwrap();
+    let response = probe.await.unwrap();
+    assert!(response.result.unwrap()["success"].as_bool().unwrap());
+    server.await.unwrap();
+    assert!(!config.read().await.providers[name].verified);
+    assert_eq!(
+        health
+            .snapshot()
+            .await
+            .iter()
+            .find(|row| row.provider == name)
+            .unwrap()
+            .circuit,
+        "open"
+    );
+
+    match previous_home {
+        Some(value) => std::env::set_var("ALEPH_HOME", value),
+        None => std::env::remove_var("ALEPH_HOME"),
+    }
 }
