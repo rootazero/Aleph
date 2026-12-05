@@ -27,14 +27,14 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use aleph_client::{AlephClient, CliError, CliResult, TopicEvent};
+use aleph_protocol::StreamEvent;
 use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
 use aleph_protocol::panel_shell::AutostartStatus;
 use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
-use aleph_protocol::StreamEvent;
 use nsh_engine::{HostCall, HostChannel};
 use serde::Deserialize;
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 pub(crate) mod artifact_save;
@@ -134,6 +134,18 @@ impl Target {
 pub(crate) struct Handle {
     shared: Arc<Shared>,
     runtime: Option<tokio::runtime::Runtime>,
+}
+
+// The single native surface lives on the platform thread. Its outer NSH
+// event listener runs on the engine thread and only upgrades the live host.
+static AUTOSTART_HOST: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+#[derive(Default)]
+pub(crate) struct AutostartTasks(std::cell::RefCell<Option<AutostartTask>>);
+
+struct AutostartTask {
+    active: std::rc::Weak<()>,
+    _task: nsh_core::element::Spawned<()>,
 }
 
 struct Shared {
@@ -264,6 +276,7 @@ impl Handle {
 
 impl Handle {
     pub(crate) fn bind_autostart(&self, emit: impl Fn(Value) + Send + Sync + 'static) {
+        *AUTOSTART_HOST.lock().expect("autostart host lock") = Arc::downgrade(&self.shared);
         let emit = Arc::new(emit);
         for name in [AUTOSTART_STATUS, AUTOSTART_SET] {
             let shared = Arc::downgrade(&self.shared);
@@ -301,32 +314,6 @@ impl Handle {
         }
     }
 
-    pub(crate) fn apply_autostart(&self, id: Uuid) {
-        let pending = {
-            let mut slot = self
-                .shared
-                .autostart_call
-                .lock()
-                .expect("autostart call lock");
-            if !slot.as_ref().is_some_and(|pending| pending.id == id) {
-                return;
-            }
-            slot.take()
-        };
-        if let Some(AutostartCall { enabled, call, .. }) = pending {
-            // The NSH login item belongs to the outer app, whose native event
-            // supplies the UI context needed by set_launch_at_login.
-            let autostart = self.shared.autostart.clone();
-            nsh_core::element::spawn(async move {
-                let status = match enabled {
-                    Some(enabled) => autostart.set(enabled).await,
-                    None => autostart.query().await,
-                };
-                call.resolve(json!(status));
-            });
-        }
-    }
-
     pub(crate) fn set_visible(&self, visible: bool) {
         let cancel = {
             let mut link = self.shared.link();
@@ -350,8 +337,57 @@ impl Handle {
     }
 }
 
+impl AutostartTasks {
+    pub(crate) fn apply(&self, id: Uuid) {
+        let shared = AUTOSTART_HOST
+            .lock()
+            .expect("autostart host lock")
+            .upgrade();
+        let Some(shared) = shared else { return };
+        let pending = {
+            let mut slot = shared.autostart_call.lock().expect("autostart call lock");
+            if !slot.as_ref().is_some_and(|pending| pending.id == id) {
+                return;
+            }
+            slot.take()
+        };
+        let Some(AutostartCall { enabled, call, .. }) = pending else {
+            return;
+        };
+        let mut task = self.0.borrow_mut();
+        if task
+            .as_ref()
+            .is_some_and(|task| task.active.strong_count() != 0)
+        {
+            call.resolve(json!(AutostartStatus::Failed {}));
+            return;
+        }
+        // The outer app owns the login item and the engine task. Dropping
+        // the task before the reply would cancel the NSH future.
+        let autostart = shared.autostart.clone();
+        let active = std::rc::Rc::new(());
+        *task = Some(AutostartTask {
+            active: std::rc::Rc::downgrade(&active),
+            _task: nsh_core::element::spawn(async move {
+                let _active = active;
+                let status = match enabled {
+                    Some(enabled) => autostart.set(enabled).await,
+                    None => autostart.query().await,
+                };
+                call.resolve(json!(status));
+            }),
+        });
+    }
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
+        {
+            let mut host = AUTOSTART_HOST.lock().expect("autostart host lock");
+            if host.ptr_eq(&Arc::downgrade(&self.shared)) {
+                *host = Weak::new();
+            }
+        }
         {
             let mut link = self.shared.link();
             link.closed = true;
@@ -911,10 +947,12 @@ mod tests {
     #[test]
     fn rich_tools_use_the_same_typed_notification_as_text() {
         let offered = serde_json::to_value(hello()).unwrap();
-        assert!(offered["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("chat_transcript")));
+        assert!(
+            offered["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("chat_transcript"))
+        );
         let payload = json!({
             "type": "chat_tool", "run_id": "r-1", "seq": 2,
             "tool_call_id": "call-1", "change": {"kind": "working"}

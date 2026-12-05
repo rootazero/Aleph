@@ -3,16 +3,16 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::rc::Weak;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use nsh_base::theme;
 use nsh_core::color::rgb;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::prelude::{
-    native, px, view, AdaptiveColor, AnyElement, Interactive, IntoElement, ParentElement, Signal,
-    Styled,
+    AdaptiveColor, AnyElement, Interactive, IntoElement, ParentElement, Signal, Styled, native, px,
+    view,
 };
 use nsh_engine::HostChannel;
 use serde::Deserialize;
@@ -192,6 +192,7 @@ pub(crate) fn render(gateway: Option<String>, top: Signal<Option<WindowTop>>) ->
     nsh_core::prelude::cleanup(move || {
         top.try_set(None);
     });
+    let autostart = panel_host::AutostartTasks::default();
     native(SURFACE)
         .prop(TARGET_PROP, Value::String(gateway.unwrap_or_default()))
         .on_native_event(
@@ -202,11 +203,8 @@ pub(crate) fn render(gateway: Option<String>, top: Signal<Option<WindowTop>>) ->
                     }
                 }
                 AUTOSTART => {
-                    let Ok(id) = serde_json::from_value(event.data.clone()) else {
-                        return;
-                    };
-                    if let Some(host) = SURFACE_HOST.with_borrow(Weak::upgrade) {
-                        host.apply_autostart(id);
+                    if let Ok(id) = serde_json::from_value(event.data.clone()) {
+                        autostart.apply(id);
                     }
                 }
                 _ => {}
