@@ -122,6 +122,47 @@ test("skill readback covers a queued external event without clearing a mismatch"
   fixture.dispose();
 });
 
+test("skill catalog events only read changes beyond the observed revision", async () => {
+  let row = skill;
+  let revision = 1;
+  const fixture = modelFixture({
+    "skills.status": () => ({ skills: [row], catalog: "ready", catalog_revision: revision }),
+    "skills.refresh": () => {
+      fixture.emit("tools.changed", { scope: "skills", detail: { state: "Starting", catalog_revision: 1 } });
+      fixture.emit("tools.changed", { scope: "skills", detail: { state: "Ready", catalog_revision: 2 } });
+      revision = 2;
+      return { skills: [row], catalog: "ready", catalog_revision: revision };
+    },
+    "skills.update": () => {
+      fixture.emit("tools.changed", { scope: "skills", detail: { state: "Ready", catalog_revision: 3 } });
+      revision = 4;
+      row = { ...skill, scope: "standalone" };
+      return { skill: row };
+    },
+  });
+  const reads = () => fixture.calls.filter(({ method }) => method === "skills.status").length;
+  const emit = (value: number) =>
+    fixture.emit("tools.changed", { scope: "skills", detail: { state: "Ready", catalog_revision: value } });
+  await settle();
+  await fixture.model.refresh();
+  expect(reads()).toBe(1);
+
+  await fixture.model.setScope(skill.id, "standalone");
+  await settle();
+  expect(fixture.model.skills()[0].scope).toBe("standalone");
+  expect(reads()).toBe(2);
+  emit(4);
+  expect(reads()).toBe(2);
+
+  revision = 5;
+  row = { ...row, scope: "tool" };
+  emit(5);
+  await settle();
+  expect(fixture.model.skills()[0].scope).toBe("tool");
+  expect(reads()).toBe(3);
+  fixture.dispose();
+});
+
 test("skill stale connections and disposal fence late catalog and activation responses", async () => {
   const firstStatus = deferred<unknown>();
   let statusReads = 0;

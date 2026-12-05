@@ -90,6 +90,7 @@ impl Default for SkillsProviderConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillAccess {
     Passive,
+    ObserveRunning,
     ForegroundTurn,
     Explicit,
 }
@@ -297,6 +298,7 @@ type Reply<T> = oneshot::Sender<Result<T, SkillProviderError>>;
 enum Demand {
     Catalog {
         context: SkillContext,
+        start_if_needed: bool,
         deadline: Instant,
         reply: Reply<Arc<SkillCatalog>>,
     },
@@ -495,17 +497,22 @@ impl SkillsProvider {
         context: &SkillContext,
         access: SkillAccess,
     ) -> Result<Arc<SkillCatalog>, SkillProviderError> {
-        if access == SkillAccess::Passive {
-            return cached_catalog(&self.shared, context, false).ok_or_else(|| {
-                if self.status().state == ProviderState::Disabled {
-                    SkillProviderError::Disabled
-                } else {
-                    SkillProviderError::Dormant
+        let start_if_needed = match access {
+            SkillAccess::Passive | SkillAccess::ObserveRunning => {
+                if let Some(catalog) = cached_catalog(&self.shared, context, false) {
+                    return Ok(catalog);
                 }
-            });
-        }
+                match self.status().state {
+                    ProviderState::Ready if access == SkillAccess::ObserveRunning => false,
+                    ProviderState::Disabled => return Err(SkillProviderError::Disabled),
+                    _ => return Err(SkillProviderError::Dormant),
+                }
+            }
+            SkillAccess::ForegroundTurn | SkillAccess::Explicit => true,
+        };
         self.request(|deadline, reply| Demand::Catalog {
             context: context.clone(),
+            start_if_needed,
             deadline,
             reply,
         })
@@ -770,11 +777,15 @@ impl Actor {
         match work.demand {
             Demand::Catalog {
                 context,
+                start_if_needed,
                 deadline,
                 reply,
             } if !reply.is_closed() => {
                 let result = match admit {
-                    Ok(epoch) => self.catalog(context, deadline, epoch).await,
+                    Ok(epoch) => {
+                        self.catalog(context, deadline, epoch, start_if_needed)
+                            .await
+                    }
                     Err(error) => Err(error),
                 };
                 let _ = reply.send(result);
@@ -1038,16 +1049,21 @@ impl Actor {
         context: SkillContext,
         deadline: Instant,
         epoch: u64,
+        start_if_needed: bool,
     ) -> Result<Arc<SkillCatalog>, SkillProviderError> {
         check_deadline(deadline)?;
         self.check_epoch(epoch)?;
-        if let Some(catalog) = cached_catalog(&self.shared, &context, true) {
+        if let Some(catalog) = cached_catalog(&self.shared, &context, start_if_needed) {
             return Ok(catalog);
         }
         if !self.shared.with_data(|data| data.admits_context(&context)) {
             return Err(SkillProviderError::Stale);
         }
-        self.ensure_ready(deadline, epoch).await?;
+        if start_if_needed {
+            self.ensure_ready(deadline, epoch).await?;
+        } else if self.process.is_none() || self.shared.handle.state() != ProviderState::Ready {
+            return Err(SkillProviderError::Dormant);
+        }
         if let Some(bootstrap) = &self.bootstrap {
             let home = bootstrap.home.clone();
             let needs_sync =
@@ -1092,15 +1108,18 @@ impl Actor {
                 return Err(SkillProviderError::Stale);
             }
             if !observation.complete {
-                data.cache.remove(&context.visibility);
+                let removed = data.cache.remove(&context.visibility);
                 data.markdown.withdraw(Some(&context.visibility));
                 self.shared
                     .withdraw(data.status.generation, Some(&context.visibility));
-                data.status.catalog_revision = data
-                    .status
-                    .catalog_revision
-                    .checked_add(1)
-                    .expect("Skills catalog revision exhausted");
+                // Retrying an empty observation must not publish another invalidation.
+                if removed {
+                    data.status.catalog_revision = data
+                        .status
+                        .catalog_revision
+                        .checked_add(1)
+                        .expect("Skills catalog revision exhausted");
+                }
                 return Err(SkillProviderError::Incomplete);
             }
             let next = data
@@ -1113,10 +1132,12 @@ impl Actor {
             let entries = self
                 .publish_entries(observation, &context, generation)
                 .inspect_err(|_| {
-                    data.cache.remove(&visibility);
+                    let removed = data.cache.remove(&visibility);
                     data.markdown.withdraw(Some(&visibility));
                     self.shared.withdraw(generation, Some(&visibility));
-                    data.status.catalog_revision = next;
+                    if removed {
+                        data.status.catalog_revision = next;
+                    }
                 })?;
             let catalog = SkillCatalog::new(entries, context, generation, next);
             if let Some(evicted) = data.cache.insert(catalog.clone()) {
