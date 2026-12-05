@@ -1,5 +1,7 @@
 # Two-column shell and preferences receipt / 两栏外壳与个人偏好回执
 
+For the four restored Settings pages, run `windows-settings.py` against Windows Remote or the packaged Chrome Panel. The runbook includes paired navigation samples, feature checks, and commands. / 四个恢复后的设置页用 `windows-settings.py` 在 Windows Remote 或打包 Chrome Panel 复测。验收记录包含成对导航样本、功能检查和命令。[运行记录 / Runbook](../../docs/superpowers/runs/2026-12-05-nsh-panel-settings-restoration-verification.md)
+
 Real-device check of the two-column TSX Panel and its personal preferences
 (appearance, shortcuts, command palette) on macOS Desktop (NSH shell over
 Desktop IPC) and in Chrome (Web v1), against one isolated Gateway.
