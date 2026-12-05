@@ -182,7 +182,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
                 thumbClass="size-4 translate-x-0.5 rounded-full bg-foreground checked:translate-x-4 checked:bg-primary-foreground"
                 accessibilityLabel={t(current().label, `启用插件 ${plugin().name}${scope() ? `（${scope()}）` : ""}`)} checked={current().configured_enabled}
                 disabled={blocked() || !current().editable || !!props.capabilitySettings.loadError()}
-                onChange={({ checked }) => void activate(current(), checked)}><Text>{t("Enabled", "已启用")}</Text></Switch>
+                onChange={({ checked }) => void activate(current(), checked)}><Text class="text-foreground">{t("Enabled", "已启用")}</Text></Switch>
               <If when={current().blocked_reason}>{reason => <Text class={MUTED}>{reason()}</Text>}</If>
               <If when={props.capabilitySettings.notice()?.id === current().id}>
                 <Text accessibilityLiveRegion="polite" class={MUTED}>{props.capabilitySettings.notice()?.text(props.chinese())}</Text>
