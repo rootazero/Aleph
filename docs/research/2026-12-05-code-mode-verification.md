@@ -47,9 +47,9 @@ Linux x86_64，Intel Core i5-10400T。`qa/code_mode_bench.py` 编译生产 `runt
 | 验证 / Check | 结果 / Result |
 |---|---|
 | 实际 QuickJS、Git、回执和并发支持代码的隔离测试 / Isolated QuickJS, Git, receipt, and concurrency source tests | 63 passed. 使用真实叶子模块，Core 接线使用替身。 / Production leaf modules with stubs at the Core boundaries. |
-| Panel `/mode` 解析与目录语义 / Panel parsing and catalog semantics | Bun 直接断言与 TSX 转译通过。 / Direct Bun assertions and TSX transpilation passed. |
+| Panel `/mode` 解析与目录语义 / Panel parsing and catalog semantics | 直接 Bun 断言和 TSX 转译通过。用 `bun:test` 执行同一份纯逻辑测试，4 项通过、18 条断言。 / Direct Bun assertions and TSX transpilation passed. Running the pure test source with `bun:test` passed all four tests and 18 assertions. |
 | TUI 基线 / TUI baseline | 20 slash + 62 command tests passed, 1 ignored. |
-| 修改后的 TUI / Modified TUI | 直接编译真实解析器并通过 21 项测试；复用 Cargo 基线依赖产物，测试源码类型检查通过。完整 Cargo 检查在 `aleph-protocol` 触及 1.5 GiB 地址空间限制，复用产物后完整测试二进制也在代码生成时触及上限。 / All 21 tests passed when the production parser was compiled directly. Type checking the test crate passed against the original Cargo dependency artifacts. The full check hit the 1.5 GiB ceiling in `aleph-protocol`, and test binary code generation hit the same ceiling when reusing those artifacts. |
+| 修改后的 TUI / Modified TUI | 直接编译真实解析器并通过 21 项测试。复用 Cargo 基线依赖产物，测试源码类型检查通过。完整 Cargo 检查在 `aleph-protocol` 触及 1.5 GiB 地址空间限制，复用产物后完整测试二进制也在代码生成时触及上限。 / All 21 tests passed when the production parser was compiled directly. Type checking the test crate passed against the original Cargo dependency artifacts. The full check hit the 1.5 GiB ceiling in `aleph-protocol`, and test binary code generation hit the same ceiling when reusing those artifacts. |
 | 完整 Core、Panel NSH、ACP 端到端 / Full Core, Panel NSH, ACP end to end | 当前受内存约束未完成。 / Pending under the memory constraint. |
 
 [模式参考 / Mode reference](../reference/MODE_SYSTEM.md) · [重构设计 / Design](../superpowers/specs/2026-12-05-code-mode-design.md)
