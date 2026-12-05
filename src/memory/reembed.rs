@@ -37,6 +37,7 @@ pub struct ReembedResult {
     /// "nothing got done".
     pub facts_skipped: usize,
     pub errors: Vec<String>,
+    pub cancelled: bool,
 }
 
 /// Re-embed all notes to match the current provider's dimension.
@@ -148,7 +149,8 @@ pub async fn reembed_all(
     // detected (see `memory::embedding_signature`). Skip on cancellation — a
     // cancelled run leaves the store split between the old and new model, so the
     // signature would misrepresent it.
-    if !cancel.load(Ordering::Relaxed) {
+    result.cancelled = cancel.load(Ordering::Relaxed);
+    if !result.cancelled {
         let sig = crate::memory::embedding_signature::provider_signature(embedder.as_ref());
         match database.set_embedding_signature(&sig) {
             Ok(()) => info!(signature = %sig, "[reembed] recorded embedding signature"),

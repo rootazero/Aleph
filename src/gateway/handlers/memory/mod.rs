@@ -959,6 +959,7 @@ fn start_reembed(
                         "facts_updated": r.facts_updated,
                         "facts_total": r.facts_total,
                         "errors": r.errors,
+                        "cancelled": r.cancelled,
                     }),
                 ));
             }
