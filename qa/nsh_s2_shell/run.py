@@ -158,6 +158,39 @@ def seed_session_history(aleph, *, index, with_preview=False):
         }), encoding='utf-8')
 
 
+def seed_panel_filter_sessions(aleph, count):
+    """Write the same two-agent session metadata for each isolated replay."""
+    if count not in (100, 1000):
+        raise ValueError('expected a 100- or 1000-session Panel fixture')
+    sessions = aleph / 'data' / 'sessions'
+    sessions.mkdir(parents=True, exist_ok=True)
+    if any(sessions.iterdir()):
+        raise ValueError('Panel fixture requires an empty session store')
+
+    topics = ('Panel shared title', 'Panel shared title', None,
+              'Calibration English', '校准中文')
+    digest = hashlib.sha256()
+    for index in range(count):
+        agent = ('main', 'panel-benchmark')[index % 2]
+        number = index // 2
+        key = f'agent:{agent}:main:panel-fixture-{number:04d}'
+        timestamp = 1700000000 + index
+        row = {
+            'key': key, 'agent_id': agent, 'session_type': 'main',
+            'created_at': timestamp, 'last_active_at': timestamp,
+            'message_count': 0, 'total_tokens': 0, 'owner_user_id': 'u-owner',
+        }
+        topic = topics[number] if number < len(topics) else f'Panel fixture {agent} {number:04d}'
+        if topic is not None:
+            row['topic'] = topic
+        data = (json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n').encode('utf-8')
+        folder = sessions / (key.replace(':', '_') if os.name == 'nt' else key)
+        folder.mkdir()
+        (folder / 'metadata.json').write_bytes(data)
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def seed_raw_memory(aleph):
     rows = [('main__u-owner', f'Owner raw record {index:02d}', index) for index in range(21)]
     rows += [('main', 'Organization raw fixture', 21), ('main__u-s5-foreign', 'Foreign raw fixture', 22)]
