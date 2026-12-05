@@ -1408,6 +1408,55 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn patch_sets_and_clears_mode_without_changing_other_metadata() {
+        let temp = tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("patch_mode.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::from_key_string("agent:modepatch:main").unwrap();
+        manager.get_or_create(&key).await.unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+        let key_str = key.to_key_string();
+        let patch = |metadata: Value| JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "sessions.patch".into(),
+            params: Some(json!({"session_key": key_str, "metadata": metadata})),
+            id: Some(json!(1)),
+        };
+        let ack = json!({"session_key": key_str, "updated": true});
+        let seeded = handle_patch_db(
+            patch(json!({"session_mode": "work", "exec_tier": "ask", "fixture": "keep"})),
+            Arc::clone(&store),
+        )
+        .await;
+        assert_eq!(seeded.result.as_ref(), Some(&ack));
+
+        for (requested, expected) in [
+            (json!("unknown"), json!("work")),
+            (json!("code"), json!("code")),
+            (Value::Null, Value::Null),
+        ] {
+            let updated = handle_patch_db(
+                patch(json!({"session_mode": requested})),
+                Arc::clone(&store),
+            )
+            .await;
+            if requested == json!("unknown") {
+                assert_eq!(updated.error.expect("invalid mode").code, INVALID_PARAMS);
+            } else {
+                assert_eq!(updated.result.as_ref(), Some(&ack));
+            }
+            let metadata = store.get_metadata(&key).await.unwrap().unwrap();
+            let custom = metadata.identity_meta.unwrap().custom;
+            assert_eq!(custom.get("session_mode"), Some(&expected));
+            assert_eq!(custom.get("exec_tier"), Some(&json!("ask")));
+            assert_eq!(custom.get("fixture"), Some(&json!("keep")));
+        }
+    }
+
     /// P1 visibility chokepoint — pinned per task-6-brief.md Step 1.
     mod visibility_guards {
         use super::*;

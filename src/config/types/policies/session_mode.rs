@@ -209,15 +209,13 @@ pub enum SessionMode {
 }
 
 impl SessionMode {
-    /// Parse a mode from its serialized id (`"chat"` / `"work"` / `"code"`).
+    /// All registered modes, in the order presented by clients.
+    pub const ALL: &'static [Self] = &[Self::Chat, Self::Work, Self::Code];
+
+    /// Parse a mode from its serialized id.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
-        match id {
-            "chat" => Some(Self::Chat),
-            "work" => Some(Self::Work),
-            "code" => Some(Self::Code),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|mode| mode.id() == id)
     }
 
     /// Serialized id of this mode.
@@ -377,14 +375,21 @@ impl SessionMode {
 /// copy — same contract as [`super::exec_tier::TierPreset`] (R4/R6).
 pub type ModePreset = super::DialPreset;
 
-/// The three built-in modes, in display order.
+/// The built-in modes, in display order.
 #[must_use]
 pub const fn builtin_modes() -> &'static [ModePreset] {
-    &[
-        ModePreset { id: "chat" },
-        ModePreset { id: "work" },
-        ModePreset { id: "code" },
-    ]
+    const PRESETS: [ModePreset; SessionMode::ALL.len()] = {
+        let mut presets = [ModePreset { id: "" }; SessionMode::ALL.len()];
+        let mut index = 0;
+        while index < presets.len() {
+            presets[index] = ModePreset {
+                id: SessionMode::ALL[index].id(),
+            };
+            index += 1;
+        }
+        presets
+    };
+    &PRESETS
 }
 
 #[cfg(test)]
@@ -633,11 +638,13 @@ mod tests {
 
     #[test]
     fn builtin_modes_cover_every_variant() {
-        let ids: Vec<&str> = builtin_modes().iter().map(|p| p.id).collect();
-        assert_eq!(ids, vec!["chat", "work", "code"]);
-        assert!(builtin_modes()
-            .iter()
-            .all(|p| SessionMode::from_id(p.id).is_some()));
+        let catalog_ids: Vec<_> = builtin_modes().iter().map(|preset| preset.id).collect();
+        let mode_ids: Vec<_> = SessionMode::ALL.iter().map(|mode| mode.id()).collect();
+        assert_eq!(catalog_ids, ["chat", "work", "code"]);
+        assert_eq!(catalog_ids, mode_ids);
+        for mode in SessionMode::ALL {
+            assert_eq!(SessionMode::from_id(mode.id()), Some(*mode));
+        }
     }
 
     /// The resident core must be *derived*, not a wish list. A `browser_*`
