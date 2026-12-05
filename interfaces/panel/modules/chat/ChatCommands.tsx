@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { modeCommands } from "./modeCommands";
+import { modeCommandEntries, readModeCatalog } from "./modeCommands";
 
 type Command = { name: string; hint: string; param_hint?: string };
 type CommandGroup = Command & { children?: Command[]; is_namespace: boolean };
@@ -24,14 +24,19 @@ export function ChatCommands(props: {
     error.set(null);
     try {
       const agent = props.agent();
-      const { commands } = await props.sdk.invoke("commands.list", {
-        interface: "panel", ...(agent ? { agent_id: agent } : {}),
-      }) as { commands: CommandGroup[] };
+      const [{ commands }, { modes }] = await Promise.all([
+        props.sdk.invoke("commands.list", {
+          interface: "panel", ...(agent ? { agent_id: agent } : {}),
+        }) as Promise<{ commands: CommandGroup[] }>,
+        readModeCatalog(props.sdk).catch(() => ({ modes: [] })),
+      ]);
       if (!mounted || !props.sdk.active()) return;
       const gateway = commands.flatMap((group) => group.is_namespace
         ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
         : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
-      choices.set([...modeCommands, ...gateway.filter(({ syntax }) => !modeCommands.some((command) => command.syntax === syntax))]);
+      const local = modeCommandEntries(modes);
+      const localSyntax = new Set(local.map(({ syntax }) => syntax));
+      choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {
       if (mounted && props.sdk.active()) error.set((failure as Error).message);
     }

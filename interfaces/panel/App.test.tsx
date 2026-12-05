@@ -4345,6 +4345,26 @@ test("desktop Chat consumes a standalone mode alias before sending the first tur
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: "/work on the release notes", mode: "work" });
 });
 
+test("desktop Chat completes Core modes and keeps Gateway commands available", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: ["chat", "work", "code", "design"].map((id) => ({ id })) }),
+    "commands.list": () => ({ commands: [{ name: "design", hint: "Open design tools", is_namespace: false }] }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/mode d");
+  await app.press("label:/mode design");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · design");
+  await app.type("label:Message", "/mode de");
+  await app.press("label:/mode default");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Default");
+  await app.type("label:Message", "/des");
+  await app.waitFor("Open design tools");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
 test("mode updates arriving during the first history read are reconciled", async () => {
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
