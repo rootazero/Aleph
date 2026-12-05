@@ -52,6 +52,12 @@ Git、本地目录和市场安装先在目标根下暂存，预检清单和包�
 
 Git, local directory, and marketplace installs stage under the destination root, validate the manifest and package, then publish. ZIP stages and validates the full batch before publication begins. Online CLI installs from ZIP and GitHub releases carry `--scope user|project|local`. Gateway resolves the destination using verified project context. Offline direct installs support `user` and reject other scopes before copying or cloning. Marketplace updates preserve the installed files when pre-publication validation fails. Mount failures after disk publication are reported in `runtimeError`.
 
+### Panel 插件管理 / Panel plugin management
+
+桌面和 Web 的「设置 → 插件」将已安装清单、市场注册与目录搜索分开。目录安装提交市场与目录名称，以 Core 返回的精确 `selector` 在新清单中确认安装。注册市场后使用 Core 返回的名称执行首次同步，仍可单独重试同步。激活优先调用 `capabilities.settings.list` 和 `capabilities.settings.set`。当连接明确返回 `-32601` 时，页面使用旧版启用与停用接口。Core 管理状态、授权和写入结果。
+
+Desktop and Web Settings → Plugins read the installed inventory, source registrations, and catalog separately. Catalog installs identify the marketplace and catalog name. The Panel confirms the exact selector from the Core receipt in a fresh inventory. Initial sync uses the canonical marketplace name returned at registration and can be retried on its own. Activation uses the Capability settings API and falls back to the legacy toggle methods on an explicit `-32601`. Core owns state, authorization, and write outcomes. [验收回执 / Verification](../superpowers/runs/2026-12-05-nsh-panel-plugin-settings-verification.md)
+
 ## Provider lifecycle foundation / Provider 生命周期基础（2026-10-21）
 
 > Cross-subsystem current-state entry: [`FEATURE_LOCATOR.md`](FEATURE_LOCATOR.md#current-state--当前现状). This document owns plugin discovery and activation semantics; the locator owns the compact cross-subsystem map. / 跨子系统当前现状入口：[`FEATURE_LOCATOR.md`](FEATURE_LOCATOR.md#current-state--当前现状)。本文档拥有插件 discovery 与 activation 语义；locator 拥有紧凑的跨子系统地图。

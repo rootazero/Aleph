@@ -287,6 +287,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "acp.sessions.list",
     "acp.sessions.cancel",
     "acp.sessions.shutdown",
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     "plugins.list",
     "plugins.enable",
     "plugins.disable",

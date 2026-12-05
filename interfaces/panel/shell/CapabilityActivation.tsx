@@ -1,10 +1,16 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox } from "nsh/base";
-import { RpcError, type PanelSdk } from "./sdk";
+import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 import {
   capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting,
-  type CapabilitySetting,
+  type CapabilitySetting, type CapabilitySettingReceipt,
 } from "./capabilitySettings";
+
+export type CapabilityWriteResult =
+  | { kind: "ignored" }
+  | { kind: "unknown" }
+  | { kind: "rejected"; error: string; conflict: boolean }
+  | { kind: "confirmed"; receipt: CapabilitySettingReceipt };
 
 export function createCapabilitySettings(sdk: PanelSdk) {
   const items = signal<CapabilitySetting[]>([]);
@@ -12,52 +18,61 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   const loadError = signal("");
   const unsupported = signal(false);
   const writing = signal<string | null>(null);
-  const notice = signal<{ id: string; text: string } | null>(null);
-  let active = true;
+  const notice = signal<{ id: string; text(chinese?: boolean): string } | null>(null);
+  let mounted = true;
+  const active = () => mounted && sdk.active();
   let revision = 0;
   let reloadPending = false;
   const refresh = async () => {
+    if (!active()) return false;
     if (writing()) {
       reloadPending = true;
-      return;
+      return false;
     }
     const request = ++revision;
     try {
       const result = await capabilitySettings(sdk);
-      if (!active || request !== revision) return;
+      if (!active() || request !== revision) return false;
       items.set(result);
       loadError.set("");
       unsupported.set(false);
+      return true;
     } catch (error) {
-      if (active && request === revision) {
+      if (active() && request === revision) {
         unsupported.set(error instanceof RpcError && error.code === -32601);
         loadError.set(error instanceof Error ? error.message : String(error));
       }
+      return false;
     } finally {
-      if (active && request === revision) loading.set(false);
+      if (active() && request === revision) loading.set(false);
     }
   };
-  const set = async (item: CapabilitySetting, enabled: boolean) => {
-    if (!item.editable || writing() || loadError()) return;
+  const set = async (item: CapabilitySetting, enabled: boolean): Promise<CapabilityWriteResult> => {
+    if (!active() || !item.editable || writing() || loadError()) return { kind: "ignored" };
     writing.set(item.id);
     notice.set(null);
     ++revision;
     try {
       const receipt = await setCapabilitySetting(sdk, item, enabled);
-      if (!active) return;
+      if (!active()) return { kind: "ignored" };
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
-      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      notice.set({ id: item.id, text: (chinese) => capabilityReceiptMessage(receipt, chinese) });
+      return { kind: "confirmed", receipt };
     } catch (error) {
-      if (!active) return;
+      if (!active()) return { kind: "ignored" };
       const conflict = capabilityRevisionConflict(error);
-      notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
+      const text = conflict ? "This setting changed. Review its current value and try again."
+        : error instanceof Error ? error.message : String(error);
+      notice.set({ id: item.id, text: (chinese) => conflict && chinese ? "此设置已变更。请核对当前值后重试。" : text });
       reloadPending = true;
+      return !(error instanceof RpcError) || error.code === HOST_UNAVAILABLE
+        ? { kind: "unknown" } : { kind: "rejected", error: text, conflict };
     } finally {
-      if (active) {
+      if (active()) {
         writing.set(null);
         if (reloadPending) {
           reloadPending = false;
-          void refresh();
+          await refresh();
         }
       }
     }
@@ -65,7 +80,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   const unsubscribe = sdk.on("config.changed", () => void refresh());
   const unsubscribeStale = sdk.on("connection.stale", () => void refresh());
   cleanup(() => {
-    active = false;
+    mounted = false;
     unsubscribe();
     unsubscribeStale();
   });
@@ -106,7 +121,7 @@ export function CapabilityActivation(props: {
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>
             <If when={props.model.notice()?.id === item().id}>
-              <Text class="text-muted-foreground">{props.model.notice()?.text}</Text>
+              <Text class="text-muted-foreground">{props.model.notice()?.text()}</Text>
             </If>
           </View>
         )}
