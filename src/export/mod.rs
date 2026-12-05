@@ -79,7 +79,7 @@ mod page;
 mod session_html;
 
 pub use collect::{collect_artifacts, collect_artifacts_with_drops, DropReason, DroppedArtifact};
-pub use document::render_document_html;
+pub use document::{render_document_html, render_document_html_with_diagram};
 pub use session_html::render_session_html;
 
 /// The Content-Security-Policy every exported document carries.
