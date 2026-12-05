@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { RpcError, type PanelSdk } from "./sdk";
 import { SettingsGroup, SettingsRow } from "./SettingsControls";
 
@@ -35,7 +36,10 @@ export function GatewayBehavior(props: { sdk: PanelSdk; chinese: () => boolean }
     status.set(null);
     try {
       if (next !== undefined) {
-        const result = await sdk.invoke("behavior_config.update", { output_mode: next }) as { success?: unknown } | null;
+        const result = await sdk.invoke("behavior_config.update", {
+          output_mode: next,
+          idempotency_key: newIdempotencyKey(),
+        }) as { success?: unknown } | null;
         if (result?.success !== true) throw new Error("Update unconfirmed");
       }
       const confirmed = await readMode();
