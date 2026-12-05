@@ -104,6 +104,7 @@ pub const BUILTIN_TOOL_BUDGETS_MS: &[(&str, u64)] = &[
     // caller explicitly opts into via the `timeout` arg.
     ("bash", 180_000),
     ("code_exec", 180_000),
+    (crate::capability::codemode::NAME, 35_000),
     // Blocks on a HUMAN, not on I/O. `ask_user` parks on a oneshot for
     // `clarification::DEFAULT_CLARIFY_TIMEOUT` (600s); the budget must sit
     // ABOVE that so the tool's own timeout is what fires. It used to be

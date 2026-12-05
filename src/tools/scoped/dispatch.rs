@@ -1856,6 +1856,14 @@ impl ScopedToolService {
                     },
                 )
             });
+            let mode = (entry.descriptor.name == crate::capability::codemode::NAME)
+                .then(|| self.code_mode_service.upgrade())
+                .flatten()
+                .map(|tools| crate::capability::codemode::Invocation {
+                    tools,
+                    cancel: settlement_cancel.clone(),
+                    deadline,
+                });
             // The canonical owner carries the admitted invocation's turn and
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
@@ -1909,6 +1917,7 @@ impl ScopedToolService {
                                 ),
                             )),
                         );
+                        let invocation = crate::capability::codemode::with_invocation(mode, invocation);
                         let invocation = async move {
                             match remote_clarification {
                                 Some(run) => crate::builtin_tools::ask_user::REMOTE_CLARIFICATION

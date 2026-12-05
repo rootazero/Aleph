@@ -153,6 +153,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             &entries,
                             &mut loop_registry_inner,
                             |name, source| {
+                                if name == crate::capability::codemode::NAME
+                                    && session_mode != SessionMode::Code
+                                {
+                                    return None;
+                                }
                                 if let crate::tools::service::ToolSource::Extension { plugin_id } =
                                     source
                                 {
@@ -1430,7 +1435,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             let tool_service = tool_service.with_paired_shell(
                 super::super::shell_effect::PairedShellRoute::for_turn(request, agent.clone()),
             );
-            let tool_service: Arc<dyn crate::tools::service::ToolService> = Arc::new(tool_service);
+            let tool_service: Arc<dyn crate::tools::service::ToolService> =
+                if session_mode == SessionMode::Code {
+                    tool_service.into_code_mode_service()
+                } else {
+                    Arc::new(tool_service)
+                };
 
             // Legacy backfill: a session with `messages` rows but no
             // `session_events` (pre-event-log era) would have its history

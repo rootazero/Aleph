@@ -47,7 +47,11 @@ const CHAT_CORE_SUBTRACT: &[&str] = &["bash", "code_exec", "file_write", "file_e
 
 /// Dev tools *added* to the schema-resident core set in Code mode (on top of
 /// whatever `[tools] core` configures).
-const CODE_CORE_ADD: &[&str] = &["apply_patch", "ctx_search"];
+const CODE_CORE_ADD: &[&str] = &[
+    "apply_patch",
+    "ctx_search",
+    crate::capability::codemode::NAME,
+];
 
 /// Tool *families* deferred out of the initial tool list in Chat mode. An
 /// entry matches at an `_` word boundary: `desktop` catches `desktop` and
@@ -330,7 +334,7 @@ impl SessionMode {
                 "Usage mode: code — a software development session. Dev tools (bash, \
                  code_exec, file editing, apply_patch) carry full schemas; desktop/media/\
                  browser tool families are deferred but discoverable via `tool_search`. \
-                 Verify your \
+                 Use `codemode` to compose short groups of authorized tool calls when useful. Verify your \
                  changes with checks or tests where practical; technical detail (diffs, \
                  commands, logs) is welcome in replies. The user picks the mode; \
                  call `session_set_mode` only when they ask to switch."

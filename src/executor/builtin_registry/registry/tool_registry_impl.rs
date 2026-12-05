@@ -141,6 +141,11 @@ impl ToolRegistry for BuiltinToolRegistry {
             }
             "bash" => Box::pin(async move { self.bash_tool.call_json(arguments).await }),
             "code_exec" => Box::pin(async move { self.code_exec_tool.call_json(arguments).await }),
+            crate::capability::codemode::NAME => Box::pin(async move {
+                crate::capability::codemode::CodeModeTool
+                    .call_json(arguments)
+                    .await
+            }),
             "code_check" => {
                 Box::pin(async move { self.code_check_tool.call_json(arguments).await })
             }
