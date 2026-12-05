@@ -392,19 +392,21 @@ class Gateway:
         self.child = None
         self.endpoint = None
 
-    def start(self, name=None, *, discover_desktop=False):
+    def start(self, name=None, *, discover_desktop=False, graceful_shutdown=False):
         self.endpoint = self.root / name if name else None
         argv = [str(self.server), '--bind', self.bind, '--port', str(self.port), '--bundled-content-only']
+        if discover_desktop or graceful_shutdown:
+            argv.append('--desktop-shutdown-stdin')
         if discover_desktop:
             if self.endpoint is not None:
                 raise ValueError('choose a fixed Desktop IPC socket or packaged discovery')
-            argv += ['--desktop-shutdown-stdin', '--desktop-ipc-auto']
+            argv.append('--desktop-ipc-auto')
         elif self.endpoint is not None:
             argv += ['--desktop-ipc', str(self.endpoint)]
         argv.append('start')
         self.child = subprocess.Popen(
             argv, cwd=self.root, env=self.env, stdout=self.log, stderr=subprocess.STDOUT,
-            stdin=subprocess.PIPE if discover_desktop else None, start_new_session=True,
+            stdin=subprocess.PIPE if discover_desktop or graceful_shutdown else None, start_new_session=True,
         )
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline and self.child.poll() is None:
