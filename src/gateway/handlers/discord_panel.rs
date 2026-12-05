@@ -361,7 +361,7 @@ mod tests {
 
         let registry = ChannelRegistry::new();
         let config = DiscordConfig {
-            bot_token: "isolated-fixture-token".into(),
+            bot_token: "test_token_that_is_long_enough_to_pass_validation_check".into(),
             ..Default::default()
         };
         let mut other = DiscordChannel::for_test("discord", config.clone());
