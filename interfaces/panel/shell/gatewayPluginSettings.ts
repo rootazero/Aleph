@@ -62,7 +62,7 @@ export type PluginWriteResult =
   | { kind: "rejected"; error: string }
   | { kind: "confirmed"; receipt: Receipt; syncError?: string; refreshIssue?: "read" | "selector" };
 
-type ResourceKey = "plugins" | "markets" | "catalog";
+type ResourceKey = "plugins" | "markets" | "catalog" | "capabilities";
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const unknownWrite = (error: unknown) => !(error instanceof RpcError) || error.code === HOST_UNAVAILABLE;
@@ -107,7 +107,7 @@ function command(operation: PluginOperation): [string, Record<string, unknown>, 
   }
 }
 
-export function createGatewayPluginSettings(sdk: PanelSdk) {
+export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?: () => Promise<boolean>) {
   const writing = signal(false);
   const recovery = signal<ResourceKey[]>([]);
   const query = signal("");
@@ -145,13 +145,15 @@ export function createGatewayPluginSettings(sdk: PanelSdk) {
       case "plugins": return plugins.refresh();
       case "markets": return readMarkets();
       case "catalog": return search(query(), fresh);
+      case "capabilities": return refreshCapabilities?.() ?? Promise.resolve(true);
     }
   }
 
-  async function refresh() {
+  async function refresh(includeCapabilities = true) {
     const waiting = recovery();
-    const keys: ResourceKey[] = catalogViewed || waiting.includes("catalog")
-      ? ["plugins", "markets", "catalog"] : ["plugins", "markets"];
+    const keys: ResourceKey[] = ["plugins", "markets"];
+    if (catalogViewed || waiting.includes("catalog")) keys.push("catalog");
+    if (includeCapabilities && refreshCapabilities) keys.push("capabilities");
     const results = await Promise.all(keys.map((key) => read(key, waiting.includes(key))));
     if (active() && recovery() === waiting) recovery.set(waiting.filter((key) => !results[keys.indexOf(key)]));
   }
@@ -160,11 +162,28 @@ export function createGatewayPluginSettings(sdk: PanelSdk) {
     return await sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() }) as Receipt;
   }
 
-  async function write(operation: PluginOperation): Promise<PluginWriteResult> {
-    if (!active() || writing() || recovery().length) return { kind: "ignored" };
+  async function withWrite<T>(run: () => Promise<T>): Promise<T | undefined> {
+    if (!active() || writing() || recovery().length) return;
     writing.set(true);
-    const [method, params, affected] = command(operation);
     try {
+      return await run();
+    } finally {
+      if (active()) writing.set(false);
+    }
+  }
+
+  async function reconcileActivation(unknown: boolean) {
+    if (!active()) return;
+    if (unknown) {
+      recovery.set(["plugins", "capabilities"]);
+    } else if (!(await plugins.refresh()) && active()) {
+      recovery.set(["plugins"]);
+    }
+  }
+
+  async function write(operation: PluginOperation): Promise<PluginWriteResult> {
+    return (await withWrite<PluginWriteResult>(async () => {
+      const [method, params, affected] = command(operation);
       let receipt: Receipt;
       try {
         receipt = await invoke(method, params);
@@ -204,7 +223,10 @@ export function createGatewayPluginSettings(sdk: PanelSdk) {
       if (operation.kind === "installOffer" && selector) {
         installedOffers.set({ ...installedOffers(), [offerKey(operation)]: selector });
       }
-      const results = await Promise.all(keys.map((key) => read(key, true)));
+      const results = await Promise.all([
+        ...keys.map((key) => read(key, true)),
+        ...(affected.includes("plugins") && refreshCapabilities ? [refreshCapabilities()] : []),
+      ]);
       if (!active()) return { kind: "ignored" };
       const missed = keys.filter((_, index) => !results[index]);
       if (missed.length) {
@@ -216,12 +238,10 @@ export function createGatewayPluginSettings(sdk: PanelSdk) {
         return { kind: "confirmed", receipt, refreshIssue: "selector" };
       }
       return { kind: "confirmed", receipt, syncError };
-    } finally {
-      if (active()) writing.set(false);
-    }
+    })) ?? { kind: "ignored" };
   }
 
-  return { plugins, markets, catalog, writing, recovery, active, savedMarkets, installedOffers, refresh, search, write };
+  return { plugins, markets, catalog, writing, recovery, active, savedMarkets, installedOffers, refresh, search, write, withWrite, reconcileActivation };
 }
 
 export type GatewayPluginSettings = ReturnType<typeof createGatewayPluginSettings>;

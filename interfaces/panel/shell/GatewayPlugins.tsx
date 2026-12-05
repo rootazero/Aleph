@@ -1,11 +1,16 @@
-import { signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { computed, signal, Text, View } from "nsh";
+import { Button, Checkbox, Input } from "nsh/base";
 import type { PanelSdk } from "./sdk";
-import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
+import type { CapabilitySettingsModel } from "./CapabilityActivation";
+import type { CapabilitySetting } from "./capabilitySettings";
 import { createGatewayPluginSettings, offerKey, type PluginOperation } from "./gatewayPluginSettings";
 
 export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings?: CapabilitySettingsModel | null }) {
-  const settings = createGatewayPluginSettings(props.sdk);
+  const settings = createGatewayPluginSettings(props.sdk, async () => {
+    const capability = props.capabilitySettings;
+    return !capability || await capability.refresh() || capability.unsupported();
+  });
+  const capabilityById = computed(() => new Map(props.capabilitySettings?.items().map((item) => [item.id, item])));
   const plugins = () => settings.plugins.data() ?? [];
   const market = () => {
     const rows = settings.markets.data() ?? [];
@@ -48,7 +53,19 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings?: Capa
     confirmation.set({ label, run: () => void write(operation, receipt) });
   }
 
-  void settings.refresh();
+  async function activate(item: CapabilitySetting, enabled: boolean) {
+    const capability = props.capabilitySettings;
+    if (!capability) return;
+    await settings.withWrite(async () => {
+      const result = await capability.set(item, enabled);
+      if (result.kind !== "ignored") await settings.reconcileActivation(result.kind === "unknown");
+      if (result.kind === "unknown" && settings.active()) {
+        failure.set("The outcome is unknown. Refresh plugins before repeating the change.");
+      }
+    });
+  }
+
+  void settings.refresh(false);
 
   return (
     <View class="gap-3">
@@ -69,6 +86,13 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings?: Capa
       )}</If>
       <Text class="text-foreground">Installed plugins</Text>
       <If when={settings.plugins.error()}>{error => <Text class="text-destructive">{error()}</Text>}</If>
+      <If when={props.capabilitySettings?.loading()}><Text class="text-muted-foreground">Loading capability settings…</Text></If>
+      <If when={props.capabilitySettings?.loadError() && !props.capabilitySettings?.unsupported()}>
+        <View class="gap-1">
+          <Text class="text-destructive">{props.capabilitySettings?.loadError()}</Text>
+          <Button disabled={pending()} onPress={() => void settings.refresh()}><Text>Retry capability settings</Text></Button>
+        </View>
+      </If>
       <Input accessibilityLabel="Plugin install source" placeholder="Git URL or marketplace name" value={installSource()}
         autoCorrect={false} onChange={({ value }) => installSource.set(value)} />
       <Button disabled={blocked() || !installSource().trim()} onPress={() => {
@@ -83,12 +107,25 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings?: Capa
               <Text class="text-foreground">{plugin().name} {plugin().version}</Text>
               <Text class="text-muted-foreground">{plugin().status_detail ?? plugin().status}</Text>
               <If when={props.capabilitySettings && plugin().selector}>
-                {() => props.capabilitySettings && <CapabilityActivation model={props.capabilitySettings} kinds={["plugin"]} filter={(item) => item.id === `plugin:${plugin().selector}`} />}
+                {() => {
+                  const item = () => props.capabilitySettings?.unsupported() ? undefined : capabilityById().get(`plugin:${plugin().selector}`);
+                  return <If when={item()}>
+                    {current => <View class="gap-1">
+                      <Checkbox accessibilityLabel={current().label} checked={current().configured_enabled}
+                        disabled={blocked() || !current().editable || !!props.capabilitySettings?.loadError()}
+                        onChange={({ checked }) => void activate(current(), checked)}><Text>{current().label}</Text></Checkbox>
+                      <If when={current().blocked_reason}>{reason => <Text class="text-muted-foreground">{reason()}</Text>}</If>
+                      <If when={props.capabilitySettings?.notice()?.id === current().id}>
+                        <Text class="text-muted-foreground">{props.capabilitySettings?.notice()?.text}</Text>
+                      </If>
+                    </View>}
+                  </If>;
+                }}
               </If>
               <If when={plugin().selector && plugin().origin !== "claude_cache"}>
                 <View class="flex-row flex-wrap gap-2">
                   <Button disabled={blocked()} accessibilityLabel={`Update plugin ${plugin().name}`} onPress={() => confirm({ kind: "update", target: target() }, `Update ${plugin().name}?`, "Plugin updated.")}><Text>Update</Text></Button>
-                  <If when={!props.capabilitySettings || props.capabilitySettings.unsupported()}>
+                  <If when={props.capabilitySettings?.unsupported()}>
                     <Button disabled={blocked()} onPress={() => void write({ kind: "legacyActivation", target: target(), enabled: !plugin().enabled }, "Plugin state saved.")}><Text>{plugin().enabled ? "Disable" : "Enable"}</Text></Button>
                   </If>
                   <Button disabled={blocked()} onPress={() => confirm({ kind: "uninstall", target: target() }, `Remove ${plugin().name}?`, "Plugin removed.")}><Text>Remove</Text></Button>
