@@ -8,6 +8,8 @@
 //! Values cross into TSX as JSON (`unknown` in TS) so the surface stays a few
 //! functions rather than a mirrored type per Rust struct.
 
+use std::collections::{HashMap, HashSet};
+
 use aleph_protocol::panel::{
     PanelTabDescriptor, PanelTabKey, PanelTabStatus, PanelUiCapabilityDeclaration,
     PanelUiCapabilityOrigin, PanelUiCapabilitySnapshot, PanelUiTrust, PANEL_UI_API_MAJOR,
@@ -820,7 +822,7 @@ impl PanelModel {
     }
 
     /// The shell's whole view model for one snapshot and one stored layout:
-    /// `{ revision, tabs, slots, layout, stored, repair, projectionError }`.
+    /// `{ revision, tabs, slots, layout, layoutRows, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
     pub fn view(snapshot: JsonValue, stored_layout: Option<String>) -> JsonValue {
         let project_generation = snapshot
@@ -831,8 +833,8 @@ impl PanelModel {
         let registry = projection.registry();
         let restored = restore(stored_layout.as_deref(), &registry);
 
-        let tabs: Vec<JsonValue> = registry
-            .rows()
+        let descriptors = registry.rows();
+        let tabs: Vec<JsonValue> = descriptors
             .iter()
             .map(|descriptor| {
                 json!({
@@ -864,6 +866,25 @@ impl PanelModel {
                 }),
             })
             .collect();
+        let by_key: HashMap<_, _> = descriptors.iter().map(|tab| (&tab.key, tab)).collect();
+        let hidden: HashSet<_> = restored.layout.hidden.iter().collect();
+        let order = &restored.layout.order;
+        let layout_rows: Vec<_> = order
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let qualified = key.qualified();
+                let descriptor = by_key.get(key);
+                json!({
+                    "key": qualified,
+                    "label": descriptor.map_or(qualified.as_str(), |tab| tab.label.as_str()),
+                    "hidden": hidden.contains(key),
+                    "available": descriptor.is_some_and(|tab| tab.status == PanelTabStatus::Enabled),
+                    "canMoveUp": index > 0,
+                    "canMoveDown": index + 1 < order.len(),
+                })
+            })
+            .collect();
         let repair = restored.repair.as_ref().map(|repair| match repair {
             LayoutRepair::Corrupt => "corrupt",
             LayoutRepair::UnknownVersion(_) => "unknown_version",
@@ -875,6 +896,7 @@ impl PanelModel {
             "tabs": tabs,
             "slots": slots,
             "layout": layout_json(&restored.layout),
+            "layoutRows": layout_rows,
             "stored": restored.layout.to_json(),
             "repair": repair,
             "projectionError": projection_error,
@@ -1306,6 +1328,14 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(notes["state"], "unavailable");
+        let row = view["layoutRows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == notes["key"])
+            .unwrap();
+        assert_eq!(row["available"], false);
+        assert_eq!(row["canMoveDown"], false);
     }
 
     #[test]
@@ -1327,6 +1357,9 @@ mod tests {
         );
         assert_eq!(view["layout"]["hidden"], json!(["aleph:overview"]));
         assert_eq!(view["layout"]["active"], "aleph:sessions");
+        assert_eq!(view["layoutRows"][0]["hidden"], true);
+        assert_eq!(view["layoutRows"][0]["canMoveUp"], false);
+        assert_eq!(view["layoutRows"][3]["canMoveDown"], false);
 
         assert_eq!(
             PanelModel::select(hidden.clone(), "aleph:overview".into()),

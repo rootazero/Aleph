@@ -31,7 +31,7 @@ import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, MATERIALS, THEME_MODES } from "./prefs";
 
 const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
-import type { PanelView } from "./view";
+import type { LayoutSave, PanelView } from "./view";
 
 /** One command's row on the Shortcuts list. */
 export type ShortcutRow = {
@@ -134,6 +134,8 @@ export function Settings(props: {
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
   onHidden: (key: string, hidden: boolean) => void;
+  layoutSave: () => LayoutSave;
+  onRetryLayout: () => void;
   shortcuts: () => ShortcutRow[];
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
@@ -292,8 +294,11 @@ export function Settings(props: {
           </Each>
         </If>
         <If when={shows("menu")}>
-          <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
-            {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
+          <If when={props.view()} else={<Text class="text-muted-foreground">
+            {props.chinese() ? "连接 Aleph 后可调整页签。" : "Connect to Aleph to arrange the menu."}
+          </Text>}>
+            {(current) => <LayoutEditor view={current()} chinese={props.chinese} save={props.layoutSave}
+              onRetry={props.onRetryLayout} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
         </If>
         <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
