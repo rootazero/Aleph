@@ -1599,7 +1599,9 @@ fn snapshot(key: &str) -> SessionSnapshot {
     SessionSnapshot {
         session_key: key.to_string(),
         agent_id: "main".into(),
+        project_id: None,
         mode: Some("code".into()),
+        fixed_mode: None,
         exec_tier: Some("ask".into()),
         think_level: Some("high".into()),
         memory_mode: Some("off".into()),
@@ -1718,6 +1720,43 @@ fn adopting_a_different_key_drops_the_stale_settings() {
 /// the four settable knobs: the status bar must show it, not the model that
 /// last served (which disagrees for exactly one turn after a pick — the
 /// caption would otherwise name the model the user just switched away from).
+#[test]
+fn mode_snapshot_obsoletes_the_draft_and_stays_scoped_to_its_session() {
+    let mut state = AppState::new(String::new(), "fixture".into());
+    state.select_draft_mode(Some("work".into()));
+    state.adopt_canonical_session_key("agent:main:main:s7");
+    assert!(state.session_is_draft);
+    state.record_local_knob(SessionKnob::Think, Some("high".into()));
+    assert!(state.session_is_draft);
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert!(!state.apply_mode_snapshot(snapshot("agent:main:main:s8")));
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert!(state.apply_mode_snapshot(snapshot("agent:main:main:s7")));
+    assert_eq!(state.session_knobs().mode, Some("code"));
+    assert_eq!(state.draft_mode, None);
+    assert!(!state.session_is_draft);
+    state.switch_session("agent:main:main:s8");
+    assert_eq!(state.session_knobs().mode, None);
+}
+
+#[test]
+fn first_mode_warning_waits_for_the_matching_run_to_finish() {
+    let key = "agent:main:main:s7";
+    let mut state = AppState::new(String::new(), "fixture".into());
+    state.select_draft_mode(Some("work".into()));
+    state.adopt_canonical_session_key(key);
+    state.submit_first_mode("first".into(), "work".into());
+    assert!(!state.finish_first_mode_run("other"));
+    assert!(state.apply_mode_snapshot(snapshot(key)));
+    assert!(state.messages.is_empty());
+    assert!(state.finish_first_mode_run("first"));
+    assert!(state.apply_mode_snapshot(snapshot(key)));
+    assert_eq!(state.session_knobs().mode, Some("code"));
+    assert!(state.messages.iter().any(|row| matches!(row,
+        TranscriptEntry::SystemNotice { text, .. } if text.contains("Could not persist work mode")
+    )));
+}
+
 #[test]
 fn session_knobs_includes_model_pin_from_session_snapshot() {
     let mut state = AppState::new(String::new(), "install-default-model".into());

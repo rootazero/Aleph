@@ -1908,12 +1908,15 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   const key = "agent:main:main:p-room";
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let persistedMode: string | null = null;
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => ({ project }),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
-    "chat.history": () => ({ session_key: key, messages: [], active_run: null }),
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }] }),
+    "chat.history": () => ({ session_key: key, messages: [], active_run: null,
+      session: persistedMode ? { mode: persistedMode, project_id: project.id } : undefined }),
     "chat.send": () => ({ session_key: key, run_id: "r-1", streaming: true }),
   });
   const app = await openPanel({ width: 390, host: { handlers } });
@@ -1923,11 +1926,21 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.waitFor("Open project chat");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  await app.type("label:Message", "/work");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Work");
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.type("label:Message", "First project turn");
   await app.press("Send");
   expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }]);
   expect(rpcParams(app, "chat.history")[0]).toMatchObject({ session_key: key, room_project_id: project.id });
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn" });
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn", mode: "work" });
+
+  persistedMode = "code";
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: key } });
+  await app.waitFor("Mode · Code");
+  expect(rpcParams(app, "chat.history").at(-1)).toMatchObject({ session_key: key, limit: 1, room_project_id: project.id });
 });
 
 test("Creating a project waits for Core and refreshes the returned project", async () => {
@@ -4274,6 +4287,111 @@ test("desktop Chat persists session options and sends draft options on the first
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work", exec_tier: "ask", memory: "off" });
   expect(rpcCalls(app, "sessions.patch")).toBe(2);
+});
+
+test("compact Chat mode commands use Core choices and read back persisted changes", async () => {
+  let mode: string | null = "work";
+  let fixedMode: string | null = null;
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: ["chat", "work", "code", "design"].map((id) => ({ id })) }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode, fixed_mode: fixedMode } }),
+    "sessions.patch": (params) => {
+      mode = (params as { metadata: { session_mode: string | null } }).metadata.session_mode;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers, { width: 390 });
+  await app.waitFor("Mode · Work");
+  await app.type("label:Message", "/mode design");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · design");
+  await app.type("label:Message", "/MODE default");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Default");
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { session_mode: "design" } },
+    { session_key: "s-1", metadata: { session_mode: null } },
+  ]);
+
+  mode = "code";
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("Mode · Code");
+  fixedMode = "work";
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("Mode · Work (fixed)");
+  await app.type("label:Message", "/chat");
+  await app.submit("label:Message");
+  await app.waitFor("This conversation is fixed to work mode.");
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop Chat consumes a standalone mode alias before sending the first turn", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }] }),
+    "commands.list": () => ({ commands: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/wo");
+  await app.press("label:/work");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Work");
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.type("label:Message", "/work on the release notes");
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: "/work on the release notes", mode: "work" });
+});
+
+test("mode updates arriving during the first history read are reconciled", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({
+    "chat.history": async (params) => {
+      if ((params as { limit?: number }).limit === 1) return { session_key: "s-1", session: { mode: "code" } };
+      await held;
+      return { session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+        session: { mode: "work" } };
+    },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Sessions");
+  const opening = app.press("label:Open chat Release notes");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") === 1);
+    await app.host.send("aleph.event", { topic: "stream.session_updated",
+      data: { type: "session_updated", session_key: "s-1", origin_run_id: "remote" } });
+  } finally {
+    release();
+    await opening;
+  }
+  await app.waitFor("Mode · Code");
+  expect(rpcParams(app, "chat.history").at(-1)).toMatchObject({ session_key: "s-1", limit: 1 });
+});
+
+test("the first turn reports a mode write confirmed missing at completion", async () => {
+  let finished = false;
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "work" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode: finished ? "chat" : null } }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/work");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Work");
+  await app.type("label:Message", "First Work turn");
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work" });
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: "s-1" } });
+  expect(app.shows("Could not persist work mode. Choose the mode again for the next turn.")).toBe(false);
+  finished = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("Could not persist work mode. Choose the mode again for the next turn.");
+  await app.waitFor("Mode · Chat");
 });
 
 test("desktop composer action buttons open selectable menus above the toolbar", async () => {

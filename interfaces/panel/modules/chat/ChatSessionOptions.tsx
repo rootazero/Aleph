@@ -2,6 +2,7 @@ import { cleanup, Scroll, signal, Text } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 import { ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { readModeCatalog } from "./modeCommands";
 
 const LABELS: Record<string, [string, string]> = {
   chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"],
@@ -19,6 +20,7 @@ export function ChatSessionOptions(props: {
   value: string | null;
   select: (value: string | null) => Promise<boolean>;
   disabled: boolean;
+  fixed?: boolean;
   chinese: boolean;
 }) {
   const opened = signal(false);
@@ -37,6 +39,11 @@ export function ChatSessionOptions(props: {
     options.set(null);
     failed.set(false);
     try {
+      if (props.kind === "mode") {
+        const { modes, inherited } = await readModeCatalog(props.sdk);
+        if (request === generation && props.sdk.active()) options.set({ choices: modes, inherited });
+        return;
+      }
       const catalog = await props.sdk.invoke("config.get_tool_permissions") as (
         Partial<Record<SessionOption, string>> & Partial<Record<typeof CATALOG_KEYS[SessionOption], { id: string }[]>>
       ) | null;
@@ -59,10 +66,10 @@ export function ChatSessionOptions(props: {
   }
 
   return (
-    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
+    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled && !props.fixed) void open(); else close(); }}
       trigger={
-        <Button class={composerActionClass} disabled={props.disabled}>
-          <Text class="text-xs text-foreground">{title()} · {name(props.value)}</Text>
+        <Button class={composerActionClass} disabled={props.disabled || props.fixed}>
+          <Text class="text-xs text-foreground">{title()} · {name(props.value)}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
         </Button>
       }>
         <Scroll class="max-h-48" scrollbar>

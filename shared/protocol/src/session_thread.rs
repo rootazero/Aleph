@@ -372,6 +372,10 @@ pub struct SessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 
+    /// Core-enforced mode for a conversation that cannot switch modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_mode: Option<String>,
+
     /// Per-session execution tier override (`"ask"` / `"auto"` / `"full"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exec_tier: Option<String>,

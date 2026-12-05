@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
+import { modeCommands } from "./modeCommands";
 
 type Command = { name: string; hint: string; param_hint?: string };
 type CommandGroup = Command & { children?: Command[]; is_namespace: boolean };
@@ -27,9 +28,10 @@ export function ChatCommands(props: {
         interface: "panel", ...(agent ? { agent_id: agent } : {}),
       }) as { commands: CommandGroup[] };
       if (!mounted || !props.sdk.active()) return;
-      choices.set(commands.flatMap((group) => group.is_namespace
+      const gateway = commands.flatMap((group) => group.is_namespace
         ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
-        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]));
+        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
+      choices.set([...modeCommands, ...gateway.filter(({ syntax }) => !modeCommands.some((command) => command.syntax === syntax))]);
     } catch (failure) {
       if (mounted && props.sdk.active()) error.set((failure as Error).message);
     }

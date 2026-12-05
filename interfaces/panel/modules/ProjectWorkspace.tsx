@@ -64,7 +64,7 @@ export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string }) {
         </Button>
       </View>
       <If when={listing()?.workspace_path}>
-        {(path) => <Text class="text-muted-foreground" selectable>{path()}</Text>}
+        {(path) => <Text class="text-muted-foreground">{path()}</Text>}
       </If>
       <If when={loading()}><Text class="text-muted-foreground">Loading workspace…</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
