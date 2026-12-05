@@ -3659,7 +3659,7 @@ On the isolated branch, all 30 Act tests passed. The scoped dispatch suite passe
 - **入口 / Entry points**：Panel 聊天输入区的模式选择器，以及 Panel／TUI 中的 `/chat`、`/work`、`/code`、`/mode`、`/mode <id>` 和 `/mode default`。/ The Panel composer offers a mode picker. Panel and TUI accept the mode commands.
 - **Core**：`src/config/types/policies/session_mode.rs::builtin_modes` 提供目录。`config.get_tool_permissions` 对客户端发布目录和全局默认。`src/gateway/execution_engine/turn_mode.rs::resolve_turn_mode` 依次解析请求、会话覆盖和全局默认。/ Core publishes the catalog and resolves request, session, and global values in that order.
 - **写入与回读 / Persistence and readback**：草稿模式随首个请求写入。已持久化的会话走 `sessions.patch`，`stream.session_updated` 驱动回读。`session_set_mode` 是模型端入口。团队运行固定使用 Work。/ Drafts carry the first-request option. Existing sessions patch the stored override and refresh on the session update event. The model-facing tool is `session_set_mode`. Team runs use Work.
-- **关联 / Related**：[模式系统 / Mode system](MODE_SYSTEM.md) · §5.12 执行授权 / Execution authorization · §6.8 项目文件与交付物 / Project files and deliverables。
+- **关联 / Related**：[模式系统 / Mode system](MODE_SYSTEM.md) · [验证记录 / Verification](../superpowers/runs/2026-12-05-work-mode-verification.md) · §5.12 执行授权 / Execution authorization · §6.8 项目文件与交付物 / Project files and deliverables。
 
 ### 5.17 Agent 身份与签名操作账本 (Agent Identity & Signed Operation Ledger)
 - **口语关键词**：每个 agent 独立密钥、签名日志、操作记录、审计链、防篡改、谁做的、非否认、agent 指纹、密钥轮转/撤销、验链、子代理算谁的、委派归属、`agent_identity`、`aleph-server identity`、**导出链交给审计方、离站验证、钉指纹、不信任本机也能验**、**哪个人做的 / principal / 记录里只有 agent 没有人**、**谁能扮演哪个 agent / `allowed_users` / 换个 agent 就换一套权限 / 「不是我干的，是别人用这个 agent 干的」**
