@@ -215,6 +215,7 @@ export function Chat(props: {
   const plan = signal<Plan | null>(null);
   const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
+  const pendingReveals = new Set<string>();
   const immediateRow = signal<string | null>(null);
   const revealPhase = (key: string): RevealPhase => {
     if (key !== keys().at(-1) || recovering() || clarification.pending() || immediateRow() === key) return "immediate";
@@ -223,8 +224,17 @@ export function Chat(props: {
     return activeRun() && row?.kind === "text" && row.streaming ? "live" : "immediate";
   };
   const flushReveal = () => {
+    const completed = settling();
     settling.set(null);
     immediateRow.set(keys().at(-1) ?? null);
+    if (completed && sdk.active()) void load(completed.run);
+  };
+  const onRevealPending = (key: string, pending: boolean) => {
+    if (pending) pendingReveals.add(key);
+    else {
+      pendingReveals.delete(key);
+      if (settling()?.key === key) flushReveal();
+    }
   };
   const missingPrefix = signal(false);
   const unconfirmed = signal(false);
@@ -428,7 +438,7 @@ export function Chat(props: {
 
   const load = async (terminalRun?: string, preparedHistory?: History) => {
     const key = sessionKey();
-    if (!key) return;
+    if (!key || settling()) return;
     const request = ++historyRequest;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const modeRequest = ++modeRead;
@@ -450,6 +460,8 @@ export function Chat(props: {
         history = await readLatestHistory(key, room, null);
         if (!current()) return;
       }
+      // A committed row has a different key and would discard the live reveal.
+      if (settling()) return;
       const messages = history.messages;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
@@ -610,7 +622,7 @@ export function Chat(props: {
       if (failed && data?.run_id && data.run_id === settling()?.run) flushReveal();
       if (run && patch.terminalRun === run) {
         const key = keys().at(-1);
-        if (key && !failed && revealPhase(key) === "live") settling.set({ key, run });
+        if (key && !failed && revealPhase(key) === "live" && pendingReveals.has(key)) settling.set({ key, run });
         else flushReveal();
       }
       apply(patch, true);
@@ -1305,7 +1317,7 @@ export function Chat(props: {
         <If when={!loading() && historyReady() && !showFiles()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
-            fullscreen={fullscreen} setFullscreen={setFullscreen}
+            onRevealPending={onRevealPending} fullscreen={fullscreen} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}
             onThoughts={(run) => {
