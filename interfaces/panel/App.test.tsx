@@ -3601,6 +3601,95 @@ test("fresh desktop workbench restores its draft after opening session history",
     .toEqual([[undefined, "Keep my desktop draft"]]);
 });
 
+test("inline filter keeps Chat scoped and preserves the selected conversation", async () => {
+  const newer = "agent:main:main:shared-new";
+  const older = "agent:main:main:shared-old";
+  const fallback = "agent:main:main:topic-fallback";
+  const other = "agent:other:main:shared-foreign-agent";
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: newer, agent_id: "main", topic: "Shared title", updated_at: 5 },
+      { key: other, agent_id: "other", topic: "Shared foreign title", updated_at: 4 },
+      { key: older, agent_id: "main", topic: "Shared title", updated_at: 3 },
+      { key: fallback, agent_id: "main", updated_at: 2 },
+      { key: "agent:main:main:chinese", agent_id: "main", topic: "校准中文", updated_at: 1 },
+    ], count: 5 }),
+    "chat.history": (params) => ({
+      session_key: (params as { session_key: string }).session_key, messages: [], active_run: null,
+    }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const filter = "label:Search conversations";
+  await app.waitFor("label:Agent for new conversations: Main Agent");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  const reads = rpcCalls(app, "sessions.list");
+  await app.type(filter, "校准");
+  await app.compose(filter, "zhongwen");
+  await app.keyboard.press("escape");
+  expect(app.value(filter)).toBe("校准");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.compose(filter, "");
+  await app.type(filter, "中文");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  await app.clear(filter);
+  await app.type(filter, " SHARED ");
+  await app.waitFor(`label:Open chat ${fallback}`, { state: "gone" });
+  expect(app.shows("label:Open chat Shared foreign title")).toBe(false);
+  expect(app.texts().filter((text) => text === "Shared title")).toHaveLength(2);
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.submit(filter);
+  await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === newer));
+  expect(rpcParams(app, "chat.history").some((params) => params.session_key === older)).toBe(false);
+  expect(rpcCalls(app, "sessions.list")).toBe(reads);
+
+  await app.clear(filter);
+  await app.type(filter, "topic-fallback");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.clear(filter);
+  await app.type(filter, "does not exist");
+  await app.waitFor("No matching conversations");
+  await app.keyboard.press("escape");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  expect(app.shows("label:Open chat Shared title")).toBe(true);
+  expect(rpcParams(app, "chat.history").some((params) => params.session_key === fallback)).toBe(false);
+});
+
+test("inline filter matches bilingual Settings groups and clears on Escape", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Settings");
+  const input = "label:Search settings";
+  await app.type(input, "基础");
+  await app.waitFor("label:Settings page: Appearance");
+  expect(app.shows("label:Settings page: General")).toBe(true);
+  expect(app.shows("label:Settings page: Security")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Settings page: Security");
+  await app.type(input, "appearance");
+  await app.waitFor("label:Settings page: General", { state: "gone" });
+  expect(app.shows("label:Settings page: Appearance")).toBe(true);
+  await app.clear(input);
+  await app.type(input, "does not exist");
+  await app.waitFor("No matching settings");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Settings page: General");
+});
+
+test("inline filter matches tabs without changing the active route", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  const filter = "label:Search tabs";
+  await app.waitFor("Gateway: healthy");
+  await app.type(filter, "对话");
+  expect(app.shows("label:Open Chat")).toBe(true);
+  expect(app.shows("label:Open Overview")).toBe(false);
+  expect(app.shows("Gateway: healthy")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Open Overview");
+});
+
 test("desktop team previews only enrich teams from the authorized directory", async () => {
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }, { id: "team-2", name: "Support team" }] }),

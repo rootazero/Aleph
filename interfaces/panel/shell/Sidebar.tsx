@@ -1,8 +1,9 @@
 // The fixed left column: one entry per menu slot (the user's layout, from
 // `PanelModel.view`), then the connection state and Settings at the bottom.
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
-import { Scroll, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import type { PanelView } from "./view";
@@ -50,17 +51,32 @@ type SidebarModulesProps = {
   density: () => Density;
   chinese: () => boolean;
   onOpen: (key: string) => void;
+  registerFilterFocus?: FilterFocusRegistration;
 };
 
 export function SidebarModules(props: SidebarModulesProps) {
+  const query = signal("");
   const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
     ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  const slots = computed(() => {
+    const rows = props.view()?.slots ?? [];
+    const search = props.compact() ? "" : query().trim().toLowerCase();
+    if (!search) return rows;
+    const labels = new Map(props.view()?.tabs.map((tab) => [tab.key, tab.label]));
+    return rows.filter(({ key }) => [labels.get(key), CHINESE_TABS[key], key]
+      .some((text) => text?.toLowerCase().includes(search)));
+  });
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   return (
-    <Scroll class="flex-1">
-      <View class={DENSITY_CLASSES[props.density()].gap}>
-        <Each of={props.view()?.slots ?? []} key={(slot) => `${slot.key}#${slot.state}`}>
+    <View class={`flex-1 min-h-0 ${DENSITY_CLASSES[props.density()].gap}`}>
+      <If when={!props.compact()}>
+        <ListFilter label={props.chinese() ? "搜索标签页" : "Search tabs"} value={query} onChange={query.set}
+          registerFocus={props.registerFilterFocus} />
+      </If>
+      <Scroll class="flex-1">
+        <View class={DENSITY_CLASSES[props.density()].gap}>
+          <Each of={slots()} key={(slot) => `${slot.key}#${slot.state}`}>
           {(slot) => (
             <If when={slot().state === "live"}
               else={<Text class={`${row()} text-muted-foreground`}>{shown(`${slot().key} · unavailable`)}</Text>}>
@@ -73,9 +89,13 @@ export function SidebarModules(props: SidebarModulesProps) {
               </Button>
             </If>
           )}
-        </Each>
-      </View>
-    </Scroll>
+          </Each>
+          <If when={!props.compact() && query().trim() && slots().length === 0}>
+            <Text class="px-2 text-sm text-muted-foreground">{props.chinese() ? "没有匹配的标签页" : "No matching tabs"}</Text>
+          </If>
+        </View>
+      </Scroll>
+    </View>
   );
 }
 
@@ -106,7 +126,7 @@ export function Sidebar(props: SidebarModulesProps & {
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
-        density={props.density} chinese={props.chinese} onOpen={props.onOpen} />
+        density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <Button onPress={props.onMore} accessibilityLabel={moreLabel()} class={row()}>
           <Text class="text-sidebar-foreground">{shown(moreText())}</Text>

@@ -127,6 +127,40 @@ async function replaySpeed(page, value, drain, instant = false) {
   return { totalMs, frames, events };
 }
 
+async function checkConversationFilter(page, drain, checks) {
+  await page.evaluate(() => { location.hash = '#/chat'; });
+  const filter = page.getByPlaceholder('Search conversations', { exact: true });
+  const rows = page.getByRole('button', { name: /^Open chat / });
+  await wait(rows.nth(2));
+  await filter.focus();
+  drain();
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (const [preedit, committed, title] of [
+      ['xiaozhun', '校准', '校准中文'],
+      ['Calibration English', 'Calibration English', 'Calibration English'],
+    ]) {
+      const visibleRows = (await rows.allTextContents()).sort();
+      await cdp.send('Input.imeSetComposition', { text: preedit, selectionStart: preedit.length, selectionEnd: preedit.length });
+      assert.equal(await filter.inputValue(), preedit);
+      assert.deepEqual((await rows.allTextContents()).sort(), visibleRows);
+      await cdp.send('Input.insertText', { text: committed });
+      const matches = page.getByRole('button', { name: `Open chat ${title}`, exact: true });
+      await wait(matches.first());
+      assert.equal(await matches.count(), 2);
+      assert.equal(await rows.count(), 2);
+      await page.keyboard.press('Escape');
+      await matches.first().waitFor({ state: 'detached', timeout: 15000 });
+      assert.equal(await filter.evaluate(el => el === document.activeElement && el.value === ''), true);
+      await wait(rows.nth(2));
+    }
+  } finally {
+    await cdp.detach();
+  }
+  assert(!drain().includes('sessions.list'), 'filtering uses the loaded session list');
+  checks.push('conversation filter keeps results during IME preedit and applies committed text');
+}
+
 async function effects(page, out, drain, report) {
   const receipts = report.effects;
   const screenshot = (name) => page.screenshot({ path: path.join(out, `web-${name}.png`) });
@@ -262,6 +296,7 @@ async function run(filename) {
     if (!fixture.baseline) {
       report.effects.push('paired Panel discovers capabilities from the live Core');
       await checkMember(browser, base, fixture.memberTicket, report.effects);
+      await checkConversationFilter(page, drain, report.effects);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await effects(page, fixture.out, drain, report);
     }
