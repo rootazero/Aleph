@@ -128,6 +128,22 @@ pub const BUILTIN_TOOL_DEFINITIONS: &[BuiltinToolDefinition] = &[
         description: <crate::builtin_tools::code_exec::CodeExecTool as crate::tools::AlephTool>::DESCRIPTION,
     },
     BuiltinToolDefinition {
+        name: crate::capability::codemode::NAME,
+        description: <crate::capability::codemode::CodeModeTool as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
+        name: crate::capability::code_workers::START,
+        description: <crate::capability::code_workers::CodeWorkerStart as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
+        name: crate::capability::code_workers::STATUS,
+        description: <crate::capability::code_workers::CodeWorkerStatus as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
+        name: crate::capability::code_workers::APPLY,
+        description: <crate::capability::code_workers::CodeWorkerApply as crate::tools::AlephTool>::DESCRIPTION,
+    },
+    BuiltinToolDefinition {
         name: "code_check",
         description: <crate::builtin_tools::code_check::CodeCheckTool as crate::tools::AlephTool>::DESCRIPTION,
     },
@@ -992,6 +1008,18 @@ pub fn create_tool_boxed(
         "apply_patch" => Some(Box::new(ApplyPatchTool::new())),
         "bash" => Some(Box::new(BashExecTool::new())),
         "code_exec" => Some(Box::new(CodeExecTool::new())),
+        crate::capability::codemode::NAME => {
+            Some(Box::new(crate::capability::codemode::CodeModeTool))
+        }
+        crate::capability::code_workers::START => {
+            Some(Box::new(crate::capability::code_workers::CodeWorkerStart))
+        }
+        crate::capability::code_workers::STATUS => {
+            Some(Box::new(crate::capability::code_workers::CodeWorkerStatus))
+        }
+        crate::capability::code_workers::APPLY => {
+            Some(Box::new(crate::capability::code_workers::CodeWorkerApply))
+        }
         "code_check" => Some(Box::new(CodeCheckTool::new())),
         "ctx_search" => Some(Box::new(CtxSearchTool::new())),
         "recall_events" => Some(Box::new(RecallEventsTool::new())),

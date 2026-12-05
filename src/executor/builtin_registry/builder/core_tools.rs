@@ -159,6 +159,40 @@ impl BuiltinToolRegistry {
         );
         reg(
             tools,
+            crate::capability::codemode::NAME,
+            crate::capability::codemode::CodeModeTool::DESCRIPTION,
+            crate::capability::codemode::CodeModeTool::MAX_RESULT_TOKENS,
+            tool_schema::<crate::capability::codemode::CodeModeRequest>(
+                crate::capability::codemode::NAME,
+            ),
+        );
+        use crate::capability::code_workers as workers;
+        reg(
+            tools,
+            workers::START,
+            workers::CodeWorkerStart::DESCRIPTION,
+            workers::CodeWorkerStart::MAX_RESULT_TOKENS,
+            tool_schema::<workers::WorkerBatchRequest>(workers::START),
+        );
+        reg(
+            tools,
+            workers::STATUS,
+            workers::CodeWorkerStatus::DESCRIPTION,
+            workers::CodeWorkerStatus::MAX_RESULT_TOKENS,
+            tool_schema::<workers::WorkerStatusRequest>(workers::STATUS),
+        );
+        reg(
+            tools,
+            workers::APPLY,
+            workers::CodeWorkerApply::DESCRIPTION,
+            workers::CodeWorkerApply::MAX_RESULT_TOKENS,
+            tool_schema::<workers::ApplyCandidateRequest>(workers::APPLY),
+        );
+        if let Some(tool) = tools.get_mut(workers::APPLY) {
+            *tool = tool.clone().with_requires_confirmation(true);
+        }
+        reg(
+            tools,
             "code_check",
             crate::builtin_tools::code_check::CodeCheckTool::DESCRIPTION,
             <crate::builtin_tools::code_check::CodeCheckTool as AlephTool>::MAX_RESULT_TOKENS,

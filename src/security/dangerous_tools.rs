@@ -36,10 +36,12 @@ pub const DANGEROUS_TOOLS: &[&str] = &[
     // --- Remote code execution ---
     "bash",
     "code_exec",
+    crate::capability::code_workers::START,
     // --- Host filesystem mutation ---
     "file_write",
     "file_edit",
     "apply_patch",
+    crate::capability::code_workers::APPLY,
     // `file_ops` multiplexes read-only (list/search) and destructive (delete/move)
     // behind one name. The exec tier gates its destructive ops at the ARGUMENT
     // level (`ExecTier::asks_for_arguments`), but `tools.invoke` has no approval

@@ -98,9 +98,30 @@ impl ExecutionJournal {
             .await
     }
 
+    pub(crate) async fn dispatch_child_with_claim<T>(
+        &self,
+        name: &str,
+        claim: crate::tools::concurrency::ConcurrencyClaim,
+        handler: impl Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, ToolError> {
+        self.dispatch_child_inner(name, Some(claim), handler, |error| error)
+            .await
+    }
+
     pub(crate) async fn dispatch_child_typed<T, E>(
         &self,
         name: &str,
+        handler: impl Future<Output = Result<T, E>>,
+        storage_failure: impl Fn(ToolError) -> E,
+    ) -> Result<T, E> {
+        self.dispatch_child_inner(name, None, handler, storage_failure)
+            .await
+    }
+
+    async fn dispatch_child_inner<T, E>(
+        &self,
+        name: &str,
+        claim: Option<crate::tools::concurrency::ConcurrencyClaim>,
         handler: impl Future<Output = Result<T, E>>,
         storage_failure: impl Fn(ToolError) -> E,
     ) -> Result<T, E> {
@@ -124,9 +145,14 @@ impl ExecutionJournal {
             .open_request(request, Some(self.key.clone()))
             .await
             .map_err(|error| storage_failure(self.fail(error, name)))?;
-        let result = Self::scope(Some(child.clone()), handler)
-            .await
-            .map_err(|error| storage_failure(self.fail(error, name)))?;
+        let turn_id = child.key.turn_id;
+        let scheduled = claim.map(|claim| (child.key.call_id.clone(), claim));
+        let result = Self::scope(
+            Some(child.clone()),
+            crate::tools::concurrency::with_scheduled_claim(turn_id, scheduled, handler),
+        )
+        .await
+        .map_err(|error| storage_failure(self.fail(error, name)))?;
         child
             .finish_operation(result.is_ok())
             .await

@@ -7254,6 +7254,76 @@ mod r1a {
     }
 
     #[tokio::test]
+    async fn canonical_code_worker_keeps_the_turn_and_workspace_after_admission() {
+        struct ContextProbe(ToolDefinition);
+
+        #[async_trait::async_trait]
+        impl ToolHandler for ContextProbe {
+            fn definition(&self) -> ToolDefinition {
+                self.0.clone()
+            }
+
+            async fn invoke(&self, _input: Value) -> Result<ToolOutput, ToolError> {
+                let turn = crate::tools::turn_context::current_turn_context();
+                Ok(ToolOutput {
+                    value: json!({
+                        "session": turn.as_ref().map(|turn| turn.session_key.to_key_string()),
+                        "run": turn.map(|turn| turn.run_id),
+                        "checkout": crate::sandbox::context::current_exec_workspace(),
+                        "project": crate::projects::current_project_root(),
+                        "code_scope": crate::capability::codemode::current_invocation().is_ok(),
+                    }),
+                    metadata: Default::default(),
+                })
+            }
+        }
+
+        let name = "code_worker_status";
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let definition = definition(name, ToolSource::Builtin, true);
+        registry
+            .register(
+                ToolCapabilityDescriptor::from_definition(&definition, 0),
+                StdArc::new(ContextProbe(definition)),
+            )
+            .unwrap();
+        let entry = registry.resolve_entry(name).unwrap();
+        let mut turn = turn_ctx("code-worker-carrier");
+        turn.run_id = "worker-carrier-run".into();
+        let session = turn.session_key.to_key_string();
+        let tools = service(
+            &registry,
+            projection(name, Some(&entry), "", StdArc::default(), true),
+        )
+        .with_turn_context(turn)
+        .into_code_mode_service();
+        let project = tempfile::tempdir().unwrap();
+        let checkout = tempfile::tempdir().unwrap();
+        let result = crate::projects::with_project_root(
+            Some(project.path().to_owned()),
+            crate::sandbox::context::with_exec_workspace(
+                Some(checkout.path().to_owned()),
+                with_call_identity(
+                    Some(identity("code-worker-carrier")),
+                    tools.execute(name, json!({})),
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.value,
+            json!({
+                "session": session,
+                "run": "worker-carrier-run",
+                "checkout": checkout.path(),
+                "project": project.path(),
+                "code_scope": true,
+            }),
+        );
+    }
+
+    #[tokio::test]
     async fn canonical_builtin_none_never_inherits_spoofed_projection_usage() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let registry = StdArc::new(ToolHandlerRegistry::new());

@@ -26,6 +26,48 @@ use super::command_tree;
 use super::gateway_error;
 use super::slash::{self, LocalCommand, SessionKnob as SlashKnob, ToolProgressMode};
 
+fn accept_agent_run(
+    state: &mut AppState,
+    accepted: &AgentRunAccepted,
+    requested_session_key: &str,
+    sent_draft_mode: Option<&str>,
+    generation_before_send: u64,
+) -> bool {
+    // An RPC can finish after the UI has moved to another thread or begun a
+    // reconnect. Its canonical key and mode then belong to the old view.
+    if state.transcript_generation != generation_before_send
+        || state.session_key != requested_session_key
+    {
+        return false;
+    }
+    state.adopt_canonical_session_key(&accepted.session_key);
+    if let Some(mode) = sent_draft_mode.filter(|mode| {
+        !accepted.session_key.is_empty()
+            && state.session_key == accepted.session_key
+            && state.draft_mode.as_deref() == Some(*mode)
+    }) {
+        state.submit_first_mode(accepted.run_id.clone(), mode.to_owned());
+    }
+    true
+}
+
+fn agent_run_request(state: &AppState, message: &str) -> AgentRunRequest {
+    AgentRunRequest {
+        input: message.to_string(),
+        // Empty = not routed yet: omit the key so the gateway routes one and
+        // tells us its canonical spelling, rather than us inventing one it
+        // cannot parse.
+        session_key: (!state.session_key.is_empty()).then(|| state.session_key.clone()),
+        // This client is listening for interactive events on the same Gateway.
+        // Without a channel, Core correctly treats the turn as unreachable.
+        channel: Some("cli:tui".into()),
+        // A pre-session mode choice is carried through the first turn. The
+        // server persists it with the new session when that run is accepted.
+        mode: state.draft_mode.clone(),
+        ..AgentRunRequest::default()
+    }
+}
+
 /// Fire a message to the agent via `agent.run`.
 ///
 /// This is the single `agent.run` call site shared by every sender
@@ -52,19 +94,10 @@ pub(super) async fn send_to_agent(
     message: &str,
     err_label: &str,
 ) {
-    let request = AgentRunRequest {
-        input: message.to_string(),
-        // Empty = not routed yet: omit the key so the gateway routes one and
-        // tells us its canonical spelling, rather than us inventing one it
-        // cannot parse.
-        session_key: (!state.session_key.is_empty()).then(|| state.session_key.clone()),
-        // This client is listening for interactive events on the same Gateway.
-        // Without a channel, Core correctly treats the turn as unreachable.
-        channel: Some("cli:tui".into()),
-        mode: state.draft_mode.clone(),
-        ..AgentRunRequest::default()
-    };
-    let carried_mode = request.mode.clone();
+    let draft_mode = state.draft_mode.clone();
+    let session_key_before_send = state.session_key.clone();
+    let generation_before_send = state.transcript_generation;
+    let request = agent_run_request(state, message);
     match client
         .call::<_, AgentRunAccepted>("agent.run", Some(request))
         .await
@@ -76,18 +109,26 @@ pub(super) async fn send_to_agent(
             // actually execute on (the redirect happens inside `execute()`,
             // long after the reply is built). Adopting it is therefore correct
             // on both paths: a side question cannot repoint this screen.
-            state.adopt_canonical_session_key(&accepted.session_key);
-            if let Some(mode) = carried_mode {
-                state.submit_first_mode(accepted.run_id.clone(), mode);
+            if accept_agent_run(
+                state,
+                &accepted,
+                &session_key_before_send,
+                draft_mode.as_deref(),
+                generation_before_send,
+            ) {
+                // A side question opened moments ago is waiting for the id of
+                // the run that answers it, and this is the only place that id
+                // exists. A stale acceptance belongs to the prior view.
+                state.btw.claim_pending_run(accepted.run_id);
             }
-            // A side question opened moments ago is waiting for the id of the
-            // run that answers it, and this is the only place that id exists.
-            // No frame can have arrived in between: gateway events are drained
-            // only at the top of the main loop, never while an action's RPC is
-            // awaited.
-            state.btw.claim_pending_run(accepted.run_id);
         }
-        Err(e) => state.add_system_message(format!("{err_label}: {e}")),
+        Err(e)
+            if state.transcript_generation == generation_before_send
+                && state.session_key == session_key_before_send =>
+        {
+            state.add_system_message(format!("{err_label}: {e}"));
+        }
+        Err(_) => {}
     }
 }
 
@@ -1999,6 +2040,22 @@ fn execute_tools(state: &mut AppState, mode: Option<ToolProgressMode>) {
     }
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct SessionPatchAck {
+    session_key: String,
+    updated: bool,
+}
+
+fn validate_mode_patch_ack(reply: Value, expected_session_key: &str) -> Result<(), String> {
+    let ack: SessionPatchAck = serde_json::from_value(reply)
+        .map_err(|error| format!("invalid session patch acknowledgment: {error}"))?;
+    if ack.updated && ack.session_key == expected_session_key {
+        Ok(())
+    } else {
+        Err("session patch was not confirmed for this session".into())
+    }
+}
+
 /// Set (or report) one of this conversation's persisted knobs via
 /// `sessions.patch`.
 ///
@@ -2031,7 +2088,7 @@ async fn execute_knob(
             |v| format!("`{v}`"),
         );
         state.add_system_message(format!(
-            "/{cmd} — {purpose}. Currently {current}. Usage: /{cmd} {choices}              (or /{cmd} default to follow the global policy).",
+            "/{cmd} — {purpose}. Currently {current}. Usage: /{cmd} {choices}|default.",
             cmd = knob.command(),
             purpose = knob.purpose(),
             choices = knob.choices(),
@@ -2050,13 +2107,14 @@ async fn execute_knob(
 
     // `default` clears the override. JSON null is how both stores spell "remove
     // this key"; omitting it would mean "leave it alone".
+    let session_key = state.session_key.clone();
     let wire = if value == "default" {
         Value::Null
     } else {
         Value::String(value.clone())
     };
     let params = json!({
-        "session_key": state.session_key,
+        "session_key": session_key,
         "metadata": { knob.metadata_key(): wire },
     });
     match client
@@ -2100,15 +2158,24 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
         state.add_system_message(format!("This conversation is fixed to {fixed} mode."));
         return;
     }
+    let session_key = state.session_key.clone();
+    let generation = state.transcript_generation;
+    let revision = state.mode_revision;
+    let current = |state: &AppState| {
+        state.session_key == session_key
+            && state.transcript_generation == generation
+            && state.mode_revision == revision
+    };
     let catalog: ModeCatalog = match client
-        .call::<_, ModeCatalog>("config.get_tool_permissions", None::<Value>)
+        .call::<(), ModeCatalog>("config.get_tool_permissions", None)
         .await
     {
-        Ok(catalog) => catalog,
-        Err(error) => {
+        Ok(catalog) if current(state) => catalog,
+        Err(error) if current(state) => {
             state.add_system_message(format!("/mode error: {error}"));
             return;
         }
+        _ => return,
     };
     let choices = catalog
         .modes
@@ -2134,24 +2201,19 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
         state.add_system_message(format!("Mode for the first turn: {shown}."));
         return;
     }
-    let params =
-        json!({ "session_key": state.session_key, "metadata": { "session_mode": selected } });
-    match client
+    let params = json!({ "session_key": session_key, "metadata": { "session_mode": selected } });
+    let reply = client
         .call::<_, Value>("sessions.patch", Some(params))
-        .await
+        .await;
+    if !current(state) {
+        return;
+    }
+    if let Err(error) = reply
+        .map_err(|error| error.to_string())
+        .and_then(|reply| validate_mode_patch_ack(reply, &session_key))
     {
-        Ok(reply)
-            if reply.get("updated") == Some(&Value::Bool(true))
-                && reply.get("session_key").and_then(Value::as_str)
-                    == Some(state.session_key.as_str()) => {}
-        Ok(_) => {
-            state.add_system_message("Could not confirm the mode change.".into());
-            return;
-        }
-        Err(error) => {
-            state.add_system_message(format!("/mode error: {error}"));
-            return;
-        }
+        state.add_system_message(format!("/mode error: {error}"));
+        return;
     }
     let reply = client
         .call::<_, Value>(
@@ -2159,6 +2221,9 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
             Some(json!({ "session_key": state.session_key, "limit": 1 })),
         )
         .await;
+    if !current(state) {
+        return;
+    }
     let confirmed = reply
         .ok()
         .and_then(session_mode_from_history)
@@ -2178,7 +2243,7 @@ fn current_knob_value(state: &AppState, knob: SlashKnob) -> Option<String> {
     let knobs = state.session_knobs();
     match knob {
         SlashKnob::ExecTier => knobs.exec_tier,
-        SlashKnob::Mode => knobs.mode,
+        SlashKnob::Mode => state.draft_mode.as_deref().or(knobs.mode),
         SlashKnob::Think => knobs.think_level,
         SlashKnob::Memory => knobs.memory_mode,
     }
@@ -4969,5 +5034,115 @@ mod last_run_face_tests {
         let listed = LastRunState::from_markers(LastRunState::INTERRUPTED, None, 1);
         assert!(listed.dangling().is_none(), "the list face withholds it");
         assert_eq!(last_run_mark(&listed), Some("  [interrupted]"));
+    }
+
+    #[test]
+    fn a_pre_session_mode_is_sent_in_agent_run_request() {
+        let mut state = AppState::new(String::new(), "model".into());
+        state.draft_mode = Some("design".into());
+        let request = super::agent_run_request(&state, "hello");
+        assert_eq!(request.mode.as_deref(), Some("design"));
+        assert_eq!(request.session_key, None);
+        assert_eq!(request.input, "hello");
+    }
+
+    #[test]
+    fn late_run_acceptance_after_reconnect_keeps_the_draft_mode() {
+        let mut state = AppState::new(String::new(), "model".into());
+        state.draft_mode = Some("design".into());
+        let generation = state.transcript_generation;
+        state.begin_reattach();
+        let accepted = super::accept_agent_run(
+            &mut state,
+            &aleph_protocol::AgentRunAccepted {
+                session_key: "canonical-old".into(),
+                ..aleph_protocol::AgentRunAccepted::default()
+            },
+            "",
+            Some("design"),
+            generation,
+        );
+        assert!(!accepted);
+        assert!(state.session_key.is_empty());
+        assert_eq!(state.draft_mode.as_deref(), Some("design"));
+    }
+
+    #[test]
+    fn mode_catalog_accepts_future_ids_from_the_wire() {
+        let catalog: super::ModeCatalog = serde_json::from_value(json!({
+            "mode": "chat",
+            "modes": [{"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}]
+        }))
+        .expect("the member catalog shape decodes");
+        assert_eq!(
+            catalog
+                .modes
+                .iter()
+                .map(|mode| mode.id.as_str())
+                .collect::<Vec<_>>(),
+            ["chat", "work", "code", "design"]
+        );
+    }
+
+    #[test]
+    fn mode_patch_requires_positive_ack_for_the_requested_session() {
+        assert!(
+            super::validate_mode_patch_ack(json!({"session_key":"s1", "updated":true}), "s1")
+                .is_ok()
+        );
+        for reply in [
+            json!({"session_key":"s1", "updated":false}),
+            json!({"session_key":"s2", "updated":true}),
+            json!({"session_key":"s1"}),
+        ] {
+            assert!(super::validate_mode_patch_ack(reply, "s1").is_err());
+        }
+    }
+
+    #[test]
+    fn accepted_first_turn_keeps_the_draft_mode_until_history_confirms_it() {
+        let mut state = AppState::new(String::new(), "model".into());
+        state.draft_mode = Some("design".into());
+        let generation = state.transcript_generation;
+        super::accept_agent_run(
+            &mut state,
+            &aleph_protocol::AgentRunAccepted {
+                session_key: "canonical".into(),
+                run_id: "first-run".into(),
+                ..aleph_protocol::AgentRunAccepted::default()
+            },
+            "",
+            Some("design"),
+            generation,
+        );
+        assert_eq!(state.session_key, "canonical");
+        assert_eq!(state.draft_mode.as_deref(), Some("design"));
+        assert!(state.apply_mode_snapshot(SessionSnapshot {
+            session_key: "canonical".into(),
+            mode: Some("design".into()),
+            ..SessionSnapshot::default()
+        }));
+        assert_eq!(state.draft_mode, None);
+    }
+
+    #[test]
+    fn late_run_acceptance_cannot_replace_a_switched_session_or_its_draft() {
+        let mut state = AppState::new(String::new(), "model".into());
+        state.draft_mode = Some("design".into());
+        let generation = state.transcript_generation;
+        state.switch_session("new-thread");
+        state.draft_mode = Some("work".into());
+        super::accept_agent_run(
+            &mut state,
+            &aleph_protocol::AgentRunAccepted {
+                session_key: "canonical-old".into(),
+                ..aleph_protocol::AgentRunAccepted::default()
+            },
+            "",
+            Some("design"),
+            generation,
+        );
+        assert_eq!(state.session_key, "new-thread");
+        assert_eq!(state.draft_mode.as_deref(), Some("work"));
     }
 }

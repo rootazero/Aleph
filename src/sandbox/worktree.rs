@@ -186,6 +186,28 @@ pub async fn create(
     label: &str,
     trace_sink: Option<Arc<dyn TraceSink>>,
 ) -> Result<WorktreeHandle, WorktreeError> {
+    create_detached(repo_root, "HEAD", label, trace_sink).await
+}
+
+/// Create an isolated checkout at a previously resolved full commit ID.
+pub async fn create_at(
+    repo_root: &Path,
+    base: &str,
+    label: &str,
+    trace_sink: Option<Arc<dyn TraceSink>>,
+) -> Result<WorktreeHandle, WorktreeError> {
+    if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WorktreeError::Create("expected a full commit ID".into()));
+    }
+    create_detached(repo_root, base, label, trace_sink).await
+}
+
+async fn create_detached(
+    repo_root: &Path,
+    revision: &str,
+    label: &str,
+    trace_sink: Option<Arc<dyn TraceSink>>,
+) -> Result<WorktreeHandle, WorktreeError> {
     if !repo_root.join(".git").exists() {
         return Err(WorktreeError::NotAGitRepo(repo_root.to_path_buf()));
     }
@@ -209,8 +231,9 @@ pub async fn create(
         .arg("worktree")
         .arg("add")
         .arg("--detach")
+        .arg("--")
         .arg(&path)
-        .arg("HEAD")
+        .arg(revision)
         .no_window()
         .output()
         .await
@@ -298,6 +321,51 @@ mod tests {
             "worktree must have .git pointer"
         );
         h.cleanup().await.expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn explicit_base_survives_source_branch_movement() {
+        async fn git(repo: &Path, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(args)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        }
+
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "--quiet"]).await;
+        git(root, &["config", "user.email", "worker@test.invalid"]).await;
+        git(root, &["config", "user.name", "Worktree Test"]).await;
+        git(
+            root,
+            &["commit", "--allow-empty", "--no-gpg-sign", "-m", "base"],
+        )
+        .await;
+        let base = git(root, &["rev-parse", "HEAD"]).await;
+        let first = create_at(root, &base, "first", None).await.unwrap();
+
+        git(
+            root,
+            &["commit", "--allow-empty", "--no-gpg-sign", "-m", "moved"],
+        )
+        .await;
+        assert_ne!(git(root, &["rev-parse", "HEAD"]).await, base);
+        let second = create_at(root, &base, "second", None).await.unwrap();
+        assert_ne!(first.path(), second.path());
+        for checkout in [first, second] {
+            assert_eq!(git(checkout.path(), &["rev-parse", "HEAD"]).await, base);
+            checkout.cleanup().await.unwrap();
+        }
     }
 
     #[tokio::test]

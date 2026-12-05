@@ -34,6 +34,8 @@ use crate::sync_primitives::{Arc, OnceLock};
 
 pub mod backend;
 pub mod browser_source;
+pub(crate) mod code_workers;
+pub(crate) mod codemode;
 pub mod computer_use;
 pub mod constraints;
 pub mod descriptor;
