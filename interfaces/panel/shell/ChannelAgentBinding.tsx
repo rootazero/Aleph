@@ -1,5 +1,5 @@
+import { SettingsButton } from "./SettingsControls";
 import { cleanup, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import { SettingsSelect } from "./SettingsSelect";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import type { PanelSdk } from "./sdk";
@@ -54,7 +54,7 @@ export function ChannelAgentBinding(props: { sdk: PanelSdk; channelId: string; c
   return <View class="gap-2">
     <Text class="font-semibold text-foreground">{label()}</Text>
     <If when={agents() === null || current() === null}>
-      <Button class="self-start" disabled={busy()} onPress={() => void run()}><Text>{t("Load channel agents", "加载频道代理")}</Text></Button>
+      <SettingsButton class="self-start" disabled={busy()} onPress={() => void run()} label={t("Load channel agents", "加载频道代理")} />
     </If>
     <If when={agents() !== null && current() !== null}>
       <SettingsSelect label={label()} disabled={busy()} value={current()} items={choices()} onChange={value => {

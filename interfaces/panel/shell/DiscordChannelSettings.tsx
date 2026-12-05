@@ -1,5 +1,6 @@
+import { SettingsButton } from "./SettingsControls";
 import { cleanup, Image, openUrl, signal, Text, View } from "nsh";
-import { Button, Checkbox } from "nsh/base";
+import { Checkbox } from "nsh/base";
 import { SettingsSelect } from "./SettingsSelect";
 import type { PanelSdk } from "./sdk";
 
@@ -88,8 +89,8 @@ export function DiscordChannelSettings(props: {
   return <View class="gap-3 rounded-lg border border-border p-3">
     <Text role="header" class="font-semibold text-foreground">{t("Discord bot", "Discord 机器人")}</Text>
     <View class="flex-row flex-wrap gap-2">
-      <Button disabled={disabled() || !props.token().trim()} onPress={() => void run(validateToken)}><Text>{t("Validate Discord bot", "验证 Discord 机器人")}</Text></Button>
-      <Button disabled={disabled()} onPress={() => void run(loadGuilds)}><Text>{t("Load Discord servers", "加载 Discord 服务器")}</Text></Button>
+      <SettingsButton disabled={disabled() || !props.token().trim()} onPress={() => void run(validateToken)} label={t("Validate Discord bot", "验证 Discord 机器人")} />
+      <SettingsButton disabled={disabled()} onPress={() => void run(loadGuilds)} label={t("Load Discord servers", "加载 Discord 服务器")} />
     </View>
     <If when={bot() && verifiedToken() === props.token().trim() ? bot() : null}>{identity => <View class="flex-row items-center gap-2">
       <If when={identity().bot_avatar?.startsWith("https://cdn.discordapp.com/") ? identity().bot_avatar : null}>{avatar => <Image src={avatar()} class="size-8 rounded-full" />}</If>
@@ -107,7 +108,7 @@ export function DiscordChannelSettings(props: {
       <Text class="font-medium">{t("Allowed Discord channels", "允许的 Discord 频道")}</Text>
       <Text class="text-muted-foreground">{t("Save channel settings to apply this list. An empty list allows every channel.", "保存频道设置后应用此列表。列表为空时允许所有频道。")}</Text>
       <If when={channels() === null}>
-        <Button class="self-start" disabled={disabled()} onPress={() => void run(() => selectGuild(id()))}><Text>{t("Reload Discord channels", "重新加载 Discord 频道")}</Text></Button>
+        <SettingsButton class="self-start" disabled={disabled()} onPress={() => void run(() => selectGuild(id()))} label={t("Reload Discord channels", "重新加载 Discord 频道")} />
       </If>
       <If when={channels()?.length === 0}><Text>{t("No Discord channels.", "没有 Discord 频道。")}</Text></If>
       <Each of={channels() ?? []} key={item => item.channel_id_text}>{item => {
@@ -119,7 +120,7 @@ export function DiscordChannelSettings(props: {
           <Text>{item().name}</Text>
         </Checkbox>;
       }}</Each>
-      <Button class="self-start" disabled={disabled()} onPress={() => void run(() => loadAudit(id()))}><Text>{t("Audit Discord permissions", "检查 Discord 权限")}</Text></Button>
+      <SettingsButton class="self-start" disabled={disabled()} onPress={() => void run(() => loadAudit(id()))} label={t("Audit Discord permissions", "检查 Discord 权限")} />
     </View>}</If>
     <If when={audit()}>{result => <View class="gap-2">
       <Text role="header" class="font-semibold">{t("Discord permission audit", "Discord 权限检查")}</Text>
@@ -127,9 +128,9 @@ export function DiscordChannelSettings(props: {
       <Each of={result().fix_suggestions ?? []} key={suggestion => suggestion}>{suggestion => <Text>{suggestion()}</Text>}</Each>
       <If when={result().permissions.some(permission => !permission.has && (permission.required || permission.recommended))}>
         <Text class="text-muted-foreground">{t("Use the OAuth2 URL Generator to update the bot’s invite permissions.", "可使用 OAuth2 URL Generator 更新机器人邀请权限。")}</Text>
-        <Button class="self-start" disabled={disabled()} onPress={() => void run(async () => {
+        <SettingsButton class="self-start" disabled={disabled()} onPress={() => void run(async () => {
           if (!(await openUrl("https://discord.com/developers/applications")).opened) throw new Error(t("Could not open Discord Developer Portal.", "无法打开 Discord 开发者门户。"));
-        })}><Text>{t("Open Discord Developer Portal", "打开 Discord 开发者门户")}</Text></Button>
+        })} label={t("Open Discord Developer Portal", "打开 Discord 开发者门户")} />
       </If>
     </View>}</If>
     <If when={status()}><Text accessibilityLiveRegion="polite" class="text-muted-foreground">{status()}</Text></If>

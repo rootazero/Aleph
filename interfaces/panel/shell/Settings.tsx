@@ -1,3 +1,4 @@
+import { SettingsButton } from "./SettingsControls";
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
 import { cleanup, keymap, Scroll, signal, Text, View } from "nsh";
@@ -161,10 +162,8 @@ export function Settings(props: {
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <Button class="self-start" accessibilityLabel={props.chinese() ? "返回设置" : "Back to Settings"}
-            onPress={() => props.openSection("all")}>
-            <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
-          </Button>
+          <SettingsButton class="self-start"
+            onPress={() => props.openSection("all")} label={props.chinese() ? "返回设置" : "Back to Settings"} />
         </If>
         <If when={page && !(sdk && showsChannels())}>
           <Text class="mb-2 text-2xl font-bold text-foreground">

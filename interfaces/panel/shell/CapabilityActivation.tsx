@@ -1,5 +1,6 @@
+import { SettingsButton } from "./SettingsControls";
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox } from "nsh/base";
+import { Checkbox } from "nsh/base";
 import { RpcError, type PanelSdk } from "./sdk";
 import {
   capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting,
@@ -100,7 +101,7 @@ export function CapabilityActivation(props: {
       <If when={props.model.loadError() && !props.model.unsupported()}>
         <View class="gap-1">
           <Text class="text-muted-foreground">{props.model.loadError()}</Text>
-          <Button onPress={() => void props.model.refresh()}><Text>{t("Retry capability settings", "重试加载能力设置")}</Text></Button>
+          <SettingsButton onPress={() => void props.model.refresh()} label={t("Retry capability settings", "重试加载能力设置")} />
         </View>
       </If>
       <Each of={selected()} key={(item) => item.id}>
