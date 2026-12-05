@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { presentationViewport, moveDeckSlide, playableDeckFrames } from "./canvasGeometry.ts";
+import { inkGeometry, presentationViewport, moveDeckSlide, playableDeckFrames } from "./canvasGeometry.ts";
+
+test("ink geometry normalizes reverse drags without losing pressure", () => {
+  assert.deepEqual(inkGeometry([[20, 30, 0.5], [10, 5, 0.8]]), {
+    x: 10, y: 5, w: 10, h: 25, points: [[10, 25, 0.5], [0, 0, 0.8]],
+  });
+  assert.equal(inkGeometry([[1, 1, 0.5]]), null);
+  assert.equal(inkGeometry([[1, 1, 0.5], [1, 1, 0.5]]), null);
+});
 
 test("deck playback keeps stored order, skips deleted frames and excludes non-frame shapes", () => {
   const first = { id: "first", type: "frame", x: 0, y: 0, w: 30, h: 20 };

@@ -73,6 +73,21 @@ async function openCanvas(host: ReturnType<typeof fixture>) {
   return app;
 }
 
+test("CanvasEditor draws ink through revisioned edits and undo", async () => {
+  const host = fixture();
+  const app = await openCanvas(host);
+  await app.press("Draw ink");
+  await app.drag("label:Canvas drawing", { x: 80, y: 40 });
+  expect(host.batches.length).toBe(1);
+  expect(host.batches[0]).toMatchObject({ canvas_id: "cv-fixture", base_revision: 0,
+    ops: [{ op: "upsert_shape", shape: { type: "ink" } }] });
+  const [op] = host.batches[0].ops as { shape: { id: string; w: number; points: number[][] } }[];
+  expect(op.shape.points.length).toBeGreaterThan(1);
+  expect(op.shape.w).toBeGreaterThan(0);
+  await app.press("Undo");
+  expect(host.batches[1]).toMatchObject({ base_revision: 1, ops: [{ op: "delete_shape", id: op.shape.id }] });
+});
+
 test("CanvasEditor edits deck order through revisioned operations and undo", async () => {
   const host = fixture();
   const app = await openCanvas(host);
