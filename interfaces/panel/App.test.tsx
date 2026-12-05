@@ -6102,6 +6102,79 @@ test("conflicting shortcuts are shown", async () => {
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Conflicts with")));
 });
 
+test("Browser settings load and save independent patches, validate fields and retry refusals", async () => {
+  let settings = {
+    default_driver: "cdp", engine: "obscura", headless: false, nav_timeout_secs: 30,
+    action_timeout_secs: 60, devtools_profile: "auto", allow_insecure_devtools: false,
+    remote_allow_origins: [], blocked_domains: [], headless_shadowed_by: null,
+  };
+  const updates: unknown[] = [];
+  let refuse = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => settings,
+    "browser_config.update": (params) => {
+      updates.push(params);
+      if (refuse) return { error: { code: -32602, message: "refused" } };
+      const patch = (params as { patch: Record<string, unknown> }).patch;
+      settings = { ...settings, ...patch };
+      return { success: true, reload_impact: { kind: "restart" } };
+    },
+    "runtimes.list": () => ({ runtimes: [{ name: "obscura", status: "missing", deps: [], supported_on_current_os: false }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("Default browser mode");
+  await app.waitFor("Playwright CLI engine · Unsupported on this Gateway");
+  await app.type("label:Navigation timeout", "4");
+  await app.submit("label:Navigation timeout");
+  await app.waitFor("Enter a whole number of seconds.");
+  expect(updates).toEqual([]);
+  await app.type("label:Navigation timeout", "43");
+  await app.submit("label:Navigation timeout");
+  await app.waitFor("Retry Navigation timeout");
+  expect(updates).toEqual([{ patch: { nav_timeout_secs: 43 } }]);
+  refuse = false;
+  await app.press("Retry Navigation timeout");
+  await app.waitFor("Navigation timeout saved. Restart required.");
+  await app.press("label:Default browser Existing session");
+  await app.waitUntil(() => updates.length === 2);
+  await app.press("label:Engine chromium");
+  await app.waitUntil(() => updates.length === 3);
+  await app.press("label:Headless On");
+  await app.waitUntil(() => updates.length === 4);
+  await app.press("label:Allow insecure DevTools connections On");
+  await app.waitUntil(() => updates.length === 5);
+  await app.type("label:Remote allow origins", "https://one.test\n https://two.test \n\n");
+  await app.press("label:Default browser Existing session");
+  await app.waitUntil(() => updates.length === 6);
+  expect(updates.slice(1)).toEqual([
+    { patch: { default_driver: "existing_session" } },
+    { patch: { engine: "chromium" } },
+    { patch: { headless: true } },
+    { patch: { allow_insecure_devtools: true } },
+    { patch: { remote_allow_origins: ["https://one.test", "https://two.test"] } },
+  ]);
+  expect(app.shows("Save browser settings")).toBe(false);
+});
+
+test("Browser settings save trimmed multiline blocked domains on blur", async () => {
+  const updates: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => ({ default_driver: "cdp", engine: "obscura", headless: true,
+      nav_timeout_secs: 30, action_timeout_secs: 60, devtools_profile: "auto",
+      allow_insecure_devtools: false, remote_allow_origins: [], blocked_domains: [] }),
+    "browser_config.update": (params) => { updates.push(params); return { success: true }; },
+    "runtimes.list": () => ({ runtimes: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("label:Blocked domains");
+  await app.type("label:Blocked domains", " one.test \n\ntwo.test\n");
+  await app.press("label:Default browser DevTools (CDP)");
+  await app.waitUntil(() => updates.length === 1);
+  expect(updates[0]).toEqual({ patch: { blocked_domains: ["one.test", "two.test"] } });
+});
+
 test("typing in chat does not trigger shortcuts", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
