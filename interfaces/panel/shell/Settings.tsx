@@ -28,9 +28,9 @@ import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
-import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, MATERIALS, THEME_MODES } from "./prefs";
-
-const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
+import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
+import { SettingsAppearance } from "./SettingsAppearance";
+import { SettingsGroup } from "./SettingsControls";
 import type { PanelView } from "./view";
 
 /** One command's row on the Shortcuts list. */
@@ -41,78 +41,6 @@ export type ShortcutRow = {
   /** The platform refused the key (a reserved shortcut such as ⌘Q). */
   failure: string | null;
 };
-
-type Axis = {
-  axis: keyof Prefs["appearance"];
-  title: string;
-  chinese?: string;
-  options: readonly { value: string; label: string; chinese?: string }[];
-};
-
-const AXES: Axis[] = [
-  {
-    axis: "mode",
-    title: "Mode",
-    chinese: "模式",
-    options: THEME_MODES,
-  },
-  {
-    axis: "material",
-    title: "Material",
-    chinese: "材质",
-    options: MATERIALS,
-  },
-  {
-    axis: "accent",
-    title: "Accent",
-    options: [
-      { value: "mauve", label: "Mauve" },
-      { value: "ocean", label: "Ocean" },
-      { value: "forest", label: "Forest" },
-      { value: "sunset", label: "Sunset" },
-      { value: "rose", label: "Rose" },
-    ],
-  },
-  {
-    axis: "fontScale",
-    title: "Text size",
-    options: [
-      { value: "compact", label: "Small" },
-      { value: "default", label: "Default" },
-      { value: "cozy", label: "Medium" },
-      { value: "large", label: "Large" },
-      { value: "largest", label: "Largest" },
-    ],
-  },
-  {
-    axis: "roundness",
-    title: "Corners",
-    options: [
-      { value: "sharp", label: "Sharp" },
-      { value: "slight", label: "Slight" },
-      { value: "default", label: "Default" },
-      { value: "round", label: "Round" },
-      { value: "extra", label: "Extra round" },
-    ],
-  },
-  {
-    axis: "pixelCompanion",
-    title: "Pixel companion",
-    options: [
-      { value: "on", label: "Show" },
-      { value: "off", label: "Hide" },
-    ],
-  },
-  {
-    axis: "density",
-    title: "Density",
-    options: [
-      { value: "compact", label: "Compact" },
-      { value: "cozy", label: "Cozy" },
-      { value: "spacious", label: "Spacious" },
-    ],
-  },
-];
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
@@ -130,6 +58,7 @@ export function Settings(props: {
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
   onAppearance: (axis: string, value: string) => void;
+  resetAppearance: () => void;
   onDiffViewMode: (mode: DiffViewMode) => void;
   onTypingSpeed: (speed: number) => void;
   view: () => PanelView | null;
@@ -176,7 +105,8 @@ export function Settings(props: {
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
         </If>
         <If when={props.saveFailed()}>
-          <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
+          <Text class="text-destructive">{props.chinese() ? "设备未能保存设置。当前设置将在 Panel 重启后丢失。"
+            : "This device could not save your settings. They will be lost when the Panel restarts."}</Text>
         </If>
         <If when={sdk && shows("general")}>
           <GatewayGeneral model={props.gatewayGeneral} chinese={props.chinese} />
@@ -239,52 +169,9 @@ export function Settings(props: {
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === "" || item.origin === channelPlatform()} title="Configured channels" />}
         </If>
         <If when={shows("appearance")}>
-          <Each of={AXES} key={(axis) => axis.axis}>
-            {(axis) => (
-              <View class={`rounded-(--radius) border border-border bg-card p-3 ${gap()}`}>
-                <Text class="text-muted-foreground">{props.chinese() ? axis().chinese ?? axis().title : axis().title}</Text>
-                <View class={`flex-row flex-wrap ${gap()}`}>
-                  <Each of={axis().options} key={(option) => option.value}>
-                    {(option) => {
-                      const chosen = () => (props.prefs().appearance[axis().axis] ?? "default") === option().value;
-                      const label = () => props.chinese() ? option().chinese ?? option().label : option().label;
-                      return (
-                        <Button
-                          accessibilityLabel={`${axis().title} ${option().value}`}
-                          onPress={() => props.onAppearance(axis().axis, option().value)}
-                          class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
-                        >
-                          <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
-                            {chosen() ? `${label()} ✓` : label()}
-                          </Text>
-                        </Button>
-                      );
-                    }}
-                  </Each>
-                </View>
-                <If when={axis().axis === "fontScale" && !props.fontScaleSupported()}>
-                  <Text class="text-muted-foreground">Not supported here</Text>
-                </If>
-              </View>
-            )}
-          </Each>
-          <View class={gap()}>
-            <Text class="text-muted-foreground">Chat diff layout</Text>
-            <View class={`flex-row flex-wrap ${gap()}`}>
-              <Each of={DIFF_VIEW_MODES} key={(mode) => mode}>
-                {(mode) => {
-                  const chosen = () => props.prefs().diffViewMode === mode();
-                  return <Button accessibilityLabel={`Chat diff layout ${mode()}`}
-                    class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
-                    onPress={() => props.onDiffViewMode(mode())}>
-                    <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
-                      {`${mode()[0].toUpperCase()}${mode().slice(1)}${chosen() ? " ✓" : ""}`}
-                    </Text>
-                  </Button>;
-                }}
-              </Each>
-            </View>
-          </View>
+          {() => <SettingsAppearance prefs={props.prefs} chinese={props.chinese}
+            fontScaleSupported={props.fontScaleSupported} change={props.onAppearance}
+            reset={props.resetAppearance} changeDiff={props.onDiffViewMode} />}
         </If>
 
         <If when={shows("shortcuts")}>
@@ -300,9 +187,8 @@ export function Settings(props: {
         <If when={shows("behavior")}>
           <If when={sdk} else={<Text class="text-muted-foreground">
             {props.chinese() ? "连接 Aleph 后可设置 Gateway 回复方式。" : "Connect to Aleph to configure Gateway reply delivery."}
-          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
-          <View class="gap-2 rounded-lg border border-border p-3">
-            <Text class="text-lg text-foreground">{props.chinese() ? "打字速度" : "Typing speed"}</Text>
+          </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} chinese={props.chinese} />}</If>
+          <SettingsGroup title={props.chinese() ? "打字速度" : "Typing speed"} gap={gap()}>
             <Text class="text-muted-foreground">
               {props.chinese() ? "控制聊天中逐步显示回复的速度。" : "Control how fast progressive replies appear in Chat."}
             </Text>
@@ -314,7 +200,7 @@ export function Settings(props: {
             <Text class="text-foreground">
               {props.chinese() ? `${props.prefs().typingSpeed} 字符/秒` : `${props.prefs().typingSpeed} characters/s`}
             </Text>
-          </View>
+          </SettingsGroup>
         </If>
         <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
         <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>

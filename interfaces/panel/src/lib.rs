@@ -21,7 +21,7 @@ use shared_ui_logic::panel::layout::{
 use shared_ui_logic::panel::projection::PanelProjection;
 use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
 use shared_ui_logic::prefs::appearance::{
-    theme_tokens, Accent, Appearance, Density, FontScale, Roundness, ThemeMode,
+    theme_tokens, Accent, Appearance, Density, FontScale, Material, Roundness, ThemeMode,
 };
 use shared_ui_logic::prefs::commands::{
     rank, resolve_bindings, CommandKey, KeyProblem, KeySource, RankItem,
@@ -961,6 +961,35 @@ impl PanelModel {
     pub fn set_appearance(stored: String, axis: String, value: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
+    }
+
+    pub fn reset_appearance(stored: String) -> String {
+        let mut prefs = stored_prefs(&stored);
+        prefs::reset_appearance(&mut prefs);
+        prefs.to_json()
+    }
+
+    /// Representative colors from the same palettes used by the running Panel.
+    pub fn appearance_swatches() -> serde_json::Value {
+        let accent = Accent::ALL.map(|accent| (accent.id(), accent.swatch()));
+        let material = [
+            ("default", None),
+            ("luxe", Some(Material::Luxe)),
+            ("liquid", Some(Material::Liquid)),
+            ("aurora", Some(Material::Aurora)),
+        ]
+        .map(|(id, material)| {
+            let theme = theme_tokens(&Appearance {
+                material,
+                ..Appearance::default()
+            });
+            let schemes = &theme["cssVars"];
+            (id, json!([schemes["light"]["sidebar"], schemes["dark"]["sidebar"]]))
+        });
+        json!({
+            "accent": accent.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "material": material.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+        })
     }
 
     /// Set the local Chat diff layout. An unknown layout leaves storage untouched.
