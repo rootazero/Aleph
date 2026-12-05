@@ -76,7 +76,9 @@ export function GatewayChannels(props: {
   const instance = () => rowsFor(platform?.id ?? "").find(row => row.id === selection());
   const draftFor = (id: string) => drafts().get(id) ?? {};
   const observed = (id: string) => Object.hasOwn(configs() ?? {}, id) ? configs()?.[id] as Config : undefined;
-  const disabled = () => busy() || uncertain();
+  const disabled = () => busy() || uncertain() || props.capabilities?.writing() === `channel:${selection()}`;
+  const canStart = (row: Channel) => row.status !== "disabled" && observed(row.id)?.enabled !== false
+    && !isChannelOnline(row.status) && row.status !== "starting" && row.status !== "connecting";
   const editorDisabled = () => disabled() || configs() === null || !!configError();
 
   async function readList(preferred?: string) {
@@ -280,10 +282,12 @@ export function GatewayChannels(props: {
             <Text role="header" class="text-lg font-semibold text-foreground">{row().name || row().id}</Text>
             <Text class="text-muted-foreground">{channelStatus(row().status, props.chinese())}</Text>
             <If when={row().error}><Text class="text-destructive">{row().error}</Text></If>
-            <If when={props.capabilities}>{model => <CapabilityActivation model={model()} kinds={["channel"]} filter={item => item.id === `channel:${row().id}`} chinese={props.chinese} />}</If>
+            <If when={props.capabilities}>{model => <CapabilityActivation model={model()} kinds={["channel"]}
+              filter={item => item.id === `channel:${row().id}`} chinese={props.chinese}
+              disabled={() => busy() || uncertain()} onApplied={() => { if (active) void reload(); }} />}</If>
             <ChannelAgentBinding sdk={props.sdk} channelId={row().id} chinese={props.chinese} />
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={disabled() || isChannelOnline(row().status) || row().status === "starting"} onPress={() => void mutate("channel.start", { channel_id: row().id }, readList)}><Text>{t("Start channel", "启动频道")}</Text></Button>
+              <Button disabled={disabled() || !canStart(row())} onPress={() => void mutate("channel.start", { channel_id: row().id }, readList)}><Text>{t("Start channel", "启动频道")}</Text></Button>
               <Button disabled={disabled() || row().status === "stopped" || row().status === "disabled" || row().status === "pending_config"} onPress={() => void mutate("channel.stop", { channel_id: row().id }, readList)}><Text>{t("Stop channel", "停止频道")}</Text></Button>
               <Button disabled={disabled()} onPress={() => void remove(row().id)}><Text class="text-destructive">{t("Delete channel", "删除频道")}</Text></Button>
             </View>

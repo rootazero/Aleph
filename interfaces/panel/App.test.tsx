@@ -1579,20 +1579,31 @@ test("Channels editor keeps secret and selection scope", async () => {
 test("Channels lifecycle shows its actual result", async () => {
   const rows: { id: string; name: string; channel_type: string; status: string }[] = [];
   const config: Record<string, unknown> = {};
+  const availability = {
+    id: "channel:fixture", kind: "channel", category: "Channels", label: "Enable fixture", origin: "Local", aliases: [],
+    configured_enabled: false, effective_enabled: false, runtime_state: "disabled", editable: true, revision: "fixture-1",
+  };
   const app = await openPanel({ host: { handlers: gateway({
     "channels.list": () => ({ channels: rows }),
     "config.get": () => config,
     "channel.create": (params) => {
       expect(params).toMatchObject({ id: "fixture", type: "webhook", config: { enabled: false } });
-      rows.push({ id: "fixture", name: "Fixture", channel_type: "webhook", status: "stopped" });
+      rows.push({ id: "fixture", name: "Fixture", channel_type: "webhook", status: "disabled" });
       config.fixture = { enabled: false };
-      return { status: "pending_config" };
+      return { status: "disabled" };
+    },
+    "capabilities.settings.set": (params) => {
+      expect(params).toEqual({ id: availability.id, enabled: true, revision: "fixture-1" });
+      Object.assign(availability, { configured_enabled: true, effective_enabled: true, runtime_state: "available", revision: "fixture-2" });
+      config.fixture = { enabled: true };
+      rows[0].status = "stopped";
+      return { item: availability, outcome: "applied" };
     },
     "channel.start": () => { rows[0].status = "connected"; return { status: "started" }; },
     "channel.stop": () => { rows[0].status = "stopped"; return { status: "stopped" }; },
     "channel.pairing.list": () => ({ requests: [] }),
     "channel.pairing.approved": () => ({ senders: [] }),
-    "capabilities.settings.list": () => ({ items: [] }),
+    "capabilities.settings.list": () => ({ items: rows.length > 0 ? [availability] : [] }),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Channels");
@@ -1602,12 +1613,15 @@ test("Channels lifecycle shows its actual result", async () => {
   await app.type("label:Channel ID", "fixture");
   await app.press("Create channel");
   await app.waitFor("Channel created. Configure and enable it to start.");
+  await app.waitFor("label:fixture · Disabled");
+  await app.press("Enable fixture");
+  await app.waitFor("label:fixture · Stopped");
   await app.press("Start channel");
   await app.waitFor("Channel started.");
   await app.waitFor("label:fixture · Connected");
   await app.press("Stop channel");
   await app.waitFor("Channel stopped.");
-  expect(rpcParams(app, "config.get").filter(params => params.section === "channels")).toHaveLength(2);
+  expect(rpcParams(app, "config.get").filter(params => params.section === "channels")).toHaveLength(3);
 });
 
 test("Channels pairing reads back pending and approved senders", async () => {
