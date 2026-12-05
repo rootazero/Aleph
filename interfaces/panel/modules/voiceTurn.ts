@@ -19,6 +19,7 @@ export type VoiceAudio = {
 };
 
 type VoiceTurnError = "audio" | "transcription" | "send" | "reply" | "synthesis" | "playback" | "connection";
+export type VoiceCaption = { readonly speaker: "user" | "assistant"; readonly text: string };
 export type VoiceTurnStatus = { readonly limitReached: boolean } & (
   | { readonly phase: "idle" | "opening" | "listening" | "finishing" | "thinking" | "playing" | "stopping" }
   | { readonly phase: "error"; readonly reason: VoiceTurnError }
@@ -64,7 +65,8 @@ function utf8BytesUpTo(text: string, limit: number): number {
   return bytes;
 }
 
-export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio): VoiceTurn {
+export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
+  onCaption?: (caption: VoiceCaption | null) => void): VoiceTurn {
   const idle: VoiceTurnStatus = { phase: "idle", limitReached: false };
   let status: VoiceTurnStatus = idle;
   let active: Epoch | undefined;
@@ -99,6 +101,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio): VoiceTurn {
 
   function abandon(turn: Epoch) {
     active = undefined;
+    onCaption?.(null);
     forgetTerminal(turn);
     turn.send?.abort();
     turn.send = undefined;
@@ -181,8 +184,12 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio): VoiceTurn {
     forgetTerminal(turn);
     turn.send?.release();
     turn.send = undefined;
-    if (text === null || !text.trim()) fail(turn, "reply");
-    else void synthesize(turn, text);
+    if (text === null || !text.trim()) {
+      fail(turn, "reply");
+      return;
+    }
+    onCaption?.({ speaker: "assistant", text });
+    if (owns(turn)) void synthesize(turn, text);
   }
 
   function onTerminal(event: PanelEvent) {
@@ -268,6 +275,8 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio): VoiceTurn {
     }
     turn.providerPending = false;
     turn.captureOwned = false;
+    if (!owns(turn)) return;
+    onCaption?.({ speaker: "user", text });
     if (owns(turn)) void send(turn, text);
   }
 
@@ -278,6 +287,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio): VoiceTurn {
       limitReached: false, playing: false, early: [], earlyBytes: 0,
     };
     active = turn;
+    onCaption?.(null);
     publish({ phase: "opening", limitReached: false });
     if (owns(turn)) void captureAndTranscribe(turn);
   }
