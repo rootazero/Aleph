@@ -1078,8 +1078,10 @@ test("settings opens the overview and mounts only the selected form", async () =
   expect(rpcCalls(app, "generation_providers.list_presets")).toBe(0);
   await app.press("label:Settings page: General");
   await app.waitFor("Reload configuration");
-  expect(rpcCalls(app, "general_config.get")).toBe(2);
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
   expect(app.shows("label:Settings overview")).toBe(false);
+  await app.press("Refresh general settings");
+  await app.waitUntil(() => rpcCalls(app, "general_config.get") === 2);
 });
 
 test("General applies the Gateway language before opening Settings and confirms partial reload", async () => {
