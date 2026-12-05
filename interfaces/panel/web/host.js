@@ -319,16 +319,30 @@ export async function createHost(player, env = globalThis) {
     return { ok: true };
   }
 
-  function saveMemoryExport(data) {
+  function saveGeneratedExport(data, kind) {
     if (state.state !== "connected" || !isVisible() || !env.document?.body || typeof data?.content !== "string") {
-      return failure(HOST_UNAVAILABLE, "memory export unavailable");
+      return failure(HOST_UNAVAILABLE, "Panel export unavailable");
     }
+    const limit = 8 * 1024 * 1024;
     try {
-      const blob = new Blob([data.content], { type: "application/json" });
-      if (blob.size > 8 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "memory export is too large");
-      return downloadBlob(blob, "aleph-memory.json");
+      let blob, filename;
+      if (kind === "memory") {
+        blob = new Blob([data.content], { type: "application/json" });
+        filename = "aleph-memory.json";
+      } else if (data.format === "svg") {
+        blob = new Blob([data.content], { type: "image/svg+xml" });
+        filename = "aleph-canvas.svg";
+      } else if (data.format === "png" && data.content.length <= 4 * Math.ceil(limit / 3)) {
+        const bytes = Uint8Array.from(atob(data.content), (character) => character.charCodeAt(0));
+        blob = new Blob([bytes], { type: "image/png" });
+        filename = "aleph-canvas.png";
+      } else {
+        return failure(HOST_UNAVAILABLE, "Invalid Canvas export");
+      }
+      if (blob.size > limit) return failure(HOST_UNAVAILABLE, "Panel export is too large");
+      return downloadBlob(blob, filename);
     } catch {
-      return failure(HOST_UNAVAILABLE, "memory export unavailable");
+      return failure(HOST_UNAVAILABLE, "Panel export unavailable");
     }
   }
 
@@ -799,7 +813,9 @@ export async function createHost(player, env = globalThis) {
         case "aleph.downloadArtifact":
           return downloadArtifact(data);
         case "aleph.saveMemoryExport":
-          return saveMemoryExport(data);
+          return saveGeneratedExport(data, "memory");
+        case "aleph.saveCanvasExport":
+          return saveGeneratedExport(data, "canvas");
         case "aleph.voice.availability":
         case "aleph.voice.capture":
         case "aleph.voice.finish":

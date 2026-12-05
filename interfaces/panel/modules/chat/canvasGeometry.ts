@@ -1,0 +1,23 @@
+type Bounds = { x: number; y: number; w: number; h: number };
+
+export function presentationViewport(slide: Bounds, viewport: { width: number; height: number }) {
+  if (slide.w <= 0 || slide.h <= 0 || viewport.width <= 0 || viewport.height <= 0) return { scale: 1, x: 0, y: 0 };
+  const scale = Math.min(viewport.width / slide.w, viewport.height / slide.h);
+  return { scale, x: (viewport.width - slide.w * scale) / 2 - slide.x * scale,
+    y: (viewport.height - slide.h * scale) / 2 - slide.y * scale };
+}
+
+export function playableDeckFrames<T extends Bounds & { id: string; type: string }>(ids: string[], shapes: T[]): T[] {
+  return ids.flatMap(id => {
+    const frame = shapes.find(shape => shape.id === id && shape.type === "frame" && shape.w > 0 && shape.h > 0);
+    return frame ? [frame] : [];
+  });
+}
+
+export function moveDeckSlide(ids: string[], index: number, direction: -1 | 1): string[] | null {
+  const target = index + direction;
+  if (index < 0 || index >= ids.length || target < 0 || target >= ids.length) return null;
+  const next = [...ids];
+  [next[index], next[target]] = [next[target], next[index]];
+  return next;
+}

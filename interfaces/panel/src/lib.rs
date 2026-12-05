@@ -513,9 +513,35 @@ type FileSaveFuture =
 use aleph_protocol::artifact::ArtifactSource;
 
 type ArtifactSaver = fn(String, String, ArtifactSource) -> FileSaveFuture;
-type MemoryExportSaver = fn(String) -> FileSaveFuture;
+type PanelExportSaver = fn(PanelExport, Vec<u8>) -> FileSaveFuture;
 static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
-static MEMORY_EXPORT_SAVER: std::sync::OnceLock<MemoryExportSaver> = std::sync::OnceLock::new();
+static PANEL_EXPORT_SAVER: std::sync::OnceLock<PanelExportSaver> = std::sync::OnceLock::new();
+const MAX_PANEL_EXPORT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub enum PanelExport {
+    Memory,
+    CanvasPng,
+    CanvasSvg,
+}
+
+impl PanelExport {
+    pub fn filename(self) -> &'static str {
+        match self {
+            Self::Memory => "aleph-memory.json",
+            Self::CanvasPng => "aleph-canvas.png",
+            Self::CanvasSvg => "aleph-canvas.svg",
+        }
+    }
+}
+
+async fn save_panel_export(kind: PanelExport, bytes: Vec<u8>) -> Result<bool, String> {
+    if bytes.len() > MAX_PANEL_EXPORT_BYTES {
+        return Err("Panel export is too large".into());
+    }
+    let saver = PANEL_EXPORT_SAVER.get().ok_or("Native file saving is unavailable")?;
+    saver(kind, bytes).await
+}
 
 async fn save_artifact(
     session_key: String,
@@ -533,8 +559,8 @@ pub fn install_artifact_saver(saver: ArtifactSaver) {
     let _ = ARTIFACT_SAVER.set(saver);
 }
 
-pub fn install_memory_export_saver(saver: MemoryExportSaver) {
-    let _ = MEMORY_EXPORT_SAVER.set(saver);
+pub fn install_panel_export_saver(saver: PanelExportSaver) {
+    let _ = PANEL_EXPORT_SAVER.set(saver);
 }
 
 /// The Panel model the TSX shell reads: projection, layout and its edits.
@@ -711,14 +737,27 @@ impl PanelModel {
         ARTIFACT_SAVER.get().is_some()
     }
 
-    pub fn native_memory_export_available() -> bool {
-        MEMORY_EXPORT_SAVER.get().is_some()
+    pub fn native_export_available() -> bool {
+        PANEL_EXPORT_SAVER.get().is_some()
     }
 
     /// Returns false if the user cancels the native save dialog.
     pub async fn save_native_memory_export(content: String) -> Result<bool, String> {
-        let saver = MEMORY_EXPORT_SAVER.get().ok_or("Native file saving is unavailable")?;
-        saver(content).await
+        save_panel_export(PanelExport::Memory, content.into_bytes()).await
+    }
+
+    pub async fn save_native_canvas_export(format: String, content: String) -> Result<bool, String> {
+        use base64::Engine;
+        match format.as_str() {
+            "svg" => save_panel_export(PanelExport::CanvasSvg, content.into_bytes()).await,
+            "png" if content.len() <= 4 * MAX_PANEL_EXPORT_BYTES.div_ceil(3) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(content)
+                    .map_err(|_| "Invalid PNG encoding")?;
+                save_panel_export(PanelExport::CanvasPng, bytes).await
+            }
+            _ => Err("Invalid Canvas export".into()),
+        }
     }
 
     /// Returns false if the user cancels the native save dialog.

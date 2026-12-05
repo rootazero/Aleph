@@ -15,6 +15,7 @@
       "aleph.viewer.authenticated", "aleph.viewer.stop",
       "aleph.downloadArtifact",
       "aleph.saveMemoryExport",
+      "aleph.saveCanvasExport",
       "aleph.voice.availability", "aleph.voice.capture", "aleph.voice.finish", "aleph.voice.cancel",
       "aleph.voice.vadReply", "aleph.voice.play", "aleph.voice.stop"
     ],

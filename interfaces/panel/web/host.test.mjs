@@ -280,7 +280,7 @@ test("conversation download saves the returned file only on the current connecti
   assert.equal(saved.length, 1);
 });
 
-test("memory export downloads only local JSON on a connected visible page", async () => {
+test("generated exports download typed local files on a connected visible page", async () => {
   const { player, env, socket } = harness();
   const filenames = [];
   const blobs = [];
@@ -304,13 +304,22 @@ test("memory export downloads only local JSON on a connected visible page", asyn
   assert.equal(blobs[0].type, "application/json");
   assert.equal(await blobs[0].text(), args.content);
   assert.equal((await host.call("aleph.saveMemoryExport", { content: "记".repeat(3_000_000) })).error.code, -32090);
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+  assert.deepEqual(await host.call("aleph.saveCanvasExport", { format: "svg", content: svg }), { ok: true });
+  assert.equal(blobs[1].type, "image/svg+xml");
+  assert.equal(await blobs[1].text(), svg);
+  assert.deepEqual(await host.call("aleph.saveCanvasExport", { format: "png", content: "iVBORw0KGgo=" }), { ok: true });
+  assert.equal(blobs[2].type, "image/png");
+  assert.deepEqual(new Uint8Array(await blobs[2].arrayBuffer()), Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10));
+  assert.equal((await host.call("aleph.saveCanvasExport", { format: "png", content: "!*" })).error.code, -32090);
+  assert.equal((await host.call("aleph.saveCanvasExport", { format: "html", content: svg })).error.code, -32090);
   env.document.visibilityState = "hidden";
   assert.equal((await host.call("aleph.saveMemoryExport", args)).error.code, -32090);
   env.document.visibilityState = "visible";
   socket().drop();
   assert.equal((await host.call("aleph.saveMemoryExport", args)).error.code, -32090);
-  assert.deepEqual(filenames, ["aleph-memory.json"]);
-  assert.deepEqual(urls, ["blob:export"]);
+  assert.deepEqual(filenames, ["aleph-memory.json", "aleph-canvas.svg", "aleph-canvas.png"]);
+  assert.deepEqual(urls, Array(3).fill("blob:export"));
 });
 
 test("archive download assembles scoped chunks and discards an interrupted save", async () => {
