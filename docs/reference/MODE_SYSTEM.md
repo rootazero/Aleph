@@ -1,4 +1,4 @@
-# MODE_SYSTEM.md — 会话使用模式 Chat / Work / Code (Session Mode System)
+# 会话模式 / Session modes · Chat, Work, Code, Design
 
 > 2026-07-21 落地（v1）；同日 v2 深化轮（Workflow 调研 4 路 + 审计 3 路 + 对抗验证，
 > 19 项确认发现全部修复/落地）。Spec 与 v1 调研母本见
@@ -6,22 +6,16 @@
 
 ## 1. 是什么 (What)
 
-一根**用户显式选择**的会话级旋钮 `SessionMode { Chat, Work, Code }`（默认 `Work`），
-与 `ExecTier`（自治/审批）、`ThinkLevel`（推理深度）**完全正交**的第三孪生（这一族现共五根，见下）。
-模式**不授予、不拒绝任何权限**——安全永远归 exec tier × `tool_permissions` × sandbox；
-模式改变的是工具**呈现面的资源分配**与 prompt 语域，让 agent 在不同工作形态下更高效：
+`SessionMode` 提供 Chat、Work、Code、Design，默认 Work。模式影响下一轮的工具呈现和提示语，执行权限由 `ExecTier`、`tool_permissions` 和沙箱裁决。
 
-| | chat 聊天 | work 工作（默认） | code 编码 |
-|---|---|---|---|
-| 定位 | 轻量对话 / 问答 / 记忆 | 多步骤知识工作、交付物 | 软件开发 |
-| schema 常驻核 | 默认核 − dev 工具（bash/code_exec/file_write/file_edit/file_ops 折叠为占位，`get_tool_schema` 按需取回；code_check 走整族延迟不进减表） | `[tools] core` 原样（**字节等价旧行为**） | 默认核 + `apply_patch`/`ctx_search` |
-| 整族延迟（deferred，`tool_search` 可发现+晋升） | desktop/browser/team/task/node/arena/生成族/cron/automation/heartbeat/goal/loop/workflow/google_meet/hub/clawhub/skill_install·manage/a2a/acp/gateway_route/apply_patch/code_check/strategy/vault_store/session_collaborate·turn 族 + 精确名 media/media_send | 无 | desktop/google_meet/生成族 + 精确名 media/media_send |
-| prompt | `Usage mode: chat …` 一行 | `Usage mode: work …` 一行（deliverable-first 语域） | `Usage mode: code …` 一行（技术细节欢迎语域） |
-| Panel 右栏 | 三档相同：产物面板（交付物置顶 / 附件 / 工作区文件），不随模式变化 |||
+`SessionMode` offers Chat, Work, Code, and Design, with Work as the default. Mode shapes the next turn’s tool presentation and prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.
 
-> ⚠️ **右栏一行的订正（2026-07-26）**：上表此前写「chat 不自动驱动 / work live-follow Plan / code live-follow 工具·diff」，那描述的是**已删除的** `components/inspector/`。右栏现在是产物面板（FEATURE_LOCATOR §6.7），**不按模式分化**——模式只管工具呈现面，不管右栏渲染什么。
->
-> **`artifact_publish` 三档常驻**（不在任何 defer 表里，`session_mode.rs` 的两处测试钉住）：把成品交到用户手里在 chat 里同样是合法结局（"帮我写成一份报告"），而它的 schema 只有一个小对象。
+| | chat 聊天 | work 工作（默认） | code 编码 | design 设计 |
+|---|---|---|---|---|
+| 定位 / Workflow | 对话与记忆 / Conversation and memory | 多步骤工作与交付 / Multi-step work and deliverables | 软件开发 / Software development | 视觉需求、预览、迭代与交付 / Visual brief, preview, iteration, and delivery |
+| 工具呈现 / Tool presentation | 开发和操作类工具按需发现 / Discover development and operational tools on demand | 标准目录 / Standard catalog | `apply_patch`、`ctx_search` 常驻 / Keeps both in the initial catalog | 预览、Canvas、文件编辑和发布工具常驻 / Keeps preview, canvas, editing, and publishing in the initial catalog |
+
+`artifact_publish` 在所有模式保留。`tool_search` 可晋升延迟工具。右栏继续展示当前会话的产物和 Canvas。 / Every mode retains `artifact_publish`. `tool_search` can promote deferred tools. The workspace continues to show the conversation’s artifacts and canvas. [设计工作流 / Design workflow](DESIGN_WORKFLOW.md)
 
 **匹配语义（v2）**：族条目在 `_` 词边界匹配（`matches_family`——`desktop` 命中 `desktop`/`desktop_som`，
 永不命中 `desktops`；`goal` 不误伤 `goals_list`）；**MCP 限定名（`{server}__{tool}`）整体豁免**内建表
@@ -103,29 +97,11 @@ whenToUse 目录（chat=快问答 / work=通用多步 / code=repo 工程）+ "�
 + "用户要求才调用、任务明显超出当前模式时可**建议**"（Roo whenToUse + Cline 提案语义收敛）；
 并已入 `default_core_tools`（schema 常驻）。
 
-**全局默认**：`PoliciesConfig.mode`（`[policies] mode = "chat|work|code"`），
-`config.get_tool_permissions` 响应携带 `mode` + `modes`（与 tier 同一 fetch 同一解码器），
-`config.update_tool_permissions` 接受 `mode` 部分更新。
+**全局默认 / Global default** — `[policies] mode` 接受 `chat`、`work`、`code` 或 `design`。`config.get_tool_permissions` 提供 `mode` 与 `modes`，`config.update_tool_permissions` 更新默认值。 / `config.get_tool_permissions` projects the default and catalog. `config.update_tool_permissions` updates the default.
 
-**Panel**（`interfaces/webchat/`）：`interfaces/webchat/src/platform/wide/views/chat/mode_picker.rs`（composer pill，exec_tier_picker
-克隆；mode presets 空=旧核→整体隐藏）+ `interfaces/webchat/src/components/mode_labels.rs`（i18n 显式 match，未知 id 降级裸 id）+
-`ChatState.session_mode`（会话覆盖，5 生命周期位点 + SessionSnapshot）+ **`ChatState.global_mode`**
-（全局默认镜像，picker fetch 喂入，全局态不随 clear_session 清空、不进快照）+ locales
-`settings.policies.mode_*`（en/zh）。**载运纪律（v2 P1 修复）**：4 条 send 路径（typed / queue-flush /
-听写 voice / 沉浸 voice）只在**首条消息**（`session_key` 为 None）载运 mode——会话存在后 store 权威，
-每次重发 pill 缓存值会以 request 优先级**静默回滚**模型的 `session_set_mode` 切换；live 会话的 pill
-切换直接走 `sessions.patch`。**回同步**：`chat_sidebar.rs` 的 Effect 监听会话列表刷新，把当前会话行的
-mode/exec_tier 覆盖值回写 `chat.session_mode`/`session_exec_tier`（`session_set_mode` / 外部 patch →
-`run.session_updated` → 列表刷新 → pill 与右栏读到真值）。**侧栏**：会话行显式覆盖时渲染 mode 徽标；
-重选还原不变。**team chat**：mode/tier 两 pill 隐藏（team send 不携带、session_key 已清、写不进）。
-**Settings→Policies**：全局 `[policies] mode` 三卡选择器（`ToolPermissionsApi::set_mode`，tier 孪生面板面）。
-**右栏：模式不再分派（锚点订正 2026-07-27）**——此处此前写「`state/layout.rs::follow_plan` +
-`events.rs` 的 `tool_call_started` 按有效模式分派（chat=不驱动 / work=有计划后 follow Plan /
-code=follow 工具）」。那套 live-follow 是**上下文检查器**时代的东西，随 `components/inspector/`
-在产物面板重构（§6.8）中整体删除；右栏不再通过这两个旧 follow 开关分派。
-右栏是产物面板，内容＝「这次会话产出了什么」，与会话模式正交：模式只做**工具呈现面**的静态分区，
-不改右栏。`events.rs` 的 `tool_call_started` 也不再碰右栏状态（2026-07-27 round-3 一并撤掉了它
-残留的徽标计数，见 FEATURE_LOCATOR §6.8）。
+**Panel 与 TUI / Panel and TUI** — NSH Panel 的撰写器通过 `ChatSessionOptions.tsx` 展示模式。`commands.list` 将 Core 模式投影为类型化命令。Panel 和 TUI 支持 `/chat`、`/work`、`/code`、`/design`、`/mode <id>` 和 `/mode default`。裸 `/mode` 显示模式选项。未发送的会话暂存设置，首条消息携带它。已有会话写入 `sessions.patch`，随后回读 `chat.history`；会话更新事件触发其他客户端回读。Core 与轮次准入同步，活跃轮次返回 `SESSION_BUSY`。模型工具 `session_set_mode` 可为下一轮写入模式。
+
+The NSH Panel composer presents modes through `ChatSessionOptions.tsx`. `commands.list` projects typed mode actions into Panel and TUI. The four direct aliases and `/mode <id>` set a mode, `/mode default` clears the override, and bare `/mode` shows the choices. Unsaved conversations carry the draft setting on their first send. Saved conversations patch and read back the session, and session events synchronize other clients. Core coordinates user writes with run admission and returns `SESSION_BUSY` during an active run. The model tool `session_set_mode` can set the next turn’s mode. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs) · [Design workflow](DESIGN_WORKFLOW.md)
 
 **团队 run 钉 Work，不继承全局。** 成员 run 不是用户会话（无 composer、无 pill），
 留空会落到全局 `[policies] mode`——`chat` 档把 `task`/`team` 整族 defer 掉，正好是

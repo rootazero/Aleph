@@ -182,11 +182,13 @@ impl GatewayServer {
                 }
             }),
         )?;
-        let backend = RouteBackend::Provider(Arc::new(ProviderViewerBackend {
+        let backend = Arc::new(ProviderViewerBackend {
             runtime,
             previews: previews.clone(),
             resources: lifecycle.resources().clone(),
-        }));
+        });
+        self.register_design_preview(issuer.clone(), backend.clone());
+        let backend = RouteBackend::Provider(backend);
         let producer = Arc::new(BrowserLiveProducer::with_provider_previews(
             lifecycle.clone(),
             previews,

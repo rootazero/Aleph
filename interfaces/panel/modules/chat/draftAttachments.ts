@@ -1,12 +1,27 @@
 import { cleanup, Picker, signal } from "nsh";
+import type { DesignCapture } from "./DesignPreview";
 
 export const MAX_ATTACHMENT_COUNT = 10;
 export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
-type DraftFile = {
-  id: number;
-  file: File;
-};
+type DraftFile = { id: number } & ({ file: File } | { capture: DesignCapture });
+
+export function draftAttachmentName(entry: DraftFile) {
+  return "file" in entry ? entry.file.name : entry.capture.locator;
+}
+
+export function draftAttachmentImage(entry: DraftFile) {
+  return "capture" in entry && entry.capture.screenshot.status === "image"
+    ? `data:image/jpeg;base64,${entry.capture.screenshot.jpeg_base64}` : null;
+}
+
+function attachmentBytes(entry: DraftFile) {
+  if ("file" in entry) return entry.file.size;
+  const screenshot = entry.capture.screenshot;
+  if (screenshot.status !== "image") return 0;
+  const data = screenshot.jpeg_base64;
+  return data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
 
 export function encodeBase64(bytes: Uint8Array) {
   const chunks: string[] = [];
@@ -24,6 +39,8 @@ export function createDraftAttachments(active: () => boolean) {
   let nextId = 0;
   let disposed = false;
   const isCurrent = () => !disposed && active();
+  const remainingBytes = (entries: DraftFile[]) => MAX_ATTACHMENT_BYTES -
+    entries.reduce((total, entry) => total + attachmentBytes(entry), 0);
   cleanup(() => { disposed = true; });
 
   function replace(next: DraftFile[]) {
@@ -39,15 +56,15 @@ export function createDraftAttachments(active: () => boolean) {
   async function choose() {
     const saved = files();
     const remainingFiles = MAX_ATTACHMENT_COUNT - saved.length;
-    const remainingBytes = MAX_ATTACHMENT_BYTES - saved.reduce((total, { file }) => total + file.size, 0);
-    if (picking() || remainingFiles <= 0 || remainingBytes <= 0 || !isCurrent()) return;
+    const bytes = remainingBytes(saved);
+    if (picking() || remainingFiles <= 0 || bytes <= 0 || !isCurrent()) return;
     const started = generation;
     picking.set(true);
     error.set(null);
     try {
-      const picked = await Picker.pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: remainingBytes });
+      const picked = await Picker.pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: bytes });
       if (!isCurrent() || started !== generation) return;
-      let budget = remainingBytes;
+      let budget = bytes;
       let omitted = false;
       const added: DraftFile[] = [];
       for (const { file } of picked) {
@@ -69,18 +86,43 @@ export function createDraftAttachments(active: () => boolean) {
 
   return {
     files, error, picking, clear, replace, choose, active: isCurrent,
-    available: () => files().length < MAX_ATTACHMENT_COUNT &&
-      files().reduce((total, { file }) => total + file.size, 0) < MAX_ATTACHMENT_BYTES,
+    available: () => files().length < MAX_ATTACHMENT_COUNT && remainingBytes(files()) > 0,
+    addDesignCapture(capture: DesignCapture) {
+      const entry = { id: nextId + 1, capture };
+      const saved = files();
+      if (!isCurrent() || picking() || saved.length >= MAX_ATTACHMENT_COUNT || attachmentBytes(entry) > remainingBytes(saved)) return false;
+      ++nextId;
+      files.set([...saved, entry]);
+      return true;
+    },
+    withDesignFeedback(text: string) {
+      const captures = files().flatMap((entry) => {
+        if (!("capture" in entry)) return [];
+        const { locator, page_url, bounds, screenshot } = entry.capture;
+        return [{ locator, page_url, bounds, screenshot: screenshot.status === "image" ? captureName(entry.id) : null }];
+      });
+      return captures.length ? `${text}\n\nSelected prototype elements (CSS pixels):\n${JSON.stringify(captures, null, 2)}` : text;
+    },
     remove: (id: number) => {
       files.set(files().filter((entry) => entry.id !== id));
       error.set(null);
     },
     async payload() {
-      return Promise.all(files().map(async ({ file }) => ({
-        name: file.name,
-        mime_type: file.type || "application/octet-stream",
-        data: encodeBase64(new Uint8Array(await file.arrayBuffer())),
-      })));
+      return (await Promise.all(files().map(async (entry) => {
+        if ("file" in entry) {
+          const { file } = entry;
+          return { name: file.name, mime_type: file.type || "application/octet-stream",
+            data: encodeBase64(new Uint8Array(await file.arrayBuffer())) };
+        }
+        const screenshot = entry.capture.screenshot;
+        return screenshot.status === "image"
+          ? { name: captureName(entry.id), mime_type: "image/jpeg", data: screenshot.jpeg_base64 }
+          : null;
+      }))).filter((attachment) => attachment !== null);
     },
   };
+}
+
+function captureName(id: number) {
+  return `design-element-${id}.jpg`;
 }

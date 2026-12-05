@@ -243,6 +243,9 @@ impl Drop for ChatRunInlineAttempt<'_> {
 ///     adapter.execute(request, agent, emitter).await
 /// }
 /// ```
+#[derive(Debug)]
+pub struct SessionBusy;
+
 #[async_trait]
 pub trait ExecutionAdapter: Send + Sync {
     /// Execute a run request with the given agent and event emitter.
@@ -407,6 +410,13 @@ pub trait ExecutionAdapter: Send + Sync {
     /// run registry (mocks, `SimpleExecutionEngine`) — the same degradation
     /// [`Self::running_sessions`] already makes, and it reads as "no live turn
     /// to join", which is the honest answer for an engine that cannot tell.
+    async fn lock_idle_session(
+        &self,
+        _session_key: &str,
+    ) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, SessionBusy> {
+        Ok(None)
+    }
+
     fn active_run_for_session(&self, _session_key: &str) -> Option<String> {
         None
     }

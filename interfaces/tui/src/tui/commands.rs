@@ -61,6 +61,11 @@ pub(super) async fn send_to_agent(
         // This client is listening for interactive events on the same Gateway.
         // Without a channel, Core correctly treats the turn as unreachable.
         channel: Some("cli:tui".into()),
+        mode: state
+            .session_key
+            .is_empty()
+            .then(|| current_knob_value(state, SlashKnob::Mode))
+            .flatten(),
         ..AgentRunRequest::default()
     };
     match client
@@ -113,6 +118,22 @@ pub(super) async fn dispatch_gateway_text(
     text: &str,
     err_label: &str,
 ) {
+    if let Some(slash) = text.trim().strip_prefix('/') {
+        let (name, arguments) = command_tree::split_palette_input(slash);
+        let action = state
+            .gateway_commands
+            .iter()
+            .find(|entry| entry.name.eq_ignore_ascii_case(name))
+            .and_then(|entry| entry.mode_action.clone());
+        if let Some(aleph_protocol::commands::ModeAction::Set { id }) = action {
+            if arguments.is_empty() {
+                execute_knob(state, client, SlashKnob::Mode, Some(id)).await;
+            } else {
+                state.add_system_message(format!("Usage: /{name}"));
+            }
+            return;
+        }
+    }
     match BtwTurn::resolve(text) {
         Some(turn) if !turn.promote => {
             state.open_btw(turn.question);
@@ -1989,6 +2010,20 @@ async fn execute_knob(
     knob: SlashKnob,
     value: Option<String>,
 ) {
+    let modes = state
+        .gateway_commands
+        .iter()
+        .filter_map(|entry| match &entry.mode_action {
+            Some(aleph_protocol::commands::ModeAction::Set { id }) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let mode_choices = modes.join("|");
+    let choices = if knob == SlashKnob::Mode && !mode_choices.is_empty() {
+        mode_choices.as_str()
+    } else {
+        knob.choices()
+    };
     let Some(value) = value else {
         let current = current_knob_value(state, knob).map_or_else(
             || "follows the global default".to_string(),
@@ -1998,10 +2033,26 @@ async fn execute_knob(
             "/{cmd} — {purpose}. Currently {current}. Usage: /{cmd} {choices}              (or /{cmd} default to follow the global policy).",
             cmd = knob.command(),
             purpose = knob.purpose(),
-            choices = knob.choices(),
+            choices = choices,
         ));
         return;
     };
+
+    let stored = (value != "default").then(|| value.clone());
+    if knob == SlashKnob::Mode {
+        if stored
+            .as_deref()
+            .is_some_and(|id| !modes.is_empty() && !modes.contains(&id))
+        {
+            state.add_system_message(format!("Usage: /mode {choices}|default"));
+            return;
+        }
+        if state.session_key.is_empty() && (stored.is_none() || !modes.is_empty()) {
+            state.record_local_knob(knob, stored);
+            state.add_system_message(format!("/mode queued for the first message: {value}."));
+            return;
+        }
+    }
 
     if state.session_key.is_empty() {
         state.add_system_message(format!(
@@ -2026,9 +2077,36 @@ async fn execute_knob(
         .call::<_, Value>("sessions.patch", Some(params))
         .await
     {
-        Ok(_) => {
-            let stored = (value != "default").then(|| value.clone());
-            state.record_local_knob(knob, stored);
+        Ok(reply) => {
+            if knob == SlashKnob::Mode {
+                let key = state.session_key.clone();
+                if reply.get("updated").and_then(Value::as_bool) != Some(true)
+                    || reply.get("session_key").and_then(Value::as_str) != Some(key.as_str())
+                {
+                    state.add_system_message("Could not confirm the mode change.".into());
+                    return;
+                }
+                match read_session_mode(client, &key).await {
+                    Ok(confirmed) if confirmed == stored => {
+                        state.record_local_knob(knob, confirmed)
+                    }
+                    Ok(confirmed) => {
+                        state.record_local_knob(knob, confirmed);
+                        state.add_system_message(
+                            "The conversation has a different mode. Check /mode and retry.".into(),
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        state.add_system_message(format!(
+                            "Could not confirm the mode change: {error}"
+                        ));
+                        return;
+                    }
+                }
+            } else {
+                state.record_local_knob(knob, stored);
+            }
             let shown = if value == "default" {
                 "the global default".to_string()
             } else {
@@ -2038,6 +2116,25 @@ async fn execute_knob(
         }
         Err(e) => state.add_system_message(format!("/{} error: {e}", knob.command())),
     }
+}
+
+pub(super) async fn read_session_mode(
+    client: &AlephClient,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let result = client
+        .call::<_, Value>(
+            "chat.history",
+            Some(json!({"session_key": key, "limit": 1})),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let snapshot = result
+        .get("session")
+        .and_then(|value| serde_json::from_value::<SessionSnapshot>(value.clone()).ok())
+        .filter(|snapshot| snapshot.session_key == key)
+        .ok_or_else(|| "missing conversation settings".to_string())?;
+    Ok(snapshot.mode)
 }
 
 /// The knob's current value as the attach snapshot last reported it.

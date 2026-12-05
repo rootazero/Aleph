@@ -1106,6 +1106,13 @@ async fn main_loop<'c>(
                     &mut replay_sequence,
                 );
             }
+            Action::RefreshSessionMode(key) => {
+                if key == state.session_key {
+                    if let Ok(mode) = commands::read_session_mode(client, &key).await {
+                        state.record_local_knob(slash::SessionKnob::Mode, mode);
+                    }
+                }
+            }
             Action::GatewayCommand(text) => {
                 state.ctrl_c_count = 0;
 

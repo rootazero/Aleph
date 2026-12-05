@@ -4,7 +4,7 @@ import type { PanelSdk } from "../../shell/sdk";
 import { ComposerPopover, composerActionClass } from "./ComposerPopover";
 
 const LABELS: Record<string, [string, string]> = {
-  chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"],
+  chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"], design: ["设计", "Design"],
   on: ["开启", "On"], off: ["关闭", "Off"],
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
 };
@@ -18,6 +18,7 @@ export function ChatSessionOptions(props: {
   kind: SessionOption;
   value: string | null;
   select: (value: string | null) => Promise<boolean>;
+  inherited?: (value: string | null) => void;
   disabled: boolean;
   chinese: boolean;
 }) {
@@ -43,7 +44,9 @@ export function ChatSessionOptions(props: {
       if (request !== generation || !props.sdk.active()) return;
       const choices = catalog?.[CATALOG_KEYS[props.kind]];
       if (!Array.isArray(choices)) throw new Error("Missing session options");
-      options.set({ choices, inherited: catalog?.[props.kind] ?? null });
+      const inherited = catalog?.[props.kind] ?? null;
+      options.set({ choices, inherited });
+      props.inherited?.(inherited);
     } catch {
       if (request === generation && props.sdk.active()) failed.set(true);
     }

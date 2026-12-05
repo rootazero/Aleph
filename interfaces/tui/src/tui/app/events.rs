@@ -623,9 +623,17 @@ impl AppState {
                 Action::None
             }
 
-            // The picker fetches sessions.list each time it opens. Run and
-            // history events update the transcript through their own paths.
-            StreamEvent::SessionUpdated { .. } => Action::None,
+            StreamEvent::SessionUpdated {
+                session_key,
+                origin_run_id,
+                ..
+            } => {
+                if self.session_key == session_key && origin_run_id.is_none() {
+                    Action::RefreshSessionMode(session_key)
+                } else {
+                    Action::None
+                }
+            }
 
             // A room peer's message became a transcript row. Session-keyed and
             // run-less by design: the run that produced it is somebody else's,
