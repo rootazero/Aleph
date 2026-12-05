@@ -13,7 +13,7 @@ async fn repository() -> (tempfile::TempDir, Checkout) {
     git(root, &["init", "--quiet"]).await;
     git(root, &["config", "user.email", "worker@test.invalid"]).await;
     git(root, &["config", "user.name", "Worker Candidate Test"]).await;
-    std::fs::write(root.join(".gitignore"), "ignored.txt\n").unwrap();
+    std::fs::write(root.join(".gitignore"), "ignored*.txt\n").unwrap();
     std::fs::write(root.join("tracked.txt"), "base\n").unwrap();
     git(root, &["add", "."]).await;
     git(root, &["commit", "--no-gpg-sign", "-m", "base"]).await;
@@ -29,7 +29,15 @@ async fn snapshot_includes_committed_dirty_and_binary_changes() {
         .unwrap();
     let root = worker.path();
     std::fs::write(root.join("tracked.txt"), "committed\n").unwrap();
+    std::fs::write(
+        root.join("ignored-committed.txt"),
+        "committed ignored file\n",
+    )
+    .unwrap();
+    git(root, &["add", "-f", "ignored-committed.txt"]).await;
     git(root, &["commit", "--no-gpg-sign", "-am", "worker progress"]).await;
+    std::fs::write(root.join("ignored-staged.txt"), "staged ignored file\n").unwrap();
+    git(root, &["add", "-f", "ignored-staged.txt"]).await;
     std::fs::write(root.join("new.bin"), [0, 255, 42, 0]).unwrap();
     std::fs::write(root.join("ignored.txt"), "leave outside the candidate\n").unwrap();
     let before = git(root, &["write-tree"]).await;
@@ -42,21 +50,30 @@ async fn snapshot_includes_committed_dirty_and_binary_changes() {
     let text = std::str::from_utf8(&candidate.patch).unwrap();
     assert!(text.contains("+committed"));
     assert!(text.contains("GIT binary patch"));
+    assert!(text.contains("+committed ignored file"));
+    assert!(text.contains("+staged ignored file"));
     assert!(!text.contains("ignored.txt"));
     assert_ne!(candidate.tree, before);
     worker.cleanup().await.unwrap();
 
-    use crate::capability::code_workers::apply::{ApplyError, applied, apply};
+    use crate::capability::code_workers::apply::{applied, apply, ApplyError};
 
     assert!(!applied(&base.root, &base, &candidate.tree).await.unwrap());
     let untracked = base.root.join("local.txt");
     std::fs::write(&untracked, "unsaved user data").unwrap();
     assert!(matches!(
-        apply(&base.root, &base, &candidate).await,
+        apply(&base.root, &base, &candidate, &Default::default()).await,
         Err(ApplyError::Dirty)
     ));
     std::fs::remove_file(untracked).unwrap();
-    apply(&base.root, &base, &candidate).await.unwrap();
+    let cancelled = tokio_util::sync::CancellationToken::new();
+    cancelled.cancel();
+    assert!(matches!(
+        apply(&base.root, &base, &candidate, &cancelled).await,
+        Err(ApplyError::Cancelled)
+    ));
+    let cancel = tokio_util::sync::CancellationToken::new();
+    apply(&base.root, &base, &candidate, &cancel).await.unwrap();
     assert!(applied(&base.root, &base, &candidate.tree).await.unwrap());
     std::fs::write(base.root.join("tracked.txt"), "new user edit").unwrap();
     assert!(!applied(&base.root, &base, &candidate.tree).await.unwrap());

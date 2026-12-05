@@ -146,6 +146,21 @@ impl ToolRegistry for BuiltinToolRegistry {
                     .call_json(arguments)
                     .await
             }),
+            crate::capability::code_workers::START => Box::pin(async move {
+                crate::capability::code_workers::CodeWorkerStart
+                    .call_json(arguments)
+                    .await
+            }),
+            crate::capability::code_workers::STATUS => Box::pin(async move {
+                crate::capability::code_workers::CodeWorkerStatus
+                    .call_json(arguments)
+                    .await
+            }),
+            crate::capability::code_workers::APPLY => Box::pin(async move {
+                crate::capability::code_workers::CodeWorkerApply
+                    .call_json(arguments)
+                    .await
+            }),
             "code_check" => {
                 Box::pin(async move { self.code_check_tool.call_json(arguments).await })
             }

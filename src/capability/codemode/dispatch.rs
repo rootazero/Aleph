@@ -30,6 +30,7 @@ use super::runtime::{CodeModeRuntime, CodeModeSession, HostOperation, HostReply,
 pub(crate) const NAME: &str = "codemode";
 const MAX_IN_FLIGHT: usize = 4;
 
+#[derive(Clone)]
 pub(crate) struct Invocation {
     pub tools: Arc<ScopedToolService>,
     pub cancel: CancellationToken,
@@ -48,6 +49,12 @@ pub(crate) async fn with_invocation<T>(
         Some(invocation) => INVOCATION.scope(invocation, operation).await,
         None => operation.await,
     }
+}
+
+pub(crate) fn current_invocation() -> Result<Invocation> {
+    INVOCATION
+        .try_with(Clone::clone)
+        .map_err(|_| AlephError::tool("Code Mode requires an admitted Code session turn"))
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -72,15 +79,11 @@ impl AlephTool for CodeModeTool {
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         static RUNTIME: LazyLock<CodeModeRuntime> = LazyLock::new(CodeModeRuntime::new);
-        let (tools, cancel, deadline) = INVOCATION
-            .try_with(|invocation| {
-                (
-                    invocation.tools.clone(),
-                    invocation.cancel.clone(),
-                    invocation.deadline,
-                )
-            })
-            .map_err(|_| AlephError::tool("Code Mode requires an admitted Code session turn"))?;
+        let Invocation {
+            tools,
+            cancel,
+            deadline,
+        } = current_invocation()?;
         if crate::tools::execution_journal::ExecutionJournal::in_handler().is_none() {
             return Err(AlephError::tool("Code Mode requires an execution journal"));
         }

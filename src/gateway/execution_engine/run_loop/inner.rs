@@ -153,7 +153,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             &entries,
                             &mut loop_registry_inner,
                             |name, source| {
-                                if name == crate::capability::codemode::NAME
+                                if crate::capability::codemode::is_code_only_tool(name)
                                     && session_mode != SessionMode::Code
                                 {
                                     return None;

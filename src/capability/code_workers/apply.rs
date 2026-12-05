@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use super::candidate::{CandidateDiff, CandidateError, Checkout, git_bytes, git_oid};
+use tokio_util::sync::CancellationToken;
+
+use super::candidate::{git_bytes, git_oid, CandidateDiff, CandidateError, Checkout};
 
 const STATUS_LIMIT: usize = 64 * 1024;
 
@@ -16,6 +18,8 @@ pub(super) enum ApplyError {
     Dirty,
     #[error("candidate patch cannot be applied to the target")]
     Conflict,
+    #[error("cancelled before the candidate write began")]
+    Cancelled,
     #[error("could not establish the target state after the write began")]
     Uncertain,
 }
@@ -69,6 +73,7 @@ pub(super) async fn apply(
     root: &Path,
     base: &Checkout,
     candidate: &CandidateDiff,
+    cancel: &CancellationToken,
 ) -> Result<(), ApplyError> {
     verify_identity(&Checkout::resolve(root).await?, base)?;
     if !status(root).await?.is_empty() {
@@ -96,6 +101,9 @@ pub(super) async fn apply(
     verify_identity(&Checkout::resolve(root).await?, base)?;
     if !status(root).await?.is_empty() {
         return Err(ApplyError::Dirty);
+    }
+    if cancel.is_cancelled() {
+        return Err(ApplyError::Cancelled);
     }
     let write = git_bytes(
         root,

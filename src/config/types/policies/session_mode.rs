@@ -51,6 +51,9 @@ const CODE_CORE_ADD: &[&str] = &[
     "apply_patch",
     "ctx_search",
     crate::capability::codemode::NAME,
+    crate::capability::code_workers::START,
+    crate::capability::code_workers::STATUS,
+    crate::capability::code_workers::APPLY,
 ];
 
 /// Tool *families* deferred out of the initial tool list in Chat mode. An
