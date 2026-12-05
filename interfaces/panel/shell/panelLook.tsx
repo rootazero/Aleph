@@ -6,7 +6,7 @@ export const PANEL_NAVIGATION = "shrink-0 border-r border-sidebar-border bg-side
 export const PANEL_CONTENT = "min-w-0 flex-1 bg-background";
 export const PANEL_HEADING = "text-2xl font-semibold text-foreground";
 export const PANEL_FIELD = "rounded-(--radius) border border-input bg-background px-2 py-1.5 text-sm text-foreground focus-visible:border-ring";
-export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 hover:bg-accent focus-visible:border-ring disabled:opacity-40";
+export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 text-foreground hover:bg-accent focus-visible:border-ring disabled:opacity-40";
 
 export function SidebarAction(props: {
   label: string;

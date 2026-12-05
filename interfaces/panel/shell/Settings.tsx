@@ -321,7 +321,7 @@ export function Settings(props: {
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
         <If when={sdk && shows("plugins")}>
-          {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}
+          {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
       </View>
