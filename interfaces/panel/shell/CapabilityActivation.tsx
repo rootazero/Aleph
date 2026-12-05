@@ -6,7 +6,7 @@ import {
   type CapabilitySetting,
 } from "./capabilitySettings";
 
-export function createCapabilitySettings(sdk: PanelSdk) {
+export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean = () => true) {
   const items = signal<CapabilitySetting[]>([]);
   const loading = signal(true);
   const loadError = signal("");
@@ -17,6 +17,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   let revision = 0;
   let reloadPending = false;
   const refresh = async () => {
+    if (!canLoad()) return;
     if (writing()) {
       reloadPending = true;
       return;
@@ -37,21 +38,28 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       if (active && request === revision) loading.set(false);
     }
   };
-  const set = async (item: CapabilitySetting, enabled: boolean) => {
-    if (!item.editable || writing() || loadError()) return;
+  const setWithReceipt = async (item: CapabilitySetting, enabled: boolean) => {
+    if (!item.editable) throw new Error("This capability setting is not editable.");
+    if (writing()) throw new Error("Another capability setting is being saved.");
+    if (loadError()) throw new Error(loadError());
     writing.set(item.id);
     notice.set(null);
     ++revision;
     try {
       const receipt = await setCapabilitySetting(sdk, item, enabled);
-      if (!active) return;
+      if (!active) throw new Error("Capability settings are no longer active.");
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
       notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      return receipt;
     } catch (error) {
-      if (!active) return;
-      const conflict = capabilityRevisionConflict(error);
-      notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
-      reloadPending = true;
+      if (active) {
+        const conflict = capabilityRevisionConflict(error);
+        const methodUnsupported = error instanceof RpcError && error.code === -32601;
+        if (methodUnsupported) unsupported.set(true);
+        notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
+        reloadPending = !methodUnsupported;
+      }
+      throw error;
     } finally {
       if (active) {
         writing.set(null);
@@ -62,15 +70,22 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       }
     }
   };
-  const unsubscribe = sdk.on("config.changed", () => void refresh());
-  const unsubscribeStale = sdk.on("connection.stale", () => void refresh());
+  const set = async (item: CapabilitySetting, enabled: boolean) => {
+    try {
+      await setWithReceipt(item, enabled);
+    } catch {
+      // The notice and authoritative readback are owned by setWithReceipt.
+    }
+  };
+  const unsubscribe = sdk.on("config.changed", () => { if (canLoad()) void refresh(); });
+  const unsubscribeStale = sdk.on("connection.stale", () => { if (canLoad()) void refresh(); });
   cleanup(() => {
     active = false;
     unsubscribe();
     unsubscribeStale();
   });
-  void refresh();
-  return { items, loading, loadError, unsupported, writing, notice, refresh, set };
+  if (canLoad()) void refresh();
+  return { items, loading, loadError, unsupported, writing, notice, refresh, set, setWithReceipt };
 }
 
 export type CapabilitySettingsModel = ReturnType<typeof createCapabilitySettings>;
@@ -80,6 +95,7 @@ export function CapabilityActivation(props: {
   kinds: readonly string[];
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
+  onSet?: (item: CapabilitySetting, enabled: boolean) => void | Promise<unknown>;
 }) {
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
   const state = (item: CapabilitySetting) => {
@@ -101,7 +117,7 @@ export function CapabilityActivation(props: {
       <Each of={selected()} key={(item) => item.id}>
         {(item) => (
           <View class="gap-1">
-            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
+            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => { if (props.onSet) void props.onSet(item(), checked); else void props.model.set(item(), checked); }}>
               <Text>{item().label}</Text>
             </Checkbox>
             <Text class="text-muted-foreground">{state(item())}</Text>

@@ -1701,6 +1701,169 @@ test("Gateway channels surface a refused pairing rejection", async () => {
   expect(app.shows("sender-1")).toBe(true);
 });
 
+test("Skills opens passively before loading Capability settings", async () => {
+  let catalog = "dormant";
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [], catalog }),
+    "skills.refresh": () => { catalog = "ready"; return { skills: [{ id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph", scope: "system", disabled: false, eligible: true }] }; },
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(0);
+  await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "skills.refresh")).toBe(0);
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(0);
+  await app.press("Refresh skill status");
+  await app.waitFor("Fixture skill");
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(1);
+});
+
+test("Skills activates with the observed Capability revision", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph",
+    scope: "system", disabled: false, eligible: true,
+  };
+  const item = {
+    id: "skill:fixture-skill", kind: "skill", category: "skills", label: "Fixture activation",
+    origin: "Aleph", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "fixture-revision",
+  };
+  let current = { ...item };
+  let writes = 0;
+  const base = gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "capabilities.settings.list": () => ({ items: [{ ...current }] }),
+    "skills.update": () => { throw new Error("modern activation must not use skills.update"); },
+  });
+  const app = await openPanel({ host: { handlers: {
+    ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "capabilities.settings.set") return base["aleph.rpc"](call);
+      writes += 1;
+      if (writes === 2) {
+        current = { ...current, configured_enabled: true, effective_enabled: true, runtime_state: "enabled", revision: "fixture-current" };
+        return { error: { code: -32602, message: "Conflict", data: { kind: "revision_conflict" } } };
+      }
+      current = { ...current, configured_enabled: false, effective_enabled: false, revision: "fixture-next" };
+      return { result: { item: current, outcome: "applied" } };
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("label:Open skill fixture-skill");
+  await app.waitFor("Fixture activation");
+  await app.press("Fixture activation");
+  await app.waitFor("Disabled");
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+    { id: "skill:fixture-skill", enabled: false, revision: "fixture-revision" },
+  ]);
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "skills.update")).toBe(0);
+  await app.press("Fixture activation");
+  await app.waitFor("This setting changed. Review its current value and try again.");
+  await app.waitFor("Aleph · enabled");
+  expect(rpcParams(app, "capabilities.settings.set")).toEqual([
+    { id: "skill:fixture-skill", enabled: false, revision: "fixture-revision" },
+    { id: "skill:fixture-skill", enabled: true, revision: "fixture-next" },
+  ]);
+  expect(rpcCalls(app, "skills.update")).toBe(0);
+
+  const missing = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await missing.press("label:Settings");
+  await missing.press("label:Settings page: Skills");
+  await missing.press("label:Open skill fixture-skill");
+  await missing.waitFor("This skill has no editable activation setting.");
+  expect(missing.shows("Disable skill")).toBe(false);
+  expect(rpcCalls(missing, "skills.update")).toBe(0);
+
+  const legacy = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "skills.update": (params) => ({ skill: { ...skill, disabled: !(params as { enabled: boolean }).enabled } }),
+  }) } });
+  await legacy.press("label:Settings");
+  await legacy.press("label:Settings page: Skills");
+  await legacy.press("label:Open skill fixture-skill");
+  await legacy.waitFor("Disable skill");
+  await legacy.press("Disable skill");
+  await legacy.waitFor("Enable skill");
+  expect(rpcParams(legacy, "skills.update").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { skill_id: "fixture-skill", enabled: false },
+  ]);
+
+  const setUnsupportedBase = gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+    "skills.update": (params) => ({ skill: { ...skill, disabled: !(params as { enabled: boolean }).enabled } }),
+  });
+  const setUnsupported = await openPanel({ host: { handlers: {
+    ...setUnsupportedBase,
+    "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "capabilities.settings.set"
+      ? { error: { code: -32601, message: "method unavailable" } }
+      : setUnsupportedBase["aleph.rpc"](call),
+  } } });
+  await setUnsupported.press("label:Settings");
+  await setUnsupported.press("label:Settings page: Skills");
+  await setUnsupported.press("label:Open skill fixture-skill");
+  await setUnsupported.waitFor("Fixture activation");
+  await setUnsupported.press("Fixture activation");
+  await setUnsupported.waitFor("Enable skill");
+  expect(rpcParams(setUnsupported, "skills.update").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { skill_id: "fixture-skill", enabled: false },
+  ]);
+});
+
+test("Skills reconciles changes on the current connection", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph",
+    scope: "system", disabled: false, eligible: true,
+  };
+  let finishWrite!: (value: unknown) => void;
+  const writing = new Promise((resolve) => { finishWrite = resolve; });
+  let finishRead!: (value: unknown) => void;
+  const reading = new Promise((resolve) => { finishRead = resolve; });
+  let statuses = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => {
+      statuses += 1;
+      if (statuses === 2) return reading;
+      return { skills: [{ ...skill, scope: statuses > 2 ? "tool" : "system" }], catalog: "ready" };
+    },
+    "skills.update": (params) => {
+      const change = params as { scope: string };
+      if (change.scope === "standalone") return writing;
+      return { skill: { ...skill, scope: change.scope } };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("label:Open skill fixture-skill");
+  await app.waitFor("Disable skill");
+  const change = app.press("label:Set skill scope standalone");
+  await app.waitUntil(() => rpcCalls(app, "skills.update") === 1);
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  finishWrite({ skill: { ...skill, scope: "standalone" } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  expect(app.shows("Scope: standalone")).toBe(true);
+  finishRead({ skills: [{ ...skill, scope: "tool" }], catalog: "ready" });
+  await app.waitFor("Scope: tool");
+  await app.waitFor("Loading skill status…", { state: "gone" });
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  await app.press("label:Set skill scope system");
+  await app.waitFor("Scope: system");
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  expect(rpcCalls(app, "skills.update")).toBe(2);
+
+});
+
 test("Gateway skills confirm each administrator change from the current status", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
@@ -1723,7 +1886,7 @@ test("Gateway skills confirm each administrator change from the current status",
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
-  await app.press("Open skill settings");
+  await app.press("Refresh skill status");
   await app.press("label:Open skill fixture-skill");
   await app.press("Disable skill");
   await app.waitFor("Enable skill");
@@ -1738,7 +1901,7 @@ test("Gateway skills confirm each administrator change from the current status",
   const keys = writes.map((write) => write.idempotency_key);
   expect(keys.every((key) => typeof key === "string" && key.length > 0)).toBe(true);
   expect(new Set(keys).size).toBe(2);
-  expect(rpcParams(app, "skills.refresh")).toHaveLength(3);
+  expect(rpcParams(app, "skills.refresh")).toHaveLength(1);
   await app.press("text:Install dependency: Fixture binary");
   await app.waitFor("Skill dependency installed and status refreshed.");
   expect(rpcParams(app, "skills.status")).toHaveLength(1);
@@ -1788,13 +1951,13 @@ test("Gateway Skills keeps inventory after install and removal refusals", async 
     source_label: "Fixture", scope: "system", disabled: false, eligible: true,
   };
   const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
     "skills.refresh": () => ({ skills: [{ ...skill }] }),
     "skills.install": () => new FixtureRefusal("Fixture install refused"),
     "skills.remove": () => new FixtureRefusal("Fixture removal refused"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
-  await app.press("Open skill settings");
   await app.waitFor("Fixture skill");
   await app.type("label:Skill source URL or path", "https://skills.invalid/repository.git");
   await app.press("Install skills");
@@ -1822,15 +1985,15 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
-  await app.press("Open skill settings");
+  await app.press("Refresh skill status");
   await app.waitFor("Fixture skill");
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "other" } });
-  expect(rpcCalls(app, "skills.status")).toBe(0);
+  expect(rpcCalls(app, "skills.status")).toBe(1);
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   await app.waitFor("The Skills provider is unavailable. Check the selected provider revision and try refreshing.");
   expect(app.shows("Fixture skill")).toBe(false);
   expect(rpcCalls(app, "skills.refresh")).toBe(1);
-  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "skills.status")).toBe(2);
 });
 
 test("Gateway memory persists enablement and keeps configured and effective state distinct", async () => {

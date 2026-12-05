@@ -147,7 +147,7 @@ export function Settings(props: {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
-  const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
+  const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels") && props.section() !== "skills"
     ? createCapabilitySettings(sdk) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
   const showsChannels = () => shows("channels") || channelPlatform() !== "";
@@ -307,7 +307,7 @@ export function Settings(props: {
         <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
-        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("plugins")}>
           {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}
         </If>
