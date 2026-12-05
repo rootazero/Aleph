@@ -67,8 +67,8 @@ function recordTopicFrames(page, topic) {
   return frames;
 }
 
-async function graphPixel(canvas, [r, g, b]) {
-  return canvas.evaluate((element, [red, green, blue]) => {
+async function graphPixel(canvas, [r, g, b], margin = 0) {
+  return canvas.evaluate((element, [red, green, blue, padding]) => {
     const { width, height } = element;
     const context = element.getContext('2d');
     if (!context || !width || !height) return null;
@@ -78,11 +78,12 @@ async function graphPixel(canvas, [r, g, b]) {
       if (pixels[i] !== red || pixels[i + 1] !== green || pixels[i + 2] !== blue) continue;
       const x = (i / 4) % width;
       const y = Math.floor(i / 4 / width);
+      if (x < width * padding || x >= width * (1 - padding) || y < height * padding || y >= height * (1 - padding)) continue;
       return { x: bounds.left + (x + 0.5) / width * bounds.width,
         y: bounds.top + (y + 0.5) / height * bounds.height };
     }
     return null;
-  }, [r, g, b]);
+  }, [r, g, b, margin]);
 }
 
 async function sampleZoomFrames(page) {
@@ -160,6 +161,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
   await page.screenshot({ path: shot('memory-nebula') });
   step('nebula_zoom_frame_sample', await sampleZoomFrames(page));
   await page.getByLabel('Zoom in').click();
+  await waitForGraphPaint();
   const point = await graphPixel(canvas, [0x93, 0xc5, 0xfd]);
   assert.ok(point, 'the zoomed canvas must contain rendered nodes');
   const graphResponseCount = frames.filter(({ request }) => request.method === 'graph.query').length;
@@ -167,9 +169,10 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
   await page.getByText('Loading graph…').waitFor({ state: 'hidden' });
   assert.equal(frames.filter(({ request }) => request.method === 'graph.query').length, graphResponseCount + 1);
   await expectGraphPixel();
+  await waitForGraphPaint();
   const refreshedPoint = await graphPixel(canvas, [0x93, 0xc5, 0xfd]);
   assert.ok(refreshedPoint && Math.hypot(point.x - refreshedPoint.x, point.y - refreshedPoint.y) <= 1,
-    'same-window refresh should retain the zoomed camera');
+    `same-window refresh should retain the zoomed camera (${JSON.stringify({ point, refreshedPoint })})`);
   await canvas.evaluate((element) => {
     const context = element.getContext('2d');
     const stroke = context.stroke;
@@ -184,7 +187,10 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
       return stroke.apply(this, args);
     };
   });
-  await page.mouse.click(point.x, point.y);
+  // The inspector can resize the canvas. Pick inside it so edges stay visible.
+  const interiorPoint = await graphPixel(canvas, [0x93, 0xc5, 0xfd], 0.2);
+  assert.ok(interiorPoint, 'the zoomed canvas must contain an interior node');
+  await page.mouse.click(interiorPoint.x, interiorPoint.y);
   await page.waitForFunction(() => {
     const canvas = document.querySelector('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
     const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
@@ -227,6 +233,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     await page.getByText('Show sources', { exact: true }).click();
     await page.getByText('reference/nebula-001', { exact: true }).waitFor();
     await page.getByText('reference/nebula-000 · Available', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
   }
   await orgNote.click();
   await page.getByText('Organization twin.', { exact: false }).waitFor();
@@ -249,6 +256,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     ]);
     await page.screenshot({ path: shot('memory-note-sources-narrow') });
     step('memory_note_sources', { width: 390, partitions: ['main__u-owner', 'main'], statuses: ['available', 'unavailable'] });
+    await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
     const decisions = () => provenance().filter(({ request }) => request.params.kind === 'write_decision');
     assert.equal(decisions().length, 0);
     await page.getByText('Show write decisions', { exact: true }).click();
@@ -355,6 +363,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
   if (fixture.nebula === 'normal') {
     const total = 102 + Number(Boolean(fixture.project_memory)) + Number(Boolean(fixture.memory_raw));
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
     await page.getByText('Browse notes', { exact: true }).click();
     await page.getByText(`1–30 of ${total}`, { exact: true }).waitFor();
     await page.getByText('Next notes', { exact: true }).click();
@@ -377,6 +386,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     assert.equal(details.at(-1).response.result.node.agent_id, note.agent_id);
     await page.screenshot({ path: shot('memory-vault-narrow') });
     step('memory_vault_pagination', { total, pages: pages.length, narrowWidth: 390 });
+    await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
     await page.getByText('Show graph', { exact: true }).click();
     await page.setViewportSize({ width: 1100, height: 720 });
     await input.fill('nebula-098');
@@ -402,6 +412,13 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
       { agent_id: 'main__u-owner', node_id: 'reference/nebula-qa-renamed' },
     ]);
     step('memory_nebula_write_loop');
+  }
+
+  // Let the renderer present the updated canvas before reading its pixels.
+  async function waitForGraphPaint() {
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
   }
 
   async function expectGraphPixel() {
@@ -1708,12 +1725,15 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   });
   assert.ok(sends[0].response.result.run_id);
   // The fixture provider bills 100 prompt and 12 output tokens for this turn.
-  const occupancy = page.getByText(/^112 \/ [\d,]+ tokens$/, { exact: true });
+  const occupancy = page.getByText('112 / 512,000 tokens', { exact: true });
   const contextButton = page.getByRole('button', { name: 'Context', exact: true });
   assert.equal(context.length, 0, 'Context must be read on demand');
+  await page.screenshot({ path: shot('chat-context-vial') });
+  const contextStarted = performance.now();
   await contextButton.click();
   await occupancy.waitFor();
   await page.getByText(/^Last measured request · turn \d+$/).waitFor();
+  const contextReadyMs = Math.round(performance.now() - contextStarted);
   assert.equal(context.length, 1);
   await page.screenshot({ path: shot('chat-model-narrow') });
   step('chat_model', { narrowWidth: 390, model: choice.model, provider: choice.provider });
@@ -1730,7 +1750,7 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   await contextButton.waitFor();
   assert.ok(chat.slice(historyStart).some(({ request, response }) => request.method === 'chat.history' &&
     request.params?.session_key === sessionKey && response.result?.messages?.some((row) =>
-      row.role === 'assistant' && row.context_tokens === 112 && row.context_window > 0)),
+      row.role === 'assistant' && row.context_tokens === 112 && row.context_window === 512000)),
   'Expected the original session and persisted measurement after reopening');
   assert.equal(context.length, 1, 'Reopening a conversation must not fetch Context');
   await contextButton.click();
@@ -1762,7 +1782,8 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   assert.equal(await occupancy.count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Refresh Context', exact: true }).count(), 0);
   assert.equal(context.length, 3);
-  step('chat_context', { narrowWidth: 390, sessionKey, ...counts, reads: context.length, removedOnNewConversation: true });
+  step('chat_context', { narrowWidth: 390, sessionKey, ...counts, usedTokens: 112, windowTokens: 512000,
+    reads: context.length, contextReadyMs, removedOnNewConversation: true });
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
 }
@@ -1792,8 +1813,7 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   assert.equal(sends[0].request.params.session_key, sessionKey);
   assert.equal(sends[0].response.result.session_key, sessionKey);
   const beforeReopen = history().length;
-  await page.getByLabel('Open Projects', { exact: true }).click();
-  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByRole('button', { name: 'Back to project', exact: true }).click();
   await page.getByText('Open project chat', { exact: true }).click();
   await transcript.getByText(reply, { exact: true }).waitFor();
   assert.equal(claims().length, 2);
@@ -2816,8 +2836,7 @@ async function run(fixturePath) {
     const moveUp = page.getByLabel('Move Capabilities up');
     await moveUp.waitFor();
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
-    // The first entry cannot move further; extra presses are harmless.
-    for (let position = 1; position < menuSize; position += 1) {
+    for (let position = 1; position < menuSize && await moveUp.isEnabled(); position += 1) {
       await moveUp.click();
     }
     await page.getByLabel('Hide Sessions').click();

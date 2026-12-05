@@ -852,10 +852,10 @@ test("an ordinary Web entry preserves the saved active tab", async () => {
     "aleph.initialRoute": () => null,
     "aleph.navigate": () => ({ result: null }),
   } } });
-  await app.waitFor("enabled · classic Panel only");
+  await app.waitFor("enabled · Gateway Web");
   expect(app.texts()).not.toContain("Gateway: healthy");
   await app.host.send("aleph.route.changed", null);
-  expect(app.texts()).toContain("enabled · classic Panel only");
+  expect(app.texts()).toContain("enabled · Gateway Web");
   expect(app.texts()).not.toContain("Gateway: healthy");
 });
 
@@ -2862,6 +2862,11 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.waitFor("Open project chat");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  await app.press("Back to project");
+  await app.waitFor("Open project chat");
+  expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }, { id: project.id }]);
+  await app.press("Open project chat");
+  await app.waitFor("label:Message");
   await app.type("label:Message", "/work");
   await app.submit("label:Message");
   await app.waitFor("Mode · Work");
@@ -2869,7 +2874,7 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.type("label:Message", "First project turn");
   await app.press("Send");
-  expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }]);
+  expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }, { id: project.id }]);
   expect(rpcParams(app, "chat.history")[0]).toMatchObject({ session_key: key, room_project_id: project.id });
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn", mode: "work" });
 
@@ -3437,6 +3442,7 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   expect(rpcParams(app, "memory.trace")).toEqual([
     { agent_id: last.agent_id, target: last.id, kind: "note", max_results: 20, exact_partition: true },
   ]);
+  await app.press("Back to notes");
   await app.press("Primary Agent");
   await app.press("Other Agent");
   await app.waitFor("0 notes");
@@ -3614,7 +3620,7 @@ test("Nebula opens exact search addresses without assuming graph membership", as
   expect(app.texts()).not.toContain("Edit Markdown");
 });
 
-test("Nebula keeps a conflicting Markdown draft and retries with an explicit revision", async () => {
+test("Compact Nebula keeps a conflicting Markdown draft and retries with an explicit revision", async () => {
   const node = { id: "concept/note", path: "concept/note", tags: [], link_count: 0, agent_id: "org-a", name: "Draft target", category: "concept" };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["graph.mutate_note"] } };
   const attempts: Record<string, unknown>[] = [];
@@ -3626,7 +3632,7 @@ test("Nebula keeps a conflicting Markdown draft and retries with an explicit rev
     "graph.node_detail": () => ({ node, content, revision, backlinks: [] }),
   });
   const read = handlers["aleph.rpc"];
-  const app = await openPanel({ host: { handlers: { ...handlers,
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: { ...handlers,
     "aleph.rpc": (call: { method: string; params: Record<string, unknown> }) => {
       if (call.method !== "graph.mutate_note") return read(call);
       attempts.push(call.params);
@@ -3640,10 +3646,12 @@ test("Nebula keeps a conflicting Markdown draft and retries with an explicit rev
       return { result: { address: { agent_id: node.agent_id, node_id: node.id }, status: "updated" } };
     },
   } } });
-  await app.waitFor("label:Open Memory Nebula");
-  await app.press("label:Open Memory Nebula");
+  await app.press("label:More");
+  await app.press("label:More: Memory Nebula");
   await app.waitFor("Draft target");
   await app.press("Draft target");
+  await app.waitFor("Back to notes");
+  expect(app.shows("Fit graph")).toBe(false);
   await app.press("Edit Markdown");
   await app.type("label:Note Markdown", " Draft");
   await app.press("Save");
@@ -3658,6 +3666,8 @@ test("Nebula keeps a conflicting Markdown draft and retries with an explicit rev
   expect(String((attempts[0].action as { content: string }).content)).toContain(" Draft");
   expect(attempts[1]).toMatchObject({ revision: "current", action: attempts[0].action });
   expect(attempts[1].idempotency_key).not.toEqual(attempts[0].idempotency_key);
+  await app.press("Back to notes");
+  await app.waitFor("text:Browse notes");
 });
 
 test("Nebula resumes a partial rename using the original request after opening its destination", async () => {
@@ -3709,7 +3719,7 @@ test("Nebula follows addressed relationships and focuses an off-window note", as
   const root = { id: "concept/root", path: "concept/root", tags: [], link_count: 1, agent_id: "org-a", name: "Root", category: "concept" };
   const neighbor = { ...root, id: "concept/neighbor", path: "concept/neighbor", name: "Neighbor" };
   const target = { agent_id: "org-a", node_id: neighbor.id };
-  const app = await open("./App.tsx", { host: { handlers: gateway({
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
     "graph.query": (params) => (params as { focus?: unknown }).focus
       ? { nodes: [neighbor, root], edges: [], focus: target }
@@ -3746,7 +3756,7 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   let queries = 0;
   let finishFirst!: (response: unknown) => void;
   const firstDetail = new Promise<unknown>((resolve) => { finishFirst = resolve; });
-  const app = await open("./App.tsx", { host: { handlers: gateway({
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
     "graph.query": () => {
       if (++queries === 2) throw new Error("Graph temporarily unavailable");
@@ -4800,6 +4810,59 @@ test("a session opens in chat and its reply streams in, then history takes over"
   await app.waitFor("Stop", { state: "gone" });
   expect(app.texts().filter((text) => text === "Hello, world")).toEqual(["Hello, world"]);
   expect(rpcParams(app, "chat.history").length).toBe(loads + 1);
+});
+
+test("Thought reader switches between the admitted original and translation", async () => {
+  const block = { session_key: "s-1", run_id: "r-1", block_id: "thought-1" };
+  const destination = { label: "Fixture translator", revision: "1" };
+  let releasePending!: () => void;
+  const pendingReceipt = new Promise<void>((resolve) => { releasePending = resolve; });
+  let starts = 0;
+  const { handlers, complete } = chatGateway({
+    "trace.by_runs": () => ({ runs: { "r-1": [{ thought_block_ref: block, text: "Original thought" }] } }),
+    "thought.translation.engines": () => ({ machine: destination }),
+    "thought.translation.start": async () => {
+      if (++starts === 2) await pendingReceipt;
+      return {};
+    },
+    "thought.translation.cancel": () => ({}),
+  });
+  complete("Settled answer");
+  const app = await openChat(handlers);
+  await app.press("Thought blocks");
+  await app.waitFor("Original thought");
+  await app.press("Translate with Fixture translator");
+  const [request] = rpcParams(app, "thought.translation.start");
+  expect(request).toMatchObject({ block, engine: "machine", target: "en", expected_destination: destination });
+  await app.host.send("aleph.event", { topic: "thought.translation.update", data: {
+    request_id: request.request_id, update: { type: "completed", text: "Translated thought" },
+  } });
+  await app.waitFor("Translated thought");
+  expect(app.shows("Original thought")).toBe(true);
+  await app.press("Translation");
+  await app.waitFor("Original thought", { state: "gone" });
+  await app.press("Original");
+  await app.waitFor("Original thought");
+  expect(app.shows("Translated thought")).toBe(false);
+  const starting = app.press("Translate with Fixture translator");
+  await app.waitUntil(() => rpcCalls(app, "thought.translation.start") === 2);
+  const pending = rpcParams(app, "thought.translation.start")[1];
+  const switching = app.press("中文");
+  await app.waitFor("Cancelling translation…");
+  expect(rpcParams(app, "thought.translation.cancel")).toEqual([]);
+  releasePending();
+  await app.waitUntil(() => rpcCalls(app, "thought.translation.cancel") === 1);
+  await starting;
+  await switching;
+  expect(rpcParams(app, "thought.translation.cancel")).toEqual([{ request_id: pending.request_id }]);
+  await app.host.send("aleph.event", { topic: "thought.translation.update", data: {
+    request_id: pending.request_id, update: { type: "completed", text: "Stale English translation" },
+  } });
+  expect(app.shows("Stale English translation")).toBe(false);
+  await app.press("Translate with Fixture translator");
+  expect(rpcParams(app, "thought.translation.start")[2]?.target).toBe("zh");
+  await app.press("Back to conversation");
+  await app.waitFor("Settled answer");
 });
 
 test("an older page failure is retryable without losing the visible transcript", async () => {
