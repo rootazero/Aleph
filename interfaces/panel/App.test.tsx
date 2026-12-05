@@ -1345,8 +1345,7 @@ test("settings embedding distinguishes a started job from completion", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("Open embedding providers");
-  await app.waitFor("Fixture");
+  await app.press("Fixture · Active");
   await app.press("Edit embedding provider");
   await app.clear("label:Embedding provider name");
   await app.type("label:Embedding provider name", "Renamed fixture");
@@ -1360,17 +1359,37 @@ test("settings embedding distinguishes a started job from completion", async () 
   await app.waitFor("Re-embedding started.");
   expect(started).toBe(true);
   expect(app.shows("Re-embedding completed. 4 memories updated.")).toBe(false);
+  await app.press("label:Settings page: Model providers");
+  await app.press("label:Settings page: Embedding");
+  await app.waitFor("Re-embedding in progress · starting");
+  await app.press("Cancel memory re-embedding");
+  await app.waitFor("Cancellation requested; waiting for the job to finish.");
   await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
-    task_id: "job-1", facts_updated: 4, facts_total: 4, errors: [],
+    task_id: "job-other", facts_updated: 99, facts_total: 99, errors: [],
   } });
-  await app.waitFor("Re-embedding completed. 4 memories updated.");
+  expect(app.shows("Re-embedding completed. 99 memories updated.")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.waitFor("Re-embedding live status unknown after disconnect.");
+  await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
+    task_id: "job-1", facts_updated: 4, facts_total: 4, errors: [], cancelled: true,
+  } });
+  await app.waitFor("Re-embedding cancelled.");
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  expect(app.shows("Re-embedding cancelled.")).toBe(false);
 });
 
 
 test("Settings confirms the active embedding provider against the current Core directory", async () => {
   let current = "primary";
   const provider = (id: string, name: string, verified = true) => ({
-    id, name, model: "fixture-embedding", dimensions: 4, enabled: true,
+    id, name, models: ["fixture-embedding"], dimensions: 4, enabled: true,
     verified, is_active: current === id, has_api_key: id === "secondary",
   });
   const app = await openPanel({ host: { handlers: gateway({
@@ -1380,17 +1399,24 @@ test("Settings confirms the active embedding provider against the current Core d
       current = (params as { id: string }).id;
       return { success: true };
     },
+    "memory.reembed": () => new FixtureRefusal("Fixture migration start failed"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("Open embedding providers");
-  await app.waitFor("Primary embedder");
+  await app.waitFor("Primary embedder · Active");
+  await app.press("Secondary embedder");
   await app.waitFor("API key configured");
   await app.press("label:Set Secondary embedder as active embedding provider");
   await app.waitFor("Active embedding provider saved.");
   expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
+  await app.press("Primary embedder");
   await app.waitFor("label:Set Primary embedder as active embedding provider");
+  await app.press("Re-embed memories");
+  await app.waitFor("Could not start memory re-embedding.");
+  await app.press("Retry re-embedding");
+  expect(rpcCalls(app, "memory.reembed")).toBe(2);
+  expect(rpcCalls(app, "embedding_providers.setActive")).toBe(1);
 });
 
 test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
@@ -2012,7 +2038,6 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(rpcCalls(app, "rerank_config.get")).toBe(1);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(0);
   await app.host.send("aleph.route.changed", { settings: "embedding-providers" });
-  await app.press("Open embedding providers");
   await app.waitFor("No configured embedding providers.");
   expect(app.shows("Refresh reranking settings")).toBe(false);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(1);

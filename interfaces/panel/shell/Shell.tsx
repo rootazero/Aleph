@@ -25,6 +25,7 @@ import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
+import { createReembedJob } from "./reembedJob";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -108,8 +109,10 @@ export function Shell() {
   let identity: { endpoint: string; subject: string } | null = null;
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
+  const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
+    reembed.clear();
     gatewayLanguage.set(null);
     intents.clear();
     observationPositions.clear();
@@ -200,6 +203,7 @@ export function Shell() {
     batch(() => {
       if (changed) {
         pendingSend?.(true);
+        if (identity) reembed.interrupt();
         if (!identity || (next.endpoint && next.endpoint !== identity.endpoint)) clearContinuity();
         if (next.state === "connected") {
           if (next.subject !== identity?.subject || next.endpoint !== identity?.endpoint) clearContinuity();
@@ -327,6 +331,10 @@ export function Shell() {
   };
 
   const applyEvent = (event: PanelEvent) => {
+    if (identity && connection().state === "connected") {
+      if (event?.topic === "connection.stale" || event?.topic === "connection.warning") reembed.interrupt();
+      else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
+    }
     if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
         alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
     if (event?.topic === "capabilities.changed" && connection().state === "connected") {
@@ -692,6 +700,7 @@ export function Shell() {
                 labelOf={labelOf}
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
+                reembed={reembed}
                 onGatewayLanguage={(language) => gatewayLanguage.set(language)}
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
