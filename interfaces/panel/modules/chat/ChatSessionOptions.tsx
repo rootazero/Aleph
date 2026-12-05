@@ -2,9 +2,10 @@ import { cleanup, Scroll, signal, Text } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 import { ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { MODE_LABELS } from "./sessionModes";
 
 const LABELS: Record<string, [string, string]> = {
-  chat: ["聊天", "Chat"], work: ["工作", "Work"], code: ["编程", "Code"],
+  ...MODE_LABELS,
   on: ["开启", "On"], off: ["关闭", "Off"],
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
 };
