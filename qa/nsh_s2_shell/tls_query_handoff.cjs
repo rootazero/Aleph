@@ -86,7 +86,7 @@ const BOOKMARK_READS = new Map([
   ['#/settings/acp', 'config.get:acp'],
   ['#/settings/behavior', 'behavior_config.get'],
   ['#/settings/browser', 'browser_config.get'],
-  ['#/settings/channels', 'config.get:channels'],
+  ['#/settings/channels', 'channels.list'],
   ['#/settings/channels/discord', 'config.get:channels'],
   ['#/settings/channels/voice_call', 'config.get:channels'],
   ['#/settings/embedding-providers', 'embedding_providers.list'],
@@ -762,9 +762,9 @@ async function verifyChannels(page, browser, options) {
   });
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(canonical);
-  await expect(page.getByText('Channels loaded.')).toBeVisible();
   await expect(page.getByRole('heading', {name: 'Webhook', exact: true})).toBeVisible();
-  await page.getByLabel('Channel ID', {exact: true}).fill('nsh-webhook-fixture');
+  await page.getByRole('button', { name: 'Add instance', exact: true }).click();
+  await page.locator('input[aria-label="Channel ID"]').fill('nsh-webhook-fixture');
   await page.getByText('Create channel', {exact: true}).click();
   await expect(page.getByRole('heading', {name: 'nsh-webhook-fixture', exact: true})).toBeVisible();
   const secret = page.locator('input[aria-label="Secret"]');
@@ -775,16 +775,15 @@ async function verifyChannels(page, browser, options) {
   await expect(page.getByText('Channel change read back from Core.')).toBeVisible();
   await expect(secret).toHaveValue('');
   await page.reload();
-  await expect(page.getByText('Channels loaded.')).toBeVisible();
-  await page.getByText(/^nsh-webhook-fixture · /).click();
   await expect(callback).toHaveValue('https://example.invalid/nsh-channel');
-  await expect(page.getByText('Sender pairing', {exact: true})).toBeVisible();
-  await page.getByText('Delete channel', {exact: true}).click();
-  await page.getByText('Cancel', {exact: true}).click();
-  await expect(page.getByText(/^nsh-webhook-fixture · /)).toBeVisible();
-  await page.getByText('Delete channel', {exact: true}).click();
-  await page.getByText('Confirm delete channel', {exact: true}).click();
-  await expect(page.getByText(/^nsh-webhook-fixture · /)).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Pairing', exact: true })).toBeVisible();
+  const instance = page.getByRole('button', { name: /^nsh-webhook-fixture · / });
+  await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(instance).toBeVisible();
+  await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(instance).toHaveCount(0);
   assert.deepEqual(failures, []);
   assert.deepEqual(legacyAssets, []);
   return { route, created: true, updated: true, deleted: true, pairingRoster: true, legacyAssets: legacyAssets.length };
@@ -798,14 +797,20 @@ async function verifyDiscord(page) {
   });
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/channels/discord`);
+  await page.getByRole('button', { name: 'Add instance', exact: true }).click();
+  const id = 'nsh-discord-fixture';
+  await page.locator('input[aria-label="Channel ID"]').fill(id);
+  await page.getByRole('button', { name: 'Create channel', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Discord bot', exact: true })).toBeVisible();
-  const token = page.getByLabel('Discord bot token', { exact: true });
+  const token = page.locator('input[aria-label="Bot Token"]');
   await token.fill('short-fixture-token');
   await page.getByRole('button', { name: 'Validate Discord bot', exact: true }).click();
   await expect(page.getByText(/Token too short/)).toBeVisible();
-  await expect(token).toHaveValue('');
   await page.getByRole('button', { name: 'Load Discord servers', exact: true }).click();
-  await expect(page.getByText(/Channel 'discord' not found in registry/)).toBeVisible();
+  await expect(page.getByText(/Channel 'nsh-discord-fixture' not found in registry|Discord channel 'nsh-discord-fixture' is not connected/)).toBeVisible();
+  await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^nsh-discord-fixture · / })).toHaveCount(0);
   assert.deepEqual(legacyAssets, []);
   return { route, invalidTokenRefused: true, unconfiguredChannelRefused: true, legacyAssets: 0 };
 }

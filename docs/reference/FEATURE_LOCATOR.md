@@ -3721,6 +3721,8 @@ On the isolated branch, all 30 Act tests passed. The scoped dispatch suite passe
 
 ### 5.18 频道寻址与通道能力诚实 (Channel Addressing & Capability Honesty)
 
+**NSH 设置入口 / NSH Settings entry.** 桌面和 Web 共用「设置 → 频道 → 平台 → 实例」。[目录契约](../../shared/ui_logic/src/channels.rs) 定义平台和字段，[实例工作台](../../interfaces/panel/shell/GatewayChannels.tsx) 读取运行状态与配置。[配对](../../interfaces/panel/shell/ChannelPairingSettings.tsx)、[Discord](../../interfaces/panel/shell/DiscordChannelSettings.tsx)和[代理绑定](../../interfaces/panel/shell/ChannelAgentBinding.tsx)按所选实例请求 Core。配置保存、Capability 启停和运行时启动或停止分别沿各自的 Core 入口执行。 / Desktop and Web share Settings → Channels → platform → instance. The catalog defines the platforms and fields, and the instance editor reads configuration and runtime status. Pairing, Discord and agent binding target the selected instance. Configuration, Capability activation and runtime lifecycle each use their existing Core entry point. [Configuration and activation / 配置与启停](CAPABILITY_SETTINGS.md#nsh-channel-settings--nsh-频道设置)
+
 **冷声明 / Cold declaration.** `src/config/structs.rs::ChannelInstanceConfig`
 统一判断显式 `enabled=false`；`src/bin/aleph-server/commands/start/builder/subsystems.rs::initialize_channels`
 在 vault 读取和构造前略过该声明。`src/gateway/handlers/channel.rs` 让 `channel.create`
