@@ -10,6 +10,7 @@ import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
 import { GatewayExecution } from "./GatewayExecution";
 import { GatewayGeneral } from "./GatewayGeneral";
+import { LaunchAtLogin } from "./LaunchAtLogin";
 import { GatewayNetwork } from "./GatewayNetwork";
 import { GatewaySecurity } from "./GatewaySecurity";
 import { GatewayPolicies } from "./GatewayPolicies";
@@ -169,6 +170,9 @@ export function Settings(props: {
         </If>
         <If when={sdk && shows("general")}>
           {() => sdk && <GatewayGeneral sdk={sdk} showHeading={false} onLanguage={props.onGatewayLanguage} />}
+        </If>
+        <If when={shows("general")}>
+          <LaunchAtLogin chinese={props.chinese} />
         </If>
         <If when={sdk && shows("browser")}>
           {() => sdk && <GatewayBrowser sdk={sdk} />}

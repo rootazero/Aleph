@@ -36,6 +36,7 @@ use windows as platform;
 const SURFACE: &str = "aleph/panel-surface";
 const TARGET_PROP: &str = "gateway";
 const WINDOW_TOP: &str = "windowTop";
+const AUTOSTART: &str = "autostart";
 
 const PANEL_APP_ID: &str = "com.aleph.panel";
 const BUNDLE: &str = include_str!(concat!(
@@ -189,13 +190,24 @@ pub(crate) fn render(gateway: Option<String>, top: Signal<Option<WindowTop>>) ->
     });
     native(SURFACE)
         .prop(TARGET_PROP, Value::String(gateway.unwrap_or_default()))
-        .on_native_event(move |event: &nsh_core::element::NativeEvent| {
-            if event.name.as_ref() == WINDOW_TOP {
-                if let Ok(chrome) = serde_json::from_value(event.data.clone()) {
-                    top.try_set(Some(chrome));
+        .on_native_event(
+            move |event: &nsh_core::element::NativeEvent| match event.name.as_ref() {
+                WINDOW_TOP => {
+                    if let Ok(chrome) = serde_json::from_value(event.data.clone()) {
+                        top.try_set(Some(chrome));
+                    }
                 }
-            }
-        })
+                AUTOSTART => {
+                    let Ok(id) = serde_json::from_value(event.data.clone()) else {
+                        return;
+                    };
+                    if let Some(host) = SURFACE_HOST.with_borrow(Weak::upgrade) {
+                        host.apply_autostart(id);
+                    }
+                }
+                _ => {}
+            },
+        )
         .flex_1()
         .into_element()
 }
