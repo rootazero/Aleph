@@ -1,9 +1,9 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
-import { cleanup, keymap, Scroll, signal, Text, View } from "nsh";
-import { Button, Input, Slider } from "nsh/base";
-import { PanelModel } from "aleph/panel";
-import { APPLE, type ResolvedKey } from "./commands";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Button, Slider } from "nsh/base";
+import type { BindingProblem } from "./commands";
+import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
 import { CapabilityActivation, createCapabilitySettings } from "./CapabilityActivation";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayBrowser } from "./GatewayBrowser";
@@ -33,15 +33,6 @@ import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsGroup } from "./SettingsControls";
 import type { PanelView } from "./view";
 
-/** One command's row on the Shortcuts list. */
-export type ShortcutRow = {
-  id: string;
-  label: string;
-  resolved: ResolvedKey;
-  /** The platform refused the key (a reserved shortcut such as ⌘Q). */
-  failure: string | null;
-};
-
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -66,11 +57,13 @@ export function Settings(props: {
   onHidden: (key: string, hidden: boolean) => void;
   shortcuts: () => ShortcutRow[];
   labelOf: (id: string) => string;
-  onBinding: (id: string, binding: Binding | null) => void;
+  onBinding: (id: string, binding: Binding | null) => BindingProblem | null;
+  onCaptureFocus: (id: string, focused: boolean) => void;
   gatewaySdk: () => PanelSdk | null;
   gatewayGeneral: GatewayGeneralState;
   onArchiveChatOpened: () => void;
 }) {
+  const activeRecorder = signal<string | null>(null);
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
@@ -176,7 +169,9 @@ export function Settings(props: {
 
         <If when={shows("shortcuts")}>
           <Each of={props.shortcuts()} key={(row) => row.id}>
-            {(row) => <ShortcutEditor row={row} labelOf={props.labelOf} onBinding={props.onBinding} />}
+            {(row) => <ShortcutEditor row={row} chinese={props.chinese} activeRecorder={activeRecorder}
+              onRecord={activeRecorder.set} labelOf={props.labelOf} onBinding={props.onBinding}
+              onCaptureFocus={props.onCaptureFocus} />}
           </Each>
         </If>
         <If when={shows("menu")}>
@@ -213,74 +208,5 @@ export function Settings(props: {
         <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
       </View>
     </Scroll>
-  );
-}
-
-function problemText(row: ShortcutRow, labelOf: (id: string) => string): string | null {
-  const problem = row.resolved.problem;
-  if (problem === "invalid") return "Invalid shortcut";
-  if (problem) return `Conflicts with ${labelOf(problem.conflict)}`;
-  if (row.failure) return `Reserved by the system: ${row.failure}`;
-  return null;
-}
-
-function ShortcutEditor(props: {
-  row: () => ShortcutRow;
-  labelOf: (id: string) => string;
-  onBinding: (id: string, binding: Binding | null) => void;
-}) {
-  const draft = signal("");
-  const invalid = signal(false);
-  const current = () => {
-    const key = props.row().resolved.key;
-    return key ? keymap.label(key) : "None";
-  };
-  // The text is stored as typed (`mod+j`), so it means the same key on the
-  // user's other platforms; it is only checked here.
-  const submit = () => {
-    const text = draft().trim().toLowerCase();
-    if (!text) return;
-    if (PanelModel.normalizeKeystroke(text, APPLE) === null) {
-      invalid.set(true);
-      return;
-    }
-    invalid.set(false);
-    draft.set("");
-    props.onBinding(props.row().id, { key: text });
-  };
-  return (
-    <View class="gap-1">
-      <View class="flex-row items-center gap-2">
-        <Text class="flex-1 text-foreground">{props.row().label}</Text>
-        <Text class="text-muted-foreground">{current()}</Text>
-        <Input
-          value={draft()}
-          onChange={({ value }) => draft.set(value)}
-          onSubmit={submit}
-          placeholder="New shortcut"
-          accessibilityLabel={`Shortcut for ${props.row().label}`}
-          class="w-32 rounded-(--radius) border border-input px-2 py-1 text-foreground"
-        />
-        <Button
-          accessibilityLabel={`Clear shortcut for ${props.row().label}`}
-          onPress={() => props.onBinding(props.row().id, "cleared")}
-          class="px-2"
-        >
-          <Text class="text-foreground">Clear</Text>
-        </Button>
-        <If when={props.row().resolved.source !== "default"}>
-          <Button
-            accessibilityLabel={`Reset shortcut for ${props.row().label}`}
-            onPress={() => props.onBinding(props.row().id, null)}
-            class="px-2"
-          >
-            <Text class="text-foreground">Reset</Text>
-          </Button>
-        </If>
-      </View>
-      <If when={invalid() ? "Invalid shortcut" : problemText(props.row(), props.labelOf)}>
-        {(text) => <Text class="text-destructive">{text()}</Text>}
-      </If>
-    </View>
   );
 }
