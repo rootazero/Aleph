@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Button, Dialog, Input, Switch } from "nsh/base";
 import type { PanelSdk } from "./sdk";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
@@ -37,6 +37,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
   const source = signal("");
   const installSource = signal("");
   const installOpen = signal(false);
+  let installTrigger: ViewRef | undefined;
   const message = signal<Copy | null>(null);
   const failure = signal<Copy | null>(null);
   const confirmation = signal<Confirmation | null>(null);
@@ -54,9 +55,13 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
   }
 
   function closeInstall() {
+    if (!installOpen()) return;
     confirmation.set(null);
     installSource.set("");
     installOpen.set(false);
+    requestAnimationFrame(() => {
+      if (!installOpen() && settings.active()) installTrigger?.focus();
+    });
   }
 
   async function write(operation: PluginOperation, label: Copy) {
@@ -125,7 +130,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
       <Text class={MUTED}>{t("Manage installed plugins and discover more in marketplaces.", "管理已安装插件，或从市场查找更多插件。")}</Text>
       <View class={ACTIONS}>
         <Button class={PANEL_CONTROL} disabled={pending()} onPress={() => void settings.refresh()}><Text>{t("Refresh plugins", "刷新插件")}</Text></Button>
-        <Button class={PANEL_CONTROL} disabled={pending()} onPress={openInstall}><Text>{installTitle()}</Text></Button>
+        <Button ref={ref => { installTrigger = ref; }} class={PANEL_CONTROL} disabled={pending()} onPress={openInstall}><Text>{installTitle()}</Text></Button>
       </View>
       <If when={!installOpen()}>{feedback()}</If>
     </View>
@@ -178,7 +183,8 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
             <If when={plugin().origin !== "claude_cache"}>
               <View class={ACTIONS}>
                 <Button class={PANEL_CONTROL} disabled={blocked()} accessibilityLabel={t(`Update plugin ${plugin().name}`, `更新插件 ${plugin().name}`)}
-                  onPress={() => confirm({ kind: "update", target: target() }, [`Update ${plugin().name}?`, `更新 ${plugin().name}？`], ["Plugin updated.", "插件已更新。"])}><Text>{t("Update", "更新")}</Text></Button>
+                  onPress={() => confirm({ kind: "update", target: { ...target(), marketplace: settings.marketplaceFor(plugin().selector) } },
+                    [`Update ${plugin().name}?`, `更新 ${plugin().name}？`], ["Plugin updated.", "插件已更新。"])}><Text>{t("Update", "更新")}</Text></Button>
                 <If when={props.capabilitySettings.unsupported()}>
                   <Button class={PANEL_CONTROL} disabled={blocked()} onPress={() => void write({ kind: "legacyActivation", target: target(), enabled: !plugin().enabled }, ["Plugin state saved.", "插件状态已保存。"])}>
                     <Text>{plugin().enabled ? t("Disable", "禁用") : t("Enable", "启用")}</Text>
@@ -220,7 +226,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
     </View>
 
     <If when={installOpen()}>
-      <Dialog testID="plugin-install-dialog" class={DIALOG} backdropClass="bg-black/40" accessibilityLabel={installTitle()}
+      <Dialog testID="plugin-install-dialog" role="dialog" class={DIALOG} backdropClass="bg-black/40" accessibilityLabel={installTitle()}
         closeOnEscape={!pending()} closeOnBackdropPress={false} onOpenChange={({ open }) => { if (!open) closeInstall(); }}>
         <Text class={SECTION}>{installTitle()}</Text>
         {feedback()}
@@ -228,7 +234,8 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
           <Button class={PANEL_CONTROL} disabled={pending()} onPress={() => void settings.refresh()}><Text>{t("Refresh plugins", "刷新插件")}</Text></Button>
         </If>
         <Scroll class="min-h-0" scrollbar>
-          <View class="gap-3">
+          <View class="gap-3" captureKeys={pending() ? "none" : ["escape"]}
+            onKeyDown={({ key }) => { if (key === "Escape" && !pending()) closeInstall(); }}>
             <Input class={PANEL_FIELD} accessibilityLabel={t("Plugin install source", "插件安装来源")} value={installSource()}
               placeholder={t("Git URL or marketplace name", "Git URL 或市场中的插件名称")} autoFocus autoCorrect={false}
               onChange={({ value }) => installSource.set(value)} onSubmit={confirmSource} />
@@ -246,7 +253,7 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
             <If when={settings.catalog.data()}>{result => <View class="gap-2">
               <Each of={result().problems} key={problem => problem.marketplace}>{problem => <Text class="text-sm text-destructive">{problem().marketplace} · {problem().reason}</Text>}</Each>
               <Each of={result().plugins} key={offerKey}>{offer => {
-                const installed = () => installedSelectors().has(settings.installedOffers()[offerKey(offer())]);
+                const installed = () => installedSelectors().has(settings.installedOffers()[offerKey(offer())]?.selector ?? "");
                 return <View class={CARD}>
                   <Text class={SECTION}>{[offer().name, offer().version].filter(Boolean).join(" ")}</Text>
                   <Text class={MUTED}>{[offer().marketplace, offer().description].filter(Boolean).join(" · ")}</Text>

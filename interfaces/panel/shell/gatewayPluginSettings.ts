@@ -39,7 +39,8 @@ type Target = { name: string; selector?: string };
 export type PluginOperation =
   | { kind: "install"; source: string }
   | { kind: "installOffer"; name: string; marketplace: string }
-  | { kind: "update" | "uninstall"; target: Target }
+  | { kind: "update"; target: Target & { marketplace?: string } }
+  | { kind: "uninstall"; target: Target }
   | { kind: "legacyActivation"; target: Target; enabled: boolean }
   | { kind: "addMarket"; source: string }
   | { kind: "removeMarket"; name: string }
@@ -112,7 +113,10 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
   const recovery = signal<ResourceKey[]>([]);
   const query = signal("");
   const savedMarkets = signal<Marketplace[]>([]);
-  const installedOffers = signal<Record<string, string>>({});
+  const installedOffers = signal<Record<string, { selector: string; marketplace: string }>>({});
+  const marketplaceFor = (selector?: string) => selector
+    ? Object.values(installedOffers()).find(offer => offer.selector === selector)?.marketplace
+    : undefined;
   let mounted = true;
   const active = () => mounted && sdk.active();
   cleanup(() => { mounted = false; });
@@ -220,8 +224,13 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
       if (!active()) return { kind: "ignored" };
 
       const keys = affected.filter((key) => key !== "catalog" || catalogViewed);
-      if (operation.kind === "installOffer" && selector) {
-        installedOffers.set({ ...installedOffers(), [offerKey(operation)]: selector });
+      const replaced = installing ? selector : operation.kind === "uninstall" ? operation.target.selector : undefined;
+      if (replaced) {
+        const remaining = Object.fromEntries(Object.entries(installedOffers()).filter(([, offer]) => offer.selector !== replaced));
+        if (operation.kind === "installOffer") {
+          remaining[offerKey(operation)] = { selector: replaced, marketplace: operation.marketplace };
+        }
+        installedOffers.set(remaining);
       }
       const results = await Promise.all([
         ...keys.map((key) => read(key, true)),
@@ -241,7 +250,7 @@ export function createGatewayPluginSettings(sdk: PanelSdk, refreshCapabilities?:
     })) ?? { kind: "ignored" };
   }
 
-  return { plugins, markets, catalog, writing, recovery, active, savedMarkets, installedOffers, refresh, search, write, withWrite, reconcileActivation };
+  return { plugins, markets, catalog, writing, recovery, active, savedMarkets, installedOffers, marketplaceFor, refresh, search, write, withWrite, reconcileActivation };
 }
 
 export type GatewayPluginSettings = ReturnType<typeof createGatewayPluginSettings>;
