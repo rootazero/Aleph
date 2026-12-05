@@ -63,6 +63,25 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
+## Channels and Discord Web settings / 频道与 Discord Web 设置
+
+Run both routes at 1100 px and 390 px against a local `aleph-server`, published NSH Web assets, and Chrome. The temporary Gateway uses its own TLS certificate, config and vault. Webhook exercises creation, secret and configuration readback after reload, pairing display, and deletion with confirmation. Discord exercises refusal of an invalid token and a server lookup on an instance that has not started.
+
+在 1100 像素与 390 像素宽度下，用本地 `aleph-server`、发布版 NSH Web 资源和 Chrome 验证两个路由。临时 Gateway 使用独立的 TLS 证书、配置和凭据库。Webhook 场景验证创建、重载后回读配置与凭据状态、配对列表及删除确认。Discord 场景验证无效令牌和未启动实例的服务器查询被拒绝。
+
+```sh
+bash scripts/nsh_web_package.sh
+cargo build --locked -p alephcore --bin aleph-server
+export NODE_PATH=/path/to/node_modules # Contains @playwright/test.
+for settings in channels discord; do
+  for width in 1100 390; do
+    python3 qa/nsh_s2_shell/tls_query_handoff.py target/debug/aleph-server \
+      "interfaces/panel/out-web/Aleph Panel" "/tmp/aleph-${settings}-${width}" \
+      native "$width" --external-assets "--${settings}-settings"
+  done
+done
+```
+
 ## Session Wakeups / 会话唤醒
 
 `verify_loop_wakeups.py --extended` exercises the real Gateway with an isolated model fixture. Its receipt covers same-session wakeups, scoped controls, independent Cron delivery, restart and interrupted-run settlement, typed task events and source withdrawal, workflow, process monitoring, native batches, and Panel's Desktop IPC route. A separate invocation pairs the packaged Web Panel and exercises create, edit, refresh, pause, resume, and stop over V1 with scope and commit notifications checked on the wire.

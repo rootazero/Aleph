@@ -110,11 +110,13 @@ def main():
         if args.acp_settings or args.bookmark_inventory:
             config.write_text(config.read_text().replace('[acp]\nenabled = false',
                                                          '[acp]\nenabled = true', 1))
+        if args.external_assets or args.bookmark_inventory:
+            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1))
         if args.bookmark_inventory:
             # Each original URL starts a new document, then repeats the handshake on reload.
-            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1)
-                              + '\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
-                              + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
+            with config.open('a') as saved:
+                saved.write('\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
+                            + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             proxy = None

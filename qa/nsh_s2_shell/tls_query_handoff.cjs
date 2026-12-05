@@ -765,9 +765,11 @@ async function verifyChannels(page, browser, options) {
   await expect(page.getByRole('heading', {name: 'Webhook', exact: true})).toBeVisible();
   await page.getByRole('button', { name: 'Add instance', exact: true }).click();
   await page.locator('input[aria-label="Channel ID"]').fill('nsh-webhook-fixture');
-  await page.getByText('Create channel', {exact: true}).click();
-  await expect(page.getByRole('heading', {name: 'nsh-webhook-fixture', exact: true})).toBeVisible();
+  await page.getByRole('button', { name: 'Create channel', exact: true }).click();
+  const instance = page.getByRole('button', { name: /^nsh-webhook-fixture · / });
+  await expect(instance).toBeVisible();
   const secret = page.locator('input[aria-label="Secret"]');
+  await expect(secret).toHaveAttribute('type', 'password');
   await secret.fill('isolated-nsh-secret');
   const callback = page.locator('input[aria-label="Callback URL"]');
   await callback.fill('https://example.invalid/nsh-channel');
@@ -776,8 +778,9 @@ async function verifyChannels(page, browser, options) {
   await expect(secret).toHaveValue('');
   await page.reload();
   await expect(callback).toHaveValue('https://example.invalid/nsh-channel');
+  await expect(secret).toHaveValue('');
+  await expect(page.getByText('Credential stored. Leave blank to keep it.', { exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Pairing', exact: true })).toBeVisible();
-  const instance = page.getByRole('button', { name: /^nsh-webhook-fixture · / });
   await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(instance).toBeVisible();
@@ -786,7 +789,7 @@ async function verifyChannels(page, browser, options) {
   await expect(instance).toHaveCount(0);
   assert.deepEqual(failures, []);
   assert.deepEqual(legacyAssets, []);
-  return { route, created: true, updated: true, deleted: true, pairingRoster: true, legacyAssets: legacyAssets.length };
+  return { route, created: true, updated: true, deleted: true, credentialReadback: true, pairingRoster: true, legacyAssets: legacyAssets.length };
 }
 
 async function verifyDiscord(page) {
@@ -939,7 +942,7 @@ async function verifyPhoneAlerts(page) {
     channel: 'chrome', args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`],
   });
   try {
-    const options = { viewport: { width: fixture.width, height: 850 } };
+    const options = { viewport: { width: fixture.width, height: 850 }, locale: 'en-US' };
     const paired = await browser.newContext(options);
     const first = await openBookmark(paired, fixture.operator);
     assert.equal(first.status, 204);
