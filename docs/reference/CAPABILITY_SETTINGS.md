@@ -34,6 +34,16 @@ The same scope and activation rules govern slash suggestions and dispatch. `/mcp
 
 斜杠建议和分流应用同一套作用域与启停规则。`/mcp:<server-id>` 列出该服务可见的工具，操作员可以显式选择工具。`/cron` 与 `/loop` 经内置命令目录解析。TOML 使用条目的 canonical ID，例如在 `[commands.builtin_enabled]` 下用 `"builtin:cron_manage" = false` 禁用 `/cron`。
 
+### NSH channel settings / NSH 频道设置
+
+Open **Settings → Channels** in the shared Web or desktop Panel. The platform catalog links to each platform’s setup and instances. In an instance, the Capability control shows durable enablement and observed admission. Start and Stop operate on the runtime and report its observed state. An empty credential field keeps the stored value. The shared form shows a presence indicator and Core omits credential values from configuration reads.
+
+在 Web 或桌面共享 Panel 打开「设置 → 频道」。平台目录链接到各平台的配置和实例。实例的 Capability 控件显示持久的启用意图和实际准入。启动与停止操作运行时，并回读实际状态。凭据输入留空时保留已有值。共享表单显示凭据存在状态，Core 在配置读取中省略凭据内容。
+
+The Panel reads `config.get` with `{section: "channels", snowflake_ids: "string"}` and saves through `config.patch` with `{path: "channels", channel_id, patch}`. `channel_id` identifies one existing instance literally, including historical IDs containing a dot. Core owns the platform type, enablement and credential-presence fields. Discord channel allowlists preserve decimal IDs end to end. An empty list allows all Discord channels. Pairing and agent binding use their own Core operations. Changing an instance’s agent requires administrator authority.
+
+Panel 用 `{section: "channels", snowflake_ids: "string"}` 调用 `config.get`，用 `{path: "channels", channel_id, patch}` 调用 `config.patch`。`channel_id` 精确定位一个已有实例，也支持含点的旧 ID。平台类型、启用状态和凭据存在字段由 Core 管理。Discord 频道允许列表保留完整十进制 ID，空列表允许所有 Discord 频道。配对与代理绑定使用各自的 Core 操作。修改实例的代理需要管理员权限。
+
 ### Windows verification / Windows 验证
 
 The baseline used the product source at `d30a53fe04`. Both Windows debug binaries used the same loopback Gateway fixture and the same CLI. Each RPC was warmed up five times before fifty measured round trips. The table pools three alternating baseline and feature runs per RPC and uses nearest-rank p95. Startup measures process launch to RPC connection across three launches per build.

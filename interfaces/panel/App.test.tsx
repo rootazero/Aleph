@@ -853,10 +853,10 @@ test("an ordinary Web entry preserves the saved active tab", async () => {
     "aleph.initialRoute": () => null,
     "aleph.navigate": () => ({ result: null }),
   } } });
-  await app.waitFor("enabled · classic Panel only");
+  await app.waitFor("enabled · Gateway Web");
   expect(app.texts()).not.toContain("Gateway: healthy");
   await app.host.send("aleph.route.changed", null);
-  expect(app.texts()).toContain("enabled · classic Panel only");
+  expect(app.texts()).toContain("enabled · Gateway Web");
   expect(app.texts()).not.toContain("Gateway: healthy");
 });
 
@@ -867,6 +867,7 @@ test("layout round-trips through storage", async () => {
   await first.press("label:Settings page: Tab layout");
   await first.press("label:Move Sessions up");
   await first.press("label:Hide Capabilities");
+  await first.waitFor("Tab layout saved");
   const saved = (await first.storage())[LAYOUT_KEY];
   expect(JSON.parse(saved).order.slice(0, 2)).toEqual([
     { plugin_id: "aleph", tab_id: "sessions" },
@@ -878,6 +879,61 @@ test("layout round-trips through storage", async () => {
   await second.waitFor("label:Open Sessions");
   expect(second.count("label:Open Capabilities")).toBe(0);
   expect((await second.storage())[LAYOUT_KEY]).toBe(saved);
+});
+
+test("a failed native layout save survives reconnect and can be retried", async () => {
+  let disk = OVERVIEW_LAYOUT;
+  let fail = false;
+  const connected = { ...CONNECTED, durable_layout_storage: true } as const;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connection": () => connected,
+    "aleph.layout.read": () => disk,
+    "aleph.layout.write": (request: { key: string; value: string }) => {
+      expect(request.key).toBe(LAYOUT_KEY);
+      if (fail) throw new Error("Disk is full");
+      disk = request.value;
+      return null;
+    },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  const enterEditor = async () => {
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Tab layout");
+  };
+  await enterEditor();
+  fail = true;
+  await app.press("label:Hide Capabilities");
+  await app.waitFor("Retry saving tab layout");
+  expect(JSON.parse(disk).hidden).toEqual([]);
+  await app.host.send("aleph.connection", { ...connected, state: "disconnected" });
+  await app.host.send("aleph.connection", connected);
+  await app.waitFor("Gateway: healthy");
+  await enterEditor();
+  await app.waitFor("label:Show Capabilities");
+  fail = false;
+  await app.press("Retry saving tab layout");
+  await app.waitFor("Tab layout saved");
+  expect(JSON.parse(disk).hidden).toEqual([{ plugin_id: "aleph", tab_id: "capabilities" }]);
+});
+
+test("a Dashboard bookmark repairs a corrupt layout even when Overview is already active", async () => {
+  const app = await openPanel({ platform: "web", storage: { [LAYOUT_KEY]: "broken" }, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => ({ section: "overview" }),
+  } } });
+  await app.waitFor("Gateway: healthy");
+  const repaired = JSON.parse((await app.storage())[LAYOUT_KEY]);
+  expect(repaired.active).toEqual({ plugin_id: "aleph", tab_id: "overview" });
+});
+
+test("a settings bookmark uses the connected Gateway language", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.initialRoute": () => ({ settings: "menu" }),
+  } } });
+  await app.waitFor("调整切换器中的页签显隐和顺序。");
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
 });
 
 test("a stored tab the gateway no longer offers renders unavailable", async () => {
@@ -1022,7 +1078,7 @@ test("settings opens the overview and mounts only the selected form", async () =
   expect(rpcCalls(app, "generation_providers.list_presets")).toBe(0);
   await app.press("label:Settings page: General");
   await app.waitFor("Reload configuration");
-  expect(rpcCalls(app, "general_config.get")).toBe(1);
+  expect(rpcCalls(app, "general_config.get")).toBe(2);
   expect(app.shows("label:Settings overview")).toBe(false);
 });
 
@@ -1318,8 +1374,7 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.press("label:Settings");
   const overviewReads = rpcCalls(app, "providers.list");
   await app.press("label:Settings page: Model providers");
-  await app.press("Open model providers");
-  await app.waitFor("Primary provider · Default");
+  await app.waitFor("label:Primary provider · Default");
   await app.press("Secondary provider");
   await app.waitFor("API key configured");
   await app.press("Set default provider");
@@ -1328,31 +1383,33 @@ test("Settings confirms the default provider against the Gateway directory and s
   expect(rpcCalls(app, "providers.list") - overviewReads).toBe(2);
   expect(rpcCalls(app, "providers.get")).toBe(2);
   await app.press("Back to model providers");
-  await app.waitFor("Secondary provider · Default");
+  await app.waitFor("label:Secondary provider · Default");
 });
 
 test("settings providers confirms CRUD and preserves a masked secret", async () => {
   const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
-    models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number }>();
+    models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number;
+    top_p: number; top_k: number; model_defs: { id: string; compat: { vendor_behavior_profile: string } }[] }>();
   const calls: { method: string; params: unknown }[] = [];
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [...current.values()] }),
     "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
     "providers.catalog": () => ({ items: [{ id: "custom", display_name: "Fixture preset", default_model: "model-v1",
-      protocol: "openai", base_url: "https://models.invalid/v1" }] }),
+      protocol: "openai", base_url: "https://models.invalid/v1", aliases: ["source-alias"] }] }),
     "providers.create": (params) => {
       calls.push({ method: "providers.create", params });
       const { name, config } = params as { name: string; config: { protocol: string; base_url?: string; models: string[]; enabled: boolean; api_key?: string } };
       current.set(name, { name, provider_type: config.protocol, base_url: config.base_url, enabled: config.enabled,
         verified: false, models: config.models, has_api_key: Boolean(config.api_key), is_default: false,
-        color: "#123456", timeout_seconds: 42, max_tokens: 400 });
+        color: "#123456", timeout_seconds: 42, max_tokens: 400, top_p: 0.75, top_k: 20,
+        model_defs: [{ id: "model-v1", compat: { vendor_behavior_profile: "vendor-fixture" } }] });
       return { ok: true };
     },
     "providers.update": (params) => {
       calls.push({ method: "providers.update", params });
-      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string } };
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string; top_p: number } };
       const prior = current.get(name)!;
-      current.set(name, { ...prior, enabled: config.enabled, models: config.models,
+      current.set(name, { ...prior, enabled: config.enabled, models: config.models, top_p: config.top_p,
         has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
       return { ok: true };
     },
@@ -1370,18 +1427,28 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Model providers");
-  await app.press("Open model providers");
+  await app.waitFor("CONFIGURED PROVIDERS");
   await app.press("Add model provider");
   await app.press("Browse provider presets");
+  await app.type("label:Filter provider presets", "source-alias");
   await app.press("Fixture preset");
-  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "available" }]);
+  expect(rpcCalls(app, "providers.create")).toBe(0);
+  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
+  await app.press("label:Choose provider protocol");
+  await app.press("label:Use OpenAI Responses protocol");
   await app.type("label:Provider API key", "secret-one");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
   expect(current.get("custom")?.has_api_key).toBe(true);
+  expect(current.get("custom")?.provider_type).toBe("openai-responses");
   await app.press("Edit model provider");
+  expect(app.value("label:Provider API key")).toBe("");
   await app.clear("label:Provider models");
-  await app.type("label:Provider models", "model-v2");
+  await app.type("label:Provider models", "model-v2, model-v1");
+  await app.press("Advanced provider settings");
+  expect(app.value("label:Top P")).toBe("0.75");
+  await app.clear("label:Top P");
+  await app.type("label:Top P", "0.8");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
   const update = calls.find((call) => call.method === "providers.update")!.params as { config: Record<string, unknown> };
@@ -1389,15 +1456,132 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   expect(update.config.color).toBe("#123456");
   expect(update.config.timeout_seconds).toBe(42);
   expect(update.config.max_tokens).toBe(400);
+  expect(update.config.top_p).toBe(0.8);
+  expect(update.config.top_k).toBe(20);
+  expect(update.config.models).toEqual(["model-v2", "model-v1"]);
+  expect(current.get("custom")?.model_defs[0].compat.vendor_behavior_profile).toBe("vendor-fixture");
   expect(current.get("custom")?.has_api_key).toBe(true);
   await app.press("Test model provider connection");
   await app.waitFor("Connection test succeeded.");
   await app.press("Refresh provider model catalog");
-  await app.waitFor("Discovered models: model-v3");
+  await app.waitFor("Discovered models · model-v3");
   await app.press("Delete model provider");
   await app.press("Confirm provider deletion");
   await app.waitFor("Model provider deleted.");
   expect(current.has("custom")).toBe(false);
+});
+
+test("generation settings keep modality defaults and stored fields", async () => {
+  const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
+    config: { provider_type: "openai", models: ["voice-1"], enabled: true, capabilities: ["speech", "audio"],
+      verified: true, defaults: { voice: "alloy", speed: 1, language: "en", custom_option: 2 } } };
+  let active = "Cloud transcription";
+  const transcribers = ["Cloud transcription", "Local transcription"];
+  const rows = () => [speech, ...transcribers.map((name) => ({ name, generation_type: "transcription",
+    has_api_key: false, is_default_for: name === active ? ["transcription"] : [],
+    config: { provider_type: "whisper", models: ["whisper-1"], enabled: true, verified: true } }))];
+  let options = { output_dir: null, auto_paste_threshold_mb: 15, background_task_threshold_seconds: 30 };
+  let savedSpeech: unknown;
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": rows,
+    "generation_providers.list_presets": () => [{ id: "image-fixture", display_name: "Image fixture preset", provider_type: "openai",
+      default_model: "photo-v2", modalities: ["image"] }],
+    "generation_providers.get": (params) => rows().find((row) => row.name === (params as { name: string }).name),
+    "generation_providers.setDefault": (params) => {
+      const { name, generation_type } = params as { name: string; generation_type: string };
+      expect(generation_type).toBe("transcription");
+      active = name;
+      return { success: true };
+    },
+    "generation_providers.voices": () => [{ id: "new-voice", name: "New voice" }],
+    "generation_providers.update": (params) => {
+      savedSpeech = (params as { config: unknown }).config;
+      Object.assign(speech.config, savedSpeech);
+      return { success: true };
+    },
+    "generation_config.get": () => options,
+    "generation_config.update": (params) => {
+      options = { ...options, ...(params as typeof options) };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  for (const modality of ["Image", "Video", "Audio", "Speech", "Transcription"]) await app.waitFor(modality);
+  expect(app.shows("Image fixture preset")).toBe(false);
+  await app.press("Browse generation provider presets");
+  await app.waitFor("Image fixture preset");
+  await app.type("label:Search generation presets", "other-model");
+  expect(app.shows("Image fixture preset")).toBe(false);
+  await app.clear("label:Search generation presets");
+  await app.type("label:Search generation presets", "photo-v2");
+  await app.waitFor("Image fixture preset");
+  await app.press("Hide generation provider catalogue");
+  await app.press("Transcription");
+  await app.waitFor("label:Cloud transcription · Default");
+  await app.press("Local transcription");
+  await app.press("Set default generation provider");
+  await app.waitFor("label:Local transcription · Default");
+  await app.press("Generated media settings");
+  await app.clear("label:Generation attachment threshold");
+  await app.type("label:Generation attachment threshold", "25");
+  await app.press("Save generated media settings");
+  await app.waitFor("Generated media settings saved.");
+  expect(options.auto_paste_threshold_mb).toBe(25);
+  expect(active).toBe("Local transcription");
+  await app.press("Speech");
+  await app.press("Studio voice");
+  expect(app.value("label:Generation API key")).toBe("");
+  await app.press("Load available voices");
+  await app.press("New voice");
+  await app.press("Save generation provider");
+  await app.waitFor("Generation provider saved.");
+  expect((savedSpeech as { capabilities: string[] }).capabilities).toEqual(["speech", "audio"]);
+  expect((savedSpeech as { defaults: unknown }).defaults).toEqual({ voice: "new-voice", speed: 1, language: "en", custom_option: 2 });
+  expect(Object.hasOwn(savedSpeech as object, "api_key")).toBe(false);
+});
+
+test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
+  let saved = { provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
+    timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true };
+  const app = await openPanel({ host: { handlers: gateway({
+    "rerank_config.get": (raw) => ({ ...saved,
+      has_api_key: ((raw as { provider?: string } | null)?.provider ?? saved.provider) === "vllm" }),
+    "rerank_config.test": (raw) => {
+      if ((raw as typeof saved).timeout_ms === saved.timeout_ms) saved = { ...saved, verified: true };
+      return { success: true };
+    },
+    "rerank_config.update": (raw) => {
+      saved = { ...(raw as typeof saved), verified: false };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Reranking");
+  await app.waitFor("Verified");
+  expect(app.value("label:Reranking API key")).toBe("");
+  await app.clear("label:Reranking timeout");
+  await app.type("label:Reranking timeout", "7000");
+  await app.waitFor("Unverified");
+  await app.press("Test reranking connection");
+  await app.waitFor("Reranking connection test succeeded. Save and retest to verify the stored configuration.");
+  expect(saved.timeout_ms).toBe(5000);
+  expect(rpcCalls(app, "rerank_config.update")).toBe(0);
+  await app.press("Save reranking settings");
+  await app.waitFor("Reranking settings saved.");
+  expect(rpcParams(app, "rerank_config.update")).toEqual([{
+    provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
+    timeout_ms: 7000, rerank_weight: 0.6, enabled: true,
+  }]);
+  await app.press("Test reranking connection");
+  await app.waitFor("Reranking connection verified.");
+  await app.type("label:Reranking API key", "unsaved-draft-key");
+  await app.press("Cohere");
+  await app.press("Discard changes");
+  await app.waitFor("Unverified");
+  expect(rpcParams(app, "rerank_config.get").at(-1)).toEqual({ provider: "cohere" });
+  expect(app.value("label:Reranking API key")).toBe("");
+  expect(app.shows("API key stored in Gateway")).toBe(false);
 });
 
 test("settings embedding distinguishes a started job from completion", async () => {
@@ -1422,8 +1606,7 @@ test("settings embedding distinguishes a started job from completion", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("Open embedding providers");
-  await app.waitFor("Fixture");
+  await app.press("label:Fixture · Active");
   await app.press("Edit embedding provider");
   await app.clear("label:Embedding provider name");
   await app.type("label:Embedding provider name", "Renamed fixture");
@@ -1437,17 +1620,37 @@ test("settings embedding distinguishes a started job from completion", async () 
   await app.waitFor("Re-embedding started.");
   expect(started).toBe(true);
   expect(app.shows("Re-embedding completed. 4 memories updated.")).toBe(false);
+  await app.press("label:Settings page: Model providers");
+  await app.press("label:Settings page: Embedding");
+  await app.waitFor("Re-embedding in progress · starting");
+  await app.press("Cancel memory re-embedding");
+  await app.waitFor("Cancellation requested; waiting for the job to finish.");
   await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
-    task_id: "job-1", facts_updated: 4, facts_total: 4, errors: [],
+    task_id: "job-other", facts_updated: 99, facts_total: 99, errors: [],
   } });
-  await app.waitFor("Re-embedding completed. 4 memories updated.");
+  expect(app.shows("Re-embedding completed. 99 memories updated.")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.waitFor("Re-embedding live status unknown after disconnect.");
+  await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
+    task_id: "job-1", facts_updated: 4, facts_total: 4, errors: [], cancelled: true,
+  } });
+  await app.waitFor("Re-embedding cancelled.");
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  expect(app.shows("Re-embedding cancelled.")).toBe(false);
 });
 
 
 test("Settings confirms the active embedding provider against the current Core directory", async () => {
   let current = "primary";
   const provider = (id: string, name: string, verified = true) => ({
-    id, name, model: "fixture-embedding", dimensions: 4, enabled: true,
+    id, name, models: ["fixture-embedding"], dimensions: 4, enabled: true,
     verified, is_active: current === id, has_api_key: id === "secondary",
   });
   const app = await openPanel({ host: { handlers: gateway({
@@ -1457,17 +1660,24 @@ test("Settings confirms the active embedding provider against the current Core d
       current = (params as { id: string }).id;
       return { success: true };
     },
+    "memory.reembed": () => new FixtureRefusal("Fixture migration start failed"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("Open embedding providers");
-  await app.waitFor("Primary embedder");
+  await app.waitFor("label:Primary embedder · Active");
+  await app.press("Secondary embedder");
   await app.waitFor("API key configured");
   await app.press("label:Set Secondary embedder as active embedding provider");
   await app.waitFor("Active embedding provider saved.");
   expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
+  await app.press("Primary embedder");
   await app.waitFor("label:Set Primary embedder as active embedding provider");
+  await app.press("Re-embed memories");
+  await app.waitFor("Could not start memory re-embedding.");
+  await app.press("Retry re-embedding");
+  expect(rpcCalls(app, "memory.reembed")).toBe(2);
+  expect(rpcCalls(app, "embedding_providers.setActive")).toBe(1);
 });
 
 test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
@@ -1491,7 +1701,7 @@ test("Settings sends only the changed execution limit and shows the Core restart
 });
 
 test("Session history uses scoped summaries, pages, and submitted filters", async () => {
-  const app = await openPanel({ host: { handlers: gateway({
+  const app = await openPanel({ width: 1280, host: { handlers: gateway({
     "memory.sessions.preview": (params) => {
       const { session_id, section } = params as { session_id: string; section?: string };
       return section === "attachments"
@@ -1511,8 +1721,8 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Session history");
-  await app.press("Open session history");
   await app.waitFor("text:agent:main:archive:first");
+  expect(rpcParams(app, "memory.sessions.summary")).toEqual([{ limit: 20, offset: 0 }]);
   await app.press("label:Preview archived session agent:main:archive:first");
   await app.waitFor("Scoped archived transcript contents");
   await app.waitFor("Showing the first 64 KiB of this transcript.");
@@ -1523,18 +1733,17 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     { session_id: "agent:main:archive:first" },
     { session_id: "agent:main:archive:first", section: "attachments" },
   ]);
-  await app.press("Back to session history");
-  expect(app.shows("Scoped archived transcript contents")).toBe(false);
+  expect(app.shows("label:Preview archived session agent:main:archive:first")).toBe(true);
+  expect(app.shows("Back to session history")).toBe(false);
   await app.press("Next session history page");
   await app.waitFor("text:agent:main:archive:second");
-  expect(app.shows("text:agent:main:archive:first")).toBe(false);
+  expect(app.shows("label:Preview archived session agent:main:archive:first")).toBe(false);
   await app.press("Archived");
   await app.type("label:Session history end date", "2023-02-29");
   await app.press("Filter session history");
   await app.waitFor("Enter valid dates in YYYY-MM-DD order.");
   expect(rpcParams(app, "memory.sessions.summary")).toHaveLength(2);
-  await app.press("Close session history");
-  await app.press("Open session history");
+  await app.press("Clear session history filters");
   await app.waitFor("text:agent:main:archive:first");
   await app.press("Archived");
   await app.type("label:Session history start date", "2023-11-14");
@@ -1547,14 +1756,125 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     { limit: 20, offset: 0 },
     { compression_status: "archived", start_date: 1699920000, end_date: 1700006399, limit: 20, offset: 0 },
   ]);
-  await app.press("Close session history");
-  await app.press("Open session history");
+  await app.press("Clear session history filters");
   await app.waitFor("text:agent:main:archive:first");
   await app.press("label:Preview archived session agent:main:archive:first");
+  await app.press("Transcript");
   await app.waitFor("Scoped archived transcript contents");
   await app.press("Open in Chat");
   await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === "agent:main:archive:first"));
   expect(app.shows("Scoped archived transcript contents")).toBe(false);
+});
+
+test("Session history keeps the compact page and filters on Back and retries summaries", async () => {
+  let fail = true;
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "memory.sessions.summary": (params) => {
+      if (fail) {
+        fail = false;
+        return new FixtureRefusal("Archive unavailable");
+      }
+      const { offset } = params as { offset: number };
+      return { sessions: [{
+        session_id: offset ? "compact-second" : "compact-first", agent_id: "main",
+        started_at: 1_700_000_000, compression_status: "pending", message_count: 2, tool_call_count: 0,
+      }], total: 21, has_more: offset === 0 };
+    },
+    "memory.sessions.preview": () => ({ session_id: "compact-second", text: "Compact transcript", truncated: false }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
+  await app.waitFor("Session history is unavailable.");
+  await app.press("Retry session history");
+  await app.waitFor("compact-first");
+  await app.type("label:Session history agent", "main");
+  await app.press("Filter session history");
+  await app.press("Next session history page");
+  await app.waitFor("compact-second");
+  await app.press("label:Preview archived session compact-second");
+  await app.waitFor("Compact transcript");
+  expect(app.shows("label:Preview archived session compact-second")).toBe(false);
+  await app.press("Back to session history");
+  await app.waitFor("label:Preview archived session compact-second");
+  expect(rpcParams(app, "memory.sessions.summary")).toEqual([
+    { limit: 20, offset: 0 }, { limit: 20, offset: 0 },
+    { agent_id: "main", limit: 20, offset: 0 }, { agent_id: "main", limit: 20, offset: 20 },
+  ]);
+  await app.press("Previous session history page");
+  await app.waitFor("compact-first");
+  expect(rpcParams(app, "memory.sessions.summary").at(-1)).toEqual({ agent_id: "main", limit: 20, offset: 0 });
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitUntil(() => !app.shows("compact-first"));
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
+  await app.waitFor("compact-first");
+  expect(rpcParams(app, "memory.sessions.summary").at(-1)).toEqual({ limit: 20, offset: 0 });
+});
+
+test("Session history renders roles, tools and authorized image previews and discards late details", async () => {
+  let finishOld!: (value: unknown) => void;
+  const oldPreview = new Promise((resolve) => { finishOld = resolve; });
+  let toolReads = 0;
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+  const app = await openPanel({ platform: "web", width: 1280, host: { handlers: gateway({
+    "memory.sessions.summary": () => ({ sessions: ["late-session", "visible-session"].map((session_id) => ({
+      session_id, agent_id: "main", started_at: 1_700_000_000, compression_status: "pending", message_count: 2, tool_call_count: 1,
+    })), total: 2, has_more: false }),
+    "memory.sessions.search_summary": () => ({ results: [{
+      session_id: "visible-session", agent_id: "main", started_at: 1_700_000_000, excerpt: "Matching archived text",
+    }] }),
+    "memory.sessions.preview": (params) => {
+      const { session_id, section, attachment_id } = params as { session_id: string; section?: string; attachment_id?: string };
+      if (session_id === "late-session") return oldPreview;
+      if (section === "attachments") return { session_id, attachments: [
+        { attachment_id: "allowed", filename: "allowed.png", mime_type: "image/png", size_bytes: 67 },
+        { attachment_id: "refused", filename: "refused.png", mime_type: "image/png", size_bytes: 67 },
+        { attachment_id: "large", filename: "large.png", mime_type: "image/png", size_bytes: 900_000 },
+      ] };
+      if (section === "attachment_chunk") return attachment_id === "allowed"
+        ? { filename: "allowed.png", size: 67, offset: 0, data: png }
+        : new FixtureRefusal("Archived attachment refused");
+      if (section === "tool_outputs") return { session_id, truncated: false, text: toolReads++ === 0
+        ? "## bash - 00:00:00\n\n**Args**: pwd\n\n**Stdout**:\n```\n/tmp\n```"
+        : "Unrecognized tool preview" };
+      return { session_id, truncated: false, text: "## USER - 2023-11-14T00:00:00Z\n\nFixture question\n\n## ASSISTANT - 2023-11-14T00:00:01Z\n\nFixture answer" };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
+  const oldSelection = app.press("label:Preview archived session late-session");
+  let newSelection: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "memory.sessions.preview") === 1);
+    newSelection = app.press("label:Preview archived session visible-session");
+    await app.waitUntil(() => rpcCalls(app, "memory.sessions.preview") === 2);
+  } finally {
+    finishOld({ session_id: "late-session", text: "Stale archive preview", truncated: false });
+    await Promise.all([oldSelection, newSelection]);
+  }
+  await app.waitFor("Fixture answer");
+  await app.press("Tool outputs");
+  await app.waitFor("Stdout");
+  expect(app.shows("Stale archive preview")).toBe(false);
+  await app.press("Archived attachments");
+  await app.waitFor("Inline preview unavailable.");
+  expect(rpcParams(app, "memory.sessions.preview").filter((params) => params.section === "attachment_chunk")).toHaveLength(0);
+  await app.press("label:Preview allowed.png");
+  await app.waitFor("label:allowed.png");
+  await app.press("label:Preview refused.png");
+  await app.waitFor("Could not read this archived image.");
+  expect(rpcParams(app, "memory.sessions.preview").filter((params) => params.section === "attachment_chunk")).toEqual([
+    { session_id: "visible-session", section: "attachment_chunk", attachment_id: "allowed", offset: 0 },
+    { session_id: "visible-session", section: "attachment_chunk", attachment_id: "refused", offset: 0 },
+  ]);
+  await app.press("Tool outputs");
+  await app.waitFor("Unrecognized tool preview");
+  await app.press("Search session history");
+  await app.type("label:Archive search query", "matching");
+  await app.press("Search transcripts");
+  await app.waitFor("Matching archived text");
+  expect(rpcParams(app, "memory.sessions.search_summary")).toEqual([{ query: "matching", limit: 20 }]);
 });
 
 test("Gateway ACP shows test refusal without changing the saved harness", async () => {
@@ -1591,6 +1911,207 @@ test("Gateway Browser reports live driver runtime availability", async () => {
   expect(app.shows("Browser runtimes are ready.")).toBe(false);
 });
 
+test("Channels routes and catalog show the right platform", async () => {
+  const handlers = gateway({
+    "channels.list": () => ({ channels: [{ id: "discord-1", name: "Test Discord", channel_type: "discord", status: "stopped" }] }),
+    "config.get": () => ({ "discord-1": { enabled: false } }),
+    "channel.pairing.list": () => ({ requests: [] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.waitFor("label:Discord");
+  expect(rpcParams(app, "config.get").filter((params) => params.section === "channels")).toHaveLength(0);
+  await app.press("label:Discord");
+  await app.waitFor("Back to channels");
+  await app.waitFor("discord-1 · Stopped");
+  await app.press("Back to channels");
+  await app.waitFor("label:Discord");
+
+  const unknown = await openPanel({ platform: "web", host: { handlers: {
+    ...handlers, "aleph.initialRoute": () => ({ settings: "channels/unknown" }),
+  } } });
+  await unknown.waitFor("Channel platform unavailable");
+  await unknown.press("Back to channels");
+  await unknown.waitFor("label:Discord");
+});
+
+test("Channels editor keeps secret and selection scope", async () => {
+  const fixture = { "team.alpha": { has_bot_token: true, groups_allowed: true }, team: { bot_username: "sibling_bot" } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [
+      { id: "team.alpha", name: "Legacy instance", channel_type: "telegram", status: "stopped" },
+      { id: "team", name: "Sibling", channel_type: "telegram", status: "stopped" },
+    ] }),
+    "config.get": () => fixture,
+    "channel.pairing.list": () => new FixtureRefusal("Pairing unavailable"),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+    "config.patch": (params) => {
+      expect(params).toMatchObject({ path: "channels", channel_id: "team.alpha", patch: { bot_username: "legacy_bot", groups_allowed: false } });
+      expect(Object.keys((params as { patch: object }).patch).sort()).toEqual(["bot_username", "groups_allowed"]);
+      Object.assign(fixture["team.alpha"], { bot_username: "legacy_bot", groups_allowed: false });
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Telegram");
+  await app.waitFor("Credential stored. Leave blank to keep it.");
+  await app.waitFor("text:Error: Pairing unavailable");
+  await app.type("label:Bot Username", "legacy_bot");
+  await app.press("role:switch[Allow Groups]");
+  await app.press("label:team · Stopped");
+  await app.waitFor("Sibling");
+  await app.press("label:team.alpha · Stopped");
+  await app.press("Refresh channels");
+  await app.press("Save channel settings");
+  await app.waitFor("Channel change read back from Core.");
+  expect(rpcParams(app, "config.patch")).toHaveLength(1);
+  expect(fixture.team.bot_username).toBe("sibling_bot");
+});
+
+test("Channels lifecycle shows its actual result", async () => {
+  const rows: { id: string; name: string; channel_type: string; status: string }[] = [];
+  const config: Record<string, unknown> = {};
+  const availability = {
+    id: "channel:fixture", kind: "channel", category: "Channels", label: "Enable fixture", origin: "Local", aliases: [],
+    configured_enabled: false, effective_enabled: false, runtime_state: "disabled", editable: true, revision: "fixture-1",
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: rows }),
+    "config.get": () => config,
+    "channel.create": (params) => {
+      expect(params).toMatchObject({ id: "fixture", type: "webhook", config: { enabled: false } });
+      rows.push({ id: "fixture", name: "Fixture", channel_type: "webhook", status: "disabled" });
+      config.fixture = { enabled: false };
+      return { status: "disabled" };
+    },
+    "capabilities.settings.set": (params) => {
+      expect(params).toEqual({ id: availability.id, enabled: true, revision: "fixture-1" });
+      Object.assign(availability, { configured_enabled: true, effective_enabled: true, runtime_state: "available", revision: "fixture-2" });
+      config.fixture = { enabled: true };
+      rows[0].status = "stopped";
+      return { item: availability, outcome: "applied" };
+    },
+    "channel.start": () => { rows[0].status = "connected"; return { status: "started" }; },
+    "channel.stop": () => { rows[0].status = "stopped"; return { status: "stopped" }; },
+    "channel.pairing.list": () => ({ requests: [] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: rows.length > 0 ? [availability] : [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Webhook");
+  await app.waitFor("No configured instances.");
+  await app.press("Add instance");
+  await app.type("label:Channel ID", "fixture");
+  await app.press("Create channel");
+  await app.waitFor("Channel created. Configure and enable it to start.");
+  await app.waitFor("label:fixture · Disabled");
+  await app.press("Enable fixture");
+  await app.waitFor("label:fixture · Stopped");
+  await app.press("Start channel");
+  await app.waitFor("Channel started.");
+  await app.waitFor("label:fixture · Connected");
+  await app.press("Stop channel");
+  await app.waitFor("Channel stopped.");
+  expect(rpcParams(app, "config.get").filter(params => params.section === "channels")).toHaveLength(3);
+});
+
+test("Channels pairing reads back pending and approved senders", async () => {
+  let pending = [{ code: "one", sender_id: "Sender waiting" }];
+  const senders: { sender_id: string }[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
+    "config.get": () => ({ telegram: {} }),
+    "channel.pairing.list": () => ({ requests: pending }),
+    "channel.pairing.approved": () => ({ senders }),
+    "channel.pairing.approve": (params) => {
+      expect(params).toMatchObject({ channel: "telegram", code: "one" });
+      pending = [];
+      senders.push({ sender_id: "Authorized sender" });
+      return { success: true };
+    },
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Telegram");
+  await app.waitFor("Sender waiting");
+  await app.press("Use pairing code");
+  await app.press("Approve pairing");
+  await app.waitFor("Authorized sender");
+  await app.waitFor("No pending requests.");
+  expect(rpcParams(app, "config.get").filter(params => params.section === "channels")).toHaveLength(1);
+});
+
+test("Channels Discord drilldown and agent binding use the selected instance", async () => {
+  const snowflake = "9007199254740993";
+  const guild = "9007199254740995";
+  const id = "discord.legacy";
+  const fixture = { [id]: { has_bot_token: true, allowed_channels: [] as string[] } };
+  let bindings: Record<string, string[]> = {};
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [{ id, name: "Discord fixture", channel_type: "discord", status: "stopped" }] }),
+    "config.get": () => fixture,
+    "channel.pairing.list": () => ({ requests: [] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+    "agents.list": () => ({ agents: [{ id: "trader", name: "Trader" }] }),
+    "agents.bindings": () => ({ bindings }),
+    "channels.set_agent": (params) => {
+      expect(params).toMatchObject({ channel_id: id });
+      bindings = (params as { agent_id?: string }).agent_id ? { trader: [id] } : {};
+      return { success: true };
+    },
+    "discord.validate_token": () => ({ valid: true, bot_name: "QA bot", bot_id_text: snowflake }),
+    "discord.list_guilds": (params) => {
+      expect(params).toMatchObject({ channel_id: id });
+      return { guilds: [{ guild_id_text: guild, name: "QA guild" }] };
+    },
+    "discord.list_channels": (params) => {
+      expect(params).toMatchObject({ channel_id: id, guild_id: guild });
+      return { channels: [{ channel_id_text: snowflake, name: "General room" }] };
+    },
+    "discord.audit_permissions": () => ({ permissions: [{ name: "Send Messages", has: false, required: true }], fix_suggestions: [] }),
+    "config.patch": (params) => {
+      expect(params).toMatchObject({ path: "channels", channel_id: id, patch: { allowed_channels: [snowflake] } });
+      fixture[id].allowed_channels = [snowflake];
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("label:Discord");
+  await app.type("label:Bot Token", "qa-token");
+  await app.press("Validate Discord bot");
+  await app.waitFor("Verified bot: QA bot");
+  await app.waitFor(snowflake);
+  await app.press("Load Discord servers");
+  await app.waitFor("role:combobox[Discord server]");
+  await app.press("role:combobox[Discord server]");
+  await app.press("role:option[QA guild]");
+  await app.waitFor("General room");
+  await app.press("role:checkbox[General room]");
+  await app.press("Audit Discord permissions");
+  await app.waitFor("Send Messages · Required");
+  await app.press("Save channel settings");
+  await app.waitFor("Channel change read back from Core.");
+  await app.press("Load channel agents");
+  await app.waitFor("role:combobox[Channel agent]");
+  await app.press("role:combobox[Channel agent]");
+  await app.press("role:option[Trader]");
+  await app.waitFor("Channel agent confirmed.");
+  expect(bindings).toEqual({ trader: [id] });
+  await app.press("role:combobox[Channel agent]");
+  await app.press("role:option[Use default agent]");
+  await app.waitFor("Channel agent confirmed.");
+  expect(bindings).toEqual({});
+});
+
 test("Gateway channels surface a refused pairing rejection", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
@@ -1602,7 +2123,7 @@ test("Gateway channels surface a refused pairing rejection", async () => {
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Channels");
-  await app.press("telegram · stopped");
+  await app.press("label:Telegram");
   await app.waitFor("sender-1");
   await app.press("Reject");
   await app.waitFor("text:Error: Fixture pairing refusal");
@@ -2160,15 +2681,41 @@ test("Web Settings bookmarks render only their matching shared section", async (
     ...gateway({
       "channels.list": () => ({ channels: [] }),
       "config.get": () => ({}),
+      "providers.list": () => ({ providers: [] }),
+      "generation_providers.list": () => [],
+      "generation_providers.list_presets": () => [],
+      "generation_config.get": () => ({ auto_paste_threshold_mb: 10, background_task_threshold_seconds: 30 }),
+      "rerank_config.get": () => ({ provider: "custom", model: "fixture", top_n: 10, timeout_secs: 30 }),
+      "embedding_providers.list": () => [],
     }),
     "aleph.initialRoute": () => ({ settings: "appearance" }),
   } } });
   await app.waitFor("Appearance");
   expect(app.shows("Shortcuts")).toBe(false);
   await app.host.send("aleph.route.changed", { settings: "channels/telegram" });
+  await app.waitFor("No configured instances.");
+  await app.press("Add instance");
   await app.waitFor("label:Channel ID");
   expect(app.shows("label:Mode light")).toBe(false);
-  expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
+  expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels", snowflake_ids: "string" });
+  await app.host.send("aleph.route.changed", { settings: "providers" });
+  await app.waitFor("No configured providers.");
+  expect(rpcCalls(app, "providers.list")).toBe(1);
+  expect(rpcCalls(app, "generation_providers.list")).toBe(0);
+  await app.host.send("aleph.route.changed", { settings: "generation-providers" });
+  await app.waitFor("CONFIGURED PROVIDERS");
+  expect(app.shows("No configured providers.")).toBe(false);
+  expect(rpcCalls(app, "generation_providers.list")).toBe(1);
+  expect(rpcCalls(app, "rerank_config.get")).toBe(0);
+  await app.host.send("aleph.route.changed", { settings: "reranking-providers" });
+  await app.waitFor("Refresh reranking settings");
+  expect(app.shows("CONFIGURED PROVIDERS")).toBe(false);
+  expect(rpcCalls(app, "rerank_config.get")).toBe(1);
+  expect(rpcCalls(app, "embedding_providers.list")).toBe(0);
+  await app.host.send("aleph.route.changed", { settings: "embedding-providers" });
+  await app.waitFor("No configured embedding providers.");
+  expect(app.shows("Refresh reranking settings")).toBe(false);
+  expect(rpcCalls(app, "embedding_providers.list")).toBe(1);
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("label:Settings overview");
   expect(app.shows("label:Mode light")).toBe(false);
@@ -2180,6 +2727,40 @@ test("Web Settings bookmarks render only their matching shared section", async (
   await app.host.send("aleph.route.changed", null);
   await app.waitFor("Gateway: healthy");
   expect(app.shows("Appearance")).toBe(false);
+});
+
+test("model settings narrow detail preserves its route and dirty input", async () => {
+  const provider = { name: "fixture", provider_type: "openai", models: ["test-model"],
+    base_url: "https://saved.test/v1", enabled: true, verified: true, has_api_key: true, is_default: true };
+  const navigations: unknown[] = [];
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "providers.list": () => ({ providers: [provider] }),
+      "providers.get": () => ({ provider }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "providers" }),
+    "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
+  } } });
+  await app.press("fixture · Default");
+  await app.press("Edit model provider");
+  await app.clear("label:Provider base URL");
+  await app.type("label:Provider base URL", "https://draft.test/v1");
+  await app.press("Back to model providers");
+  await app.press("Keep editing");
+  expect(app.value("label:Provider base URL")).toBe("https://draft.test/v1");
+  await app.setViewport(1320, 844);
+  await app.waitFor("Refresh model providers");
+  expect(app.value("label:Provider base URL")).toBe("https://draft.test/v1");
+  await app.setViewport(390, 844);
+  expect(app.shows("Refresh model providers")).toBe(false);
+  await app.press("Back to model providers");
+  await app.press("Discard changes");
+  await app.waitFor("fixture · Default");
+  expect(app.shows("label:Provider base URL")).toBe(false);
+  expect(navigations).toEqual([]);
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("Appearance");
+  expect(app.shows("fixture · Default")).toBe(false);
 });
 
 test("Web capability settings route uses the checkbox receipt and keeps MCP separate", async () => {
@@ -2772,6 +3353,11 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.waitFor("Open project chat");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  await app.press("Back to project");
+  await app.waitFor("Open project chat");
+  expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }, { id: project.id }]);
+  await app.press("Open project chat");
+  await app.waitFor("label:Message");
   await app.type("label:Message", "/work");
   await app.submit("label:Message");
   await app.waitFor("Mode · Work");
@@ -2779,7 +3365,7 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.type("label:Message", "First project turn");
   await app.press("Send");
-  expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }]);
+  expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }, { id: project.id }]);
   expect(rpcParams(app, "chat.history")[0]).toMatchObject({ session_key: key, room_project_id: project.id });
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn", mode: "work" });
 
@@ -3545,6 +4131,7 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   expect(rpcParams(app, "memory.trace")).toEqual([
     { agent_id: last.agent_id, target: last.id, kind: "note", max_results: 20, exact_partition: true },
   ]);
+  await app.press("Back to notes");
   await app.press("Primary Agent");
   await app.press("Other Agent");
   await app.waitFor("0 notes");
@@ -3803,7 +4390,7 @@ test("Nebula opens exact search addresses without assuming graph membership", as
   expect(app.texts()).not.toContain("Edit Markdown");
 });
 
-test("Nebula keeps a conflicting Markdown draft and retries with an explicit revision", async () => {
+test("Compact Nebula keeps a conflicting Markdown draft and retries with an explicit revision", async () => {
   const node = { id: "concept/note", path: "concept/note", tags: [], link_count: 0, agent_id: "org-a", name: "Draft target", category: "concept" };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["graph.mutate_note"] } };
   const attempts: Record<string, unknown>[] = [];
@@ -3815,7 +4402,7 @@ test("Nebula keeps a conflicting Markdown draft and retries with an explicit rev
     "graph.node_detail": () => ({ node, content, revision, backlinks: [] }),
   });
   const read = handlers["aleph.rpc"];
-  const app = await openPanel({ host: { handlers: { ...handlers,
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: { ...handlers,
     "aleph.rpc": (call: { method: string; params: Record<string, unknown> }) => {
       if (call.method !== "graph.mutate_note") return read(call);
       attempts.push(call.params);
@@ -3829,10 +4416,12 @@ test("Nebula keeps a conflicting Markdown draft and retries with an explicit rev
       return { result: { address: { agent_id: node.agent_id, node_id: node.id }, status: "updated" } };
     },
   } } });
-  await app.waitFor("label:Open Memory Nebula");
-  await app.press("label:Open Memory Nebula");
+  await app.press("label:More");
+  await app.press("label:More: Memory Nebula");
   await app.waitFor("Draft target");
   await app.press("Draft target");
+  await app.waitFor("Back to notes");
+  expect(app.shows("Fit graph")).toBe(false);
   await app.press("Edit Markdown");
   await app.type("label:Note Markdown", " Draft");
   await app.press("Save");
@@ -3847,6 +4436,8 @@ test("Nebula keeps a conflicting Markdown draft and retries with an explicit rev
   expect(String((attempts[0].action as { content: string }).content)).toContain(" Draft");
   expect(attempts[1]).toMatchObject({ revision: "current", action: attempts[0].action });
   expect(attempts[1].idempotency_key).not.toEqual(attempts[0].idempotency_key);
+  await app.press("Back to notes");
+  await app.waitFor("text:Browse notes");
 });
 
 test("Nebula resumes a partial rename using the original request after opening its destination", async () => {
@@ -3898,7 +4489,7 @@ test("Nebula follows addressed relationships and focuses an off-window note", as
   const root = { id: "concept/root", path: "concept/root", tags: [], link_count: 1, agent_id: "org-a", name: "Root", category: "concept" };
   const neighbor = { ...root, id: "concept/neighbor", path: "concept/neighbor", name: "Neighbor" };
   const target = { agent_id: "org-a", node_id: neighbor.id };
-  const app = await open("./App.tsx", { host: { handlers: gateway({
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
     "graph.query": (params) => (params as { focus?: unknown }).focus
       ? { nodes: [neighbor, root], edges: [], focus: target }
@@ -3935,7 +4526,7 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   let queries = 0;
   let finishFirst!: (response: unknown) => void;
   const firstDetail = new Promise<unknown>((resolve) => { finishFirst = resolve; });
-  const app = await open("./App.tsx", { host: { handlers: gateway({
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
     "graph.query": () => {
       if (++queries === 2) throw new Error("Graph temporarily unavailable");
@@ -5101,6 +5692,59 @@ test("a session opens in chat and its reply streams in, then history takes over"
   await app.waitFor("Stop", { state: "gone" });
   expect(app.texts().filter((text) => text === "Hello, world")).toEqual(["Hello, world"]);
   expect(rpcParams(app, "chat.history").length).toBe(loads + 1);
+});
+
+test("Thought reader switches between the admitted original and translation", async () => {
+  const block = { session_key: "s-1", run_id: "r-1", block_id: "thought-1" };
+  const destination = { label: "Fixture translator", revision: "1" };
+  let releasePending!: () => void;
+  const pendingReceipt = new Promise<void>((resolve) => { releasePending = resolve; });
+  let starts = 0;
+  const { handlers, complete } = chatGateway({
+    "trace.by_runs": () => ({ runs: { "r-1": [{ thought_block_ref: block, text: "Original thought" }] } }),
+    "thought.translation.engines": () => ({ machine: destination }),
+    "thought.translation.start": async () => {
+      if (++starts === 2) await pendingReceipt;
+      return {};
+    },
+    "thought.translation.cancel": () => ({}),
+  });
+  complete("Settled answer");
+  const app = await openChat(handlers);
+  await app.press("Thought blocks");
+  await app.waitFor("Original thought");
+  await app.press("Translate with Fixture translator");
+  const [request] = rpcParams(app, "thought.translation.start");
+  expect(request).toMatchObject({ block, engine: "machine", target: "en", expected_destination: destination });
+  await app.host.send("aleph.event", { topic: "thought.translation.update", data: {
+    request_id: request.request_id, update: { type: "completed", text: "Translated thought" },
+  } });
+  await app.waitFor("Translated thought");
+  expect(app.shows("Original thought")).toBe(true);
+  await app.press("Translation");
+  await app.waitFor("Original thought", { state: "gone" });
+  await app.press("Original");
+  await app.waitFor("Original thought");
+  expect(app.shows("Translated thought")).toBe(false);
+  const starting = app.press("Translate with Fixture translator");
+  await app.waitUntil(() => rpcCalls(app, "thought.translation.start") === 2);
+  const pending = rpcParams(app, "thought.translation.start")[1];
+  const switching = app.press("中文");
+  await app.waitFor("Cancelling translation…");
+  expect(rpcParams(app, "thought.translation.cancel")).toEqual([]);
+  releasePending();
+  await app.waitUntil(() => rpcCalls(app, "thought.translation.cancel") === 1);
+  await starting;
+  await switching;
+  expect(rpcParams(app, "thought.translation.cancel")).toEqual([{ request_id: pending.request_id }]);
+  await app.host.send("aleph.event", { topic: "thought.translation.update", data: {
+    request_id: pending.request_id, update: { type: "completed", text: "Stale English translation" },
+  } });
+  expect(app.shows("Stale English translation")).toBe(false);
+  await app.press("Translate with Fixture translator");
+  expect(rpcParams(app, "thought.translation.start")[2]?.target).toBe("zh");
+  await app.press("Back to conversation");
+  await app.waitFor("Settled answer");
 });
 
 test("an older page failure is retryable without losing the visible transcript", async () => {

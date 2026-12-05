@@ -1,6 +1,6 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
-import { cleanup, Scroll, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Slider } from "nsh/base";
 import type { BindingProblem } from "./commands";
 import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
@@ -27,14 +27,16 @@ import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
+import { SettingsButton, SettingsGroup } from "./SettingsControls";
+import type { ReembedJob } from "./reembedJob";
 import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
 import { SettingsAppearance } from "./SettingsAppearance";
-import { SettingsGroup } from "./SettingsControls";
-import type { PanelView } from "./view";
+import type { LayoutSave, PanelView } from "./view";
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
+import { PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 
@@ -59,6 +61,8 @@ export function Settings(props: {
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
   onHidden: (key: string, hidden: boolean) => void;
+  layoutSave: () => LayoutSave;
+  onRetryLayout: () => void;
   shortcuts: () => ShortcutRow[];
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => BindingProblem | null;
@@ -67,21 +71,38 @@ export function Settings(props: {
   gatewaySdk: () => PanelSdk | null;
   onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
+  reembed: ReembedJob;
   onArchiveChatOpened: () => void;
 }) {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
-    ? createCapabilitySettings(sdk, props.section() === "mcp" ? props.chinese : undefined) : null;
-  const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
-  const showsChannels = () => shows("channels") || channelPlatform() !== "";
+    ? createCapabilitySettings(sdk, props.chinese) : null;
+  const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : null;
+  const showsChannels = () => shows("channels") || channelPlatform() !== null;
   cleanup(() => {
     sdk?.dispose();
     props.previewTypingSpeed(null);
   });
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === section;
+  const modelWidth = signal(0);
+  const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
+  const section = props.section();
+  if (sdk && (section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+    const presentation = { sdk, chinese: props.chinese, wide: modelWide };
+    return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
+      <If when={!props.sidebarVisible()}>
+        <SettingsButton class="ml-6 mt-3 self-start" label={props.chinese() ? "返回设置" : "Back to Settings"}
+          onPress={() => props.openSection("all")} />
+      </If>
+      {section === "providers" ? <GatewayProviders {...presentation} />
+        : section === "generation-providers" ? <GatewayGeneration {...presentation} />
+        : section === "reranking-providers" ? <GatewayReranking {...presentation} />
+        : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
+    </View>;
+  }
   return (
     <Scroll class="flex-1" scrollbar>
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
@@ -93,13 +114,11 @@ export function Settings(props: {
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <Button class="self-start" accessibilityLabel={props.chinese() ? "返回设置" : "Back to Settings"}
-            onPress={() => props.openSection("all")}>
-            <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
-          </Button>
+          <SettingsButton class="self-start"
+            onPress={() => props.openSection("all")} label={props.chinese() ? "返回设置" : "Back to Settings"} />
         </If>
-        <If when={page}>
-          <Text class="mb-2 text-2xl font-bold text-foreground">
+        <If when={page && !(sdk && showsChannels())}>
+          <Text class={`mb-2 ${PANEL_HEADING}`}>
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
         </If>
@@ -149,12 +168,6 @@ export function Settings(props: {
         <If when={sdk && shows("search")}>
           {() => sdk && <GatewaySearch sdk={sdk} />}
         </If>
-        <If when={sdk && shows("reranking-providers")}>
-          {() => sdk && <GatewayReranking sdk={sdk} />}
-        </If>
-        <If when={sdk && shows("generation-providers")}>
-          {() => sdk && <GatewayGeneration sdk={sdk} />}
-        </If>
         <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} />}
         </If>
@@ -162,10 +175,7 @@ export function Settings(props: {
           {() => sdk && <GatewaySecurity sdk={sdk} />}
         </If>
         <If when={sdk && showsChannels()}>
-          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} />}
-        </If>
-        <If when={capabilities && showsChannels()}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === "" || item.origin === channelPlatform()} title="Configured channels" />}
+          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
         </If>
         <If when={shows("appearance")}>
           {() => <SettingsAppearance prefs={props.prefs} chinese={props.chinese}
@@ -180,8 +190,11 @@ export function Settings(props: {
           </Each>
         </If>
         <If when={shows("menu")}>
-          <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
-            {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
+          <If when={props.view()} else={<Text class="text-muted-foreground">
+            {props.chinese() ? "连接 Aleph 后可调整页签。" : "Connect to Aleph to arrange the menu."}
+          </Text>}>
+            {(current) => <LayoutEditor view={current()} chinese={props.chinese} save={props.layoutSave}
+              onRetry={props.onRetryLayout} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
         </If>
         <If when={shows("behavior")}>
@@ -203,10 +216,8 @@ export function Settings(props: {
             </Text>
           </SettingsGroup>
         </If>
-        <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
-        <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
-        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} onChatOpened={props.onArchiveChatOpened} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
         <If when={sdk && shows("plugins")}>
           {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}

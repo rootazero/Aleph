@@ -193,8 +193,6 @@ def desktop_phase(desktop, ax, gateway, report):
     gateway.start('gw-2.sock')
     ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
 
-    key, layout = desktop.layout()
-    desktop.write_layout(key, {**layout, 'active': s2.tabs('chat')[0]})
     write_prefs(desktop, {**stored_prefs(desktop), 'keybindings': {}})
     phases.append(desktop.run('chat', ipc, settle=6, action=type_in_chat(desktop, shots)))
     report['desktop'] = {'phases': phases, 'shots': shots, 'edited_prefs': edited, 'final_prefs': stored_prefs(desktop)}
@@ -246,6 +244,8 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = s2.fixture_port()
         s2.write_config(aleph, port, args.web)
+        with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+            config.write('\n[general]\nlanguage = "en"\n')
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),

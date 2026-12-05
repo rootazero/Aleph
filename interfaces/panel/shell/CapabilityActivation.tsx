@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox } from "nsh/base";
+import { Checkbox } from "nsh/base";
+import { SettingsButton } from "./SettingsControls";
 import { RpcError, type PanelSdk } from "./sdk";
 import {
   capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting,
@@ -47,6 +48,7 @@ export function createCapabilitySettings(sdk: PanelSdk, chinese: () => boolean =
       if (!active) return;
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
       notice.set({ id: item.id, text: capabilityReceiptMessage(receipt, chinese()) });
+      return true;
     } catch (error) {
       if (!active) return;
       const conflict = capabilityRevisionConflict(error);
@@ -87,7 +89,7 @@ export function CapabilityStatus(props: { model: CapabilitySettingsModel; chines
       <If when={props.model.loadError() && !props.model.unsupported()}>
         <View class="gap-1">
           <Text class="text-destructive">{props.model.loadError()}</Text>
-          <Button onPress={() => void props.model.refresh()}><Text>{props.chinese ? "重试能力设置" : "Retry capability settings"}</Text></Button>
+          <SettingsButton onPress={() => void props.model.refresh()} label={props.chinese ? "重试能力设置" : "Retry capability settings"} />
         </View>
       </If>
     </>
@@ -105,6 +107,8 @@ export function CapabilityToggle(props: {
   item: CapabilitySetting;
   label?: string;
   chinese?: boolean;
+  disabled?: boolean;
+  onApplied?: () => void;
 }) {
   const state = () => {
     const item = props.item;
@@ -116,7 +120,11 @@ export function CapabilityToggle(props: {
   };
   return (
     <View class="gap-1">
-      <Checkbox accessibilityLabel={props.label ?? props.item.label} checked={props.item.configured_enabled} disabled={!props.item.editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(props.item, checked)}>
+      <Checkbox accessibilityLabel={props.label ?? props.item.label} checked={props.item.configured_enabled}
+        disabled={props.disabled || !props.item.editable || props.model.writing() !== null || !!props.model.loadError()}
+        onChange={({ checked }) => void props.model.set(props.item, checked).then((applied) => {
+          if (applied) props.onApplied?.();
+        })}>
         <Text>{props.label ?? props.item.label}</Text>
       </Checkbox>
       <Text class="text-muted-foreground">{state()}</Text>
@@ -132,14 +140,18 @@ export function CapabilityActivation(props: {
   kinds: readonly string[];
   title?: string;
   filter?: (item: CapabilitySetting) => boolean;
+  chinese?: () => boolean;
+  disabled?: () => boolean;
+  onApplied?: () => void;
 }) {
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
   return (
     <View class="gap-2">
       <If when={props.title}><Text class="text-lg text-foreground">{props.title}</Text></If>
-      <CapabilityStatus model={props.model} />
+      <CapabilityStatus model={props.model} chinese={props.chinese?.()} />
       <Each of={selected()} key={(item) => item.id}>
-        {(item) => <CapabilityToggle model={props.model} item={item()} />}
+        {(item) => <CapabilityToggle model={props.model} item={item()} chinese={props.chinese?.()}
+          disabled={props.disabled?.()} onApplied={props.onApplied} />}
       </Each>
     </View>
   );

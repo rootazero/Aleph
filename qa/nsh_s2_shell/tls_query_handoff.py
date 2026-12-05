@@ -105,7 +105,7 @@ def main():
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
-        if args.general_settings or args.mcp_settings:
+        if args.general_settings or args.mcp_settings or args.reranking_settings or args.generation_settings:
             config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
         if args.mcp_settings:
             usage = aleph / 'data' / 'tool_usage.json'
@@ -121,8 +121,9 @@ def main():
             config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1))
         if args.bookmark_inventory:
             # Each original URL starts a new document, then repeats the handshake on reload.
-            config.write_text(config.read_text() + '\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
-                              + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
+            with config.open('a') as saved:
+                saved.write('\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
+                            + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             proxy = None
@@ -192,7 +193,7 @@ def main():
                     assert persisted_reranking['api_base'] == provider_url
                     assert persisted_reranking['timeout_ms'] == 1234
                     assert persisted_reranking['verified'] is True
-                    assert provider_requests == [('/v1/rerank', 'fixture-ranker', 3)]
+                    assert provider_requests == [('/v1/rerank', 'fixture-ranker', 3)] * 2, provider_requests
                 if args.generation_settings:
                     with config.open('rb') as saved:
                         persisted_generation = tomllib.load(saved)['generation']

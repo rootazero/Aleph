@@ -1,5 +1,6 @@
 import { batch, cleanup, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import { TeamHistory } from "./TeamHistory";
@@ -18,7 +19,7 @@ type Observation =
   | { status: "unchanged"; cursor: string }
   | { status: "resync_required" | "unavailable" };
 
-export function Teams(props: { sdk: PanelSdk }) {
+export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const sdk = props.sdk;
   const teams = signal<Team[] | null>(null);
   const selected = signal<Team | null>(null);
@@ -26,7 +27,7 @@ export function Teams(props: { sdk: PanelSdk }) {
   const showingDetails = signal(false);
   const history = signal<"plan" | "replay" | null>(null);
   const creatingTask = signal(false);
-  const showingWorkers = signal(false);
+  const directoryPage = signal<"overview" | "workers">("overview");
   const activeTaskId = signal<string | null>(null);
   const tasks = signal<Task[] | null>(null);
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
@@ -228,14 +229,16 @@ export function Teams(props: { sdk: PanelSdk }) {
   void loadTeams();
 
   return (
-    <View class="flex-1 gap-3 p-4">
+    <View class={PANEL_PAGE_BODY}>
       <If when={selected()} else={
-        <If when={showingWorkers()} else={
+        <>
+          <PanelTabs label={props.chinese() ? "团队页面" : "Team pages"} selected={directoryPage()} select={directoryPage.set} items={[
+            { key: "overview", label: props.chinese() ? "概览" : "Overview" },
+            { key: "workers", label: props.chinese() ? "ACP 执行器" : "ACP Workers" },
+          ]} />
+          <If when={directoryPage() === "workers"} else={
           <View class="flex-1 gap-2">
-            <View class="flex-row flex-wrap gap-2">
-              <Button onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
-              <Button onPress={() => showingWorkers.set(true)}><Text>ACP Workers</Text></Button>
-            </View>
+            <Button class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
             <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
               empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
               {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
@@ -244,8 +247,9 @@ export function Teams(props: { sdk: PanelSdk }) {
             </List>
           </View>
         }>
-          <TeamWorkers sdk={sdk} onClose={() => showingWorkers.set(false)} />
-        </If>
+            <TeamWorkers sdk={sdk} />
+          </If>
+        </>
       }>
         {(team) => <View class="flex-1 gap-3">
           <If when={creatingTask()} else={

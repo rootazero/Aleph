@@ -2,7 +2,7 @@ import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
 import { NavigationRow, PaneFrame } from "./PanelChrome";
-import { workbenchPalette } from "./workbenchPalette";
+import { PANEL_POPOVER } from "./panelLook";
 import { glassChrome } from "./prefs";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 
@@ -29,16 +29,16 @@ export function ChatSidebar(props: MoreModulesProps & {
   const live = (key: string) => props.view()?.slots.some((slot) => slot.key === key && slot.state === "live");
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   return (
-    <PaneFrame role="navigation" class="w-[230px] gap-1.5 px-2 pb-1" style={glassChrome(props.theme.mode(), props.theme.material()) ?? workbenchPalette(props.theme.material())?.sidebar}
+    <PaneFrame role="navigation" class="w-[230px] gap-1.5 px-2 pb-1" style={glassChrome(props.theme.mode(), props.theme.material())}
       onLayout={({ bounds }) => props.onWidth(bounds.size.width)} testID="desktop-chat-sidebar">
       <View class="flex-row items-center gap-2 px-1 py-1">
-        <View class="size-5 items-center justify-center rounded-full" style={{ backgroundColor: "#2874b6" }}>
+        <View class="size-5 items-center justify-center rounded-full bg-sidebar-primary">
           <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
         </View>
         <Text class="flex-1 text-base font-semibold text-sidebar-foreground">Aleph</Text>
         <ThemePicker {...props.theme} />
         <Button accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}
-          class="rounded-md p-1 hover:bg-muted focus-visible:bg-muted">
+          class="rounded-(--radius) p-1 hover:bg-muted focus-visible:bg-muted">
           <Text class="text-base text-sidebar-foreground" accessibilityElementsHidden>⚙</Text>
         </Button>
       </View>
@@ -67,7 +67,7 @@ export function ChatSidebar(props: MoreModulesProps & {
           <View class="flex-row items-start gap-1.5">
             {chat().agent()}
             <Button accessibilityLabel={label("开始新对话", "Start new conversation")} disabled={chat().disabled()}
-              onPress={() => chat().newConversation()} class="size-8 items-center justify-center rounded-lg bg-primary disabled:opacity-40">
+              onPress={() => chat().newConversation()} class="size-8 items-center justify-center rounded-(--radius) bg-primary disabled:opacity-40">
               <Text class="text-xl text-primary-foreground" accessibilityElementsHidden>+</Text>
             </Button>
           </View>
@@ -84,7 +84,7 @@ export function ChatSidebar(props: MoreModulesProps & {
           if (!open && reason === "cancel") requestAnimationFrame(() => menuTrigger?.focus());
         }}
           placement="top" align="start" offset={4} margin={4}
-          popupClass="rounded-(--radius) border border-sidebar-border bg-popover p-1 shadow-lg"
+          popupClass={`${PANEL_POPOVER} p-1`}
           popupStyle={{ width: menuWidth(), ...glassChrome(props.theme.mode(), props.theme.material()) }}
           trigger={
             <NavigationRow label={label("聊天工具与页面", "Chat tools and pages")} selected={false}

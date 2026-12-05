@@ -4,6 +4,8 @@
 //! descriptors, entries or permissions, so restoring a layout can rearrange
 //! what the current snapshot offers but can never make a tab mountable.
 
+use std::collections::HashSet;
+
 use aleph_protocol::panel::PanelTabKey;
 use serde::{Deserialize, Serialize};
 
@@ -141,24 +143,28 @@ pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
         .map(|descriptor| descriptor.key)
         .collect();
 
-    let mut order: Vec<PanelTabKey> = Vec::new();
-    for key in stored.order.into_iter().chain(live.iter().cloned()) {
-        if !order.contains(&key) {
-            order.push(key);
-        }
-    }
-    let mut hidden: Vec<PanelTabKey> = Vec::new();
-    for key in stored.hidden {
-        if !hidden.contains(&key) {
-            hidden.push(key);
-        }
-    }
+    let live_keys: HashSet<_> = live.iter().collect();
+    let mut seen = HashSet::new();
+    let order: Vec<_> = stored
+        .order
+        .iter()
+        .chain(&live)
+        .filter(|key| seen.insert(*key))
+        .cloned()
+        .collect();
+    let mut hidden_keys = HashSet::new();
+    let hidden: Vec<_> = stored
+        .hidden
+        .iter()
+        .filter(|key| hidden_keys.insert(*key))
+        .cloned()
+        .collect();
 
     let slots: Vec<LayoutSlot> = order
         .iter()
-        .filter(|key| !hidden.contains(key))
+        .filter(|key| !hidden_keys.contains(*key))
         .map(|key| {
-            if live.contains(key) {
+            if live_keys.contains(key) {
                 LayoutSlot::Live(key.clone())
             } else {
                 LayoutSlot::Unavailable(key.clone())

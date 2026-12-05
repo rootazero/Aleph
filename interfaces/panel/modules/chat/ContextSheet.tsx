@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_CARD } from "../../shell/panelLook";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Counts = {
@@ -55,7 +56,7 @@ export function ContextSheet(props: {
   };
 
   return (
-    <View class="gap-2 rounded border border-border p-2">
+    <View class={`${PANEL_CARD} gap-2 p-3`}>
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="font-semibold">Context</Text>
         <View class="flex-row gap-2">

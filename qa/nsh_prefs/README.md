@@ -51,3 +51,27 @@ Recording (window captures) permission. Do not touch the keyboard or mouse
 while it runs.
 
 运行它的终端需要“辅助功能”（按键、点击）与“屏幕录制”（窗口截图）权限；运行期间不要操作键鼠。
+
+## Channels save comparison / 频道保存对比
+
+`channels_save_compare.cjs` runs two published NSH Web packages in the same Chromium process against the same local Protocol v1 replay. It checks the selected Telegram instance and every RPC used to save and read back an edited field. It records 20 samples per build after four warmups, the package entry hashes, and wide, compact, dark/large-text, and Chinese screenshots. The latency includes the browser and the replay, so it does not measure a real Gateway, network transport, or third-party channel service.
+
+`channels_save_compare.cjs` 在同一 Chromium 进程中运行两个 NSH Web 发布包，并使用同一套本地 Protocol v1 回放。它校验选中的 Telegram 实例，以及保存并回读字段时的每一次 RPC。每个版本预热 4 次后采集 20 个样本，同时记录包入口哈希和宽屏、窄屏、深色大字与中文截图。耗时覆盖浏览器和回放环节，真实 Gateway、网络传输和第三方频道服务的性能需单独验证。
+
+Linux, NSH 0.8.0 and Chromium 158.0.8127.18. The candidate saved through `config.patch` and read back through `config.get`. The baseline also refreshed instance status and both pairing lists. / Linux、NSH 0.8.0、Chromium 158.0.8127.18。候选版调用 `config.patch` 保存并通过 `config.get` 回读，基线还会刷新实例状态和两份配对列表。
+
+| Metric / 指标 | `169fc17c1` | `8a02e368d` |
+|---|---:|---:|
+| Scoped RPCs per save / 每次保存的相关 RPC 数 | 5 | 2 |
+| Click-to-readback median / 点击至回读中位数 | 85.08 ms | 87.23 ms |
+| Click-to-readback p95 / 点击至回读 p95 | 102.83 ms | 115.81 ms |
+
+In the candidate’s dark theme, the setup guide, Add instance, and username value each measured 18.97:1 against their local surface. The large text preference still applied at 20 px on the Channels route. / 候选版深色主题下，配置指南、添加实例和用户名输入值相对各自背景的文字对比度均为 18.97:1。频道页保留大字号设置，根字号为 20 px。
+
+在两个检出目录分别运行 `bash scripts/nsh_web_package.sh`，再传入生成的包路径。 / Run `bash scripts/nsh_web_package.sh` in each checkout first, then pass the two resulting package paths.
+
+```sh
+NODE_PATH=/path/to/node_modules node qa/nsh_prefs/channels_save_compare.cjs \
+  "/path/to/baseline/interfaces/panel/out-web/Aleph Panel" \
+  "interfaces/panel/out-web/Aleph Panel" /tmp/channels-save-comparison
+```
