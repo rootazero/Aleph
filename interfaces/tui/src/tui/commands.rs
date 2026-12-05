@@ -2061,7 +2061,7 @@ fn apply_mode_patch(
 
 async fn load_mode_choices(client: &AlephClient) -> Result<Vec<String>, String> {
     let value = client
-        .call::<_, Value>("config.get_tool_permissions", None)
+        .call::<(), Value>("config.get_tool_permissions", None)
         .await
         .map_err(|error| error.to_string())?;
     let catalog: ModeCatalog =
