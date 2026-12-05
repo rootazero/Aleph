@@ -109,6 +109,71 @@ pub struct PatchRequest {
     pub dry_run: bool,
 }
 
+/// A channel patch addressed by its literal TOML key and observed platform.
+#[derive(Clone, Copy)]
+pub(crate) struct ChannelPatchTarget<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) channel_type: &'a str,
+}
+
+impl ChannelPatchTarget<'_> {
+    fn check(self, config: &Config) -> Result<()> {
+        let channel_type = config
+            .channels
+            .get(self.id)
+            .and_then(|value| crate::ChannelInstanceConfig::declared_type(self.id, value));
+        if channel_type != Some(self.channel_type) {
+            return Err(AlephError::invalid_config(
+                "Channel instance no longer exists or changed platform. Reload its configuration.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PatchDestination<'a> {
+    Dotted(&'a str),
+    Channel(ChannelPatchTarget<'a>),
+}
+
+impl<'a> PatchDestination<'a> {
+    fn get(self, root: &serde_json::Value) -> Option<&serde_json::Value> {
+        match self {
+            Self::Dotted(path) => get_nested_value(root, path),
+            Self::Channel(target) => root.get("channels")?.get(target.id),
+        }
+    }
+
+    fn merge(self, root: &mut serde_json::Value, patch: &serde_json::Value) -> Result<()> {
+        match self {
+            Self::Dotted(path) => set_nested_value(root, path, patch),
+            Self::Channel(target) => {
+                let channel = root
+                    .get_mut("channels")
+                    .and_then(|map| map.get_mut(target.id))
+                    .ok_or_else(|| AlephError::invalid_config("Channel instance is missing"))?;
+                deep_merge(channel, patch);
+                Ok(())
+            }
+        }
+    }
+
+    fn check(self, config: &Config) -> Result<()> {
+        match self {
+            Self::Dotted(_) => Ok(()),
+            Self::Channel(target) => target.check(config),
+        }
+    }
+
+    fn channel_id(self) -> Option<&'a str> {
+        match self {
+            Self::Dotted(path) => path.strip_prefix("channels."),
+            Self::Channel(target) => Some(target.id),
+        }
+    }
+}
+
 /// Result of a patch operation.
 #[derive(Debug, Clone, Serialize)]
 pub struct PatchResult {
@@ -536,7 +601,7 @@ impl ConfigPatcher {
     /// 14. Run post-patch provider health check when `health_check` is set
     /// 15. Return `PatchResult`
     pub async fn apply(&self, request: PatchRequest) -> Result<PatchResult> {
-        self.apply_with_channel_secrets(request, None).await
+        self.apply_with_channel_secrets(request, None, None).await
     }
 
     pub(crate) async fn config_for_settings(&self) -> tokio::sync::RwLockReadGuard<'_, Config> {
@@ -634,8 +699,9 @@ impl ConfigPatcher {
             &crate::gateway::security::SharedTokenManager,
             &[crate::gateway::handlers::channel::ChannelSecret],
         )>,
+        channel: Option<ChannelPatchTarget<'_>>,
     ) -> Result<PatchResult> {
-        match self.apply_guarded(request, secrets, None).await {
+        match self.apply_guarded(request, secrets, channel, None).await {
             Ok(result) => Ok(result),
             Err(ConditionalPatchError::Patch(error)) => Err(error),
             Err(ConditionalPatchError::RevisionConflict) => {
@@ -649,7 +715,8 @@ impl ConfigPatcher {
         request: PatchRequest,
         precondition: &(dyn Fn(&Config) -> bool + Sync),
     ) -> std::result::Result<PatchResult, ConditionalPatchError> {
-        self.apply_guarded(request, None, Some(precondition)).await
+        self.apply_guarded(request, None, None, Some(precondition))
+            .await
     }
 
     async fn apply_guarded(
@@ -659,8 +726,13 @@ impl ConfigPatcher {
             &crate::gateway::security::SharedTokenManager,
             &[crate::gateway::handlers::channel::ChannelSecret],
         )>,
+        channel: Option<ChannelPatchTarget<'_>>,
         precondition: PatchPrecondition<'_>,
     ) -> std::result::Result<PatchResult, ConditionalPatchError> {
+        let destination = channel.map_or(
+            PatchDestination::Dotted(&request.path),
+            PatchDestination::Channel,
+        );
         let mut warnings: Vec<String> = Vec::new();
         let retry_terminal_intent = match request.path.as_str() {
             "policies.terminal.enabled" | "policies.terminal.provider_revision" => true,
@@ -699,15 +771,13 @@ impl ConfigPatcher {
         let (config_json, current_desktop) = {
             let config = self.config.read().await;
             check_precondition(&config, precondition)?;
+            destination.check(&config)?;
             (config_to_json(&config)?, config.desktop.clone())
         };
 
-        // 3. Get old values for diff
-        let old_at_path = get_nested_value(&config_json, &request.path).cloned();
-
-        // 4. Deep-merge patch at path
+        let old_at_path = destination.get(&config_json);
         let mut patched_json = config_json.clone();
-        set_nested_value(&mut patched_json, &request.path, &request.patch)?;
+        destination.merge(&mut patched_json, &request.patch)?;
 
         // 5-7. Validate the candidate: JSON Schema → deserialize → normalize
         // → Config::validate(). The value actually committed is re-validated
@@ -716,11 +786,11 @@ impl ConfigPatcher {
         ensure_offline_stt_unchanged(&current_desktop, &candidate.desktop)?;
 
         // 8. Compute diff
-        let new_at_path = get_nested_value(&patched_json, &request.path).cloned();
+        let diff_path = channel.map(|target| format!("channels.{}", target.id));
         let diff = compute_diff(
-            &request.path,
-            old_at_path.as_ref(),
-            new_at_path.as_ref().unwrap_or(&request.patch),
+            diff_path.as_deref().unwrap_or(&request.path),
+            old_at_path,
+            destination.get(&patched_json).unwrap_or(&request.patch),
         );
 
         // 9. If dry_run, return early with diff
@@ -872,6 +942,7 @@ impl ConfigPatcher {
                 &top_section,
                 retry_terminal_intent,
                 secrets,
+                destination,
                 precondition,
             )
             .await?;
@@ -979,6 +1050,7 @@ impl ConfigPatcher {
             &crate::gateway::security::SharedTokenManager,
             &[crate::gateway::handlers::channel::ChannelSecret],
         )>,
+        destination: PatchDestination<'_>,
         precondition: PatchPrecondition<'_>,
     ) -> std::result::Result<
         (
@@ -994,6 +1066,7 @@ impl ConfigPatcher {
     > {
         let mut config = self.config.write().await;
         check_precondition(&config, precondition)?;
+        destination.check(&config)?;
 
         // Re-check mtime now that we hold the write lock. The earlier
         // check happened before acquiring the lock, leaving a window for
@@ -1002,7 +1075,7 @@ impl ConfigPatcher {
 
         let latest_json = config_to_json(&config)?;
         let mut re_patched = latest_json.clone();
-        set_nested_value(&mut re_patched, &request.path, &request.patch)?;
+        destination.merge(&mut re_patched, &request.patch)?;
         // Re-validate the value actually being committed. A concurrent
         // writer may have changed the base between the preview snapshot and
         // now, so `re_patched` can be a different document than the one
@@ -1032,7 +1105,7 @@ impl ConfigPatcher {
         // save fails, restore the previous live config so the in-memory
         // state never diverges from what is on disk.
         if latest_json == re_patched && secrets.is_some() {
-            Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
+            Self::install_channel_patch_secrets(&mut config, destination.channel_id(), secrets)?;
             return Ok((None, None, browser_targets, None, None, false, Vec::new()));
         }
         let webhook_activation_changes = if top_section == "channels" {
@@ -1053,7 +1126,7 @@ impl ConfigPatcher {
             || dotted_prefix_matches(MCP_EXPOSE_TARGET, &request.path))
             && reconcile_mcp_expose(&config);
         let mcp = mcp.map(PendingProviderPolicy::submit);
-        Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
+        Self::install_channel_patch_secrets(&mut config, destination.channel_id(), secrets)?;
         // Apply terminal changes before readers can observe the committed settings.
         let terminal =
             self.apply_group_and_terminal_change(&previous, &config, retry_terminal_intent);
@@ -1136,7 +1209,7 @@ impl ConfigPatcher {
 
     fn install_channel_patch_secrets(
         config: &mut Config,
-        path: &str,
+        channel_id: Option<&str>,
         secrets: Option<(
             &crate::gateway::security::SharedTokenManager,
             &[crate::gateway::handlers::channel::ChannelSecret],
@@ -1154,7 +1227,7 @@ impl ConfigPatcher {
             .map_err(|_| {
                 AlephError::invalid_config("Config applied, but channel credential storage failed")
             })?;
-        if let Some(id) = path.strip_prefix("channels.") {
+        if let Some(id) = channel_id {
             if config
                 .channels
                 .get(id)

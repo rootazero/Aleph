@@ -23,15 +23,18 @@ use crate::{ChannelInstanceConfig, Config};
 
 /// Known secret field names per channel type.
 pub const CHANNEL_SECRET_FIELDS: &[&str] = &[
-    "bot_token",     // telegram, discord, slack
-    "app_token",     // slack
-    "app_secret",    // feishu
-    "access_token",  // matrix
-    "password",      // xmpp, irc, email
-    "private_key",   // nostr
-    "secret",        // webhook
-    "session_data",  // whatsapp
-    "client_secret", // qq
+    "bot_token",            // telegram, discord, slack
+    "app_token",            // slack
+    "app_secret",           // feishu
+    "access_token",         // matrix
+    "password",             // xmpp, irc, email
+    "private_key",          // nostr
+    "secret",               // webhook
+    "session_data",         // whatsapp
+    "channel_access_token", // LINE
+    "channel_secret",       // LINE
+    "client_secret",        // QQ
+    "token",                // WeChat iLink
 ];
 
 /// Vault key for a channel secret field.
@@ -98,21 +101,34 @@ pub fn report_channel_secret_presence(
     config: &mut Value,
     vault: &SharedTokenManager,
 ) {
-    let obj = match config.as_object_mut() {
-        Some(o) => o,
-        None => return,
+    report_channels_secret_presence(std::iter::once((channel_id, config)), vault);
+}
+
+pub(crate) fn report_channels_secret_presence<'a>(
+    channels: impl IntoIterator<Item = (&'a str, &'a mut Value)>,
+    vault: &SharedTokenManager,
+) {
+    let names: std::collections::HashSet<_> = match vault.list_secret_names() {
+        Ok(names) => names.into_iter().collect(),
+        Err(error) => {
+            tracing::warn!(%error, "Failed to read vault credential names");
+            std::collections::HashSet::new()
+        }
     };
-    for &field in CHANNEL_SECRET_FIELDS {
-        // Never echo a plaintext secret, even if one leaked into config.
-        obj.remove(field);
-        let key = channel_vault_key(channel_id, field);
-        match vault.get_secret(&key) {
-            Ok(Some(_)) => {
-                obj.insert(format!("has_{field}"), Value::Bool(true));
-            }
-            Ok(None) => {}
-            Err(e) => {
-                tracing::warn!(channel = %channel_id, field, error = %e, "Failed to read channel secret presence from vault");
+    for (channel_id, channel) in channels {
+        let Some(fields) = channel.as_object_mut() else {
+            continue;
+        };
+        for &key in CHANNEL_SECRET_FIELDS {
+            let present_inline = fields
+                .remove(key)
+                .and_then(|value| value.as_str().map(|text| !text.is_empty()))
+                .unwrap_or_default();
+            let flag = format!("has_{key}");
+            if present_inline || names.contains(&channel_vault_key(channel_id, key)) {
+                fields.insert(flag, Value::Bool(true));
+            } else {
+                fields.remove(&flag);
             }
         }
     }
@@ -1487,6 +1503,32 @@ mod tests {
             "disconnected"
         );
         assert_eq!(status_to_string(ChannelStatus::Error), "error");
+    }
+
+    #[test]
+    fn catalog_credentials_are_registered_and_legacy_values_are_redacted() {
+        use shared_ui_logic::channels::{FieldKind, ALL_CHANNELS};
+
+        for platform in ALL_CHANNELS {
+            for field in platform.fields {
+                if matches!(field.kind, FieldKind::Secret) {
+                    assert!(
+                        CHANNEL_SECRET_FIELDS.contains(&field.key),
+                        "{}: {}",
+                        platform.id,
+                        field.key
+                    );
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let vault = SharedTokenManager::new(
+            Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        );
+        let mut config = json!({"channel_secret": "legacy-inline", "has_bot_token": true});
+        report_channel_secret_presence("line", &mut config, &vault);
+        assert_eq!(config, json!({"has_channel_secret": true}));
     }
 
     #[test]
