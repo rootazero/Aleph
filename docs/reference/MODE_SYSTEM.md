@@ -108,13 +108,15 @@ whenToUse 目录（chat=快问答 / work=通用多步 / code=repo 工程）+ "�
 **Panel 与 TUI / Panel and TUI**
 
 - Panel 的 `interfaces/panel/modules/Chat.tsx` 提供模式选择器。两个界面接受独立的 `/chat`、`/work`、`/code`，以及 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。/ The Panel composer offers a mode picker. Both composers accept standalone mode commands, show mode with `/mode`, select with `/mode <id>`, and clear the override with `/mode default`.
-- 客户端从 `config.get_tool_permissions` 读取模式目录。草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode`。`stream.session_updated` 提示客户端重新读取当前会话。/ Clients read the catalog from Core. A draft supplies its explicit mode on the first request. Existing sessions write through `sessions.patch`. The update event prompts clients to refresh the active session.
+- 客户端从 `config.get_tool_permissions` 读取模式目录。草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode`。`stream.session_updated` 提示客户端重新读取当前会话。首轮完成后若存储值不同，客户端显示 Core 读回值并提示重新选择。/ Clients read the catalog from Core. A draft supplies its explicit mode on the first request. Existing sessions write through `sessions.patch`. The update event prompts clients to refresh the active session. If the stored value differs after the first turn completes, the client shows the Core value and prompts the user to select again.
 - 团队运行固定使用 `teams::run_mode::TEAM_RUN_MODE`（Work）。Core 在会话 patch、入口请求和模型工具中拒绝覆盖，团队成员的工具清单由成员声明提供。/ Team runs use Work. Core rejects mode overrides at the patch, turn ingress, and model-tool boundaries. Member tool declarations define each member’s tool set.
 
 **项目与交付物 / Projects and deliverables**
 
 - 项目会话以历史快照或已验证的房间归属连接工作区。Panel 的 Conversation files 复用 `ProjectWorkspace`，经 `projects.workspace.list` 和 `projects.workspace.read` 显示绑定目录与文件。Gateway 按既有授权和优先级解析显式的单轮 `project_root`。/ The conversation uses its project association to show the bound directory and read files through the existing Project APIs. Gateway resolves an explicit single-turn project root through the existing authorization and precedence rules.
 - 模型以 `artifact_publish` 发布交付物。用户从 Conversation files 显式打开可信渲染的 HTML，或者保存文件。详见 [Feature Locator](FEATURE_LOCATOR.md) §6.8。/ The model publishes deliverables with `artifact_publish`. Users can explicitly open trusted rendered HTML or save a file from Conversation files.
+
+相关实测 / Verification results · [Work Mode verification](../superpowers/runs/2026-12-05-work-mode-verification.md)
 
 ## 4. 模式职责 / Mode boundaries
 
