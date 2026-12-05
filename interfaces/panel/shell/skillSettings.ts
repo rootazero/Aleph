@@ -2,6 +2,7 @@ import { signal } from "nsh";
 import { RpcError, type PanelSdk } from "./sdk";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { createCapabilitySettings } from "./CapabilityActivation";
+import { capabilityReceiptMessage, capabilityRevisionConflict } from "./capabilitySettings";
 
 export type SkillScope = "system" | "tool" | "standalone" | "disabled";
 export type SkillStatus = {
@@ -13,9 +14,44 @@ export type SkillStatus = {
   disabled: boolean;
   eligible: boolean;
   api_key_set?: boolean;
-  install_options?: { id: string; label: string }[];
-  [key: string]: unknown;
+  primary_env?: string | null;
+  emoji?: string | null;
+  homepage?: string | null;
+  source?: { type: string };
+  user_invocable?: boolean;
+  missing?: Partial<Record<"bins" | "env" | "config" | "os", string[]>>;
+  install_options?: { id: string; label: string; bins?: string[] }[];
 };
+
+export const skillTabs = ["all", "ready", "setup", "disabled"] as const;
+export type SkillTab = typeof skillTabs[number];
+export type SkillReadiness = Exclude<SkillTab, "all">;
+export const skillRequirements = ["bins", "env", "config", "os"] as const;
+const sourceOrder = ["Official", "Aleph", "Agents", "Claude", "Workspace"];
+
+export function projectSkills(skills: readonly SkillStatus[]) {
+  const counts = { all: skills.length, ready: 0, setup: 0, disabled: 0 };
+  const byId = new Map<string, SkillReadiness>();
+  const bySource = new Map<string, { skill: SkillStatus; readiness: SkillReadiness }[]>();
+  for (const skill of skills) {
+    const readiness = skill.disabled ? "disabled"
+      : !skill.eligible || skillRequirements.some((key) => skill.missing?.[key]?.length) ? "setup"
+      : "ready";
+    counts[readiness] += 1;
+    byId.set(skill.id, readiness);
+    const rows = bySource.get(skill.source_label);
+    if (rows) rows.push({ skill, readiness });
+    else bySource.set(skill.source_label, [{ skill, readiness }]);
+  }
+  function rank(source: string) {
+    const index = sourceOrder.indexOf(source);
+    if (index >= 0) return index;
+    return source.startsWith("Plugin: ") ? sourceOrder.length : sourceOrder.length + 1;
+  }
+  const groups = Array.from(bySource, ([source, rows]) => ({ source, rows }));
+  groups.sort((left, right) => rank(left.source) - rank(right.source) || left.source.localeCompare(right.source));
+  return { counts, groups, byId };
+}
 type CatalogResult = { skills: SkillStatus[]; catalog?: string; catalog_revision?: number | null };
 type CatalogEvent = { scope?: string; detail?: { state?: string; catalog_revision?: number } };
 type Change = { enabled: boolean } | { scope: SkillScope } | { api_key: string };
@@ -123,49 +159,59 @@ export function createSkillSettings(sdk: PanelSdk) {
     const result = await sdk.invokeOnConnection("skills.update", {
       skill_id: skillId, ...params, idempotency_key: newIdempotencyKey(),
     }) as { skill?: SkillStatus };
-    if (!current(request)) return;
+    if (!current(request)) return false;
     if (matchingReceipt(result?.skill, skillId, change)) {
       project(result.skill);
-      return;
+      return true;
     }
     // Read from Core after all events received so far. Later events retain their revisions.
     eventPending = false;
     const snapshot = await performRead(request, false);
-    if (!current(request)) return;
+    if (!current(request)) return false;
     const confirmed = snapshot?.skills.find((row) => row.id === skillId);
     if (!matchingReceipt(confirmed, skillId, change)) {
       throw new Error("The Gateway did not confirm the requested skill setting.");
     }
+    return true;
   }
 
   async function mutate(skillId: string, change: Change) {
     const before = skills().find((item) => item.id === skillId);
-    if (!before) return;
+    if (!before) return false;
     if ("api_key" in change && !change.api_key.trim()) {
       issue.set("API key cannot be empty.");
-      return;
+      return false;
     }
     const request = begin();
-    if (!request) return;
+    if (!request) return false;
     try {
       if ("enabled" in change) {
         const item = activation.items().find((entry) => entry.id === `skill:${skillId}`);
         if (item && !activation.unsupported()) {
           if (!item.editable) throw new Error("This skill has no editable activation setting.");
           const receipt = await activation.setWithReceipt(item, change.enabled);
-          if (!current(request)) return;
+          if (!current(request)) return false;
           project({ ...before, disabled: !receipt.item.configured_enabled });
-          return;
-        } else if (!activation.unsupported()) {
+          if (receipt.outcome === "apply_failed" || receipt.outcome === "restart_required") {
+            issue.set(capabilityReceiptMessage(receipt));
+            return false;
+          }
+          return true;
+        }
+        if (!activation.unsupported()) {
           if (activation.loadError()) throw new Error(activation.loadError());
           throw new Error("This skill has no editable activation setting.");
         }
-        await update(request, skillId, change);
-      } else {
-        await update(request, skillId, change);
       }
+      return await update(request, skillId, change);
     } catch (error) {
-      if (current(request)) issue.set(error instanceof Error ? error.message : String(error));
+      if (current(request)) {
+        const message = capabilityRevisionConflict(error)
+          ? "This setting changed. Review its current value and try again."
+          : error instanceof Error ? error.message : String(error);
+        issue.set("api_key" in change ? message.replaceAll(change.api_key, "[redacted]") : message);
+      }
+      return false;
     } finally {
       release(request);
     }
@@ -176,12 +222,12 @@ export function createSkillSettings(sdk: PanelSdk) {
     params: Record<string, string>,
   ) {
     const request = begin();
-    if (!request) return;
+    if (!request) return false;
     try {
       const result = await sdk.invokeOnConnection(method, {
         ...params, idempotency_key: newIdempotencyKey(),
       }) as { count?: number; ok?: boolean; result?: { success: boolean; message: string }; skill?: SkillStatus };
-      if (!current(request)) return;
+      if (!current(request)) return false;
       if (method === "skills.install" && (!Number.isInteger(result?.count) || result.count! < 1)) {
         throw new Error("The Gateway did not confirm an installed skill.");
       }
@@ -195,10 +241,12 @@ export function createSkillSettings(sdk: PanelSdk) {
         project(result.skill);
       } else {
         // Membership, precedence, or an incomplete receipt requires one full snapshot.
-        await performRead(request, method !== "skills.install_dep");
+        return Boolean(await performRead(request, method !== "skills.install_dep"));
       }
+      return true;
     } catch (error) {
       if (current(request)) issue.set(error instanceof Error ? error.message : String(error));
+      return false;
     } finally {
       release(request);
     }
