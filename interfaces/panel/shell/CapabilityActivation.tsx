@@ -6,7 +6,7 @@ import {
   type CapabilitySetting,
 } from "./capabilitySettings";
 
-export function createCapabilitySettings(sdk: PanelSdk) {
+export function createCapabilitySettings(sdk: PanelSdk, chinese: () => boolean = () => false) {
   const items = signal<CapabilitySetting[]>([]);
   const loading = signal(true);
   const loadError = signal("");
@@ -46,11 +46,14 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       const receipt = await setCapabilitySetting(sdk, item, enabled);
       if (!active) return;
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
-      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt, chinese()) });
     } catch (error) {
       if (!active) return;
       const conflict = capabilityRevisionConflict(error);
-      notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
+      const message = conflict
+        ? (chinese() ? "此设置已变更。请查看当前值后重试。" : "This setting changed. Review its current value and try again.")
+        : error instanceof Error ? error.message : String(error);
+      notice.set({ id: item.id, text: message });
       reloadPending = true;
     } finally {
       if (active) {
@@ -75,6 +78,55 @@ export function createCapabilitySettings(sdk: PanelSdk) {
 
 export type CapabilitySettingsModel = ReturnType<typeof createCapabilitySettings>;
 
+export function CapabilityStatus(props: { model: CapabilitySettingsModel; chinese?: boolean }) {
+  return (
+    <>
+      <If when={props.model.loading()}>
+        <Text class="text-muted-foreground">{props.chinese ? "正在加载能力设置…" : "Loading capability settings…"}</Text>
+      </If>
+      <If when={props.model.loadError() && !props.model.unsupported()}>
+        <View class="gap-1">
+          <Text class="text-destructive">{props.model.loadError()}</Text>
+          <Button onPress={() => void props.model.refresh()}><Text>{props.chinese ? "重试能力设置" : "Retry capability settings"}</Text></Button>
+        </View>
+      </If>
+    </>
+  );
+}
+
+const chineseRuntime: Record<string, string> = {
+  available: "可用", disabled: "已停用", failed: "失败", ready: "已就绪", pending: "待处理",
+  connecting: "正在连接", disconnected: "未连接", cold: "未连接", starting: "正在启动",
+  retryable_error: "可重试", connected: "已连接", unavailable: "不可用", restart_required: "需要重启",
+};
+
+export function CapabilityToggle(props: {
+  model: CapabilitySettingsModel;
+  item: CapabilitySetting;
+  label?: string;
+  chinese?: boolean;
+}) {
+  const state = () => {
+    const item = props.item;
+    const observed = item.configured_enabled === item.effective_enabled ? undefined
+      : item.effective_enabled ? (props.chinese ? "当前已启用" : "Currently enabled")
+      : (props.chinese ? "当前已停用" : "Currently disabled");
+    const runtime = (props.chinese ? chineseRuntime[item.runtime_state] : undefined) ?? item.runtime_state.replaceAll("_", " ");
+    return [item.origin, ...item.aliases, runtime, observed, item.blocked_reason].filter(Boolean).join(" · ");
+  };
+  return (
+    <View class="gap-1">
+      <Checkbox accessibilityLabel={props.label ?? props.item.label} checked={props.item.configured_enabled} disabled={!props.item.editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(props.item, checked)}>
+        <Text>{props.label ?? props.item.label}</Text>
+      </Checkbox>
+      <Text class="text-muted-foreground">{state()}</Text>
+      <If when={props.model.notice()?.id === props.item.id}>
+        <Text class="text-muted-foreground">{props.model.notice()?.text}</Text>
+      </If>
+    </View>
+  );
+}
+
 export function CapabilityActivation(props: {
   model: CapabilitySettingsModel;
   kinds: readonly string[];
@@ -82,34 +134,12 @@ export function CapabilityActivation(props: {
   filter?: (item: CapabilitySetting) => boolean;
 }) {
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
-  const state = (item: CapabilitySetting) => {
-    const observed = item.configured_enabled !== item.effective_enabled
-      ? (item.effective_enabled ? "Currently enabled" : "Currently disabled")
-      : undefined;
-    return [item.origin, ...item.aliases, item.runtime_state.replaceAll("_", " "), observed, item.blocked_reason].filter(Boolean).join(" · ");
-  };
   return (
     <View class="gap-2">
       <If when={props.title}><Text class="text-lg text-foreground">{props.title}</Text></If>
-      <If when={props.model.loading()}><Text class="text-muted-foreground">Loading capability settings…</Text></If>
-      <If when={props.model.loadError() && !props.model.unsupported()}>
-        <View class="gap-1">
-          <Text class="text-muted-foreground">{props.model.loadError()}</Text>
-          <Button onPress={() => void props.model.refresh()}><Text>Retry capability settings</Text></Button>
-        </View>
-      </If>
+      <CapabilityStatus model={props.model} />
       <Each of={selected()} key={(item) => item.id}>
-        {(item) => (
-          <View class="gap-1">
-            <Checkbox checked={item().configured_enabled} disabled={!item().editable || props.model.writing() !== null || !!props.model.loadError()} onChange={({ checked }) => void props.model.set(item(), checked)}>
-              <Text>{item().label}</Text>
-            </Checkbox>
-            <Text class="text-muted-foreground">{state(item())}</Text>
-            <If when={props.model.notice()?.id === item().id}>
-              <Text class="text-muted-foreground">{props.model.notice()?.text}</Text>
-            </If>
-          </View>
-        )}
+        {(item) => <CapabilityToggle model={props.model} item={item()} />}
       </Each>
     </View>
   );

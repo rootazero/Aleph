@@ -70,7 +70,7 @@ export function Settings(props: {
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
-    ? createCapabilitySettings(sdk) : null;
+    ? createCapabilitySettings(sdk, props.section() === "mcp" ? props.chinese : undefined) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
   const showsChannels = () => shows("channels") || channelPlatform() !== "";
   cleanup(() => {
@@ -137,10 +137,7 @@ export function Settings(props: {
           {() => sdk && <GatewayWorkspaces sdk={sdk} />}
         </If>
         <If when={sdk && shows("mcp")}>
-          {() => sdk && <GatewayMcp sdk={sdk} />}
-        </If>
-        <If when={capabilities && shows("mcp")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["mcp"]} title="MCP server availability" />}
+          {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("acp")}>
           {() => sdk && <GatewayAcp sdk={sdk} capabilitySettings={capabilities} />}

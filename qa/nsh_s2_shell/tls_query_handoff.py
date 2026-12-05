@@ -105,15 +105,23 @@ def main():
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
-        if args.general_settings:
+        if args.general_settings or args.mcp_settings:
             config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
+        if args.mcp_settings:
+            usage = aleph / 'data' / 'tool_usage.json'
+            usage.parent.mkdir(exist_ok=True)
+            usage.write_text(json.dumps({'mcp:nsh-mcp-fixture': {
+                'call_count': 3, 'error_count': 1, 'tools': {'fixture': 3},
+                'first_used_at': '2026-11-29T12:00:00Z', 'last_used_at': '2026-11-29T12:00:00Z',
+            }}), encoding='utf-8')
         if args.acp_settings or args.bookmark_inventory:
             config.write_text(config.read_text().replace('[acp]\nenabled = false',
                                                          '[acp]\nenabled = true', 1))
+        if args.external_assets or args.bookmark_inventory:
+            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1))
         if args.bookmark_inventory:
             # Each original URL starts a new document, then repeats the handshake on reload.
-            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1)
-                              + '\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
+            config.write_text(config.read_text() + '\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
                               + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
@@ -161,6 +169,10 @@ def main():
                 }
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], input=json.dumps(fixture),
                                text=True, check=True, timeout=720 if args.bookmark_inventory else 100)
+                if args.mcp_settings:
+                    assert 'mcp:nsh-mcp-fixture' not in json.loads(usage.read_text(encoding='utf-8'))
+                    definitions = json.loads((aleph / 'mcp_config.json').read_text(encoding='utf-8'))
+                    assert 'nsh-mcp-fixture' not in definitions['servers']
                 if args.general_settings or args.browser_settings:
                     with config.open('rb') as saved:
                         general = tomllib.load(saved)['general']
@@ -200,9 +212,12 @@ def main():
                 if proxy is not None:
                     proxy_exit = stop(proxy)
                     print(f'Proxy fixture exit: {proxy_exit}', flush=True)
+                core_running_at_stop = gateway.child is not None and gateway.child.poll() is None
                 core_exit = gateway.stop() if gateway.child is not None else None
                 print(f'Core fixture exit: {core_exit}', flush=True)
-    return 0 if core_exit == 0 and proxy_exit in (0, -signal.SIGTERM) else 1
+    # Windows implements SIGTERM through TerminateProcess with exit code 1.
+    stopped = core_exit == 0 or (os.name == 'nt' and core_running_at_stop and core_exit == 1)
+    return 0 if stopped and proxy_exit in (0, -signal.SIGTERM) else 1
 
 
 if __name__ == '__main__':
