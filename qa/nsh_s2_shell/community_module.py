@@ -28,6 +28,17 @@ export function mount(sidebar, content, sdk) {
   const ready = document.createElement('p');
   ready.textContent = 'Verified community render';
   content.append(ready);
+  const theme = document.createElement('output');
+  theme.setAttribute('aria-label', 'Community appearance');
+  content.append(theme);
+  const renderTheme = () => {
+    const current = sdk.theme();
+    const root = getComputedStyle(document.documentElement);
+    theme.textContent = [current.mode, current.scheme, current.fontScale,
+      root.getPropertyValue('--foreground'), root.getPropertyValue('--background')].join(' ').trim();
+  };
+  renderTheme();
+  window.addEventListener('panelthemechange', renderTheme);
   const input = document.createElement('input');
   input.setAttribute('aria-label', 'Community input');
   content.append(input);
@@ -38,7 +49,11 @@ export function mount(sidebar, content, sdk) {
     sdk.invoke('health', {}).then(() => false, () => true),
   ]).then(([_rows, denied]) => { outcome.textContent = denied ? 'Scoped bridge verified' : 'Unexpected method'; })
     .catch(() => { outcome.textContent = 'Bridge call failed'; });
-  return { unmount() { console.info('fixture unmounted'); content.replaceChildren(); } };
+  return { unmount() {
+    window.removeEventListener('panelthemechange', renderTheme);
+    console.info('fixture unmounted');
+    content.replaceChildren();
+  } };
 }
 ''' + b'\n/*' + b'x' * (270 * 1024) + b'*/\n'
 
@@ -52,6 +67,7 @@ def main():
     parser.add_argument('width', type=int, choices=(390, 1100))
     parser.add_argument('--lifecycle', action='store_true')
     parser.add_argument('--member', action='store_true')
+    parser.add_argument('--theme', action='store_true', help='also verify live appearance at wide width')
     args = parser.parse_args()
     if args.member and args.transport == 'loopback':
         parser.error('--member requires a TLS transport')
@@ -95,7 +111,7 @@ asset_integrity = "sha256-{integrity}"
             gateway = Gateway(server, root, env, port, log)
             try:
                 gateway.start()
-                fixture = {'origin': f'http://127.0.0.1:{port}', 'width': args.width, 'lifecycle': args.lifecycle}
+                fixture = {'origin': f'http://127.0.0.1:{port}', 'width': args.width, 'lifecycle': args.lifecycle, 'theme': args.theme, 'themeScreenshot': str(evidence / 'community-theme.png')}
                 if args.transport != 'loopback':
                     if args.transport == 'proxy':
                         with (evidence / 'proxy.log').open('w') as proxy_log:

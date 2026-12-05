@@ -1,4 +1,4 @@
-import { cleanup, signal, Text, View, WebView, type WebViewRef } from "nsh";
+import { cleanup, colorScheme, effect, signal, Text, token, View, WebView, type WebViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { communityDocument } from "./communityDocument";
@@ -18,6 +18,7 @@ export function CommunityModule(props: {
   revision: number;
   projectGeneration: number;
   appearance: () => Appearance | undefined;
+  fontFactor: () => number;
 }) {
   const { sdk, tab } = props;
   const allowed = new Set(tab.permissions);
@@ -33,6 +34,29 @@ export function CommunityModule(props: {
 
   const current = () => !disposed && sdk.active() && sdk.connection().state === "connected";
   const send = (value: object) => frame?.postMessage(JSON.stringify(value));
+  const theme = () => ({
+    mode: props.appearance()?.mode ?? "system",
+    accent: props.appearance()?.accent ?? "mauve",
+    scheme: colorScheme(),
+    fontScale: props.fontFactor(),
+    palette: {
+      background: token("background"), foreground: token("foreground"),
+      primary: token("primary"), "primary-foreground": token("primary-foreground"),
+      card: token("card"), "card-foreground": token("card-foreground"),
+      muted: token("muted"), "muted-foreground": token("muted-foreground"),
+      border: token("border"), ring: token("ring"),
+      sidebar: token("sidebar"), "sidebar-foreground": token("sidebar-foreground"),
+      radius: `${token("radius")}px`,
+    },
+  });
+  let sentTheme = "";
+  effect(() => {
+    const next = theme();
+    const encoded = JSON.stringify(next);
+    if (!started || !current() || encoded === sentTheme) return;
+    sentTheme = encoded;
+    send({ kind: "theme", theme: next });
+  });
   const release = () => {
     for (const stop of subscriptions.values()) stop();
     subscriptions.clear();
@@ -77,12 +101,10 @@ export function CommunityModule(props: {
     }
     if (!current()) return;
     for (const data of chunks) send({ kind: "chunk", data });
-    const appearance = props.appearance();
+    const initialTheme = theme();
+    sentTheme = JSON.stringify(initialTheme);
     started = true;
-    send({
-      kind: "start",
-      context: { epoch: sdk.generation, theme: { mode: appearance?.mode ?? "system", accent: appearance?.accent ?? "indigo" } },
-    });
+    send({ kind: "start", context: { epoch: sdk.generation, theme: initialTheme } });
   };
 
   const handleRequest = async (message: Record<string, unknown>, id: number) => {

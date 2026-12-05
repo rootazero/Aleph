@@ -1,16 +1,9 @@
-//! Appearance axes shared by the Leptos Panel and the TSX Panel.
+//! Panel appearance values and NSH theme tokens.
 //!
-//! The enums and their storage values used to live in
-//! `interfaces/webchat/src/appearance.rs`; they moved here unchanged so both
-//! Panels read one definition. Storage values stay byte-identical to the
-//! Leptos `localStorage` values that are already persisted on user machines.
-//!
-//! `theme_tokens` turns an [`Appearance`] into the NSH `setTheme` payload.
-//! Accent colours are copied from `interfaces/webchat/styles/tailwind.css`;
-//! `interfaces/webchat/src/appearance_drift.rs` fails when the two drift.
+//! Storage names retain compatibility with the retired Leptos Panel.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::transcript::SemanticColor;
 
@@ -22,10 +15,12 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
+    #[serde(alias = "translucent")]
+    Glass,
 }
 
 impl ThemeMode {
-    pub const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+    pub const ALL: [Self; 4] = [Self::System, Self::Light, Self::Dark, Self::Glass];
 
     /// `localStorage` value, or `None` for `System` (which clears the key).
     #[must_use]
@@ -34,6 +29,7 @@ impl ThemeMode {
             Self::System => None,
             Self::Light => Some("light"),
             Self::Dark => Some("dark"),
+            Self::Glass => Some("glass"),
         }
     }
 
@@ -41,10 +37,8 @@ impl ThemeMode {
     pub fn from_storage(raw: Option<&str>) -> Self {
         match raw {
             Some("light") => Self::Light,
-            // Legacy values: the retired Glass theme ("glass") and its
-            // Vibrant-era predecessor ("translucent") were dark-based —
-            // both load as Dark.
-            Some("dark" | "glass" | "translucent") => Self::Dark,
+            Some("dark") => Self::Dark,
+            Some("glass" | "translucent") => Self::Glass,
             _ => Self::System,
         }
     }
@@ -341,12 +335,18 @@ pub enum PixelCompanion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Appearance {
+    #[serde(default, deserialize_with = "stored_theme_mode")]
     pub mode: ThemeMode,
     pub accent: Accent,
     pub font_scale: FontScale,
     pub roundness: Roundness,
     pub density: Density,
     pub pixel_companion: PixelCompanion,
+}
+
+fn stored_theme_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ThemeMode, D::Error> {
+    let value = Value::deserialize(input)?;
+    Ok(ThemeMode::from_storage(value.as_str()))
 }
 
 /// NSH default corner radius, in rem. Roundness multiplies it.
@@ -358,11 +358,30 @@ const BASE_RADIUS_REM: f32 = 0.625;
 #[must_use]
 pub fn theme_tokens(appearance: &Appearance) -> Value {
     let radius = BASE_RADIUS_REM * appearance.roundness.factor();
+    let mut dark = scheme_tokens(appearance.accent.palette(true), true);
+    if appearance.mode == ThemeMode::Glass {
+        dark.as_object_mut()
+            .expect("scheme tokens are an object")
+            .extend([
+                ("background".into(), json!("#15152b")),
+                ("foreground".into(), json!("#eeeefa")),
+                ("sidebar".into(), json!("#20213b")),
+                ("sidebar-foreground".into(), json!("#eeeefa")),
+                ("popover".into(), json!("#292a47")),
+                ("popover-foreground".into(), json!("#eeeefa")),
+                ("card".into(), json!("#21223d")),
+                ("card-foreground".into(), json!("#eeeefa")),
+                ("muted".into(), json!("#31324f")),
+                ("muted-foreground".into(), json!("#b7b8d5")),
+                ("border".into(), json!("#414264")),
+                ("sidebar-border".into(), json!("#414264")),
+            ]);
+    }
     json!({
         "cssVars": {
             "theme": { "radius": format!("{radius}rem") },
             "light": scheme_tokens(appearance.accent.palette(false), false),
-            "dark": scheme_tokens(appearance.accent.palette(true), true),
+            "dark": dark,
         }
     })
 }
@@ -450,12 +469,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_mode_values_load_dark() {
-        assert_eq!(ThemeMode::from_storage(Some("glass")), ThemeMode::Dark);
+    fn legacy_mode_values_load_glass() {
         assert_eq!(
-            ThemeMode::from_storage(Some("translucent")),
-            ThemeMode::Dark
+            ThemeMode::from_storage(Some("glass")).storage_value(),
+            Some("glass")
         );
+        assert_eq!(
+            ThemeMode::from_storage(Some("translucent")).storage_value(),
+            Some("glass")
+        );
+        assert_eq!(ThemeMode::ALL.len(), 4);
     }
 
     #[test]

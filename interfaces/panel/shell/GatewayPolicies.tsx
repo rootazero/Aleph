@@ -90,26 +90,26 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
 
   void perform();
   return (
-    <View class="stack-md">
+    <View class="gap-4">
       <Text role="header">Policies</Text>
       <Button disabled={pending()} onPress={() => void perform()}><Text>Refresh policies</Text></Button>
       <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
       <If when={policies() !== null}>
-        {() => <View class="stack-md">
+        {() => <View class="gap-4">
           <Text>Execution tier: {policies()?.exec_tier}</Text>
           <Text>Usage mode: {policies()?.mode}</Text>
           <If when={policies()?.default === undefined}>
             <Text>Only administrators can change policies.</Text>
           </If>
           <If when={policies()?.default !== undefined}>
-            {() => <View class="stack-md">
-              <Each of={policies()?.tiers ?? []}>{tier => <View class="stack-sm">
+            {() => <View class="gap-4">
+              <Each of={policies()?.tiers ?? []}>{tier => <View class="gap-2">
                 <Button disabled={!editable() || tier().id === policies()?.exec_tier} onPress={() => chooseTier(tier())}>
                   <Text>Tier {tier().id}</Text>
                 </Button>
               </View>}</Each>
               <If when={tierConfirmation() !== null}>
-                {() => <View class="stack-sm">
+                {() => <View class="gap-2">
                   <Text>Apply the Full execution tier?</Text>
                   <Button onPress={() => tierConfirmation.set(null)}><Text>Cancel tier change</Text></Button>
                   <Button disabled={!editable()} onPress={() => {
@@ -125,9 +125,9 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
               <Text>Default tool permission: {defaultPermission()}</Text>
               <Each of={[...permissionChoices]}>{choice => <Button disabled={!editable()}
                 onPress={() => defaultPermission.set(choice())}><Text>Default {choice()}</Text></Button>}</Each>
-              <Each of={groups()}>{group => <View class="stack-sm">
+              <Each of={groups()}>{group => <View class="gap-2">
                 <Text>{group().name}</Text>
-                <Each of={group().tools}>{tool => <View class="stack-sm">
+                <Each of={group().tools}>{tool => <View class="gap-2">
                   <Text>{tool().name}: {overrides()[tool().name] ?? "inherit"}</Text>
                   <Text>{tool().description}</Text>
                   <Button disabled={!editable()} onPress={() => setOverride(tool().name, null)}>

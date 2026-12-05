@@ -38,11 +38,40 @@ async function main() {
   observe(page, calls);
   const managementCalls = [];
   try {
-    await page.goto(`${origin}/panel/community-live/fixture`);
-    assert.equal(page.url(), `${origin}/v1/panel/#/panel/community-live/fixture`);
+    await page.goto(fixture.theme ? `${origin}/v1/panel/#/settings/appearance` : `${origin}/panel/community-live/fixture`);
+    if (!fixture.theme) assert.equal(page.url(), `${origin}/v1/panel/#/panel/community-live/fixture`);
     if (fixture.ticket) {
       await page.getByRole('textbox', { name: 'Pairing ticket or device token' }).fill(fixture.ticket);
       await page.getByRole('button', { name: 'Pair with ticket', exact: true }).click();
+    }
+    const pick = async (label, localized) => {
+      await page.getByRole('button', { name: /^(Panel theme|Panel 主题)$/ }).click();
+      await page.getByRole('button', { name: new RegExp(`^(Panel theme ${label}|Panel 主题 ${localized})$`) }).click();
+    };
+    const shotPath = name => fixture.themeScreenshot.replace('community-theme.png', `${name}.png`);
+    const themeShot = name => page.screenshot({ path: shotPath(name) });
+    const captureTabs = async (mode) => {
+      await expect.poll(() => page.evaluate(() => {
+        const key = Object.keys(localStorage).find(name => name.endsWith('aleph.panel.prefs.v1'));
+        return key ? JSON.parse(localStorage.getItem(key)).appearance.mode : null;
+      })).toBe(mode);
+      const capture = await context.newPage();
+      try {
+        await capture.goto(`${origin}/v1/panel/#/settings/appearance`);
+        await expect(capture.getByText(new RegExp(`^${mode} ✓$`, 'i'))).toBeVisible();
+        await capture.screenshot({ path: shotPath(`settings-${mode}`) });
+        await capture.goto(`${origin}/v1/panel/#/chat`);
+        await expect(capture.getByPlaceholder(/^(Message Aleph|发送消息…|Send a message)$/)).toBeVisible();
+        await capture.screenshot({ path: shotPath(`chat-${mode}`) });
+      } finally {
+        await capture.close();
+      }
+    };
+    if (fixture.theme) {
+      await page.getByRole('button', { name: 'Mode light', exact: true }).click();
+      await page.getByRole('button', { name: 'Text size large', exact: true }).click();
+      await captureTabs('light');
+      await page.getByRole('button', { name: /^(Open |打开)Community fixture$/ }).click();
     }
     const view = page.frameLocator('iframe[sandbox]');
     await expect(view.getByText('Verified community render')).toBeVisible({ timeout: 35000 });
@@ -58,6 +87,29 @@ async function main() {
     assert.equal(calls.filter(call => call.method === 'sessions.list' && call.reply?.result).length >= 1, true);
     assert.equal(calls.some(call => call.method === 'health'), false);
     assert.equal(await page.locator('iframe[sandbox]').evaluate(frame => frame.contentDocument), null);
+    if (fixture.theme) {
+      const appearance = view.getByLabel('Community appearance');
+      await expect(appearance).toHaveText(/^light light 1\.25 #[0-9a-f]{8} #[0-9a-f]{8}$/i);
+      const light = await appearance.textContent();
+      await themeShot('community-light');
+      await pick('Glass', '玻璃');
+      await expect(appearance).toHaveText(/^glass dark 1\.25 #[0-9a-f]{8} #[0-9a-f]{8}$/i);
+      const glass = await appearance.textContent();
+      assert.notEqual(light.split(' ').slice(-2).join(' '), glass.split(' ').slice(-2).join(' '));
+      assert.deepEqual(lifecycle, ['fixture mounted']);
+      assert.equal(calls.filter(call => call.method === 'panel.module.get' && call.reply?.result).length, reads.length);
+      await expect(input).toHaveValue('Panel keyboard input');
+      await page.screenshot({ path: fixture.themeScreenshot });
+      await captureTabs('glass');
+      await page.emulateMedia({ colorScheme: 'light' });
+      await pick('System', '跟随系统');
+      await expect(appearance).toHaveText(/^system light 1\.25 #[0-9a-f]{8} #[0-9a-f]{8}$/i);
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await expect(appearance).toHaveText(/^system dark 1\.25 #[0-9a-f]{8} #[0-9a-f]{8}$/i);
+      await expect(input).toHaveValue('Panel keyboard input');
+      assert.deepEqual(lifecycle, ['fixture mounted']);
+      assert.equal(calls.filter(call => call.method === 'panel.module.get' && call.reply?.result).length, reads.length);
+    }
     const released = async expected => {
       await expect(page.locator('iframe[sandbox]')).toHaveCount(0);
       await expect.poll(() => lifecycle).toEqual(expected);

@@ -136,11 +136,11 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
   }
 
   void perform();
-  return <View class="stack-md">
+  return <View class="gap-4">
     <Text role="header">Security</Text>
     <Button disabled={pending()} onPress={() => void perform()}><Text>Refresh security settings</Text></Button>
     <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
-    <If when={draft() !== null}>{() => <View class="stack-md">
+    <If when={draft() !== null}>{() => <View class="gap-4">
       <Text role="header">Gateway access</Text>
       <Text>Gateway binds to {current().network === "localhost" ? "loopback only" : "all networks"}.</Text>
       <Button disabled={blocked()} onPress={() => change({ network: current().network === "localhost" ? "allnetworks" : "localhost" })}>
@@ -162,7 +162,7 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
       <Text>Blocked hosts</Text>
       <Input accessibilityLabel="Blocked hosts" value={current().blocked} disabled={blocked()} multiline
         onChange={({ value }) => change({ blocked: value })} />
-      <Each of={[...advanced]}>{entry => <View class="stack-sm">
+      <Each of={[...advanced]}>{entry => <View class="gap-2">
         <Text>{entry()[1]}</Text>
         <Input accessibilityLabel={entry()[1]} value={current().advanced[entry()[0]]} disabled={blocked()} multiline
           onChange={({ value }) => change({ advanced: { ...current().advanced, [entry()[0]]: value } })} />
@@ -172,7 +172,7 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
         if (accessChanged()) confirm.set(true);
         else void perform(true);
       }}><Text>Save security settings</Text></Button>
-      <If when={confirm()}>{() => <View class="stack-sm">
+      <If when={confirm()}>{() => <View class="gap-2">
         <Text>Apply the changes to Gateway access or outbound protection?</Text>
         <Button onPress={() => confirm.set(false)}><Text>Cancel access changes</Text></Button>
         <Button disabled={blocked()} onPress={() => void perform(true)}><Text>Confirm access changes</Text></Button>
