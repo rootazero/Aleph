@@ -33,9 +33,22 @@ export function ChatCommands(props: {
     try {
       const commands = await props.load();
       if (!mounted || !props.sdk.active()) return;
-      choices.set(commands.flatMap((group) => group.is_namespace
+      const local: Choice[] = [];
+      const configure = commands.find(({ mode_action }) => mode_action?.kind === "configure");
+      if (configure) {
+        local.push({ syntax: `/${configure.name}`, hint: configure.hint });
+        for (const entry of commands) {
+          if (entry.mode_action?.kind === "set") {
+            local.push({ syntax: `/${configure.name} ${entry.mode_action.id}`, hint: entry.hint });
+          }
+        }
+        local.push({ syntax: `/${configure.name} default`, hint: "Use the default conversation mode" });
+      }
+      const gateway = commands.filter((entry) => entry !== configure).flatMap((group) => group.is_namespace
         ? (group.children ?? []).map(({ name, hint, param_hint }) => ({ syntax: `/${group.name} ${name}`, hint, param_hint }))
-        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]));
+        : [{ syntax: `/${group.name}`, hint: group.hint, param_hint: group.param_hint }]);
+      const localSyntax = new Set(local.map(({ syntax }) => syntax));
+      choices.set([...local, ...gateway.filter(({ syntax }) => !localSyntax.has(syntax.toLowerCase()))]);
     } catch (failure) {
       if (mounted && props.sdk.active()) error.set((failure as Error).message);
     }

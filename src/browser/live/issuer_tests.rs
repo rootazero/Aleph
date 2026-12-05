@@ -300,7 +300,11 @@ fn issue_recheck_revokes_minted_grant_on_close_or_revision_change() {
         let f = fixture(Duration::from_secs(600));
         let (resource, grant) = f
             .state
-            .mint(USER, request(&f.resource, vec![ViewerPermission::Frames]))
+            .mint(
+                USER,
+                request(&f.resource, vec![ViewerPermission::Frames]),
+                None,
+            )
             .unwrap();
         let id = grant.grant_id.clone();
         let nonce = grant.nonce.clone();

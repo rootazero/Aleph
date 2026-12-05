@@ -68,7 +68,6 @@ pub enum Action {
     /// Send a gateway command (slash command forwarded as chat message)
     GatewayCommand(String),
     /// Refresh the active conversation settings after a store event.
-    RefreshSessionMode(String),
     /// Cancel a running agent run
     CancelRun(String),
 
@@ -739,6 +738,13 @@ pub(super) fn row_timestamp(raw: Option<&str>) -> DateTime<Utc> {
         .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc))
 }
 
+#[derive(Debug)]
+struct SubmittedMode {
+    run_id: String,
+    value: String,
+    finished: bool,
+}
+
 /// Central application state. Owned by the main loop, mutated through
 /// methods that enforce invariants (e.g. the scroll/fold decisions).
 #[derive(Debug)]
@@ -813,6 +819,10 @@ pub struct AppState {
     /// one fact with one producer, and six copies of it are six chances for a
     /// `switch_session` to reset five of them.
     pub session_snapshot: Option<SessionSnapshot>,
+    pub(super) session_is_draft: bool,
+    pub(super) draft_mode: Option<String>,
+    submitted_mode: Option<SubmittedMode>,
+    pub(super) mode_revision: u64,
     /// Priced spend on this conversation: the server's number at the last
     /// attach plus the runs watched since. See [`CostTally`] for why the base
     /// and the accumulator are one type.
@@ -1072,11 +1082,15 @@ impl AppState {
             interaction: InteractionController::new(session_key.clone()),
             tool_output: None,
             sticky_user: StickyUserState::default(),
+            session_is_draft: session_key.is_empty(),
             session_key,
             default_model_name: model_name.clone(),
             model_name,
             total_tokens: 0,
             session_snapshot: None,
+            draft_mode: None,
+            submitted_mode: None,
+            mode_revision: 0,
             cost: CostTally::default(),
             project_branch: None,
             context_gauge: None,
@@ -1426,7 +1440,7 @@ impl AppState {
         if namespace_stack.is_empty() {
             // Root level: local commands + gateway root entries
             let mut entries: Vec<DisplayEntry> = super::slash::local_commands()
-                .into_iter()
+                .iter()
                 .map(|(n, d)| DisplayEntry {
                     label: n.to_string(),
                     hint: d.to_string(),
@@ -2118,6 +2132,11 @@ impl AppState {
     /// the `sessions` row rather than from this process's own tally, which is
     /// why reopening a terminal mid-task no longer restarts the counter at 0.
     pub fn apply_session_snapshot(&mut self, snapshot: SessionSnapshot) {
+        self.confirm_session_mode(&snapshot);
+        self.apply_session_details(snapshot);
+    }
+
+    pub(super) fn apply_session_details(&mut self, snapshot: SessionSnapshot) {
         self.session_key = snapshot.session_key.clone();
         self.total_tokens = u64::try_from(snapshot.total_tokens).unwrap_or(0);
         self.model_name = snapshot
@@ -2181,11 +2200,70 @@ impl AppState {
     pub fn session_knobs(&self) -> SessionKnobs<'_> {
         let snap = self.session_snapshot.as_ref();
         SessionKnobs {
-            mode: snap.and_then(|s| s.mode.as_deref()),
+            mode: snap
+                .and_then(|s| s.fixed_mode.as_deref().or(s.mode.as_deref()))
+                .or(self.draft_mode.as_deref()),
             exec_tier: snap.and_then(|s| s.exec_tier.as_deref()),
             think_level: snap.and_then(|s| s.think_level.as_deref()),
             memory_mode: snap.and_then(|s| s.memory_mode.as_deref()),
             model_pin: snap.and_then(|s| s.model_pin.as_deref()),
+        }
+    }
+
+    pub(super) fn apply_mode_snapshot(&mut self, snapshot: SessionSnapshot) -> bool {
+        if snapshot.session_key != self.session_key {
+            return false;
+        }
+        self.confirm_session_mode(&snapshot);
+        if let Some(current) = self.session_snapshot.as_mut() {
+            current.mode = snapshot.mode;
+            current.fixed_mode = snapshot.fixed_mode;
+        } else {
+            self.session_snapshot = Some(snapshot);
+        }
+        true
+    }
+
+    pub(super) fn select_draft_mode(&mut self, value: Option<String>) {
+        self.submitted_mode = None;
+        self.draft_mode = value;
+    }
+
+    pub(super) fn submit_first_mode(&mut self, run_id: String, value: String) {
+        self.submitted_mode = Some(SubmittedMode {
+            run_id,
+            value,
+            finished: false,
+        });
+    }
+
+    pub(super) fn finish_first_mode_run(&mut self, run_id: &str) -> bool {
+        let Some(submitted) = self.submitted_mode.as_mut() else {
+            return false;
+        };
+        if run_id != submitted.run_id || submitted.finished {
+            return false;
+        }
+        submitted.finished = true;
+        self.mode_revision = self.mode_revision.wrapping_add(1);
+        true
+    }
+
+    fn confirm_session_mode(&mut self, snapshot: &SessionSnapshot) {
+        self.session_is_draft = false;
+        self.draft_mode = None;
+        self.mode_revision = self.mode_revision.wrapping_add(1);
+        if let Some(submitted) = &self.submitted_mode {
+            if snapshot.mode.as_deref() == Some(&submitted.value) {
+                self.submitted_mode = None;
+            } else if submitted.finished {
+                let value = &submitted.value;
+                let message = format!(
+                    "Could not persist {value} mode. Choose the mode again for the next turn."
+                );
+                self.submitted_mode = None;
+                self.add_system_message(message);
+            }
         }
     }
 
@@ -2268,6 +2346,9 @@ impl AppState {
         self.sticky_user.clear();
         self.tool_output = None;
         self.session_key = session_key.to_string();
+        self.session_is_draft = session_key.is_empty();
+        self.select_draft_mode(None);
+        self.mode_revision = self.mode_revision.wrapping_add(1);
         self.interaction.set_context(
             self.session_key.clone(),
             self.transcript_generation.wrapping_add(1),

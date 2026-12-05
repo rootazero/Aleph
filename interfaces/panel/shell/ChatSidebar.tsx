@@ -2,6 +2,8 @@ import { Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
 import { workbenchPalette } from "./workbenchPalette";
+import { glassChrome } from "./prefs";
+import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 
 export type ChatSidebarContent = {
   agent: () => JSX.Element;
@@ -16,6 +18,9 @@ export function ChatSidebar(props: MoreModulesProps & {
   currentLabel: () => string | undefined;
   openHub: () => void;
   openSettings: () => void;
+  toggleSettings: () => void;
+  theme: ThemePickerProps;
+  settingsOpen: () => boolean;
   onWidth: (width: number) => void;
   children: JSX.Element;
 }) {
@@ -26,14 +31,15 @@ export function ChatSidebar(props: MoreModulesProps & {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const row = "flex-row items-center justify-start gap-2 rounded-lg px-2 py-1 hover:bg-muted focus-visible:bg-muted";
   return (
-    <View class="w-[230px] shrink-0 gap-1.5 border-r border-sidebar-border bg-sidebar px-2 pb-1" style={workbenchPalette()?.sidebar}
+    <View class="w-[230px] shrink-0 gap-1.5 border-r border-sidebar-border bg-sidebar px-2 pb-1" style={glassChrome(props.theme.mode()) ?? workbenchPalette()?.sidebar}
       onLayout={({ bounds }) => props.onWidth(bounds.size.width)} testID="desktop-chat-sidebar">
       <View class="flex-row items-center gap-2 px-1 py-1">
         <View class="size-5 items-center justify-center rounded-full" style={{ backgroundColor: "#2874b6" }}>
           <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
         </View>
         <Text class="flex-1 text-base font-semibold text-sidebar-foreground">Aleph</Text>
-        <Button accessibilityLabel={label("外观与设置", "Settings")} onPress={props.openSettings}
+        <ThemePicker {...props.theme} />
+        <Button accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}
           class="rounded-md p-1 hover:bg-muted focus-visible:bg-muted">
           <Text class="text-base text-sidebar-foreground" accessibilityElementsHidden>⚙</Text>
         </Button>
@@ -78,7 +84,7 @@ export function ChatSidebar(props: MoreModulesProps & {
         <Popover open={menuOpen()} onOpenChange={({ open }) => menuOpen.set(open)}
           placement="top" align="start" offset={4} margin={4}
           popupClass="rounded-lg border border-sidebar-border bg-popover p-1 shadow-lg"
-          popupStyle={{ width: menuWidth() }}
+          popupStyle={{ width: menuWidth(), ...glassChrome(props.theme.mode()) }}
           trigger={
             <Button class={row} accessibilityLabel={label("聊天工具与页面", "Chat tools and pages")}>
               <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? label("聊天", "Chat")}</Text>
@@ -86,7 +92,13 @@ export function ChatSidebar(props: MoreModulesProps & {
             </Button>
           }>
           <Scroll class="max-h-80" scrollbar onMouseLeave={closeMenu}>
+            <Button class={`w-full justify-start ${props.settingsOpen() ? "bg-muted" : "active:bg-muted"}`}
+              accessibilityLabel={label("更多：设置", "More: Settings")}
+              onPress={() => { closeMenu(); props.openSettings(); }}>
+              <Text>{label("设置", "Settings")}</Text>
+            </Button>
             <MoreModules view={props.view} pendingApprovals={props.pendingApprovals} alertCount={props.alertCount}
+              settingsOpen={props.settingsOpen}
               openAlerts={() => { closeMenu(); props.openAlerts(); }}
               navigate={(key) => { closeMenu(); props.navigate(key); }} />
           </Scroll>

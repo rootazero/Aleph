@@ -26,6 +26,7 @@ import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions } from "./chat/ChatSessionOptions";
+import { modeLabel, readModeCatalog } from "./chat/modeCommands";
 import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
@@ -45,7 +46,7 @@ type History = {
   session_key: string;
   messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
-  session?: { think_level?: string | null; mode?: string | null; exec_tier?: string | null; memory_mode?: string | null };
+  session?: { think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; memory_mode?: string | null; project_id?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -163,6 +164,11 @@ export function Chat(props: {
     if (sdk.active() && !team() && !thoughtTarget() && !canvasOpen()) composer?.focus();
   });
   const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
+  const projectScope = signal<{ key: string; id: string } | null>(null);
+  const activeProjectId = () => {
+    const scope = projectScope();
+    return scope && scope.key === sessionKey() ? scope.id : null;
+  };
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
@@ -236,14 +242,28 @@ export function Chat(props: {
   const reasoning = signal<string | null>(null);
   const sessionMode = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
-  const effectiveMode = () => sessionMode() ?? inheritedMode();
+  const effectiveMode = () => fixedMode() ?? sessionMode() ?? inheritedMode();
   effect(() => {
     if (!sdk.connection().native_browser_workspace) return;
-    void sdk.invoke("config.get_tool_permissions").then((result) => {
-      const mode = (result as { mode?: unknown } | null)?.mode;
-      if (sdk.active() && typeof mode === "string") inheritedMode.set(mode);
+    void readModeCatalog(sdk).then(({ inherited }) => {
+      if (sdk.active()) inheritedMode.set(inherited);
     }).catch(() => { /* The mode picker can retry the catalog request. */ });
   });
+  const fixedMode = signal<string | null>(null);
+  let modeRead = 0;
+  let deferredModeRefresh: { key: string; epoch: number } | null = null;
+  let firstMode: { key: string; run: string; value: string; finished: boolean } | null = null;
+  const applyMode = (key: string, session: NonNullable<History["session"]>) => {
+    const stored = session.mode ?? null;
+    const pending = firstMode?.key === key ? firstMode : null;
+    if (pending && stored === pending.value) firstMode = null;
+    if (pending?.finished) {
+      firstMode = null;
+      if (stored !== pending.value) notice.set(`Could not persist ${pending.value} mode. Choose the mode again for the next turn.`);
+    }
+    sessionMode.set(stored);
+    fixedMode.set(session.fixed_mode ?? null);
+  };
   const sessionTier = signal<string | null>(null);
   const sessionMemory = signal<string | null>(null);
   const savingSessionOption = signal(false);
@@ -340,11 +360,13 @@ export function Chat(props: {
     ++childNavigation;
     sdk.rememberObservation(null);
     model.reset(key);
+    projectScope.set(null);
     hasSessionRecord = false;
     batch(() => {
       clearActivity();
       reasoning.set(null);
       sessionMode.set(null);
+      fixedMode.set(null);
       sessionTier.set(null);
       sessionMemory.set(null);
       occupancy.set(null);
@@ -402,6 +424,8 @@ export function Chat(props: {
     const key = sessionKey();
     if (!key) return;
     const request = ++historyRequest;
+    if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
+    const modeRequest = ++modeRead;
     const revision = liveRevision;
     const currentPlanRevision = planRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
@@ -434,11 +458,13 @@ export function Chat(props: {
       if (history.session && typeof history.session === "object") {
         hasSessionRecord = true;
         reasoning.set(history.session.think_level ?? null);
-        sessionMode.set(history.session.mode ?? null);
+        if (modeRequest === modeRead) applyMode(key, history.session);
         sessionTier.set(history.session.exec_tier ?? null);
         sessionMemory.set(history.session.memory_mode ?? null);
       }
       batch(() => {
+        const projectId = history.session?.project_id ?? room;
+        projectScope.set(projectId ? { key, id: projectId } : null);
         if (liveRevision === revision) {
           const measured = messages.findLast((row) =>
             row.role === "assistant" && row.context_window !== undefined && row.context_window > 0);
@@ -455,6 +481,7 @@ export function Chat(props: {
           void loadChildren(key);
         }
       });
+      flushModeRefresh();
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
       if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
@@ -617,6 +644,8 @@ export function Chat(props: {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
     ++childNavigation;
+    firstMode = null;
+    deferredModeRefresh = null;
     const previous = sessionKey();
     if (props.desktop && previous !== key) {
       if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier() || sessionMemory())))) {
@@ -666,6 +695,7 @@ export function Chat(props: {
       selectedModel.set(null);
       reasoning.set(null);
       sessionMode.set(restored?.mode ?? null);
+      fixedMode.set(null);
       sessionTier.set(restored?.tier ?? null);
       sessionMemory.set(restored?.memory ?? null);
       showContext.set(false);
@@ -714,30 +744,40 @@ export function Chat(props: {
     }
   };
 
-  // Store-level updates cover both renames and deletes. Only a current
-  // conversation missing from a fresh, valid list proves that it was deleted.
-  let modeRead = 0;
+  const refreshSessionMode = (key: string) => {
+    if (key !== sessionKey() || !historyReady() || historyFailed()) return;
+    const request = ++modeRead;
+    const epoch = conversationEpoch;
+    const room = roomProjectId();
+    void sdk.invoke("chat.history", { session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}) }).then((raw) => {
+      const history = raw as History;
+      if (!sdk.active() || request !== modeRead || epoch !== conversationEpoch || historyFailed() ||
+        history?.session_key !== key || !history.session) return;
+      hasSessionRecord = true;
+      applyMode(key, history.session);
+    }).catch(() => { /* Attach or the next update retries the read. */ });
+  };
+
+  const flushModeRefresh = () => {
+    if (!historyReady() || savingSessionOption() || !deferredModeRefresh) return;
+    const { key, epoch } = deferredModeRefresh;
+    deferredModeRefresh = null;
+    if (epoch === conversationEpoch) refreshSessionMode(key);
+  };
   const stopSessionUpdates = sdk.on("stream.session_updated", ({ data }) => {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
     const key = sessionKey();
-    if (!key || update?.session_key !== key || update.origin_run_id) return;
-    void refreshTitle(true);
-    if (!hasSessionRecord || savingSessionOption()) return;
-    const epoch = conversationEpoch;
-    const request = ++modeRead;
-    void sdk.invoke("chat.history", { session_key: key, limit: 1 }).then((result) => {
-      const history = result as History;
-      if (sdk.active() && epoch === conversationEpoch && request === modeRead &&
-        !savingSessionOption() && history?.session_key === key && history.session) {
-        sessionMode.set(history.session.mode ?? null);
-      }
-    }).catch(() => { /* The current snapshot remains usable after a failed refresh. */ });
+    if (!key || update?.session_key !== key) return;
+    deferredModeRefresh = { key, epoch: conversationEpoch };
+    if (!update.origin_run_id && !roomProjectId()) void refreshTitle(true).finally(flushModeRefresh);
+    else flushModeRefresh();
   });
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
 
   const selectSessionOption = async (field: "think_level" | "session_mode" | "exec_tier" | "memory_mode", value: string | null) => {
-    if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering()) return false;
+    if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering() ||
+      (field === "session_mode" && fixedMode())) return false;
     const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier, memory_mode: sessionMemory }[field];
     const key = sessionKey();
     if (!key || !hasSessionRecord) {
@@ -745,20 +785,23 @@ export function Chat(props: {
       return true;
     }
     ++modeRead;
+    const epoch = conversationEpoch;
+    const current = () => sdk.active() && key === sessionKey() && epoch === conversationEpoch;
     savingSessionOption.set(true);
     notice.set(null);
     try {
       const result = await sdk.invoke("sessions.patch", {
         session_key: key, metadata: { [field]: value },
       }) as { updated?: boolean; session_key?: string } | null;
-      if (!sdk.active() || key !== sessionKey()) return false;
+      if (!current()) return false;
       if (result?.updated !== true || result.session_key !== key) throw new Error();
+      deferredModeRefresh = null;
       await load();
-      if (!sdk.active() || key !== sessionKey()) return false;
+      if (!current()) return false;
       if (historyFailed() || option() !== value) throw new Error();
       return true;
     } catch (failure) {
-      if (sdk.active() && key === sessionKey()) {
+      if (current()) {
         if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
           ++historyRequest;
           denyHistory(key);
@@ -771,6 +814,7 @@ export function Chat(props: {
       return false;
     } finally {
       savingSessionOption.set(false);
+      flushModeRefresh();
     }
   };
 
@@ -844,11 +888,11 @@ export function Chat(props: {
       ++historyRequest;
       if (result.session_key !== sessionKey()) ++conversationEpoch;
       sessionKey.set(result.session_key);
+      if (typeof params.mode === "string") firstMode = { key: result.session_key, run: result.run_id, value: params.mode, finished: false };
       if (key !== result.session_key) {
         sessionTitle.set(null);
         void refreshTitle();
       }
-      hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
       followRequest.update((revision) => revision + 1);
       if (key === null) void loadChildren(result.session_key);
@@ -913,6 +957,11 @@ export function Chat(props: {
     if (attachments.files().length) {
       notice.set(chinese() ? `请单独提交模式命令，草稿和附件已保留。${usage}`
         : `Submit the mode command on its own. Your draft and attachments were kept. ${usage}`);
+      return;
+    }
+    const fixed = fixedMode();
+    if (fixed) {
+      notice.set(chinese() ? `此会话固定为 ${modeLabel(fixed, true)}模式。` : `This conversation is fixed to ${fixed} mode.`);
       return;
     }
     if (mode.kind === "configure" && !argument) {
@@ -995,6 +1044,9 @@ export function Chat(props: {
     disabled={composersBlocked()} compact={desktop()} chinese={desktop() && chinese()} />;
   const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={desktop()} chinese={desktop() && chinese()}
     select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
+  const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
+    fixed={fixedMode() !== null} chinese={chinese()} inherited={inheritedMode.set}
+    select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const attach = () => <Button disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}
     class={desktop() ? "size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted" : undefined}>
@@ -1179,7 +1231,7 @@ export function Chat(props: {
             close={() => designPreviewOpen.set(false)} />}
         </If>
         <If when={showFiles() ? sessionKey() : null}>
-          {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
@@ -1249,7 +1301,7 @@ export function Chat(props: {
           <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
-          <If when={!desktop()}>{pickModel}{pickReasoning}</If>
+          <If when={!desktop()}>{pickModel}{pickMode}{pickReasoning}</If>
           <View class="gap-1">
             <View class="flex-row items-center gap-2">
               <If when={!desktop()}>{attach}</If>
@@ -1334,8 +1386,7 @@ export function Chat(props: {
                 {companion()}
                 <ComposerProjects sdk={sdk} chinese={chinese()} />
                 {pickModel()}
-                <ChatSessionOptions sdk={sdk} kind="mode" value={sessionMode()} chinese={chinese()} inherited={inheritedMode.set}
-                  select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
+                {pickMode()}
                 <ChatSessionOptions sdk={sdk} kind="exec_tier" value={sessionTier()} chinese={chinese()}
                   select={(value) => selectSessionOption("exec_tier", value)} disabled={composersBlocked() || savingSessionOption()} />
                 {pickReasoning()}

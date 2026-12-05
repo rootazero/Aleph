@@ -857,6 +857,7 @@ test("layout round-trips through storage", async () => {
   const first = await openPanel({ host: { handlers: gateway() } });
   await first.waitFor("Gateway: healthy");
   await first.press("label:Settings");
+  await first.press("label:Settings page: Tab layout");
   await first.press("label:Move Sessions up");
   await first.press("label:Hide Capabilities");
   const saved = (await first.storage())[LAYOUT_KEY];
@@ -960,13 +961,64 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
     expect(app.layout(trigger)).toEqual(footerFrame);
     expect(app.shows(`label:More: ${tab}`)).toBe(false);
   }
-  await app.press("label:Settings");
+  await app.press(trigger);
+  const settings = "label:More: Settings";
+  await app.waitFor(settings);
+  const settingsFrame = app.layout(settings)!;
+  expect(settingsFrame.y + settingsFrame.height).toBeLessThanOrEqual(footerFrame!.y);
+  await app.press(settings);
+  await app.waitFor("label:Search settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.waitFor("label:Shortcut for Settings");
+  expect(app.shows(settings)).toBe(false);
   expect(app.layout(trigger)).toEqual(footerFrame);
+  await app.press(trigger);
+  await app.press(settings);
+  expect(app.shows("label:Shortcut for Settings")).toBe(true);
   await app.press(trigger);
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
   expect(app.shows("label:Shortcut for Settings")).toBe(false);
+});
+
+test("desktop Settings routes within its own sidebar", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Open Chat");
+  const switcher = "label:Chat tools and pages";
+  await app.press(switcher);
+  await app.press("label:More: Settings");
+  await app.waitFor("label:Search settings");
+  expect(app.shows("label:Open Overview")).toBe(false);
+  expect(app.shows("label:Mode light")).toBe(false);
+  expect(rpcCalls(app, "security_config.get")).toBe(0);
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("label:Mode light");
+  await app.type("label:Search settings", "secur");
+  expect(app.shows("label:Settings page: Appearance")).toBe(false);
+  await app.press("label:Settings page: Security");
+  await app.waitFor("Refresh security settings");
+  expect(app.shows("label:Mode light")).toBe(false);
+  await app.press(switcher);
+  await app.press("label:More: Chat");
+  await app.waitFor("Open Canvas library");
+  expect(app.shows("label:Search settings")).toBe(false);
+});
+
+test("theme picker and Appearance apply one Panel theme", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Open Chat");
+  await app.press("label:Panel theme");
+  await app.press("label:Panel theme Glass");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("text:Glass ✓");
+  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["glass", "Glass"]]) {
+    await app.press(`label:Mode ${id}`);
+    await app.press("label:Panel theme");
+    await app.waitFor(`label:Panel theme ${title}`);
+    expect(app.shows(`text:${title} ✓`)).toBe(true);
+    await app.keyboard.press("Escape");
+  }
 });
 
 test("Desktop opens Canvas HTML in the browser without reading the HTML asset", async () => {
@@ -1012,6 +1064,7 @@ test("Settings confirms Gateway reply delivery and clears the value on denied re
     },
   } } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Behavior");
   await app.press("Configure reply delivery");
   await app.waitFor("Current mode: Progressive");
   await app.press("Complete reply");
@@ -1040,6 +1093,7 @@ test("Settings confirms the default provider against the Gateway directory and s
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Model providers");
   await app.press("Open model providers");
   await app.waitFor("Primary provider · Default");
   await app.press("Secondary provider");
@@ -1068,6 +1122,7 @@ test("Settings confirms the active embedding provider against the current Core d
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
   await app.press("Open embedding providers");
   await app.waitFor("Primary embedder");
   await app.waitFor("API key configured");
@@ -1088,6 +1143,7 @@ test("Settings sends only the changed execution limit and shows the Core restart
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Execution");
   await app.press("Configure execution limits");
   await app.waitFor("label:Timeout in seconds");
   await app.type("label:Timeout in seconds", "5");
@@ -1116,6 +1172,7 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Session history");
   await app.press("Open session history");
   await app.waitFor("text:agent:main:archive:first");
   await app.press("label:Preview archived session agent:main:archive:first");
@@ -1163,6 +1220,7 @@ test("Gateway skills confirm each administrator change from the current status",
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
   await app.press("Open skill settings");
   await app.press("label:Open skill fixture-skill");
   await app.press("Disable skill");
@@ -1189,6 +1247,7 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
     "skills.status": () => ({ skills: [], catalog: "unavailable" }),
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
   await app.press("Open skill settings");
   await app.waitFor("Fixture skill");
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "other" } });
@@ -1210,6 +1269,7 @@ test("Gateway memory persists enablement and confirms the saved configuration", 
     },
   }) } });
   await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
   await app.press("Open Gateway memory settings");
   await app.waitFor("Memory is configured off.");
   await app.press("Turn memory on");
@@ -1227,6 +1287,7 @@ test("a hidden module releases its subscriptions", async () => {
   await app.waitUntil(() => rpcCalls(app, "health") === mounted + 1);
 
   await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.press("label:Hide Overview");
   await app.press("label:Settings");
   await app.waitFor("Appearance", { state: "gone" });
@@ -1260,6 +1321,7 @@ test("appearance survives a restart", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.waitFor("Rose ✓");
   await app.waitFor("Dark ✓");
   expect(app.shows("Mauve ✓")).toBe(false);
@@ -1278,6 +1340,7 @@ test("font size reaches the host", async () => {
   const app = await openPanel({ host: { handlers } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.press("label:Text size large");
   const fontCalls = () => app.host.calls().filter((call) => call.name === "aleph.fontScale");
   await app.waitUntil(() => fontCalls().at(-1)?.data === 1.25);
@@ -1288,6 +1351,7 @@ test("a host without text size says so", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
   await app.waitFor("Not supported here");
 });
 
@@ -1435,11 +1499,18 @@ test("Phone More opens secondary modules and closes after navigation", async () 
 
 test("Web Settings bookmarks render only their matching shared section", async () => {
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
-    ...gateway({}),
+    ...gateway({
+      "channels.list": () => ({ channels: [] }),
+      "config.get": () => ({}),
+    }),
     "aleph.initialRoute": () => ({ settings: "appearance" }),
   } } });
   await app.waitFor("Appearance");
   expect(app.shows("Shortcuts")).toBe(false);
+  await app.host.send("aleph.route.changed", { settings: "channels/telegram" });
+  await app.waitFor("label:Channel ID");
+  expect(app.shows("label:Mode light")).toBe(false);
+  expect(rpcParams(app, "config.get")).toContainEqual({ section: "channels" });
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("Shortcuts");
   await app.host.send("aleph.route.changed", null);
@@ -1510,6 +1581,7 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
   } } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Built-in commands");
   await app.waitFor("Scheduled jobs");
   const pendingEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
   await app.waitUntil(() => rpcCalls(app, "capabilities.settings.list") === 2);
@@ -1908,12 +1980,16 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   const key = "agent:main:main:p-room";
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let persistedMode: string | null = null;
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => ({ project }),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
-    "chat.history": () => ({ session_key: key, messages: [], active_run: null }),
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }] }),
+    "commands.list": () => ({ commands: coreModeCommands("chat", "work", "code", "design") }),
+    "chat.history": () => ({ session_key: key, messages: [], active_run: null,
+      session: persistedMode ? { mode: persistedMode, project_id: project.id } : undefined }),
     "chat.send": () => ({ session_key: key, run_id: "r-1", streaming: true }),
   });
   const app = await openPanel({ width: 390, host: { handlers } });
@@ -1923,11 +1999,21 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.waitFor("Open project chat");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  await app.type("label:Message", "/work");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Work");
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
   await app.type("label:Message", "First project turn");
   await app.press("Send");
   expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }]);
   expect(rpcParams(app, "chat.history")[0]).toMatchObject({ session_key: key, room_project_id: project.id });
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn" });
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn", mode: "work" });
+
+  persistedMode = "code";
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: key } });
+  await app.waitFor("Mode · Code");
+  expect(rpcParams(app, "chat.history").at(-1)).toMatchObject({ session_key: key, limit: 1, room_project_id: project.id });
 });
 
 test("Creating a project waits for Core and refreshes the returned project", async () => {
@@ -2845,6 +2931,11 @@ test("Nebula discovery is not carried across connection identities", async () =>
 
 
 // Chat: a stand-in Gateway whose transcript grows once a run completes.
+const coreModeCommands = (...ids: string[]) => [
+  { name: "mode", hint: "Show or change mode", is_namespace: false, mode_action: { kind: "configure" } },
+  ...ids.map((id) => ({ name: id, hint: `Switch to ${id}`, is_namespace: false, mode_action: { kind: "set", id } })),
+];
+
 function chatGateway(answers: Answers = {}) {
   const transcript: { role: string; content: string; timestamp: string; run_id?: string }[] = [
     { role: "assistant", content: "Earlier answer", timestamp: "t0" },
@@ -3420,12 +3511,14 @@ test("hidden Chat does not accept or save a Sessions target", async () => {
   const app = await openPanel({ host: { handlers } });
   await app.waitFor("label:Open Sessions");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.press("label:Hide Chat");
   await app.press("label:Settings");
   await app.press("label:Open Sessions");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Chat is hidden. Show it in Settings to open this conversation.");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
   await app.press("label:Show Chat");
   await app.press("label:Settings");
   await app.press("label:Open Chat");
@@ -3711,6 +3804,38 @@ test("conversation file previews render Markdown and preserve literal text", asy
   expect(rpcParams(app, "artifacts.read_text")).toEqual([
     { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
   ]);
+});
+
+test("project chat reopens its bound workspace and opens a published document on demand", async () => {
+  const root = "/projects/release";
+  const url = "/artifact/report?cap=test-token";
+  const report = { id: "report", filename: "summary.html", size: 42, browser_preview: true };
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", session: { project_id: "p-release" },
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "projects.workspace.list": () => ({ root_bound: true, workspace_path: root,
+      entries: [{ name: "notes.txt", is_dir: false, size: 13 }] }),
+    "projects.workspace.read": () => ({ content: "Release notes from the bound folder" }),
+    "artifacts.summary": () => ({ session_key: "s-1", items: [report] }),
+    "artifacts.list": () => ({ session_key: "s-1", items: [{ id: report.id, url }] }),
+  });
+  const app = await openChat({ ...handlers,
+    "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
+  });
+  await app.press("label:Open conversation files");
+  await app.waitFor("label:Open summary.html in browser");
+  expect(rpcCalls(app, "artifacts.list")).toBe(0);
+  expect(app.openedUrls()).toEqual([]);
+  await app.press("Project workspace");
+  await app.waitFor(root);
+  await app.press("label:Open file notes.txt");
+  await app.waitFor("Release notes from the bound folder");
+  expect(rpcParams(app, "projects.workspace.list")).toEqual([{ project_id: "p-release" }]);
+  expect(rpcParams(app, "projects.workspace.read")).toEqual([{ project_id: "p-release", rel_path: "notes.txt" }]);
+  await app.press("Published files");
+  await app.press("label:Open summary.html in browser");
+  expect(rpcParams(app, "artifacts.list")).toEqual([{ session_key: "s-1" }]);
+  expect(app.openedUrls()).toEqual([`https://aleph.test${url}`]);
 });
 
 test("Web conversation downloads address the selected file even without a preview", async () => {
@@ -4408,6 +4533,141 @@ test("desktop Chat persists session options and sends draft options on the first
   expect(rpcCalls(app, "sessions.patch")).toBe(2);
 });
 
+test("compact Chat mode commands use Core choices and read back persisted changes", async () => {
+  let mode: string | null = "work";
+  let fixedMode: string | null = null;
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: coreModeCommands("chat", "work", "code", "design") }),
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: ["chat", "work", "code", "design"].map((id) => ({ id })) }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode, fixed_mode: fixedMode } }),
+    "sessions.patch": (params) => {
+      mode = (params as { metadata: { session_mode: string | null } }).metadata.session_mode;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers, { width: 390 });
+  await app.waitFor("Mode · Work");
+  await app.type("label:Message", "/mode design");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Design");
+  await app.type("label:Message", "/MODE default");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Default");
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { session_mode: "design" } },
+    { session_key: "s-1", metadata: { session_mode: null } },
+  ]);
+
+  mode = "code";
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("Mode · Code");
+  fixedMode = "work";
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("Mode · Work (fixed)");
+  await app.type("label:Message", "/chat");
+  await app.submit("label:Message");
+  await app.waitFor("This conversation is fixed to work mode.");
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("desktop Chat consumes a standalone mode alias before sending the first turn", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }] }),
+    "commands.list": () => ({ commands: coreModeCommands("chat", "work", "code", "design") }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/wo");
+  await app.press("label:/work");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Work");
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.type("label:Message", "/work on the release notes");
+  await app.submit("label:Message");
+  await app.waitFor("Mode command usage /mode chat | work | code | design | default");
+  expect(app.value("label:Message")).toBe("/work on the release notes");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+  await app.clear("label:Message");
+  await app.type("label:Message", "Work on the release notes");
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: "Work on the release notes", mode: "work" });
+});
+
+test("desktop Chat completes Core modes and keeps Gateway commands available", async () => {
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: ["chat", "work", "code", "design"].map((id) => ({ id })) }),
+    "commands.list": () => ({ commands: [...coreModeCommands("chat", "work", "code", "design"),
+      { name: "notes", hint: "Open release notes", is_namespace: false }] }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/mode d");
+  await app.press("label:/mode design");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Design");
+  await app.type("label:Message", "/mode de");
+  await app.press("label:/mode default");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Default");
+  await app.type("label:Message", "/no");
+  await app.waitFor("Open release notes");
+  expect(rpcParams(app, "chat.send")).toHaveLength(0);
+});
+
+test("mode updates arriving during the first history read are reconciled", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({
+    "chat.history": async (params) => {
+      if ((params as { limit?: number }).limit === 1) return { session_key: "s-1", session: { mode: "code" } };
+      await held;
+      return { session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+        session: { mode: "work" } };
+    },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Sessions");
+  const opening = app.press("label:Open chat Release notes");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") === 1);
+    await app.host.send("aleph.event", { topic: "stream.session_updated",
+      data: { type: "session_updated", session_key: "s-1", origin_run_id: "remote" } });
+  } finally {
+    release();
+    await opening;
+  }
+  await app.waitFor("Mode · Code");
+  expect(rpcParams(app, "chat.history").at(-1)).toMatchObject({ session_key: "s-1", limit: 1 });
+});
+
+test("the first turn reports a mode write confirmed missing at completion", async () => {
+  let finished = false;
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: coreModeCommands("work") }),
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "work" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { mode: finished ? "chat" : null } }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/work");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Work");
+  await app.type("label:Message", "First Work turn");
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work" });
+  await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: "s-1" } });
+  expect(app.shows("Could not persist work mode. Choose the mode again for the next turn.")).toBe(false);
+  finished = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("Could not persist work mode. Choose the mode again for the next turn.");
+  await app.waitFor("Mode · Chat");
+});
+
 test("desktop composer action buttons open selectable menus above the toolbar", async () => {
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{ provider: "fixture", model: "fast", provider_label: "Fixture", model_label: "Fast" }] }),
@@ -4592,6 +4852,7 @@ test("a rebound shortcut fires", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.type("label:Shortcut for Command palette", "mod+j");
   await app.submit("label:Shortcut for Command palette");
   await app.waitFor("⌘J");
@@ -4608,6 +4869,7 @@ test("a reserved override disables only itself", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Reserved by the system")));
   await app.press("label:Settings");
   await app.keyboard.press("mod+k");
@@ -4618,6 +4880,7 @@ test("conflicting shortcuts are shown", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.type("label:Shortcut for Settings", "mod+k");
   await app.submit("label:Shortcut for Settings");
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Conflicts with")));
@@ -4651,11 +4914,13 @@ test("a module command can be rebound in Settings, which unmounts the module", a
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.press("label:Settings");
+  await app.press("label:Settings page: Shortcuts");
   await app.type("label:Shortcut for Stop reply", "mod+j");
   await app.submit("label:Shortcut for Stop reply");
   await app.waitFor("⌘J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["aleph:chat/stop"]).toEqual({ key: "mod+j" });
-  await app.press("label:Open Sessions");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Sessions");
   await app.press("label:Open chat Release notes");
   await app.waitFor("Earlier answer");
   await app.type("label:Message", "long task");

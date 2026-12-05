@@ -9,9 +9,10 @@ Desktop IPC) and in Chrome (Web v1), against one isolated Gateway.
 - `run.py`: starts the Gateway (S2 fixture: temporary HOME/ALEPH_HOME, random
   port, self-signed TLS), runs the Desktop phases, then the Chrome driver.
   Writes `report.json`, logs and screenshots into `--out`.
-  - `edit`: mod+k palette, Down×16 + Return runs "Open Capabilities"; mod+,
-    opens Settings; clicks Mode Dark, Accent Ocean, Corners Round, Text size
-    Large. Asserts the stored preferences.
+  - `edit`: opens the palette with mod+k and selects Open Capabilities. Opens
+    Settings with mod+, then switches Dark → Glass and checks that the footer
+    menu and Appearance still work and that Glass is saved. Sets Dark, Ocean,
+    Round and Large for the restore phase.
   - `restored`: with density Cozy and overrides written while the shell is
     down (palette mod+j, scheme mod+2 which steals menu entry 2, reconnect
     mod+q which macOS reserves): mod+k does nothing, mod+j opens the palette,
@@ -22,25 +23,25 @@ Desktop IPC) and in Chrome (Web v1), against one isolated Gateway.
 - `web-prefs.cjs`: pairs; edits all five appearance axes and checks the root
   font size (20px for Large); reload restores them; palette filter + Return;
   rebinding, conflict, invalid text, reset; Settings with the Gateway stopped.
-- `click.swift`: posts a mouse click at a screen point. System Events'
-  `click at` goes through accessibility and does not reach NSH views.
+- Desktop uses the shared `qa/nsh_s2_shell/session_restart_ax.swift` helper
+  to select the Appearance page and controls by accessibility label.
+  / 桌面自动化按无障碍标签选中外观页和控件，验证深色切换到玻璃后仍可操作设置和页签，并读取保存值。
+  桌面测试使用共享辅助程序，按无障碍标签选择外观页和控件。
 - `evidence/`: the report files and downscaled screenshots of one run.
 
-Desktop outcomes other than the stored preferences are checked by reading the
-screenshots: NSH views expose no accessibility tree the script can query.
-`SETTINGS_CLICKS` holds point offsets measured at the default text size; a
-layout change in Settings moves them, and the storage assertion then fails.
-
-Desktop 上除存储偏好外的结果靠截图核对（脚本无法查询 NSH 视图的无障碍树）。`SETTINGS_CLICKS` 是默认字号下量得的点坐标；设置页布局一变，存储断言就会失败。
+The desktop run asserts that the selected values were persisted. Its screenshots
+record the restored layout, the command palette, offline Settings, and Chat
+input. / 桌面测试断言选中的偏好已保存，并通过截图记录恢复后的布局、命令面板、
+离线设置和聊天输入。
 
 ```sh
 just panel-tsx-bundle panel-tsx-web
 cargo build --locked --bin aleph-server
 cargo build --locked -p aleph-nsh-shell --features tsx-panel
 swiftc -O -o /tmp/winlist qa/nsh_s2_shell/winlist.swift
-swiftc -O -o /tmp/click qa/nsh_prefs/click.swift
+swiftc -O -o /tmp/prefs-ax qa/nsh_s2_shell/session_restart_ax.swift
 python3 qa/nsh_prefs/run.py --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
-  --web "interfaces/panel/out-web/Aleph Panel" --winlist /tmp/winlist --click /tmp/click \
+  --web "interfaces/panel/out-web/Aleph Panel" --winlist /tmp/winlist --ax /tmp/prefs-ax \
   --node-modules "$(git rev-parse --show-toplevel)/node_modules" --out /tmp/prefs-run
 ```
 

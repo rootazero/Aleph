@@ -623,17 +623,8 @@ impl AppState {
                 Action::None
             }
 
-            StreamEvent::SessionUpdated {
-                session_key,
-                origin_run_id,
-                ..
-            } => {
-                if self.session_key == session_key && origin_run_id.is_none() {
-                    Action::RefreshSessionMode(session_key)
-                } else {
-                    Action::None
-                }
-            }
+            // The TUI event loop coalesces mode readbacks separately.
+            StreamEvent::SessionUpdated { .. } => Action::None,
 
             // A room peer's message became a transcript row. Session-keyed and
             // run-less by design: the run that produced it is somebody else's,
