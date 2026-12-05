@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Progress } from "nsh/base";
-import { ModelSettingsLayout, type ModelSettingsPresentation } from "./ModelSettingsLayout";
+import { AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
 import type { ReembedJob } from "./reembedJob";
 import { RpcError, type PanelSdk } from "./sdk";
 
@@ -86,8 +86,9 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & { s
     return request(async () => {
       const providers = await readRows();
       if (!active()) return;
+      const firstLoad = rows() === null;
       rows.set(providers);
-      if (!selected()) selectedId.set(null);
+      if (!selected()) selectedId.set(firstLoad ? providers.find((row) => row.is_active)?.id ?? null : null);
     }, (t) => t("Could not load embedding providers.", "无法加载嵌入服务商。"));
   }
 
@@ -242,71 +243,75 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & { s
 
   void refresh();
 
+  const reembedCard = () => <ReembedCard reembed={props.reembed} sdk={sdk} label={label} />;
   const providerList = () => <View class="gap-3">
-    <Text class="text-sm text-muted-foreground">{label("Configure the embedding model used for memory search.", "配置记忆检索使用的嵌入模型。")}</Text>
-    <View class="gap-2 rounded-(--radius) border border-border bg-card p-3">
-      <Text class="font-semibold text-foreground">{label("Configured providers", "已配置服务商")}</Text>
+    <View class="gap-2">
+      <ProviderSectionTitle>{label("Configured providers", "已配置服务商")}</ProviderSectionTitle>
       <If when={!rows() && busy()}><Text class="text-muted-foreground">{label("Loading embedding providers…", "正在加载嵌入服务商…")}</Text></If>
       <If when={rows()?.length === 0}><Text class="text-muted-foreground">{label("No configured embedding providers.", "尚未配置嵌入服务商。")}</Text></If>
       <Each of={rows() ?? []} key={(item) => item.id}>{(item) =>
-        <Button class={`justify-start ${item().id === selectedId() ? "bg-sidebar-accent" : "hover:bg-muted focus-visible:bg-muted"}`}
-          accessibilityState={{ selected: item().id === selectedId() }} disabled={busy()}
+        <ProviderDirectoryRow title={item().name} subtitle={`${item().models[0] ?? ""} · ${item().dimensions} ${label("dimensions", "维")}`}
+          badge={item().is_active ? label("Active", "当前启用") : undefined} selected={item().id === selectedId()} disabled={busy()}
           onPress={() => navigate(() => {
             selectedId.set(item().id);
             detailOpen.set(true);
-          })}>
-          <Text>{item().name}{item().is_active ? label(" · Active", " · 当前启用") : ""}</Text>
-        </Button>}
+          })} />}
       </Each>
-      <Button class="self-start" disabled={busy() || !!draft()} onPress={() => void refresh()}>
-        <Text>{label("Refresh embedding providers", "刷新嵌入服务商")}</Text>
-      </Button>
     </View>
-    <View class="gap-2 rounded-(--radius) border border-border bg-card p-3">
-      <Text class="font-semibold text-foreground">{label("Provider presets", "服务商预设")}</Text>
+    <View class="gap-2">
+      <ProviderSectionTitle>{label("Provider presets", "服务商预设")}</ProviderSectionTitle>
       <If when={presetFailed()}><Text class="text-muted-foreground">{label("Could not load provider presets.", "无法加载服务商预设。")}</Text></If>
       <Each of={(presets() ?? []).filter((preset) => !rows()?.some((item) => item.id === preset.id))} key={(preset) => preset.preset}>
-        {(preset) => <Button class="justify-start" disabled={busy() || !rows()} onPress={() => edit(undefined, preset())}><Text>{preset().name}</Text></Button>}
+        {(preset) => <ProviderDirectoryRow title={preset().name} subtitle={`${preset().model} · ${preset().dimensions} ${label("dimensions", "维")}`}
+          disabled={busy() || !rows()} onPress={() => edit(undefined, preset())} />}
       </Each>
-      <Button class="self-start" disabled={busy() || !rows()} onPress={() => edit()}>
-        <Text>{label("Add custom embedding provider", "添加自定义嵌入服务商")}</Text>
-      </Button>
     </View>
+    <AddProviderRow label={label("Add custom embedding provider", "添加自定义嵌入服务商")} disabled={busy() || !rows()} onPress={() => edit()} />
+    <Button class={`${modelSettingsButton} self-start`} disabled={busy() || !!draft()} onPress={() => void refresh()}>
+      <Text>{label("Refresh embedding providers", "刷新嵌入服务商")}</Text>
+    </Button>
+    <If when={!props.wide() && !detailOpen()}>{reembedCard}</If>
   </View>;
 
   const detail = () => <View class="gap-3">
     <If when={discard()}>{(action) => <View class="gap-2 rounded-(--radius) border border-border bg-card p-3">
       <Text>{label("Discard unsaved changes?", "丢弃未保存的更改？")}</Text>
       <View class="flex-row flex-wrap gap-2">
-        <Button onPress={() => discard.set(null)}><Text>{label("Keep editing", "继续编辑")}</Text></Button>
-        <Button disabled={busy()} onPress={() => finishNavigation(action())}><Text>{label("Discard changes", "丢弃更改")}</Text></Button>
+        <Button class={modelSettingsButton} onPress={() => discard.set(null)}><Text>{label("Keep editing", "继续编辑")}</Text></Button>
+        <Button class={modelSettingsButton} disabled={busy()} onPress={() => finishNavigation(action())}><Text>{label("Discard changes", "丢弃更改")}</Text></Button>
       </View>
     </View>}</If>
-    <If when={!selected() && !draft()}><Text class="text-muted-foreground">{label("Select a provider to view its configuration.", "选择服务商查看配置。")}</Text></If>
-    <If when={selected() && !draft() ? selected() : null}>{(row) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
-      <Text class="text-lg font-semibold text-foreground">{row().name}</Text>
-      <Text class="text-muted-foreground">{row().api_base}</Text>
-      <Text>{row().models.join(", ")} · {row().dimensions} {label("dimensions", "维")}</Text>
-      <Text>{row().has_api_key ? label("API key configured", "已配置 API 密钥") : label("No API key configured", "未配置 API 密钥")}</Text>
-      <Text>{row().verified ? label("Verified", "已验证") : label("Verify the connection before activating.", "启用前请先验证连接。")}</Text>
-      <Text>{row().enabled ? label("Enabled", "已启用") : label("Disabled", "已禁用")}</Text>
+    <If when={!selected() && !draft()}><ProviderDetailEmpty title={label("Select a provider to view details", "选择提供商以查看详情")}
+      description={label("or add a new embedding provider", "或添加新嵌入提供商")} /></If>
+    <If when={selected() && !draft() ? selected() : null}>{(row) => <View class="gap-3">
+      <View class="gap-1 border-b border-border pb-4">
+        <Text class="text-xl font-semibold text-foreground">{row().name}</Text>
+        <Text class="text-sm text-muted-foreground">{row().api_base}</Text>
+      </View>
+      <View class="gap-2 rounded-(--radius) border border-border bg-card p-4">
+        <ProviderSectionTitle>{label("Connection and model", "连接与模型")}</ProviderSectionTitle>
+        <Text>{row().models.join(", ")} · {row().dimensions} {label("dimensions", "维")}</Text>
+        <Text>{row().has_api_key ? label("API key configured", "已配置 API 密钥") : label("No API key configured", "未配置 API 密钥")}</Text>
+        <Text>{row().verified ? label("Verified", "已验证") : label("Verify the connection before activating.", "启用前请先验证连接。")}</Text>
+        <Text>{row().enabled ? label("Enabled", "已启用") : label("Disabled", "已禁用")}</Text>
+      </View>
       <View class="flex-row flex-wrap gap-2">
-        <Button disabled={busy()} onPress={() => edit(row())}><Text>{label("Edit embedding provider", "编辑嵌入服务商")}</Text></Button>
-        <Button disabled={busy()} onPress={() => void testProvider(row())}><Text>{label("Test embedding provider connection", "测试嵌入服务商连接")}</Text></Button>
-        <If when={row().is_active} else={<Button disabled={busy() || !row().verified || !row().enabled}
+        <Button class={modelSettingsButton} disabled={busy()} onPress={() => edit(row())}><Text>{label("Edit embedding provider", "编辑嵌入服务商")}</Text></Button>
+        <Button class={modelSettingsButton} disabled={busy()} onPress={() => void testProvider(row())}><Text>{label("Test embedding provider connection", "测试嵌入服务商连接")}</Text></Button>
+        <If when={row().is_active} else={<Button class={modelSettingsButton} disabled={busy() || !row().verified || !row().enabled}
           accessibilityLabel={label(`Set ${row().name} as active embedding provider`, `将 ${row().name} 设为当前嵌入服务商`)}
           onPress={() => void activate(row())}><Text>{label("Set active", "设为当前")}</Text></Button>}>
           <Text>{label("Active in Gateway settings", "已设为网关当前服务商")}</Text>
         </If>
-        <Button disabled={busy() || row().is_active || confirmDelete()} onPress={() => confirmDelete.set(true)}>
+        <Button class={modelSettingsButton} disabled={busy() || row().is_active || confirmDelete()} onPress={() => confirmDelete.set(true)}>
           <Text>{label(`Delete ${row().name} embedding provider`, `删除嵌入服务商 ${row().name}`)}</Text>
         </Button>
       </View>
       <If when={confirmDelete()}><View class="gap-2">
         <Text>{label(`Delete ${row().name}?`, `删除 ${row().name}？`)}</Text>
         <View class="flex-row flex-wrap gap-2">
-          <Button disabled={busy()} onPress={() => void remove(row())}><Text>{label("Confirm embedding provider deletion", "确认删除嵌入服务商")}</Text></Button>
-          <Button disabled={busy()} onPress={() => confirmDelete.set(false)}><Text>{label("Cancel deletion", "取消删除")}</Text></Button>
+          <Button class={modelSettingsButton} disabled={busy()} onPress={() => void remove(row())}><Text>{label("Confirm embedding provider deletion", "确认删除嵌入服务商")}</Text></Button>
+          <Button class={modelSettingsButton} disabled={busy()} onPress={() => confirmDelete.set(false)}><Text>{label("Cancel deletion", "取消删除")}</Text></Button>
         </View>
       </View></If>
     </View>}</If>
@@ -321,30 +326,30 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & { s
       <EmbeddingField label={label("Embedding dimensions", "嵌入维度")} value={value().dimensions} disabled={busy()} onChange={(next) => patch("dimensions", next)} />
       <EmbeddingField label={label("Embedding API key", "嵌入 API 密钥")} value={value().apiKey} masked disabled={busy()} onChange={(next) => patch("apiKey", next)} />
       <If when={selected()?.has_api_key}><Text class="text-xs text-muted-foreground">{label("An API key is stored. Leave blank to keep it.", "已有保存的 API 密钥。留空可保留原密钥。")}</Text></If>
-      <Checkbox checked={value().enabled} disabled={busy()} onChange={({ checked }) => patch("enabled", checked)}>
+      <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={value().enabled} disabled={busy()} onChange={({ checked }) => patch("enabled", checked)}>
         <Text>{label("Embedding provider enabled", "启用嵌入服务商")}</Text>
       </Checkbox>
       <View class="flex-row flex-wrap gap-2">
-        <Button disabled={busy() || !!discard()} onPress={() => void save()}><Text>{label("Save embedding provider", "保存嵌入服务商")}</Text></Button>
-        <Button disabled={busy() || !!discard()} onPress={() => void testProvider()}><Text>{label("Test embedding provider connection", "测试嵌入服务商连接")}</Text></Button>
-        <Button disabled={busy() || !!discard()} onPress={() => navigate(() => { if (!selected()) detailOpen.set(false); })}><Text>{label("Cancel embedding provider edit", "取消编辑嵌入服务商")}</Text></Button>
+        <Button class={modelSettingsSave} disabled={busy() || !!discard()} onPress={() => void save()}><Text class="text-primary-foreground">{label("Save embedding provider", "保存嵌入服务商")}</Text></Button>
+        <Button class={modelSettingsButton} disabled={busy() || !!discard()} onPress={() => void testProvider()}><Text>{label("Test embedding provider connection", "测试嵌入服务商连接")}</Text></Button>
+        <Button class={modelSettingsButton} disabled={busy() || !!discard()} onPress={() => navigate(() => { if (!selected()) detailOpen.set(false); })}><Text>{label("Cancel embedding provider edit", "取消编辑嵌入服务商")}</Text></Button>
       </View>
     </View>}</If>
+    {reembedCard()}
   </View>;
 
-  return <View class="gap-4">
-    <ModelSettingsLayout chinese={props.chinese} wide={props.wide} detailOpen={detailOpen}
+  return <View class="min-h-0 flex-1">
+    <ModelSettingsLayout page="embedding" chinese={props.chinese} wide={props.wide} detailOpen={detailOpen}
       backLabel={() => label("Back to embedding providers", "返回嵌入服务商")}
       onBack={() => navigate(() => detailOpen.set(false))} backDisabled={() => busy() || !!discard()} list={providerList} detail={detail} />
-    <If when={status()}>{(message) => <Text accessibilityLiveRegion="polite">{message()(label)}</Text>}</If>
-    <ReembedCard reembed={props.reembed} sdk={sdk} label={label} />
+    <If when={status()}>{(message) => <Text class="border-t border-border px-6 py-2 text-sm text-muted-foreground" accessibilityLiveRegion="polite">{message()(label)}</Text>}</If>
   </View>;
 }
 
 function EmbeddingField(props: { label: string; value: string; disabled: boolean; masked?: boolean; onChange: (value: string) => void }) {
   return <View class="gap-1">
     <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-    <Input accessibilityLabel={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
+    <Input class={modelSettingsInput} accessibilityLabel={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
       onChange={({ value }) => props.onChange(value)} />
   </View>;
 }
@@ -384,7 +389,7 @@ function ReembedCard(props: { reembed: ReembedJob; sdk: PanelSdk; label: Label }
       </View>}</If>
       <If when={job().cancelling}><Text accessibilityLiveRegion="polite">{t("Cancellation requested; waiting for the job to finish.", "已请求取消，正在等待任务结束。")}</Text></If>
       <If when={job().cancelFailed}><Text accessibilityLiveRegion="polite">{t("Could not confirm the cancellation request.", "无法确认是否已请求取消。")}</Text></If>
-      <Button class="self-start" disabled={!!reembed.pending() || !!job().cancelling || !!job().stale}
+      <Button class={`${modelSettingsButton} self-start`} disabled={!!reembed.pending() || !!job().cancelling || !!job().stale}
         onPress={() => void reembed.cancel(props.sdk)}><Text>{t("Cancel memory re-embedding", "取消记忆重嵌入")}</Text></Button>
     </View>}</If>
     <If when={finished()}>{(outcome) => <View class="gap-1">
@@ -403,8 +408,8 @@ function ReembedCard(props: { reembed: ReembedJob; sdk: PanelSdk; label: Label }
         : t("The Gateway did not confirm whether re-embedding started.", "网关未确认重嵌入是否已启动。")}</Text>
       <If when={failure().detail}><Text class="text-muted-foreground">{failure().detail}</Text></If>
     </View>}</If>
-    <If when={!running()}>
-      <Button class="self-start" disabled={!!reembed.pending()} onPress={() => void reembed.start(props.sdk)}>
+    <If when={!running() && startStatus()?.kind !== "start-unknown"}>
+      <Button class={`${modelSettingsButton} self-start`} disabled={!!reembed.pending()} onPress={() => void reembed.start(props.sdk)}>
         <Text>{startStatus() ? t("Retry re-embedding", "重试重嵌入") : t("Re-embed memories", "重新嵌入记忆")}</Text>
       </Button>
     </If>
