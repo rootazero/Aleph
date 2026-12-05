@@ -26,7 +26,9 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
-import { isSettingsSection, Settings, type SettingsSection } from "./Settings";
+import { Settings } from "./Settings";
+import { SettingsSidebar } from "./SettingsSidebar";
+import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
 import { workbenchPalette } from "./workbenchPalette";
 import { Sidebar, SidebarModules } from "./Sidebar";
@@ -353,6 +355,12 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const themePicker = {
+    mode: () => prefs()?.appearance.mode ?? "system" as const,
+    chinese,
+    select: (mode: Prefs["appearance"]["mode"]) => changeAppearance("mode", mode),
+  };
+
   const changeDiffViewMode = (mode: Prefs["diffViewMode"]) => {
     const current = prefs();
     if (!current) return;
@@ -386,14 +394,24 @@ export function Shell() {
     phoneOverlay.set(null);
   };
 
-  function toggleSettings() {
-    const open = !settingsOpen();
+  function setSettingsOpen(open: boolean) {
+    if (open === settingsOpen()) return;
     const replace = phoneOverlay() !== null || !open;
     phoneOverlay.set(null);
-    settingsSection.set(open ? "all" : null);
+    const section = desktopWorkbench() ? "general" : "all";
+    settingsSection.set(open ? section : null);
     if (platform.os === "web" && host.available() && view()) {
-      navigateWeb(open ? { settings: "all" } : { section: null }, replace);
+      navigateWeb(open ? { settings: section } : { section: null }, replace);
     }
+  }
+
+  function selectSettingsSection(section: SettingsSection) {
+    settingsSection.set(section);
+    if (platform.os === "web" && host.available()) navigateWeb({ settings: section });
+  }
+
+  function toggleSettings() {
+    setSettingsOpen(!settingsOpen());
   }
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
@@ -594,11 +612,16 @@ export function Shell() {
           <If when={showWorkbenchSidebar()}>
             <ChatSidebar view={view} chinese={chinese} navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
-              openHub={() => access.navigateSection("extensions")} openSettings={toggleSettings}
+              openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
+              toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
               onWidth={(width) => sidebarWidth.set(width)}>
-              <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                density={() => current().density} chinese={chinese} onOpen={openModule} />
+              <If when={settingsOpen()} else={
+                <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
+                  density={() => current().density} chinese={chinese} onOpen={openModule} />
+              }>
+                <SettingsSidebar section={() => settingsSection() ?? "general"} chinese={chinese} select={selectSettingsSection} />
+              </If>
             </ChatSidebar>
           </If>
           <If when={!readerMode() && !desktopWorkbench()}>
@@ -611,6 +634,7 @@ export function Shell() {
               chinese={chinese}
               onOpen={openModule}
               onSettings={toggleSettings}
+              theme={themePicker}
               onMore={() => showPhoneOverlay("more")}
               pendingApprovals={phoneApprovalCount}
               onWidth={(width) => sidebarWidth.set(width)}
@@ -640,8 +664,11 @@ export function Shell() {
                 </If>
               }
             >
-              <Settings
-                section={() => settingsSection() ?? "all"}
+              <Each of={[{ section: settingsSection() ?? "all", generation: generation(), connected: connection().state === "connected" }]}
+                key={(item) => `${item.section}:${item.generation}:${item.connected}`}>
+                {(item) => <Settings
+                section={() => item().section}
+                chinese={chinese}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
@@ -662,7 +689,8 @@ export function Shell() {
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
                 onGatewayLanguage={(language) => gatewayLanguage.set(language)}
-              />
+              />}
+              </Each>
             </If>
           </View>
           <If when={phoneOverlay() === "more" && !readerMode()}>
@@ -705,7 +733,8 @@ function ModuleSlot(props: {
   if (slot.renderer === "dom") {
     if (!tab?.integrity) return <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
     if (platform.os === "web") {
-      return <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration} appearance={props.appearance} />;
+      return <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration}
+        appearance={props.appearance} fontFactor={props.fontFactor} />;
     }
     const path = `/panel/${tab.key.replace(":", "/")}`;
     return <View class="gap-3 p-4">

@@ -27,7 +27,7 @@ import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
-import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
+import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs, THEME_MODES } from "./prefs";
 
 const DIFF_VIEW_MODES: DiffViewMode[] = ["auto", "unified", "split"];
 import type { PanelView } from "./view";
@@ -44,18 +44,14 @@ export type ShortcutRow = {
 type Axis = {
   axis: keyof Prefs["appearance"];
   title: string;
-  options: { value: string; label: string }[];
+  options: readonly { value: string; label: string; chinese?: string }[];
 };
 
 const AXES: Axis[] = [
   {
     axis: "mode",
     title: "Mode",
-    options: [
-      { value: "system", label: "System" },
-      { value: "light", label: "Light" },
-      { value: "dark", label: "Dark" },
-    ],
+    options: THEME_MODES,
   },
   {
     axis: "accent",
@@ -109,15 +105,14 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins", "commands", "capability-groups"] as const;
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number] | `channels/${string}`;
+import { settingsPage, type SettingsSection } from "./settingsSections";
 
-export function isSettingsSection(value: unknown): value is SettingsSection {
-  return typeof value === "string" && (SETTINGS_SECTIONS.some((section) => section === value) || /^channels\/[a-z0-9_]+$/.test(value));
-}
+const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["all", "browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
+
 
 export function Settings(props: {
   section: () => SettingsSection;
+  chinese: () => boolean;
   prefs: () => Prefs;
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
@@ -133,7 +128,10 @@ export function Settings(props: {
   onGatewayLanguage: (language: string | null) => void;
 }) {
   const sdk = props.gatewaySdk();
-  const capabilities = sdk ? createCapabilitySettings(sdk) : null;
+  const directPage = props.section() !== "all";
+  const page = settingsPage(props.section());
+  const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
+    ? createCapabilitySettings(sdk) : null;
   const pluginsOpen = signal(false);
   const workspacesOpen = signal(false);
   const channelsOpen = signal(false);
@@ -149,13 +147,21 @@ export function Settings(props: {
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === "all" || props.section() === section;
   return (
-    <Scroll class="flex-1">
-      <View class={`p-4 ${gap()}`}>
+    <Scroll class="flex-1" scrollbar>
+      <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
+        <If when={page}>
+          <Text class="mb-2 text-2xl font-bold text-foreground">
+            {page?.[props.chinese() ? 2 : 1]}
+          </Text>
+        </If>
+        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu"].includes(props.section())}>
+          <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
+        </If>
         <If when={props.saveFailed()}>
           <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
         </If>
         <If when={sdk && shows("general")}>
-          {() => sdk && <GatewayGeneral sdk={sdk} onLanguage={props.onGatewayLanguage} />}
+          {() => sdk && <GatewayGeneral sdk={sdk} showHeading={props.section() === "all"} onLanguage={props.onGatewayLanguage} />}
         </If>
         <If when={sdk && shows("browser")}>
           {() => sdk && <GatewayBrowser sdk={sdk} />}
@@ -249,10 +255,10 @@ export function Settings(props: {
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === "" || item.origin === channelPlatform()} title="Configured channels" />}
         </If>
         <If when={shows("appearance")}>
-          <Text class="text-lg text-foreground">Appearance</Text>
+          <If when={!directPage}><Text class="text-lg text-foreground">Appearance</Text></If>
           <Each of={AXES} key={(axis) => axis.axis}>
             {(axis) => (
-              <View class={gap()}>
+              <View class={`rounded-(--radius) border border-border bg-card p-3 ${gap()}`}>
                 <Text class="text-muted-foreground">{axis().title}</Text>
                 <View class={`flex-row flex-wrap ${gap()}`}>
                   <Each of={axis().options} key={(option) => option.value}>
@@ -297,13 +303,14 @@ export function Settings(props: {
           </View>
         </If>
 
-        <If when={props.section() === "all"}>
-          <Text class="text-lg text-foreground">Shortcuts</Text>
+        <If when={shows("shortcuts")}>
+          <If when={!directPage}><Text class="text-lg text-foreground">Shortcuts</Text></If>
           <Each of={props.shortcuts()} key={(row) => row.id}>
             {(row) => <ShortcutEditor row={row} labelOf={props.labelOf} onBinding={props.onBinding} />}
           </Each>
-
-          <Text class="text-lg text-foreground">Menu</Text>
+        </If>
+        <If when={shows("menu")}>
+          <If when={!directPage}><Text class="text-lg text-foreground">Menu</Text></If>
           <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
             {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
           </If>
