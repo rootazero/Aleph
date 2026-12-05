@@ -1,8 +1,10 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, Image, signal, Text, View, windowSize } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
+import { channelDescriptionsZh, channelStatus, isChannelOnline } from "./channelCopy";
 import { DiscordChannelSettings } from "./DiscordChannelSettings";
+import type { SettingsSection } from "./settingsSections";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 type Field = {
@@ -17,7 +19,15 @@ type Field = {
   min: number | null;
   max: number | null;
 };
-type Platform = { id: string; name: string; description: string; fields: Field[] };
+type Platform = {
+  id: string;
+  name: string;
+  description: string;
+  brand_color: string;
+  icon_svg: string;
+  docs_url: string;
+  fields: Field[];
+};
 type Channel = { id: string; name: string; channel_type: string; status: string };
 type Pending = { code: string; sender_id: string };
 type Approved = { sender_id: string; display_name?: string };
@@ -36,17 +46,38 @@ function encode(field: Field, value: string): unknown {
   return value;
 }
 
-export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string }) {
+function PlatformIcon(props: { platform: Platform }) {
+  const source = () => {
+    const { brand_color, icon_svg } = props.platform;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="${brand_color}">${icon_svg}</svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+  };
+  return <Image src={source()} style={{ width: 24, height: 24 }} />;
+}
+
+export function GatewayChannels(props: {
+  sdk: PanelSdk;
+  initialPlatform: string | null;
+  chinese: () => boolean;
+  onNavigate: (section: SettingsSection) => void;
+}) {
   const platforms = PanelModel.channelSettings() as Platform[];
-  const platformId = signal(props.initialPlatform);
-  const selectedPlatform = () => platforms.find(platform => platform.id === platformId());
+  const platformId = props.initialPlatform;
+  const selectedPlatform = platforms.find(platform => platform.id === platformId);
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const describe = (platform: Platform) => props.chinese() ? channelDescriptionsZh[platform.id] ?? platform.description : platform.description;
+  const columns = () => windowSize().width >= 1050 ? 3 : windowSize().width >= 720 ? 2 : 1;
+  const platformRows = () => {
+    const size = columns();
+    return Array.from({ length: Math.ceil(platforms.length / size) }, (_, index) => platforms.slice(index * size, (index + 1) * size));
+  };
   const rows = signal<Channel[] | null>(null);
   const byId = signal<Record<string, Config>>({});
   const current = signal<Channel | null>(null);
   const discordChannel = () => {
     const channel = current();
     if (channel?.channel_type === "discord") return [channel.id];
-    return platformId() === "discord" ? ["discord"] : [];
+    return [];
   };
   const values = signal<Record<string, string>>({});
   const pending = signal<Pending[] | null>(null);
@@ -86,7 +117,7 @@ export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string 
   async function refresh(selection = current()?.id) {
     const [listResult, config] = await Promise.all([
       props.sdk.invoke("channels.list"),
-      props.sdk.invoke("config.get", { section: "channels" }),
+      selectedPlatform ? props.sdk.invoke("config.get", { section: "channels" }) : Promise.resolve({}),
     ]);
     const list = (listResult as { channels?: Channel[] } | null)?.channels;
     if (!Array.isArray(list) || !config || typeof config !== "object" || Array.isArray(config)) {
@@ -112,7 +143,7 @@ export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string 
       if (alive) busy.set(false);
     }
   }
-  void reload();
+  if (platformId === null || selectedPlatform) void reload();
 
   async function select(row: Channel) {
     if (disabled()) return;
@@ -144,7 +175,7 @@ export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string 
   }
 
   function create() {
-    const platform = selectedPlatform();
+    const platform = selectedPlatform;
     const name = id().trim();
     if (!platform || !/^[A-Za-z0-9_-]+$/.test(name)) { status.set("Enter a channel ID using letters, digits, hyphens or underscores."); return; }
     void mutate("channel.create", { id: name, type: platform.id, config: { enabled: false } }, name);
@@ -180,32 +211,57 @@ export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string 
 
   return (
     <View class="gap-3">
-      <Text role="header">Channels</Text>
-      <Button disabled={busy()} onPress={() => void reload()}><Text>Refresh channels</Text></Button>
-      <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
-      <If when={rows() !== null}>
-        <View class="flex-row flex-wrap gap-2">
-          <Each of={platforms} key={platform => platform.id}>
-            {platform => <Button disabled={disabled()} onPress={() => {
-              platformId.set(platform().id); current.set(null); confirmation.set(null);
-            }}><Text>{platform().name}</Text></Button>}
-          </Each>
-        </View>
-        <If when={selectedPlatform()}>{platform => (
-          <View class="gap-2">
-            <Text role="header">{platform().name}</Text>
-            <Text>{platform().description}</Text>
-            <Input accessibilityLabel="Channel ID" value={id()} disabled={disabled()} onChange={({ value }) => id.set(value)} />
-            <Button disabled={disabled()} onPress={create}><Text>Create channel</Text></Button>
-          </View>
-        )}</If>
-        <Each of={discordChannel()} key={channelId => channelId}>
-          {channelId => <DiscordChannelSettings sdk={props.sdk} channelId={channelId()} />}
-        </Each>
-        <Each of={(rows() ?? []).filter(row => !platformId() || row.channel_type === platformId())} key={row => row.id}>
-          {row => <Button disabled={disabled()} onPress={() => void select(row())}><Text>{`${row().id} · ${row().status}`}</Text></Button>}
+      <If when={platformId !== null}>
+        <Button class="self-start" onPress={() => props.onNavigate("channels")}><Text>{t("Back to channels", "返回频道管理")}</Text></Button>
+      </If>
+      <If when={platformId === null}>
+        <Text role="header" class="text-2xl font-bold text-foreground">{t("Channels", "频道管理")}</Text>
+        <Text class="text-muted-foreground">{t("Connect Aleph to a messaging platform and manage its configured instances.", "连接消息平台并管理已配置的频道实例。")}</Text>
+      </If>
+      <If when={platformId !== null && !selectedPlatform}>
+        <Text role="header" class="text-2xl font-bold text-foreground">{t("Channel platform unavailable", "频道平台不可用")}</Text>
+      </If>
+      <If when={platformId === null || selectedPlatform}>
+        <Button class="self-start" disabled={busy()} onPress={() => void reload()}><Text>{t("Refresh channels", "刷新频道")}</Text></Button>
+      </If>
+      <If when={status()}><Text accessibilityLiveRegion="polite" class="text-muted-foreground">{status()}</Text></If>
+      <If when={platformId === null && rows() !== null}>
+        <Each of={platformRows()} key={(row) => row[0].id}>
+          {row => <View class="flex-row gap-3">
+            <Each of={row()} key={(platform) => platform.id}>
+              {platform => {
+                const instances = () => (rows() ?? []).filter(row => row.channel_type === platform().id);
+                const online = () => instances().filter(row => isChannelOnline(row.status)).length;
+                return <Button class="min-w-0 flex-1 items-start rounded-(--radius) border border-border bg-card p-4" accessibilityLabel={platform().name}
+                  onPress={() => props.onNavigate(`channels/${platform().id}`)}>
+                  <View class="gap-2">
+                    <View class="flex-row items-center gap-2"><PlatformIcon platform={platform()} /><Text class="font-semibold text-foreground">{platform().name}</Text></View>
+                    <Text class="text-muted-foreground">{describe(platform())}</Text>
+                    <Text class="text-muted-foreground">{t(`${instances().length} configured · ${online()} online`, `已配置 ${instances().length} 个 · ${online()} 个在线`)}</Text>
+                  </View>
+                </Button>;
+              }}
+            </Each>
+            <Each of={Array.from({ length: columns() - row().length }, (_, index) => index)} key={index => index}>
+              {() => <View class="flex-1" />}
+            </Each>
+          </View>}
         </Each>
       </If>
+      <If when={selectedPlatform}>{platform => (
+        <View class="gap-2">
+          <View class="flex-row items-center gap-2"><PlatformIcon platform={platform()} /><Text role="header" class="text-2xl font-bold text-foreground">{platform().name}</Text></View>
+          <Text class="text-muted-foreground">{describe(platform())}</Text>
+          <Input accessibilityLabel={t("Channel ID", "频道 ID")} value={id()} disabled={disabled()} onChange={({ value }) => id.set(value)} />
+          <Button class="self-start" disabled={disabled()} onPress={create}><Text>{t("Create channel", "创建频道")}</Text></Button>
+          <Each of={(rows() ?? []).filter(row => row.channel_type === platformId)} key={row => row.id}>
+            {row => <Button disabled={disabled()} onPress={() => void select(row())}><Text>{`${row().id} · ${channelStatus(row().status, props.chinese())}`}</Text></Button>}
+          </Each>
+        </View>
+      )}</If>
+      <Each of={discordChannel()} key={channelId => channelId}>
+        {channelId => <DiscordChannelSettings sdk={props.sdk} channelId={channelId()} />}
+      </Each>
       <If when={current()}>{channel => (
         <View class="gap-2">
           <Text role="header">{channel().id}</Text>

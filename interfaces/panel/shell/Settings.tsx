@@ -146,8 +146,8 @@ export function Settings(props: {
   const page = settingsPage(props.section());
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
     ? createCapabilitySettings(sdk) : null;
-  const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
-  const showsChannels = () => shows("channels") || channelPlatform() !== "";
+  const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : null;
+  const showsChannels = () => shows("channels") || channelPlatform() !== null;
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === section;
@@ -166,7 +166,7 @@ export function Settings(props: {
             <Text>{props.chinese() ? "返回设置" : "Back to Settings"}</Text>
           </Button>
         </If>
-        <If when={page}>
+        <If when={page && !(sdk && showsChannels())}>
           <Text class="mb-2 text-2xl font-bold text-foreground">
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
@@ -232,10 +232,10 @@ export function Settings(props: {
           {() => sdk && <GatewaySecurity sdk={sdk} />}
         </If>
         <If when={sdk && showsChannels()}>
-          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} />}
+          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} />}
         </If>
         <If when={capabilities && showsChannels()}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === "" || item.origin === channelPlatform()} title="Configured channels" />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["channel"]} filter={(item) => channelPlatform() === null || item.origin === channelPlatform()} title={props.chinese() ? "已配置的频道" : "Configured channels"} />}
         </If>
         <If when={shows("appearance")}>
           <Each of={AXES} key={(axis) => axis.axis}>
