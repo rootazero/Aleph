@@ -15,6 +15,8 @@
 //! - event `aleph.event` `{ topic, data }`: a live Gateway event (negotiated
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
+//! - `aleph.autostart.status` and `aleph.autostart.set` are local desktop calls
+//!   that return `AutostartStatus` for this app's login item.
 //!
 //! Local uses Desktop IPC when supported. Remote authorizes a token over the
 //! Gateway WebSocket and uses NSH Storage for persistence.
@@ -25,12 +27,14 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use aleph_client::{AlephClient, CliError, CliResult, TopicEvent};
-use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
-use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
 use aleph_protocol::StreamEvent;
+use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
+use aleph_protocol::panel_shell::AutostartStatus;
+use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
 use nsh_engine::{HostCall, HostChannel};
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use uuid::Uuid;
 
 pub(crate) mod artifact_save;
@@ -48,6 +52,8 @@ const ENDPOINT: &str = "desktop-ipc";
 
 const VOICE_AVAILABILITY: &str = "aleph.voice.availability";
 const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
+const AUTOSTART_STATUS: &str = "aleph.autostart.status";
+const AUTOSTART_SET: &str = "aleph.autostart.set";
 const FUNCTIONS: [&str; 6] = [
     "aleph.rpc",
     "aleph.pair",
@@ -56,6 +62,18 @@ const FUNCTIONS: [&str; 6] = [
     VOICE_AVAILABILITY,
     artifact_save::BINDING_METHOD,
 ];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetAutostart {
+    enabled: bool,
+}
+
+struct AutostartCall {
+    id: Uuid,
+    enabled: Option<bool>,
+    call: HostCall,
+}
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 // Counts active ordinary calls and callers queued behind the turn lock.
@@ -118,6 +136,18 @@ pub(crate) struct Handle {
     runtime: Option<tokio::runtime::Runtime>,
 }
 
+// The single native surface lives on the platform thread. Its outer NSH
+// event listener runs on the engine thread and only upgrades the live host.
+static AUTOSTART_HOST: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+#[derive(Default)]
+pub(crate) struct AutostartTasks(std::cell::RefCell<Option<AutostartTask>>);
+
+struct AutostartTask {
+    active: std::rc::Weak<()>,
+    _task: nsh_core::element::Spawned<()>,
+}
+
 struct Shared {
     host: HostChannel,
     target: Target,
@@ -132,6 +162,8 @@ struct Shared {
     voice_slots: VoiceSlots,
     ordinary_slots: Arc<Semaphore>,
     artifact_binding: Uuid,
+    autostart: crate::autostart::Reader,
+    autostart_call: Mutex<Option<AutostartCall>>,
 }
 
 enum AdmittedRpc {
@@ -221,6 +253,8 @@ impl Handle {
             voice_slots: VoiceSlots::default(),
             ordinary_slots: Arc::new(Semaphore::new(ORDINARY_RPC_SLOTS)),
             artifact_binding: Uuid::new_v4(),
+            autostart: crate::autostart::Reader::new(None),
+            autostart_call: Mutex::new(None),
         });
         artifact_save::bind(&shared);
         for name in FUNCTIONS {
@@ -241,6 +275,45 @@ impl Handle {
 }
 
 impl Handle {
+    pub(crate) fn bind_autostart(&self, emit: impl Fn(Value) + Send + Sync + 'static) {
+        *AUTOSTART_HOST.lock().expect("autostart host lock") = Arc::downgrade(&self.shared);
+        let emit = Arc::new(emit);
+        for name in [AUTOSTART_STATUS, AUTOSTART_SET] {
+            let shared = Arc::downgrade(&self.shared);
+            let emit = emit.clone();
+            self.shared.host.handle(name, move |mut call| {
+                let Some(shared) = shared.upgrade() else {
+                    call.reject("The Panel host has stopped");
+                    return;
+                };
+                let enabled = if call.name() == AUTOSTART_SET {
+                    let Ok(params) = serde_json::from_value::<SetAutostart>(call.take_data())
+                    else {
+                        call.reject("Expected one boolean enabled field");
+                        return;
+                    };
+                    Some(params.enabled)
+                } else {
+                    if !call.data().is_null() {
+                        call.reject("Launch at login status takes no parameters");
+                        return;
+                    }
+                    None
+                };
+                let id = Uuid::new_v4();
+                {
+                    let mut slot = shared.autostart_call.lock().expect("autostart call lock");
+                    if slot.is_some() {
+                        call.resolve(json!(AutostartStatus::Failed {}));
+                        return;
+                    }
+                    *slot = Some(AutostartCall { id, enabled, call });
+                }
+                emit(json!(id));
+            });
+        }
+    }
+
     pub(crate) fn set_visible(&self, visible: bool) {
         let cancel = {
             let mut link = self.shared.link();
@@ -264,8 +337,57 @@ impl Handle {
     }
 }
 
+impl AutostartTasks {
+    pub(crate) fn apply(&self, id: Uuid) {
+        let shared = AUTOSTART_HOST
+            .lock()
+            .expect("autostart host lock")
+            .upgrade();
+        let Some(shared) = shared else { return };
+        let pending = {
+            let mut slot = shared.autostart_call.lock().expect("autostart call lock");
+            if !slot.as_ref().is_some_and(|pending| pending.id == id) {
+                return;
+            }
+            slot.take()
+        };
+        let Some(AutostartCall { enabled, call, .. }) = pending else {
+            return;
+        };
+        let mut task = self.0.borrow_mut();
+        if task
+            .as_ref()
+            .is_some_and(|task| task.active.strong_count() != 0)
+        {
+            call.resolve(json!(AutostartStatus::Failed {}));
+            return;
+        }
+        // The outer app owns the login item and the engine task. Dropping
+        // the task before the reply would cancel the NSH future.
+        let autostart = shared.autostart.clone();
+        let active = std::rc::Rc::new(());
+        *task = Some(AutostartTask {
+            active: std::rc::Rc::downgrade(&active),
+            _task: nsh_core::element::spawn(async move {
+                let _active = active;
+                let status = match enabled {
+                    Some(enabled) => autostart.set(enabled).await,
+                    None => autostart.query().await,
+                };
+                call.resolve(json!(status));
+            }),
+        });
+    }
+}
+
 impl Drop for Handle {
     fn drop(&mut self) {
+        {
+            let mut host = AUTOSTART_HOST.lock().expect("autostart host lock");
+            if host.ptr_eq(&Arc::downgrade(&self.shared)) {
+                *host = Weak::new();
+            }
+        }
         {
             let mut link = self.shared.link();
             link.closed = true;
@@ -274,8 +396,20 @@ impl Drop for Handle {
                 client.retire_panel_connection();
             }
         }
-        for name in FUNCTIONS {
+        for name in FUNCTIONS
+            .into_iter()
+            .chain([AUTOSTART_STATUS, AUTOSTART_SET])
+        {
             self.shared.host.remove_handler(name);
+        }
+        if let Some(pending) = self
+            .shared
+            .autostart_call
+            .lock()
+            .expect("autostart call lock")
+            .take()
+        {
+            pending.call.reject("The Panel host has stopped");
         }
         // The surface drops on the UI thread: stop without waiting. In-flight
         // calls are cancelled, which drops their clones of the client.
@@ -813,10 +947,12 @@ mod tests {
     #[test]
     fn rich_tools_use_the_same_typed_notification_as_text() {
         let offered = serde_json::to_value(hello()).unwrap();
-        assert!(offered["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("chat_transcript")));
+        assert!(
+            offered["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("chat_transcript"))
+        );
         let payload = json!({
             "type": "chat_tool", "run_id": "r-1", "seq": 2,
             "tool_call_id": "call-1", "change": {"kind": "working"}

@@ -280,6 +280,55 @@ test("conversation download saves the returned file only on the current connecti
   assert.equal(saved.length, 1);
 });
 
+test("archive download assembles scoped chunks and discards an interrupted save", async () => {
+  const { player, env, socket } = harness();
+  const saved = [];
+  const blobs = [];
+  Object.assign(env, {
+    atob,
+    URL: {
+      createObjectURL(blob) { blobs.push(blob); return "blob:archive"; },
+      revokeObjectURL() {},
+    },
+    document: {
+      body: { append() {} },
+      createElement: () => ({ click() { saved.push(this.download); }, remove() {} }),
+    },
+    setTimeout: (callback) => callback(),
+  });
+  const host = await createHost(player, env);
+  socket().open();
+  socket().reply(hello());
+  await tick();
+
+  const chunkSize = 700 * 1024;
+  const args = { source: "archive", session_key: "s-1", id: "att-1", size: chunkSize + 1 };
+  const reply = (offset, data) => {
+    const request = JSON.parse(socket().sent.at(-1));
+    assert.equal(request.method, "memory.sessions.preview");
+    assert.deepEqual(request.params, {
+      session_id: "s-1", section: "attachment_chunk", attachment_id: "att-1", offset,
+    });
+    socket().reply({ id: request.id, result: { filename: "笔.txt", size: args.size, offset, data } });
+  };
+  const first = Buffer.alloc(chunkSize, 96).toString("base64");
+  const download = host.call("aleph.downloadArtifact", args);
+  reply(0, first);
+  await tick();
+  reply(chunkSize, "YQ==");
+  assert.deepEqual(await download, { ok: true });
+  assert.deepEqual(saved, ["笔.txt"]);
+  assert.equal(blobs[0].size, args.size);
+  assert.equal(await blobs[0].slice(-2).text(), "`a");
+
+  const interrupted = host.call("aleph.downloadArtifact", args);
+  reply(0, first);
+  await tick();
+  socket().drop();
+  assert.equal((await interrupted).error.code, -32090);
+  assert.equal(saved.length, 1);
+});
+
 test("pushed_frames_reach_the_panel_as_aleph_event", async () => {
   const { player, env, events, socket } = harness();
   const host = await createHost(player, env);

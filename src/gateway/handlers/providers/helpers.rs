@@ -81,14 +81,25 @@ pub(super) fn resolve_api_key(name: &str, vault: &SharedTokenManager) -> Option<
 pub(super) use crate::gateway::handlers::normalize_optional_string;
 
 pub(super) async fn save_config(cfg: &Config, sections: &[&str]) -> Result<(), String> {
+    save_config_with_removal(cfg, sections, None).await
+}
+
+pub(super) async fn save_config_with_removal(
+    cfg: &Config,
+    sections: &[&str],
+    removed_provider: Option<&str>,
+) -> Result<(), String> {
     // api_key is #[serde(skip)] — never persisted to disk
     let cfg_clone = cfg.clone();
     let sections_vec: Vec<String> = sections.iter().map(|s| s.to_string()).collect();
+    let removed_provider = removed_provider.map(str::to_owned);
     tokio::task::spawn_blocking(move || {
         let section_refs: Vec<&str> = sections_vec.iter().map(|s| s.as_str()).collect();
-        cfg_clone
-            .save_incremental(&section_refs)
-            .map_err(|e| e.to_string())
+        match removed_provider {
+            Some(name) => cfg_clone.save_model_provider_removal(&section_refs, &name),
+            None => cfg_clone.save_incremental(&section_refs),
+        }
+        .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("blocking task failed: {}", e))?

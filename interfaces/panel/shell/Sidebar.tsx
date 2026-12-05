@@ -102,7 +102,7 @@ export function Sidebar(props: SidebarModulesProps & {
   return (
     <View
       class={`${props.compact() ? "w-14" : "w-52"} border-r border-sidebar-border bg-sidebar p-2 ${DENSITY_CLASSES[props.density()].gap}`}
-      style={glassChrome(props.theme.mode())}
+      style={glassChrome(props.theme.mode(), props.theme.material())}
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}

@@ -26,6 +26,13 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Selects the session file store for a native Save As request.
+#[derive(Clone, Copy)]
+pub enum ArtifactSource {
+    Conversation,
+    Archive,
+}
+
 /// The scoped byte read used by desktop Save As.
 pub const READ_CHUNK_METHOD: &str = "artifacts.read_chunk";
 

@@ -315,6 +315,12 @@ fn preserve_external_sections(current: &mut toml::Value, existing: &toml::Value)
     }
 }
 
+#[derive(Clone, Copy)]
+enum ProviderRemoval<'a> {
+    Model(&'a str),
+    Embedding(&'a str),
+}
+
 impl Config {
     /// Save configuration to a TOML file with atomic write
     ///
@@ -475,8 +481,22 @@ impl Config {
         self.save_incremental_to_file(Self::effective_path(), sections)
     }
 
-    /// Save only specific sections to a specific config file path (incremental update)
-    ///
+    pub(crate) fn save_model_provider_removal(&self, sections: &[&str], name: &str) -> Result<()> {
+        self.save_incremental_with_removal(
+            &Self::effective_path(),
+            sections,
+            Some(ProviderRemoval::Model(name)),
+        )
+    }
+
+    pub(crate) fn save_embedding_provider_removal(&self, id: &str) -> Result<()> {
+        self.save_incremental_with_removal(
+            &Self::effective_path(),
+            &["memory"],
+            Some(ProviderRemoval::Embedding(id)),
+        )
+    }
+
     /// Same as `save_incremental` but allows specifying a custom file path.
     /// Used by `ConfigPatcher` which may operate on a non-default config path.
     pub fn save_incremental_to_file<P: AsRef<Path>>(
@@ -484,7 +504,15 @@ impl Config {
         path: P,
         sections: &[&str],
     ) -> Result<()> {
-        let path = path.as_ref();
+        self.save_incremental_with_removal(path.as_ref(), sections, None)
+    }
+
+    fn save_incremental_with_removal(
+        &self,
+        path: &Path,
+        sections: &[&str],
+        removal: Option<ProviderRemoval<'_>>,
+    ) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| {
                 AlephError::invalid_config(format!(
@@ -494,13 +522,18 @@ impl Config {
             })?;
         }
         with_file_lock(&path.with_extension("lock"), |_| {
-            self.save_incremental_to_file_unlocked(path, sections)
+            self.save_incremental_to_file_unlocked(path, sections, removal)
                 .map_err(|e| std::io::Error::other(e.to_string()))
         })
         .map_err(|e| AlephError::invalid_config(format!("Failed to lock config for save: {e}")))
     }
 
-    fn save_incremental_to_file_unlocked(&self, path: &Path, sections: &[&str]) -> Result<()> {
+    fn save_incremental_to_file_unlocked(
+        &self,
+        path: &Path,
+        sections: &[&str],
+        removal: Option<ProviderRemoval<'_>>,
+    ) -> Result<()> {
         #[cfg(test)]
         reject_real_home_config(path, "save_incremental_to_file");
 
@@ -508,9 +541,6 @@ impl Config {
         if !path.exists() {
             return self.save_to_file_unlocked(path);
         }
-
-        self.guard_incremental_memory(path, sections)?;
-        self.guard_incremental_providers(path, sections)?;
 
         // Read existing file
         let existing_contents = fs::read_to_string(path).map_err(|e| {
@@ -522,11 +552,24 @@ impl Config {
             AlephError::invalid_config(format!("Failed to parse existing config: {e}"))
         })?;
 
+        let (model_removal, embedding_removal) = match removal {
+            Some(ProviderRemoval::Model(name)) => (Some(name), None),
+            Some(ProviderRemoval::Embedding(id)) => (None, Some(id)),
+            None => (None, None),
+        };
+        self.guard_incremental_memory(&existing, sections, embedding_removal)?;
+        self.guard_incremental_providers(&existing, sections, model_removal)?;
+
         // Serialize current config to toml::Value
         let mut current: toml::Value = toml::Value::try_from(self).map_err(|e| {
             AlephError::invalid_config(format!("Failed to serialize current config: {e}"))
         })?;
         preserve_offline_stt(&mut current, Some(&existing));
+        if model_removal.is_some() && self.providers.is_empty() {
+            if let Some(current) = current.as_table_mut() {
+                current.insert("providers".into(), toml::Value::Table(toml::Table::new()));
+            }
+        }
 
         // Only update specified sections. A named section that is not there
         // cannot be honoured, and reporting success for it is how "removed the
@@ -561,7 +604,12 @@ impl Config {
 
     /// Guard for the `memory` section of an incremental save: refuse to
     /// overwrite existing embedding providers with an empty in-memory list.
-    fn guard_incremental_memory(&self, path: &Path, sections: &[&str]) -> Result<()> {
+    fn guard_incremental_memory(
+        &self,
+        existing: &toml::Value,
+        sections: &[&str],
+        removal: Option<&str>,
+    ) -> Result<()> {
         if !sections.contains(&"memory") {
             debug!(
                 sections = ?sections,
@@ -573,9 +621,15 @@ impl Config {
         let embed_count = self.memory.embedding.providers.len();
         let active_id = &self.memory.embedding.active_provider_id;
         if embed_count == 0 {
-            // Check if on-disk config has providers
-            if let Ok(existing) = fs::read_to_string(path) {
-                if existing.contains("[[memory.embedding.providers]]") {
+            let providers = existing
+                .get("memory")
+                .and_then(|memory| memory.get("embedding"))
+                .and_then(|embedding| embedding.get("providers"))
+                .and_then(toml::Value::as_array);
+            if let Some(providers) = providers.filter(|providers| !providers.is_empty()) {
+                let matches_removal = matches!(providers.as_slice(), [provider]
+                    if removal.is_some() && provider.get("id").and_then(toml::Value::as_str) == removal);
+                if !matches_removal {
                     error!(
                         sections = ?sections,
                         embedding_providers_count = embed_count,
@@ -613,12 +667,19 @@ impl Config {
     /// save_incremental replaces the WHOLE [providers] section from the
     /// in-memory map (not a per-entry merge), so an empty map here wipes
     /// every configured provider on disk. Symmetric to the embedding guard.
-    fn guard_incremental_providers(&self, path: &Path, sections: &[&str]) -> Result<()> {
+    fn guard_incremental_providers(
+        &self,
+        existing: &toml::Value,
+        sections: &[&str],
+        removal: Option<&str>,
+    ) -> Result<()> {
         if !(sections.contains(&"providers") && self.providers.is_empty()) {
             return Ok(());
         }
-        if let Ok(existing) = fs::read_to_string(path) {
-            if existing.contains("[providers.") {
+        if let Some(providers) = existing.get("providers").and_then(toml::Value::as_table) {
+            let matches_removal =
+                providers.len() == 1 && removal.is_some_and(|name| providers.contains_key(name));
+            if !providers.is_empty() && !matches_removal {
                 error!(
                     sections = ?sections,
                     backtrace = %std::backtrace::Backtrace::force_capture(),
@@ -639,6 +700,53 @@ impl Config {
 #[cfg(test)]
 mod external_change_tests {
     use super::*;
+
+    #[test]
+    fn only_the_named_last_provider_can_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut config = Config::default();
+        config.providers.clear();
+        config.memory.embedding.providers.clear();
+        for (section, table, provider, unrelated, removal) in [
+            (
+                "providers",
+                "[providers.fixture]\nmodel = 'test'\n",
+                "[providers.extra]\nmodel = 'extra'\n",
+                "[providers.other]\nmodel = 'other'\n",
+                ProviderRemoval::Model("fixture"),
+            ),
+            (
+                "memory",
+                "[[memory.embedding.providers]]\nid = 'fixture'\n",
+                "[[memory.embedding.providers]]\nid = 'extra'\n",
+                "[[memory.embedding.providers]]\nid = 'other'\n",
+                ProviderRemoval::Embedding("fixture"),
+            ),
+        ] {
+            let general = "[general]\nlanguage = 'zh'\n";
+            for disk in [
+                format!("{general}{table}"),
+                format!("{general}{table}{provider}"),
+                format!("{general}{unrelated}"),
+            ] {
+                fs::write(&path, &disk).unwrap();
+                assert!(config.save_incremental_to_file(&path, &[section]).is_err());
+                assert_eq!(fs::read_to_string(&path).unwrap(), disk);
+                let result = config.save_incremental_with_removal(&path, &[section], Some(removal));
+                if disk == format!("{general}{table}") {
+                    result.unwrap();
+                    let saved = fs::read_to_string(&path).unwrap();
+                    assert!(!saved.contains("fixture"), "{saved}");
+                    let parsed: toml::Value = toml::from_str(&saved).unwrap();
+                    assert_eq!(parsed["general"]["language"].as_str(), Some("zh"));
+                } else {
+                    assert!(result.is_err());
+                    assert_eq!(fs::read_to_string(&path).unwrap(), disk);
+                }
+            }
+        }
+    }
 
     #[test]
     fn offline_stt_revoked_after_read_is_not_recreated_at_rename() {

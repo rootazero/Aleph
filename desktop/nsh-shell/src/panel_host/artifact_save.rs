@@ -4,9 +4,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use aleph_protocol::artifact::{
-    ReadChunkParams, ReadChunkResult, DOWNLOAD_CHUNK_BYTES, MAX_ARTIFACT_BYTES, READ_CHUNK_METHOD,
+    ArtifactSource, ReadChunkParams, ReadChunkResult, DOWNLOAD_CHUNK_BYTES, MAX_ARTIFACT_BYTES,
+    READ_CHUNK_METHOD,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
 use super::{AlephClient, Shared};
@@ -22,6 +24,7 @@ pub(crate) struct PreparedSave {
     shared: Arc<Shared>,
     client: Arc<AlephClient>,
     params: ReadChunkParams,
+    source: ArtifactSource,
     filename: String,
     size: u64,
 }
@@ -30,6 +33,7 @@ pub(crate) async fn prepare(
     binding: &str,
     session_key: String,
     id: String,
+    source: ArtifactSource,
 ) -> Result<PreparedSave, String> {
     let binding = uuid::Uuid::parse_str(binding).map_err(|_| "The desktop Panel has stopped")?;
     let shared = SURFACE
@@ -50,12 +54,13 @@ pub(crate) async fn prepare(
     };
     let runtime = shared.runtime.clone();
     let job = runtime.spawn(async move {
-        let first = read_chunk(&client, &params).await?;
+        let first = read_chunk(&client, &params, source).await?;
         checked_data(&first, 0, first.size)?;
         Ok(PreparedSave {
             shared,
             client,
             params,
+            source,
             filename: first.filename,
             size: first.size,
         })
@@ -101,7 +106,7 @@ impl PreparedSave {
         let mut file = tokio::fs::File::from_std(file);
         loop {
             self.ensure_current(&self.shared.link())?;
-            let chunk = read_chunk(&self.client, &self.params).await?;
+            let chunk = read_chunk(&self.client, &self.params, self.source).await?;
             let bytes = checked_data(&chunk, self.params.offset, self.size)?;
             file.write_all(&bytes).await.map_err(file_error)?;
             self.params.offset += bytes.len() as u64;
@@ -138,11 +143,25 @@ impl PreparedSave {
 async fn read_chunk(
     client: &AlephClient,
     params: &ReadChunkParams,
+    source: ArtifactSource,
 ) -> Result<ReadChunkResult, String> {
-    client
-        .call(READ_CHUNK_METHOD, Some(params))
-        .await
-        .map_err(|_| "The Gateway could not read the artifact".into())
+    let result = match source {
+        ArtifactSource::Conversation => client.call(READ_CHUNK_METHOD, Some(params)).await,
+        ArtifactSource::Archive => {
+            client
+                .call(
+                    "memory.sessions.preview",
+                    Some(json!({
+                        "session_id": params.session_key,
+                        "section": "attachment_chunk",
+                        "attachment_id": params.id,
+                        "offset": params.offset,
+                    })),
+                )
+                .await
+        }
+    };
+    result.map_err(|_| "The Gateway could not read the artifact".into())
 }
 
 fn checked_data(chunk: &ReadChunkResult, offset: u64, size: u64) -> Result<Vec<u8>, String> {

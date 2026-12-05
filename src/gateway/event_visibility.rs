@@ -756,9 +756,8 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // this arm keeps exactly that delivery so the census above can tell
         // "somebody decided" from "fell through". Whether any should narrow
         // (`config.error` carries a validation message, `extension.reloaded`
-        // changed file paths, `config.reloaded` agent ids, `memory.reembed.*`
-        // a background task's progress) is an open product question — moving
-        // one out of this group is the decision, not a tidy-up.
+        // changed file paths and `config.reloaded` agent ids) is an open
+        // product question.
         "system.tick"
         | "presence.joined"
         | "presence.left"
@@ -766,8 +765,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "config.reloaded"
         | "config.error"
         | "extension.reloaded"
-        | "memory.reembed.progress"
-        | "memory.reembed.completed"
         | "agent.lifecycle.registered"
         | "agent.lifecycle.deleted"
         | "agent.lifecycle.bound"
@@ -790,7 +787,9 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // These notifications carry data from operator-only RPC families.
         crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC
         | crate::capability::group::TOPIC
-        | "cron.job.changed" => {
+        | "cron.job.changed"
+        | "memory.reembed.progress"
+        | "memory.reembed.completed" => {
             SessionIdentity::OperatorOnly
         }
 

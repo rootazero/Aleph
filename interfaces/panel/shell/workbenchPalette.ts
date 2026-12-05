@@ -1,4 +1,5 @@
 import { colorScheme } from "nsh";
+import type { Appearance } from "./prefs";
 
 const chrome = {
   background: 0xf3f3f3,
@@ -17,6 +18,6 @@ const lightWorkbench = {
   composer: { backgroundColor: "#f9fbfd" },
 };
 
-export function workbenchPalette() {
-  return colorScheme() === "light" ? lightWorkbench : undefined;
+export function workbenchPalette(material?: Appearance["material"]) {
+  return !material && colorScheme() === "light" ? lightWorkbench : undefined;
 }
