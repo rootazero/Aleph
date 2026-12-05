@@ -1800,7 +1800,7 @@ test("Skills activates with the observed Capability revision", async () => {
   const setUnsupportedBase = gateway({
     "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
     "capabilities.settings.list": () => ({ items: [item] }),
-    "skills.update": (params) => ({ skill: { ...skill, disabled: !(params as { enabled: boolean }).enabled } }),
+    "skills.update": () => { throw new Error("write-side method absence must not use legacy activation"); },
   });
   const setUnsupported = await openPanel({ host: { handlers: {
     ...setUnsupportedBase,
@@ -1813,10 +1813,36 @@ test("Skills activates with the observed Capability revision", async () => {
   await setUnsupported.press("label:Open skill fixture-skill");
   await setUnsupported.waitFor("Fixture activation");
   await setUnsupported.press("Fixture activation");
-  await setUnsupported.waitFor("Enable skill");
-  expect(rpcParams(setUnsupported, "skills.update").map(({ idempotency_key, ...params }) => params)).toEqual([
-    { skill_id: "fixture-skill", enabled: false },
-  ]);
+  await setUnsupported.waitFor("method unavailable");
+  expect(rpcCalls(setUnsupported, "skills.update")).toBe(0);
+  expect(setUnsupported.shows("Enable skill")).toBe(false);
+
+  for (const receipt of [
+    { item: null, outcome: "applied" },
+    { item: { ...item, configured_enabled: false, revision: "fixture-next" }, outcome: "invalid" },
+    { item: { ...item, configured_enabled: undefined, revision: "fixture-next" }, outcome: "applied" },
+  ]) {
+    let lists = 0;
+    const malformedBase = gateway({
+      "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+      "capabilities.settings.list": () => { lists += 1; return { items: [item] }; },
+      "skills.update": () => { throw new Error("malformed modern receipts must not use legacy activation"); },
+    });
+    const malformed = await openPanel({ host: { handlers: {
+      ...malformedBase,
+      "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "capabilities.settings.set"
+        ? { result: receipt }
+        : malformedBase["aleph.rpc"](call),
+    } } });
+    await malformed.press("label:Settings");
+    await malformed.press("label:Settings page: Skills");
+    await malformed.press("label:Open skill fixture-skill");
+    await malformed.press("Fixture activation");
+    await malformed.waitFor("Gateway returned an unreadable capability receipt.");
+    await malformed.waitUntil(() => lists === 2);
+    expect(rpcCalls(malformed, "skills.update")).toBe(0);
+    expect(malformed.shows("Disabled")).toBe(false);
+  }
 });
 
 test("Skills reconciles changes on the current connection", async () => {

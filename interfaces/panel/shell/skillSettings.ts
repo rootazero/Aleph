@@ -105,7 +105,9 @@ export function createSkillSettings(sdk: PanelSdk) {
   function matchingReceipt(row: SkillStatus | undefined, skillId: string, change: Change): row is SkillStatus {
     if (row?.id !== skillId) return false;
     if ("scope" in change) return row.scope === change.scope;
-    if ("api_key" in change) return typeof row.api_key_set === "boolean";
+    // Core accepts nonempty credential saves only; there is no clear operation.
+    if ("api_key" in change) return change.api_key.trim().length > 0 && row.api_key_set === true;
+    // Prompt scope (including "disabled") is independent of configured activation.
     return row.disabled === !change.enabled;
   }
 
@@ -121,11 +123,23 @@ export function createSkillSettings(sdk: PanelSdk) {
       return;
     }
     await performRead(request, false);
+    if (!current(request)) return;
+    // This authoritative snapshot also covers events queued during the write.
+    // Do not launch another read in release(), which would clear a mismatch.
+    eventPending = false;
+    const confirmed = skills().find((row) => row.id === skillId);
+    if (!matchingReceipt(confirmed, skillId, change)) {
+      throw new Error("The Gateway did not confirm the requested skill setting.");
+    }
   }
 
   async function mutate(skillId: string, change: Change) {
     const before = skills().find((item) => item.id === skillId);
     if (!before) return;
+    if ("api_key" in change && !change.api_key.trim()) {
+      issue.set("API key cannot be empty.");
+      return;
+    }
     const request = begin();
     if (!request) return;
     try {
@@ -133,15 +147,10 @@ export function createSkillSettings(sdk: PanelSdk) {
         const item = activation.items().find((entry) => entry.id === `skill:${skillId}`);
         if (item && !activation.unsupported()) {
           if (!item.editable) throw new Error("This skill has no editable activation setting.");
-          try {
-            const receipt = await activation.setWithReceipt(item, change.enabled);
-            if (!current(request)) return;
-            project({ ...before, disabled: !receipt.item.configured_enabled });
-            return;
-          } catch (error) {
-            if (!(error instanceof RpcError && error.code === -32601)) throw error;
-            // A method-not-supported write is the only write-side legacy fallback.
-          }
+          const receipt = await activation.setWithReceipt(item, change.enabled);
+          if (!current(request)) return;
+          project({ ...before, disabled: !receipt.item.configured_enabled });
+          return;
         } else if (!activation.unsupported()) {
           if (activation.loadError()) throw new Error(activation.loadError());
           throw new Error("This skill has no editable activation setting.");
@@ -198,8 +207,15 @@ export function createSkillSettings(sdk: PanelSdk) {
     if (topic === "tools.changed" && (data as { scope?: string } | null)?.scope === "skills") requestPassiveRead();
   });
   const offStale = sdk.on("connection.stale", () => {
-    // Passive navigation must never start a dormant provider after a reconnect.
-    if (manageable()) requestPassiveRead();
+    // A passive status read is safe in every catalog state and is required to
+    // establish the replacement connection before any activation list read.
+    if (!active()) return;
+    if (transaction) {
+      queuedRead = queuedRead === null ? false : queuedRead;
+      eventPending = false;
+    } else {
+      void read(false);
+    }
   });
   const offInvalid = sdk.onInvalidate(() => {
     ++epoch;
@@ -223,6 +239,9 @@ export function createSkillSettings(sdk: PanelSdk) {
       disposed = true;
       ++epoch;
       transaction = null;
+      queuedRead = null;
+      eventPending = false;
+      busy.set(false);
       off();
       offStale();
       offInvalid();
