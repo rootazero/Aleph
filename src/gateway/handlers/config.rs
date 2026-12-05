@@ -1726,13 +1726,14 @@ model = "claude-opus-4-5"
                 .is_empty(),
             "an empty tier list is what the refusal already produced: {value}"
         );
-        assert!(
-            !value["modes"]
-                .as_array()
-                .expect("modes is an array")
-                .is_empty(),
-            "the mode pill hides itself on an empty `modes`: {value}"
-        );
+        use crate::config::types::policies::SessionMode;
+
+        let ids: Vec<_> = SessionMode::ALL
+            .iter()
+            .map(|mode| json!({"id": mode.id()}))
+            .collect();
+        assert_eq!(value["modes"], Value::Array(ids));
+        assert_eq!(value["mode"], json!(SessionMode::default().id()));
     }
 
     /// The half that stays withheld. These two are the server-global policy
