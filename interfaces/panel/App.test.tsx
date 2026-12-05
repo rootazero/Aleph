@@ -880,6 +880,52 @@ test("layout round-trips through storage", async () => {
   expect((await second.storage())[LAYOUT_KEY]).toBe(saved);
 });
 
+test("a failed native layout save survives reconnect and can be retried", async () => {
+  let disk = OVERVIEW_LAYOUT;
+  let fail = false;
+  const connected = { ...CONNECTED, durable_layout_storage: true } as const;
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connection": () => connected,
+    "aleph.layout.read": () => disk,
+    "aleph.layout.write": (request: { key: string; value: string }) => {
+      expect(request.key).toBe(LAYOUT_KEY);
+      if (fail) throw new Error("Disk is full");
+      disk = request.value;
+      return null;
+    },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  const enterEditor = async () => {
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Tab layout");
+  };
+  await enterEditor();
+  fail = true;
+  await app.press("label:Hide Capabilities");
+  await app.waitFor("Retry saving tab layout");
+  expect(JSON.parse(disk).hidden).toEqual([]);
+  await app.host.send("aleph.connection", { ...connected, state: "disconnected" });
+  await app.host.send("aleph.connection", connected);
+  await app.waitFor("Gateway: healthy");
+  await enterEditor();
+  await app.waitFor("label:Show Capabilities");
+  fail = false;
+  await app.press("Retry saving tab layout");
+  await app.waitFor("Tab layout saved");
+  expect(JSON.parse(disk).hidden).toEqual([{ plugin_id: "aleph", tab_id: "capabilities" }]);
+});
+
+test("a Dashboard bookmark repairs a corrupt layout even when Overview is already active", async () => {
+  const app = await openPanel({ platform: "web", storage: { [LAYOUT_KEY]: "broken" }, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => ({ section: "overview" }),
+  } } });
+  await app.waitFor("Gateway: healthy");
+  const repaired = JSON.parse((await app.storage())[LAYOUT_KEY]);
+  expect(repaired.active).toEqual({ plugin_id: "aleph", tab_id: "overview" });
+});
+
 test("a settings bookmark uses the connected Gateway language", async () => {
   const app = await openPanel({ platform: "web", host: { handlers: {
     ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
