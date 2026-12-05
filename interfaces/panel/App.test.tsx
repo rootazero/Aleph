@@ -42,6 +42,10 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 
 type Answers = Record<string, (params: unknown) => unknown>;
 
+class FixtureRefusal {
+  constructor(readonly message: string) {}
+}
+
 function gateway(answers: Answers = {}) {
   const methods: Answers = {
     health: () => ({ status: "healthy" }),
@@ -63,7 +67,9 @@ function gateway(answers: Answers = {}) {
     "aleph.rpc": async (call: { method: string; params: unknown }) => {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
-      return { result: await answer(call.params) };
+      const result = await answer(call.params);
+      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      return { result };
     },
   };
 }
@@ -1006,6 +1012,52 @@ test("settings opens the overview and mounts only the selected form", async () =
   expect(app.shows("label:Settings overview")).toBe(false);
 });
 
+test("settings policies refreshes standing grants after confirmed revocation", async () => {
+  let refused = true;
+  let grants = [{
+    fingerprint: "grant-bash-01", tool: "bash", summary: "bash: git status", scope: "always",
+    granted_at_ms: 1_766_000_000_000, granted_by: "operator",
+  }];
+  const base = gateway({
+    "config.get_tool_permissions": () => ({
+      exec_tier: "standard", tiers: [{ id: "standard" }], mode: "default", modes: [{ id: "default" }],
+      default: "ask", overrides: {},
+    }),
+    "agents.tools_schema": () => ({ groups: [] }),
+    "exec.grants.list": () => ({ grants }),
+    "exec.grant.revoke": () => {
+      grants = [];
+      return { ok: true };
+    },
+  });
+  const app = await openPanel({ host: { handlers: {
+    ...base,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => call.method === "exec.grant.revoke" && refused
+      ? { error: { code: -32000, message: "Permission denied" } }
+      : base["aleph.rpc"](call),
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  await app.waitFor("text:bash: git status");
+  await app.press("label:Revoke grant for bash: git status");
+  await app.press("label:Confirm grant revocation");
+  await app.waitFor("Permission denied");
+  expect(app.shows("text:bash: git status")).toBe(true);
+  expect(rpcCalls(app, "exec.grants.list")).toBe(1);
+
+  refused = false;
+  await app.press("label:Revoke grant for bash: git status");
+  await app.press("label:Confirm grant revocation");
+  await app.waitFor("Standing grant revoked.");
+  expect(app.shows("text:bash: git status")).toBe(false);
+  expect(rpcParams(app, "exec.grant.revoke")).toEqual([{
+    fingerprint: "grant-bash-01", scope: "always",
+  }, {
+    fingerprint: "grant-bash-01", scope: "always",
+  }]);
+  expect(rpcCalls(app, "exec.grants.list")).toBe(2);
+});
+
 test("desktop Settings routes within its own sidebar", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");
@@ -1202,6 +1254,119 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.waitFor("Secondary provider · Default");
 });
 
+test("settings providers confirms CRUD and preserves a masked secret", async () => {
+  const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
+    models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number }>();
+  const calls: { method: string; params: unknown }[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "providers.list": () => ({ providers: [...current.values()] }),
+    "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
+    "providers.catalog": () => ({ items: [{ id: "custom", display_name: "Fixture preset", default_model: "model-v1",
+      protocol: "openai", base_url: "https://models.invalid/v1" }] }),
+    "providers.create": (params) => {
+      calls.push({ method: "providers.create", params });
+      const { name, config } = params as { name: string; config: { protocol: string; base_url?: string; models: string[]; enabled: boolean; api_key?: string } };
+      current.set(name, { name, provider_type: config.protocol, base_url: config.base_url, enabled: config.enabled,
+        verified: false, models: config.models, has_api_key: Boolean(config.api_key), is_default: false,
+        color: "#123456", timeout_seconds: 42, max_tokens: 400 });
+      return { ok: true };
+    },
+    "providers.update": (params) => {
+      calls.push({ method: "providers.update", params });
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string } };
+      const prior = current.get(name)!;
+      current.set(name, { ...prior, enabled: config.enabled, models: config.models,
+        has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
+      return { ok: true };
+    },
+    "providers.delete": (params) => {
+      calls.push({ method: "providers.delete", params });
+      current.delete((params as { name: string }).name);
+      return { ok: true };
+    },
+    "providers.test": (params) => {
+      const row = current.get((params as { name: string }).name)!;
+      row.verified = true;
+      return { success: true, latency_ms: 12 };
+    },
+    "providers.modelsRefresh": () => ({ providers: [{ provider: "custom", models: [{ id: "model-v3" }], ok: true }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Model providers");
+  await app.press("Open model providers");
+  await app.press("Add model provider");
+  await app.press("Browse provider presets");
+  await app.press("Fixture preset");
+  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "available" }]);
+  await app.type("label:Provider API key", "secret-one");
+  await app.press("Save model provider");
+  await app.waitFor("Model provider saved.");
+  expect(current.get("custom")?.has_api_key).toBe(true);
+  await app.press("Edit model provider");
+  await app.clear("label:Provider models");
+  await app.type("label:Provider models", "model-v2");
+  await app.press("Save model provider");
+  await app.waitFor("Model provider saved.");
+  const update = calls.find((call) => call.method === "providers.update")!.params as { config: Record<string, unknown> };
+  expect(update.config.api_key).toBeUndefined();
+  expect(update.config.color).toBe("#123456");
+  expect(update.config.timeout_seconds).toBe(42);
+  expect(update.config.max_tokens).toBe(400);
+  expect(current.get("custom")?.has_api_key).toBe(true);
+  await app.press("Test model provider connection");
+  await app.waitFor("Connection test succeeded.");
+  await app.press("Refresh provider model catalog");
+  await app.waitFor("Discovered models: model-v3");
+  await app.press("Delete model provider");
+  await app.press("Confirm provider deletion");
+  await app.waitFor("Model provider deleted.");
+  expect(current.has("custom")).toBe(false);
+});
+
+test("settings embedding distinguishes a started job from completion", async () => {
+  let providers = [{ id: "fixture", name: "Fixture", preset: "open_ai", api_base: "https://embedding.test/v1",
+    models: ["embed-v1", "fallback"], dimensions: 3, enabled: false, verified: true, is_active: true, has_api_key: true,
+    batch_size: 12, timeout_ms: 9000, max_input_chars: 300 }];
+  let started = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.presets": () => [{ preset: "open_ai", id: "openai", name: "OpenAI",
+      api_base: "https://api.openai.com/v1", model: "text-embedding-3-small", dimensions: 1536 }],
+    "embedding_providers.list": () => providers,
+    "embedding_providers.add": (params) => { providers = [...providers, (params as { config: typeof providers[number] }).config]; return { success: true }; },
+    "embedding_providers.update": (params) => {
+      const { id, config } = params as { id: string; config: Partial<typeof providers[number]> };
+      providers = providers.map((row) => row.id === id ? { ...row, ...config, verified: false } : row);
+      return { success: true };
+    },
+    "embedding_providers.remove": (params) => { providers = providers.filter((row) => row.id !== (params as { id: string }).id); return { success: true }; },
+    "embedding_providers.test": () => ({ success: true, message: "Connection successful" }),
+    "memory.reembed": () => { started = true; return { status: "started", task_id: "job-1" }; },
+    "memory.reembed.cancel": () => ({ status: "cancelled" }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.press("Open embedding providers");
+  await app.waitFor("Fixture");
+  await app.press("Edit embedding provider");
+  await app.clear("label:Embedding provider name");
+  await app.type("label:Embedding provider name", "Renamed fixture");
+  await app.press("Save embedding provider");
+  await app.waitFor("Embedding provider saved.");
+  expect(rpcParams(app, "embedding_providers.update")).toEqual([{ id: "fixture", config: {
+    id: "fixture", name: "Renamed fixture", preset: "open_ai", api_base: "https://embedding.test/v1",
+    models: ["embed-v1", "fallback"], dimensions: 3, enabled: false, batch_size: 12, timeout_ms: 9000, max_input_chars: 300,
+  } }]);
+  await app.press("Re-embed memories");
+  await app.waitFor("Re-embedding started.");
+  expect(started).toBe(true);
+  expect(app.shows("Re-embedding completed. 4 memories updated.")).toBe(false);
+  await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
+    task_id: "job-1", facts_updated: 4, facts_total: 4, errors: [],
+  } });
+  await app.waitFor("Re-embedding completed. 4 memories updated.");
+});
+
+
 test("Settings confirms the active embedding provider against the current Core directory", async () => {
   let current = "primary";
   const provider = (id: string, name: string, verified = true) => ({
@@ -1315,13 +1480,74 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   expect(app.shows("Scoped archived transcript contents")).toBe(false);
 });
 
+test("Gateway ACP shows test refusal without changing the saved harness", async () => {
+  const harness = { id: "fixture-acp", display_name: "Fixture ACP", available: true, enabled: true,
+    config: { executable: "fixture-acp", args: [], timeout_seconds: 30 } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "capabilities.settings.list": () => ({ items: [] }),
+    "config.get": () => ({ enabled: true }),
+    "acp.list": () => [harness],
+    "acp.get": () => harness,
+    "acp.test": () => new FixtureRefusal("Fixture ACP test refused"),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: ACP");
+  await app.press("label:Open ACP harness fixture-acp");
+  await app.press("Test saved harness");
+  await app.waitFor("Fixture ACP test refused");
+  expect(rpcParams(app, "acp.test")).toHaveLength(1);
+  expect(app.shows("Fixture ACP · Available")).toBe(true);
+});
+
+test("Gateway Browser reports live driver runtime availability", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "capabilities.settings.list": () => ({ items: [] }),
+    "browser_config.get": () => ({ default_driver: "managed", headless: true, devtools_profile: "managed",
+      block_private: true, blocked_domains: [], allowed_domains: [], nav_timeout_secs: 30, action_timeout_secs: 15 }),
+    "runtimes.list": () => ({ runtimes: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.press("Load browser settings");
+  await app.waitFor("text:Browser runtimes unavailable: fnm, node, playwright-cli");
+  expect(rpcParams(app, "runtimes.list")).toHaveLength(1);
+  expect(app.shows("Browser runtimes are ready.")).toBe(false);
+});
+
+test("Gateway channels surface a refused pairing rejection", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "channels.list": () => ({ channels: [{ id: "telegram", name: "Telegram", channel_type: "telegram", status: "stopped" }] }),
+    "config.get": () => ({ telegram: { enabled: false } }),
+    "channel.pairing.list": () => ({ requests: [{ code: "pair-code", sender_id: "sender-1" }] }),
+    "channel.pairing.approved": () => ({ senders: [] }),
+    "channel.pairing.reject": () => new FixtureRefusal("Fixture pairing refusal"),
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Channels");
+  await app.press("telegram · stopped");
+  await app.waitFor("sender-1");
+  await app.press("Reject");
+  await app.waitFor("text:Error: Fixture pairing refusal");
+  expect(rpcParams(app, "channel.pairing.reject").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { channel: "telegram", code: "pair-code" },
+  ]);
+  expect(app.shows("sender-1")).toBe(true);
+});
+
 test("Gateway skills confirm each administrator change from the current status", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
     source_label: "Aleph", scope: "system", disabled: false, eligible: true,
+    install_options: [{ id: "fixture-dependency", label: "Fixture binary" }],
   };
   const app = await openPanel({ host: { handlers: gateway({
     "skills.refresh": () => ({ skills: [{ ...skill }] }),
+    "skills.status": () => ({ skills: [{ ...skill }] }),
+    "skills.install_dep": (params) => {
+      expect(params).toMatchObject({ skill_id: "fixture-skill", spec_id: "fixture-dependency" });
+      return { result: { success: true, message: "Successfully installed" }, skill: { ...skill } };
+    },
     "skills.update": (params) => {
       const change = params as { enabled?: boolean; scope?: string };
       if (change.enabled !== undefined) skill.disabled = !change.enabled;
@@ -1347,6 +1573,78 @@ test("Gateway skills confirm each administrator change from the current status",
   expect(keys.every((key) => typeof key === "string" && key.length > 0)).toBe(true);
   expect(new Set(keys).size).toBe(2);
   expect(rpcParams(app, "skills.refresh")).toHaveLength(3);
+  await app.press("text:Install dependency: Fixture binary");
+  await app.waitFor("Skill dependency installed and status refreshed.");
+  expect(rpcParams(app, "skills.status")).toHaveLength(1);
+});
+
+test("Gateway plugins keep inventory after install and uninstall refusals", async () => {
+  const plugin = { name: "fixture-plugin", selector: "fixture/fixture-plugin", version: "1.0.0", enabled: true,
+    origin: "marketplace", status: "ready" };
+  const installed = { ...plugin, name: "direct-plugin", selector: "global/direct-plugin" };
+  let inventory = [plugin];
+  const app = await openPanel({ host: { handlers: gateway({
+    "capabilities.settings.list": () => ({ items: [] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [{ name: "fixture", source: "fixture://market", removable: true }] }),
+    "plugins.list": () => ({ plugins: inventory }),
+    "plugin.install": (params) => {
+      expect(params).toMatchObject({ source: "https://plugins.invalid/direct.git" });
+      inventory = [plugin, installed];
+      return { plugin: installed };
+    },
+    "plugin.marketplace.browse": () => ({ plugins: [{ marketplace: "fixture", name: plugin.name, version: "1.0.0",
+      description: "Fixture plugin", installable: true }], problems: [] }),
+    "plugin.marketplace.install": () => new FixtureRefusal("Fixture installation refused"),
+    "plugins.uninstall": () => new FixtureRefusal("Fixture uninstall refused"),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Plugins");
+  await app.waitFor("fixture-plugin 1.0.0");
+  await app.press("Search marketplaces");
+  await app.press("label:Install plugin fixture-plugin from fixture");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Fixture installation refused");
+  expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
+  await app.press("Remove");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Fixture uninstall refused");
+  expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
+  await app.type("label:Plugin install source", "https://plugins.invalid/direct.git");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Plugin installed.");
+  expect(app.shows("direct-plugin 1.0.0")).toBe(true);
+});
+
+test("Gateway Skills keeps inventory after install and removal refusals", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
+    source_label: "Fixture", scope: "system", disabled: false, eligible: true,
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.refresh": () => ({ skills: [{ ...skill }] }),
+    "skills.install": () => new FixtureRefusal("Fixture install refused"),
+    "skills.remove": () => new FixtureRefusal("Fixture removal refused"),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("Open skill settings");
+  await app.waitFor("Fixture skill");
+  await app.type("label:Skill source URL or path", "https://skills.invalid/repository.git");
+  await app.press("Install skills");
+  await app.waitFor("Fixture install refused");
+  expect(app.shows("Fixture skill")).toBe(true);
+  await app.press("label:Open skill fixture-skill");
+  await app.press("Remove skill");
+  await app.press("Confirm skill removal");
+  await app.waitFor("Fixture removal refused");
+  expect(app.shows("Fixture skill")).toBe(true);
+  expect(rpcParams(app, "skills.install").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { url: "https://skills.invalid/repository.git" },
+  ]);
+  expect(rpcParams(app, "skills.remove").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { skill_id: "fixture-skill" },
+  ]);
 });
 
 test("Gateway Skills refreshes the provider and rereads a scoped invalidation", async () => {
@@ -1369,12 +1667,14 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
   expect(rpcCalls(app, "skills.status")).toBe(1);
 });
 
-test("Gateway memory persists enablement and confirms the saved configuration", async () => {
-  let enabled = false;
+test("Gateway memory persists enablement and keeps configured and effective state distinct", async () => {
+  let configured = false;
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.summary": () => ({ enabled }),
+    "memory_config.get": () => ({ enabled: configured, compression: { turn_threshold: 20, background_interval_seconds: 3600 },
+      memory_decay: { half_life_days: 90, min_strength: 0.1, protected_types: [] } }),
+    "memory_config.summary": () => ({ enabled: false }),
     "memory_config.update": (params) => {
-      enabled = (params as { enabled: boolean }).enabled;
+      configured = (params as { enabled: boolean }).enabled;
       return { success: true };
     },
   }) } });
@@ -1384,10 +1684,75 @@ test("Gateway memory persists enablement and confirms the saved configuration", 
   await app.press("Open Gateway memory settings");
   await app.waitFor("Memory is configured off.");
   await app.press("Turn memory on");
-  await app.waitFor("Memory configuration saved. Restart the Gateway to apply it.");
+  await app.waitFor("Memory configuration saved. Its capability group keeps memory disabled.");
   expect(app.shows("Memory is configured on.")).toBe(true);
+  expect(app.shows("Effective memory configuration is off.")).toBe(true);
   expect(rpcParams(app, "memory_config.update")).toEqual([{ enabled: true }]);
   expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(2);
+});
+
+test("Gateway memory saves current compression and decay settings without replacing other memory fields", async () => {
+  const memory = {
+    enabled: true,
+    compression: { turn_threshold: 20, background_interval_seconds: 3600 },
+    memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
+    embedding: { providers: [{ name: "preserve-me" }] },
+  };
+  const updates: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.get": () => ({ ...memory, compression: { ...memory.compression },
+      memory_decay: { ...memory.memory_decay }, embedding: { ...memory.embedding } }),
+    "memory_config.summary": () => ({ enabled: true }),
+    "memory_config.update": (params) => {
+      updates.push(params);
+      const patch = params as { compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay> };
+      Object.assign(memory.compression, patch.compression);
+      Object.assign(memory.memory_decay, patch.memory_decay);
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.press("Open Gateway memory settings");
+  await app.waitFor("Compression turn threshold");
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "25");
+  await app.clear("label:Memory decay half-life (days)");
+  await app.type("label:Memory decay half-life (days)", "60");
+  await app.press("Save memory settings");
+  await app.waitFor("Memory settings saved.");
+  expect(updates).toEqual([{
+    compression: { turn_threshold: 25, background_interval_seconds: 3600 },
+    memory_decay: { half_life_days: 60, min_strength: 0.1 },
+  }]);
+  expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
+  expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
+});
+
+test("Gateway memory diagnostics report scoped results independently of administrator settings", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.get": () => new FixtureRefusal("Administrator required"),
+    "memory.retrieve_with_trace": () => ({
+      trace: { stages: [{ name: "keyword", duration_ms: 3, input_count: 8, output_count: 1 }] },
+      results: [{ id: "fact-1" }],
+    }),
+    "dreaming.list_insights": (params) => ({
+      daily: [], synthesis: [], runs: [],
+      namespaces: (params as { agent_id?: string }).agent_id ? [] : [{ namespace: "project:example" }],
+    }),
+    "memory.list_corrections": () => ({ corrections: [{ id: "c1", content: "Use the project name", status: "pending" }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.type("label:Memory trace query", "example");
+  await app.press("Run retrieval trace");
+  await app.waitFor("keyword · 8 → 1 · 3 ms");
+  await app.press("Load Dream insights");
+  await app.press("text:project:example");
+  expect(rpcParams(app, "dreaming.list_insights")).toEqual([{ limit: 20 }, { limit: 20, agent_id: "project:example" }]);
+  await app.press("Load corrections");
+  await app.waitFor("pending · Use the project name");
+  expect(rpcCalls(app, "memory_config.get")).toBe(0);
 });
 
 test("a hidden module releases its subscriptions", async () => {

@@ -539,6 +539,21 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Present the selected provider's refresh result using the shared verdict.
+    pub fn provider_model_refresh(result: JsonValue, provider: String) -> Option<JsonValue> {
+        use aleph_protocol::providers::{ModelsRefreshResult, RefreshOutcome};
+        let result = serde_json::from_value::<ModelsRefreshResult>(result).ok()?;
+        let row = result.providers.into_iter().find(|row| row.provider == provider)?;
+        let outcome = match row.outcome() {
+            RefreshOutcome::Live => "live",
+            RefreshOutcome::Stale => "stale",
+            RefreshOutcome::NotApplicable => "unavailable",
+            RefreshOutcome::Failed => "failed",
+        };
+        let models: Vec<_> = row.models.into_iter().map(|model| model.id).collect();
+        Some(serde_json::json!({ "outcome": outcome, "models": models, "error": row.error }))
+    }
+
     /// Decode the canonical paired-device roster before rendering any row.
     pub fn paired_devices(result: JsonValue) -> Option<JsonValue> {
         let roster =
