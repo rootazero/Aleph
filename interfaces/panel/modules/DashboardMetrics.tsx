@@ -15,20 +15,22 @@ type SystemInfo = {
 };
 type MemoryStats = { totalFacts: number; totalMemories: number };
 
-function usage(used: number, total: number): string {
+function usage(used: number, total: number, unavailable: string): string {
   const gibibytes = (bytes: number) => (bytes / (1024 ** 3)).toFixed(1);
-  return total > 0 ? `${gibibytes(used)} / ${gibibytes(total)} GiB` : "Unavailable";
+  return total > 0 ? `${gibibytes(used)} / ${gibibytes(total)} GiB` : unavailable;
 }
 
-function uptime(seconds: number): string {
+function uptime(seconds: number, chinese: boolean): string {
   const minutes = Math.floor(seconds / 60);
   const hours = Math.floor(minutes / 60);
   const days = Math.floor(hours / 24);
-  return `${days}d ${hours % 24}h ${minutes % 60}m`;
+  return chinese ? `${days} 天 ${hours % 24} 小时 ${minutes % 60} 分钟` : `${days}d ${hours % 24}h ${minutes % 60}m`;
 }
 
-export function DashboardMetrics(props: { sdk: PanelSdk }) {
+export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const { sdk } = props;
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
+  const displayedUsage = (used: number, total: number) => usage(used, total, label("不可用", "Unavailable"));
   const system = signal<SystemInfo | null>(null);
   const memory = signal<MemoryStats | null>(null);
   const pending = signal(false);
@@ -51,24 +53,26 @@ export function DashboardMetrics(props: { sdk: PanelSdk }) {
   void refresh();
   return (
     <View class="gap-3">
-      <Button onPress={() => void refresh()} disabled={pending()}><Text>Refresh system overview</Text></Button>
+      <Button onPress={() => void refresh()} disabled={pending()}><Text>{label("刷新系统概览", "Refresh system overview")}</Text></Button>
       <View class="gap-2 rounded-md border border-border p-3">
-        <Text class="font-semibold text-foreground">Gateway system</Text>
-        <If when={system()} else={<Text class="text-muted-foreground">{pending() ? "Checking system…" : "System metrics are unavailable."}</Text>}>
+        <Text class="font-semibold text-foreground">{label("网关系统", "Gateway system")}</Text>
+        <If when={system()} else={<Text class="text-muted-foreground">{pending()
+          ? label("正在检查系统…", "Checking system…") : label("系统指标不可用。", "System metrics are unavailable.")}</Text>}>
           {(info) => <View class="gap-1">
-            <Text class="text-foreground">Version · {info().version}</Text>
-            <Text class="text-foreground">Platform · {info().platform}</Text>
-            <Text class="text-foreground">Uptime · {uptime(info().uptime_secs)}</Text>
-            <Text class="text-foreground">CPU · {info().cpu_usage_percent.toFixed(1)}% · {info().cpu_count} logical cores</Text>
-            <Text class="text-foreground">Memory · {usage(info().memory_used_bytes, info().memory_total_bytes)}</Text>
-            <Text class="text-foreground">Disk · {usage(info().disk_used_bytes, info().disk_total_bytes)}</Text>
+            <Text class="text-foreground">{label("版本", "Version")} · {info().version}</Text>
+            <Text class="text-foreground">{label("平台", "Platform")} · {info().platform}</Text>
+            <Text class="text-foreground">{label("运行时长", "Uptime")} · {uptime(info().uptime_secs, props.chinese())}</Text>
+            <Text class="text-foreground">CPU · {info().cpu_usage_percent.toFixed(1)}% · {info().cpu_count}{label(" 个逻辑核心", " logical cores")}</Text>
+            <Text class="text-foreground">{label("内存", "Memory")} · {displayedUsage(info().memory_used_bytes, info().memory_total_bytes)}</Text>
+            <Text class="text-foreground">{label("磁盘", "Disk")} · {displayedUsage(info().disk_used_bytes, info().disk_total_bytes)}</Text>
           </View>}
         </If>
       </View>
       <View class="gap-2 rounded-md border border-border p-3">
-        <Text class="font-semibold text-foreground">Main Agent memory</Text>
-        <If when={memory()} else={<Text class="text-muted-foreground">{pending() ? "Checking memory…" : "Memory counts are unavailable."}</Text>}>
-          {(stats) => <Text class="text-foreground">{stats().totalFacts} facts · {stats().totalMemories} memories</Text>}
+        <Text class="font-semibold text-foreground">{label("主智能体记忆", "Main Agent memory")}</Text>
+        <If when={memory()} else={<Text class="text-muted-foreground">{pending()
+          ? label("正在检查记忆…", "Checking memory…") : label("记忆计数不可用。", "Memory counts are unavailable.")}</Text>}>
+          {(stats) => <Text class="text-foreground">{stats().totalFacts}{label(" 条事实", " facts")} · {stats().totalMemories}{label(" 条记忆", " memories")}</Text>}
         </If>
       </View>
     </View>

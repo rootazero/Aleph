@@ -1322,7 +1322,8 @@ export function Chat(props: {
             close={() => designPreviewOpen.set(false)} />}
         </If>
         <If when={showFiles() ? sessionKey() : null}>
-          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} close={() => showFiles.set(false)} />}
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
+            close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}

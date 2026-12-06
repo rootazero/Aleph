@@ -302,6 +302,19 @@ test("Overview plots only actual scheduled runs from oldest to newest", async ()
   ]);
 });
 
+test("Overview localizes system metrics and scheduled activity", async () => {
+  const app = await openPanel({ locale: "zh-CN", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "cron.list": () => ({ jobs: [{ id: "review", name: "Review" }] }),
+    "cron.runs": () => ({ runs: [{ id: "recent", status: "ok", started_at: 2 }] }),
+  }) } });
+  await app.waitFor("网关系统");
+  await app.waitFor("定时任务活动");
+  await app.waitFor("label:Review，从旧到新：成功");
+  await app.press("text:打开定时任务");
+  await app.waitFor("label:会话唤醒页签");
+});
+
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
@@ -4362,6 +4375,29 @@ test("Project channels show Core bindings and clear the overview when access is 
   expect(app.shows("Release room")).toBe(false);
   expect(app.shows("Open project channels")).toBe(false);
   expect(rpcCalls(app, "projects.channel.list")).toBe(2);
+});
+
+test("Projects and its workspace controls follow the Gateway language", async () => {
+  const project = { id: "p-locale", name: "Release project", status: "active", workspace_path: "/fixture",
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ locale: "zh-CN", width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.workspace.list": () => ({ root_bound: true, entries: [{ name: "README.md", is_dir: false, size: 12 }] }),
+    "projects.workspace.read": () => ({ content: "Fixture text", truncated: false }),
+  }) } });
+  await app.press("label:打开项目");
+  await app.press("label:打开项目 Release project");
+  await app.waitFor("打开项目对话");
+  await app.press("打开工作区");
+  await app.press("label:打开文件 README.md");
+  await app.waitFor("Fixture text");
+  await app.press("返回文件夹");
+  await app.waitFor("label:打开文件 README.md");
 });
 
 test("Opening an empty project conversation reads and sends with the claimed room", async () => {

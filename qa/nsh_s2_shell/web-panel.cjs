@@ -1247,7 +1247,9 @@ async function verifyProjectWorkspace(page, frames, step, shot) {
   ]);
   assert(reads.every(({ request }) => request.params.project_id === 'p-s5-visible'));
   assert.deepEqual(reads[0].response.result.entries.map(({ name }) => name), ['docs', 'empty']);
-  assert.deepEqual(reads[1].response.result, { root_bound: true, entries: [] });
+  const { workspace_path } = frames.find(({ request }) => request.method === 'projects.get').response.result.project;
+  assert.ok(workspace_path);
+  assert.deepEqual(reads[1].response.result, { root_bound: true, entries: [], workspace_path });
   assert.deepEqual(reads[4].response.result, { content: 'S5 scoped workspace preview\n', truncated: false });
   await page.screenshot({ path: shot('project-workspace-narrow') });
   await page.getByText('Project overview', { exact: true }).click();
