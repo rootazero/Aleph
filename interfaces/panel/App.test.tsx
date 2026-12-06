@@ -5512,7 +5512,7 @@ test("Agent settings ordinary delayed detail rebases baseline without replacing 
   expect(state.modelChecked(null)).toBe(true);
 });
 
-for (const staleDenial of [false, true]) test(`Agent directory ${staleDenial ? "honors authorization denial" : "preserves settings"} when a pre-write roster read fails`, async () => {
+for (const denialCode of [null, -32000, -32008]) test(`Agent directory ${denialCode !== null ? `honors authorization denial ${denialCode}` : "preserves settings"} when a pre-write roster read fails`, async () => {
   let hold = false;
   let releaseList!: (value: unknown) => void;
   let releaseWrite!: () => void;
@@ -5522,7 +5522,12 @@ for (const staleDenial of [false, true]) test(`Agent directory ${staleDenial ? "
   const fixture = agentReconciliationFixture({
     "agents.list": () => hold ? list : { agents: fixture.rows() },
     "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name }, file_count: 0 }),
-    "agents.update": async (params) => { await write; name = (params as { patch: { name: string } }).patch.name; return { success: true }; },
+    "agents.update": async (params) => {
+      await write;
+      if (denialCode !== null) return new FixtureRefusal("write denied", denialCode);
+      name = (params as { patch: { name: string } }).patch.name;
+      return { success: true };
+    },
   });
   const app = await fixture.open();
   await app.press("label:Open agent Release reviewer");
@@ -5534,12 +5539,18 @@ for (const staleDenial of [false, true]) test(`Agent directory ${staleDenial ? "
     await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
     save = app.press("Save Agent settings");
     await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
-    releaseList(new FixtureRefusal("roster failed", staleDenial ? -32000 : -32090));
+    releaseList(new FixtureRefusal("roster failed", denialCode ?? -32090));
     await refresh;
-    if (staleDenial) await app.waitFor("Agent directory is unavailable.");
+    if (denialCode !== null) await app.waitFor("Agent directory is unavailable.");
     else expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+    const detailReads = rpcCalls(app, "agents.get");
     releaseWrite(); await save;
-    if (!staleDenial) {
+    if (denialCode !== null) {
+      expect(app.shows("label:Agent name")).toBe(false);
+      expect(app.shows("Agent settings saved.")).toBe(false);
+      expect(rpcCalls(app, "agents.get")).toBe(detailReads);
+    }
+    if (denialCode === null) {
       await app.waitFor("Agent settings saved.");
       expect(app.value("label:Agent name")).toBe("Release reviewer confirmed");
       // A newer independent failed read retains the established clearing contract.
