@@ -93,6 +93,36 @@ function ScheduledActivity(props: { sdk: PanelSdk; chinese: () => boolean }) {
   </View>;
 }
 
+const recentActivityLabels = new Map([
+  ["projects.changed", { zh: "项目已更新", en: "Project updated" }],
+  ["cron.job.changed", { zh: "定时任务已更新", en: "Scheduled job updated" }],
+  ["loop.wakeup.changed", { zh: "会话唤醒已更新", en: "Session wakeup updated" }],
+]);
+
+function RecentActivity(props: { sdk: PanelSdk; chinese: () => boolean }) {
+  const entries = signal<{ id: number; label: { zh: string; en: string }; time: string }[]>([]);
+  let nextId = 0;
+  // Use events already delivered by Core to this connection, without exposing payloads.
+  cleanup(props.sdk.on("", (event) => {
+    const label = recentActivityLabels.get(event.topic);
+    if (!label) return;
+    const entry = { id: ++nextId, label, time: new Date().toISOString().slice(11, 19) };
+    entries.set([entry, ...entries().slice(0, 7)]);
+  }));
+  return <View class={`${PANEL_CARD} gap-2 p-3`}>
+    <Text class="font-semibold text-foreground">{props.chinese() ? "最近活动" : "Recent activity"}</Text>
+    <If when={entries().length === 0}>
+      <Text class="text-muted-foreground">{props.chinese() ? "暂无近期活动。" : "No recent activity."}</Text>
+    </If>
+    <Each of={entries()} key={(entry) => entry.id}>
+      {(entry) => <View class="flex-row flex-wrap items-center justify-between gap-2">
+        <Text class="text-sm text-foreground">{props.chinese() ? entry().label.zh : entry().label.en}</Text>
+        <Text class="text-sm text-muted-foreground">{entry().time} UTC</Text>
+      </View>}
+    </Each>
+  </View>;
+}
+
 function Tasks(props: { sdk: PanelSdk; onClose: () => void; chinese: () => boolean }) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
@@ -179,6 +209,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
             </View>
             <DashboardMetrics sdk={sdk} chinese={props.chinese} />
             <ScheduledActivity sdk={sdk} chinese={props.chinese} />
+            <RecentActivity sdk={sdk} chinese={props.chinese} />
             <MemoryExport sdk={sdk} chinese={props.chinese} />
             <View class="flex-row flex-wrap gap-2">
               <Button onPress={() => openSection("runtimes")}><Text>{label("打开运行时", "Open runtimes")}</Text></Button>
