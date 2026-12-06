@@ -504,9 +504,9 @@ async function verifyTeamDetails(page, frames, step, shot) {
     [['s5-reviewer', 'reviewer']]);
   assert.equal(Object.hasOwn(reads[0].response.result, 'tasks'), false);
   await page.screenshot({ path: shot('team-details-narrow') });
-  await page.getByText('Show tasks', { exact: true }).click();
-  await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('All teams', { exact: true }).click();
+  await page.getByRole('button', { name: 'Kanban', exact: true }).click();
+  await page.getByLabel('Open team S4 Private', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
