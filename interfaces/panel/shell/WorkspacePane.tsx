@@ -10,10 +10,12 @@ const RESIZE_STEP = 24;
 
 export function WorkspacePane(props: {
   open: boolean;
+  hidden?: boolean;
   preferredWidth: number | null;
   onCommitWidth: (width: number | null) => void;
   title: string;
   closeLabel: string;
+  closeText?: string;
   chinese: boolean;
   close: () => void;
   main: JSX.Element;
@@ -43,7 +45,8 @@ export function WorkspacePane(props: {
   }
 
   return (
-    <View class="min-h-0 min-w-0 flex-1" onLayout={({ bounds }) => measuredWidth.set(bounds.size.width)}>
+    <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}
+      onLayout={({ bounds }) => measuredWidth.set(bounds.size.width)}>
       <ResizablePanelGroup class="min-h-0 min-w-0 flex-1" axis="horizontal"
         handleClass="bg-border group-hover:bg-primary" handleAccessibilityLabel={props.chinese ? "调整工作区宽度" : "Resize workspace"}>
         <ResizablePanel visible={!props.open || !compact()} minSize={props.open ? MAIN_MIN : 0}>
@@ -70,7 +73,7 @@ export function WorkspacePane(props: {
                 </If>
                 <Button ref={(node) => { closeButton = node; }} class={PANEL_CONTROL}
                   accessibilityLabel={props.closeLabel} onPress={props.close}>
-                  <Text>{compact() ? (props.chinese ? "返回" : "Back") : (props.chinese ? "关闭" : "Close")}</Text>
+                  <Text>{props.closeText ?? (compact() ? (props.chinese ? "返回" : "Back") : (props.chinese ? "关闭" : "Close"))}</Text>
                 </Button>
               </View>
             </If>
