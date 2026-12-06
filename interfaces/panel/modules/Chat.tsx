@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, t
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_NAVIGATION } from "../shell/panelLook";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_NAVIGATION, PanelTabs } from "../shell/panelLook";
 import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
@@ -135,26 +135,33 @@ export function Chat(props: {
   const occupancy = signal<Occupancy | null>(null);
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
-  const showFiles = signal(false);
-  let filesButton: ViewRef | undefined;
-  const closeFiles = () => {
-    showFiles.set(false);
-    requestAnimationFrame(() => { if (sdk.active() && !showFiles()) filesButton?.focus(); });
+  const routeCanvas = () => props.canvasRoute?.() ?? null;
+  const workspace = signal<"files" | "canvas" | "browser" | "design" | null>(routeCanvas() ? "canvas" : null);
+  type WorkspaceView = NonNullable<ReturnType<typeof workspace>>;
+  const canvasMounted = signal(routeCanvas() !== null);
+  const browserTab = signal<string | null>(null);
+  const workspaceOpeners = new Map<WorkspaceView, ViewRef>();
+  const rememberOpener = (view: WorkspaceView) => (node: ViewRef) => { workspaceOpeners.set(view, node); };
+  const selectWorkspace = (view: WorkspaceView) => {
+    if (view === "canvas") canvasMounted.set(true);
+    workspace.set(view);
   };
-  const routedCanvas = signal(props.canvasRoute?.() ?? null);
-  const showCanvas = signal(routedCanvas() !== null);
-  const canvasOpen = () => showCanvas() && (routedCanvas() !== null || horizontalSizeClass() !== "compact");
-  effect(() => {
-    const canvas = props.canvasRoute?.() ?? null;
-    batch(() => {
-      routedCanvas.set(canvas);
-      if (canvas) showCanvas.set(true);
+  const closeWorkspace = () => {
+    const view = workspace();
+    workspace.set(null);
+    requestAnimationFrame(() => {
+      if (!sdk.active() || workspace()) return;
+      if (view && workspaceOpeners.has(view)) workspaceOpeners.get(view)?.focus();
+      else focusComposer();
     });
+  };
+  effect(() => {
+    if (routeCanvas()) selectWorkspace("canvas");
   });
   const setFullscreen = (key: string | null) => {
     if (key) {
       showContext.set(false);
-      showFiles.set(false);
+      workspace.set(null);
     }
     fullscreen.set(key);
     props.setReaderMode(key !== null);
@@ -176,7 +183,7 @@ export function Chat(props: {
   let titleRequest = 0;
   let composer: InputRef | undefined;
   const focusComposer = () => requestAnimationFrame(() => {
-    if (sdk.active() && !team() && !thoughtTarget() && !canvasOpen()) composer?.focus();
+    if (sdk.active() && !team() && !thoughtTarget()) composer?.focus();
   });
   const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
   const projectScope = signal<{ key: string; id: string } | null>(null);
@@ -246,7 +253,6 @@ export function Chat(props: {
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
-  const designPreviewOpen = signal(false);
   const desktopDrafts = new Map<string | null, {
     text: string; files: ReturnType<typeof attachments.files>; mode: string | null; tier: string | null; memory: string | null;
   }>();
@@ -397,8 +403,7 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       showContext.set(false);
-      showFiles.set(false);
-      showCanvas.set(false);
+      workspace.set(null);
       thoughtTarget.set(null);
       setFullscreen(null);
     });
@@ -676,11 +681,9 @@ export function Chat(props: {
     const restored = desktopDrafts.get(key);
     desktopDrafts.delete(key);
     attachments.replace(restored?.files ?? []);
-    designPreviewOpen.set(false);
     companionComplete.set(false);
     composing = false;
-    showFiles.set(false);
-    showCanvas.set(false);
+    workspace.set(null);
     ++historyRequest;
     ++titleRequest;
     hasSessionRecord = false;
@@ -917,7 +920,7 @@ export function Chat(props: {
     const navigation = childNavigation;
     const text = draft();
     const files = attachments.files();
-    return (capture: DesignCapture) => canSend() && designPreviewOpen() && effectiveMode() === "design" &&
+    return (capture: DesignCapture) => canSend() && workspace() === "design" && effectiveMode() === "design" &&
       revision === draftRevision && epoch === conversationEpoch && navigation === childNavigation &&
       text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
   }
@@ -1075,7 +1078,6 @@ export function Chat(props: {
   };
   sdk.commands.register({ id: "stop", label: "Stop reply", keywords: ["abort", "cancel"], run: () => void stop() });
 
-  const showBrowser = signal(false);
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
   const contextLevel = () => vialLevel(occupancy());
   const contextStatus = () => vialStatus(occupancy());
@@ -1092,27 +1094,26 @@ export function Chat(props: {
     select: (key, name) => {
       if (key === sessionKey() || switchConversation(key, false, { name })) {
         team.set(null);
-        showBrowser.set(false);
+        workspace.set(null);
       }
     },
     deleted: (key) => {
       desktopDrafts.delete(key);
       if (key === sessionKey() && switchConversation(null, true)) notice.set("Conversation deleted.");
     },
-    openTeam: (selected) => { showBrowser.set(false); showCanvas.set(false); thoughtTarget.set(null); team.set(selected); },
+    openTeam: (selected) => { workspace.set(null); thoughtTarget.set(null); team.set(selected); },
   }} />;
   const startConversation = () => {
     if (!canChangeConversation()) return;
     if (sessionKey() ? switchConversation(null) : true) {
       team.set(null);
-      showBrowser.set(false);
-      showCanvas.set(false);
+      workspace.set(null);
       focusComposer();
     }
   };
   const voiceOpen = signal(false);
   effect(() => {
-    if (!desktop() || fullscreen() || showFiles() || showBrowser() || canvasOpen() || thoughtTarget() || team()) {
+    if (!desktop() || fullscreen() || workspace() || thoughtTarget() || team()) {
       voiceOpen.set(false);
     }
   });
@@ -1145,7 +1146,7 @@ export function Chat(props: {
     <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
   </If>;
   const showAndFocusSessions = (search: boolean) => {
-    if (!desktop() || composing || !props.desktop || fullscreen() || showBrowser() || canvasOpen() || thoughtTarget() || team()) return;
+    if (!desktop() || composing || !props.desktop || fullscreen() || thoughtTarget() || team()) return;
     if (!props.desktop.showSidebar()) props.desktop.toggleSidebar();
     focusSessions.set({ search });
   };
@@ -1178,8 +1179,7 @@ export function Chat(props: {
           if (!canChangeConversation() || (sessionKey() && !switchConversation(null))) return;
           newChatAgent.set(id);
           team.set(null);
-          showBrowser.set(false);
-          showCanvas.set(false);
+          workspace.set(null);
           focusComposer();
         }} />,
       newConversation: startConversation,
@@ -1188,34 +1188,53 @@ export function Chat(props: {
     cleanup(() => desktopControls.setSidebarContent(null));
   }
 
-  const filesSession = () => showFiles() && !team() && !canvasOpen() && !thoughtTarget() ? sessionKey() : null;
+  const filesAvailable = () => !!sessionKey() && historyReady() && !waitingForAdmission();
+  const browserAvailable = () => sdk.connection().native_browser_workspace === true;
+  const designAvailable = () => filesAvailable() && effectiveMode() === "design" && browserAvailable();
+  const workspaceTabs = () => [
+    ...filesAvailable() ? [{ key: "files" as const, label: chinese() ? "文件" : "Files" }] : [],
+    { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
+    ...browserAvailable() ? [{ key: "browser" as const, label: chinese() ? "浏览器" : "Browser" }] : [],
+    ...designAvailable() ? [{ key: "design" as const, label: chinese() ? "设计预览" : "Design preview" }] : [],
+  ];
+  const visibleWorkspace = () => team() || fullscreen() || thoughtTarget() ? null
+    : workspaceTabs().some(({ key }) => key === workspace()) ? workspace() : null;
+  const filesSession = () => visibleWorkspace() === "files" ? sessionKey() : null;
+  const designSession = () => visibleWorkspace() === "design" ? sessionKey() : null;
+  const workspaceTitle = () => {
+    switch (visibleWorkspace()) {
+      case "files": return chinese() ? "会话文件" : "Conversation files";
+      case "canvas": return chinese() ? "画布库" : "Canvas library";
+      case "browser": return chinese() ? "浏览器" : "Browser workspace";
+      case "design": return chinese() ? "原型预览" : "Prototype preview";
+      default: return chinese() ? "工作区" : "Workspace";
+    }
+  };
+  const workspaceCloseLabel = () => {
+    switch (visibleWorkspace()) {
+      case "files": return chinese() ? "关闭会话文件" : "Close conversation files";
+      case "canvas": return chinese() ? "关闭画布库" : "Close Canvas library";
+      case "browser": return chinese() ? "返回对话" : "Back to Chat";
+      case "design": return chinese() ? "关闭预览" : "Close preview";
+      default: return chinese() ? "关闭工作区" : "Close workspace";
+    }
+  };
 
   return (
-    <View class="flex-1 flex-row bg-background">
-      <If when={showBrowser() && sdk.connection().native_browser_workspace}>
-        <BrowserWorkspace sdk={sdk} close={() => showBrowser.set(false)} />
-      </If>
-    <View class={showBrowser() && sdk.connection().native_browser_workspace ? "hidden" : "flex-1 min-w-0 flex-row"}>
+    <View class="flex-1 min-w-0 flex-row bg-background">
       <If when={!desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <View class={`w-60 ${PANEL_NAVIGATION}`}>{sessionWorkspace()}</View>
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
-      <If when={canvasOpen() && !team()}>
-        <Each of={[routedCanvas()]}>{(canvas) => <CanvasLibrary sdk={sdk} initialCanvas={canvas()}
-          canSend={canSend} send={sendMessage} close={() => {
-            showCanvas.set(false);
-            routedCanvas.set(null);
-          }} />}</Each>
-      </If>
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
       </If>
-      <WorkspacePane open={filesSession() !== null}
+      <WorkspacePane open={visibleWorkspace() !== null} hidden={team() !== null || thoughtTarget() !== null}
         preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth}
-        title={chinese() ? "会话文件" : "Conversation files"} closeLabel={chinese() ? "关闭会话文件" : "Close conversation files"}
-        chinese={chinese()} close={closeFiles} main={
-      <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : desktop()
-        ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
+        title={workspaceTitle()} closeLabel={workspaceCloseLabel()}
+        closeText={visibleWorkspace() === "design" || visibleWorkspace() === "browser" ? workspaceCloseLabel() : undefined}
+        chinese={chinese()} close={closeWorkspace} main={
+      <View class={desktop() ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
           <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
             <View class="flex-row items-center gap-2">
@@ -1241,13 +1260,15 @@ export function Chat(props: {
                 </If>
               </View>
               <If when={desktop()}>
-                <If when={sdk.connection().native_browser_workspace}>
-                  <Button onPress={() => showBrowser.set(true)} accessibilityLabel={chinese() ? "打开浏览器" : "Browser"}
+                <If when={browserAvailable()}>
+                  <Button ref={rememberOpener("browser")} onPress={() => selectWorkspace("browser")}
+                    accessibilityLabel={chinese() ? "打开浏览器" : "Browser"}
                     class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                     <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>◎</Text>
                   </Button>
                 </If>
-                <Button onPress={() => showCanvas.set(true)} accessibilityLabel={chinese() ? "打开画布库" : "Open Canvas library"}
+                <Button ref={rememberOpener("canvas")} onPress={() => selectWorkspace("canvas")}
+                  accessibilityLabel={chinese() ? "打开画布库" : "Open Canvas library"}
                   class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                   <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>▤</Text>
                 </Button>
@@ -1277,21 +1298,25 @@ export function Chat(props: {
                     <ContextVial level={contextLevel} />
                     <Text>Context</Text>
                   </Button>
-                  <Button ref={(node) => { filesButton = node; }} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
-                    onPress={() => showFiles.set(true)} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
-                    expanded={showFiles()}><Text>{chinese() ? "文件" : "Files"}</Text></Button>
+                  <Button ref={rememberOpener("files")} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
+                    onPress={() => selectWorkspace("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
+                    expanded={visibleWorkspace() === "files"}><Text>{chinese() ? "文件" : "Files"}</Text></Button>
                 </If>
               </If>
-              <If when={sessionKey() && historyReady() && effectiveMode() === "design" && sdk.connection().native_browser_workspace}>
-                <Button onPress={() => designPreviewOpen.update((open) => !open)} class={composerActionClass}>
+              <If when={designAvailable()}>
+                <Button ref={rememberOpener("design")} onPress={() => selectWorkspace("design")} class={composerActionClass}>
                   <Text>{chinese() ? "原型预览" : "Prototype preview"}</Text>
                 </Button>
               </If>
-              <If when={!desktop() && sdk.connection().native_browser_workspace}>
-                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showBrowser.set(true)}><Text>Browser</Text></Button>
+              <If when={!desktop() && browserAvailable()}>
+                <Button ref={rememberOpener("browser")} class={PANEL_CONTROL} onPress={() => selectWorkspace("browser")}>
+                  <Text>{chinese() ? "打开浏览器" : "Browser"}</Text>
+                </Button>
               </If>
-              <If when={!desktop() && horizontalSizeClass() !== "compact"}>
-                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
+              <If when={!desktop()}>
+                <Button ref={rememberOpener("canvas")} class={PANEL_CONTROL} onPress={() => selectWorkspace("canvas")}>
+                  <Text>{chinese() ? "打开画布库" : "Open Canvas library"}</Text>
+                </Button>
               </If>
             </View>
           </View>
@@ -1314,17 +1339,12 @@ export function Chat(props: {
           </View>
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
-        <If when={designPreviewOpen() && !fullscreen() && !showFiles() && historyReady() &&
-          effectiveMode() === "design" && sdk.connection().native_browser_workspace ? sessionKey() : null}>
-          {(key) => <DesignPreview sdk={sdk} sessionKey={key()} chinese={chinese} beginCapture={beginDesignCapture}
-            close={() => designPreviewOpen.set(false)} />}
-        </If>
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
-            canJump={() => !fullscreen() && !thoughtTarget() && !showContext() && !showCanvas()}
+            canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {
               const session = sessionKey();
               if (session && sdk.active()) thoughtTarget.set({ session, run });
@@ -1486,11 +1506,27 @@ export function Chat(props: {
           </If>
         </View>
       </View>}>
+        <If when={visibleWorkspace() !== null}>
+          <View class="shrink-0 border-b border-border px-2">
+            <PanelTabs label={chinese() ? "工作区视图" : "Workspace views"} items={workspaceTabs()}
+              selected={visibleWorkspace() ?? "canvas"} select={selectWorkspace} />
+          </View>
+        </If>
         <Each of={[filesSession()].filter((key): key is string => key !== null)}>
           {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} />}
         </Each>
+        <If when={canvasMounted()}>
+          <View class={visibleWorkspace() === "canvas" ? "flex-1 min-h-0 min-w-0" : "hidden"}>
+            <CanvasLibrary sdk={sdk} requestedCanvas={routeCanvas()} canSend={canSend} send={sendMessage} />
+          </View>
+        </If>
+        <If when={visibleWorkspace() === "browser"}>
+          <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} onSelectTab={browserTab.set} />
+        </If>
+        <Each of={[designSession()].filter((key): key is string => key !== null)}>
+          {(key) => <DesignPreview sdk={sdk} sessionKey={key()} chinese={chinese} beginCapture={beginDesignCapture} />}
+        </Each>
       </WorkspacePane>
-    </View>
     </View>
   );
 }

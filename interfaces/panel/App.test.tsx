@@ -1236,12 +1236,21 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
     "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
   } } });
   await app.press("label:Open Chat");
+  await app.setViewport(1320, 844);
   await app.waitFor("Open Canvas library");
   await app.press("Open Canvas library");
   await app.waitFor("label:Open canvas HTML fixture");
   await app.press("label:Open canvas HTML fixture");
   await app.waitFor("Open Canvas HTML in browser");
   expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
+  const canvasReads = rpcCalls(app, "canvas.get");
+  await app.press("label:Close Canvas library");
+  await app.press("Open Canvas library");
+  await app.setViewport(390, 844);
+  await app.waitFor("Open Canvas HTML in browser");
+  await app.setViewport(1320, 844);
+  await app.waitFor("Open Canvas HTML in browser");
+  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads);
   expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
   expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
@@ -4321,6 +4330,7 @@ test("Chat Design captures stay in the originating draft and send through image 
     },
   });
   const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) });
+  await app.setViewport(1320, 844);
   const openPreview = async () => {
     await app.press("Prototype preview");
     await app.waitFor("Open preview 1");
