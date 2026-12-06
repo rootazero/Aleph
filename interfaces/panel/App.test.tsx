@@ -1309,8 +1309,8 @@ const initialSecurity = {
   builtin_pii: { enabled: true, email: "warn", phone: "off", id_card: "block", bank_card: "off" },
 };
 
-async function openSecurity(answers: Answers) {
-  const app = await openPanel({ host: { handlers: gateway({ [securityGet]: () => initialSecurity, ...answers }) } });
+async function openSecurity(answers: Answers, options: Partial<OpenOptions> = {}) {
+  const app = await openPanel({ ...options, host: { handlers: gateway({ [securityGet]: () => initialSecurity, ...answers }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Security");
   await app.waitFor("label:Save security settings");
@@ -1417,6 +1417,68 @@ test("Security invalid, conflicting, and readback failures preserve appropriate 
   await app.waitFor("Security settings saved. Reload to read the current settings.");
   expect(rpcCalls(app, securityUpdate)).toBe(3);
   expect(rpcParams(app, securityUpdate).at(-1)?.expected_revision).toBe("rev-2");
+});
+
+const ticketCreate = "gateway.ticket.create";
+const qrLabel = "label:Pairing QR code";
+const ticketTime = 2_000_000_000_000;
+const pairingUrl = "https://first.example/v1/panel/?ticket=fixture%2Bcode&source=test";
+
+async function createPairingTicket(app: Awaited<ReturnType<typeof openSecurity>>) {
+  await app.press("label:Create pairing ticket");
+  await app.waitFor("label:Copy pairing code");
+}
+
+test("Security pairing QR uses the selected copyable URL", async () => {
+  const longUrl = `https://second.example/v1/panel/?ticket=${"x".repeat(4000)}`;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    [ticketCreate]: () => ({ ticket: "fixture-code", urls: [pairingUrl, longUrl], expires_at: ticketTime + 60_000 }),
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(pairingUrl);
+  await app.press("label:Pairing link");
+  await app.press("label:second.example");
+  await app.waitFor("QR code unavailable for this link.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(longUrl);
+  expect(rpcCalls(app, ticketCreate)).toBe(1);
+});
+
+test("Security hides expired and replaced pairing QR material", async () => {
+  let count = 0;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    "gateway.token.rotate": () => ({ rotated: true }),
+    [ticketCreate]: () => {
+      count++;
+      return { ticket: `fixture-code-${count}`, urls: [pairingUrl], expires_at: ticketTime + (count === 1 ? 3000 : 60_000) };
+    },
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.clock!.runFor(3500);
+  expect(app.shows(qrLabel)).toBe(false);
+  expect(app.shows("fixture-code-1")).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Hide pairing ticket");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.press("label:Rotate Gateway token");
+  await app.press("label:Confirm credential change");
+  await app.waitFor("Gateway token rotated.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "another-fixture-user" });
+  await app.waitUntil(() => !app.shows(qrLabel));
+  expect(app.shows("fixture-code-4")).toBe(false);
 });
 
 test("desktop Settings routes within its own sidebar", async () => {

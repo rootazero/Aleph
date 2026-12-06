@@ -29,6 +29,7 @@ use shared_ui_logic::transcript::chat_panel::ChatState;
 
 mod canvas;
 mod module_source;
+mod pairing_qr;
 mod terminal;
 mod viewer;
 use canvas::CanvasModel;
@@ -582,6 +583,11 @@ impl PanelModel {
         };
         let models: Vec<_> = row.models.into_iter().map(|model| model.id).collect();
         Some(serde_json::json!({ "outcome": outcome, "models": models, "error": row.error }))
+    }
+
+    /// Encode the exact Gateway pairing URL as a local PNG data URL.
+    pub fn pairing_qr_data_url(url: String) -> Option<String> {
+        pairing_qr::data_url(&url)
     }
 
     /// Decode the canonical paired-device roster before rendering any row.
