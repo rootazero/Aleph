@@ -19,7 +19,10 @@ pub struct TrayChunk {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TrayRequest {
     List,
-    PinArtifact { session_key: String, id: String },
+    PinArtifact {
+        session_key: String,
+        id: String,
+    },
     Upload {
         id: Uuid,
         filename: String,
@@ -28,8 +31,13 @@ pub enum TrayRequest {
         offset: u64,
         data: Vec<String>,
     },
-    Read { id: Uuid, offset: u64 },
-    Remove { id: Uuid },
+    Read {
+        id: Uuid,
+        offset: u64,
+    },
+    Remove {
+        id: Uuid,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

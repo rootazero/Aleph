@@ -18,7 +18,13 @@ const UPLOAD_IDLE_MS: i64 = 60 * 60 * 1000;
 const MAX_PENDING_UPLOADS: usize = 4;
 const CAPACITY: usize = 50;
 
-pub(crate) fn new_item(id: Uuid, filename: &str, mime_type: &str, size: u64, source: TraySource) -> TrayItem {
+pub(crate) fn new_item(
+    id: Uuid,
+    filename: &str,
+    mime_type: &str,
+    size: u64,
+    source: TraySource,
+) -> TrayItem {
     TrayItem {
         id,
         filename: sanitize_filename(filename),
@@ -75,7 +81,8 @@ impl TrayStore {
     }
 
     fn owner_dir(&self, owner: &str) -> PathBuf {
-        self.root.join(hex::encode(Sha256::digest(owner.as_bytes())))
+        self.root
+            .join(hex::encode(Sha256::digest(owner.as_bytes())))
     }
 
     async fn retained(dir: &Path) -> std::io::Result<Vec<TrayItem>> {
@@ -87,7 +94,11 @@ impl TrayStore {
         };
         let cutoff = now().saturating_sub(RETENTION_MS);
         while let Some(entry) = entries.next_entry().await? {
-            let Some(id) = entry.file_name().to_str().and_then(|name| Uuid::parse_str(name).ok()) else {
+            let Some(id) = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| Uuid::parse_str(name).ok())
+            else {
                 continue;
             };
             let item = metadata(&entry.path()).await?;
@@ -125,8 +136,16 @@ impl TrayStore {
 
     /// Writes a bounded chunk. Publication and retries are serialized per owner,
     /// while independent uploads use separate bounded staging directories.
-    pub async fn put_chunk(&self, owner: &str, item: TrayItem, offset: u64, bytes: &[u8]) -> std::io::Result<Option<TrayItem>> {
-        if item.size > MAX_ARTIFACT_BYTES || offset > item.size || (offset > 0 && offset == item.size)
+    pub async fn put_chunk(
+        &self,
+        owner: &str,
+        item: TrayItem,
+        offset: u64,
+        bytes: &[u8],
+    ) -> std::io::Result<Option<TrayItem>> {
+        if item.size > MAX_ARTIFACT_BYTES
+            || offset > item.size
+            || (offset > 0 && offset == item.size)
             || !offset.is_multiple_of(DOWNLOAD_CHUNK_BYTES)
             || bytes.len() as u64 != (item.size - offset).min(DOWNLOAD_CHUNK_BYTES)
         {
@@ -135,8 +154,12 @@ impl TrayStore {
         let dir = self.owner_dir(owner);
         let _guard = publication_lock(&dir).lock_owned().await;
         let finished = dir.join(item.id.to_string());
-        let same_upload = |saved: &TrayItem| matches!(saved.source, TraySource::File)
-            && saved.size == item.size && saved.filename == item.filename && saved.mime_type == item.mime_type;
+        let same_upload = |saved: &TrayItem| {
+            matches!(saved.source, TraySource::File)
+                && saved.size == item.size
+                && saved.filename == item.filename
+                && saved.mime_type == item.mime_type
+        };
         if let Ok(saved) = metadata(&finished).await {
             if !same_upload(&saved) {
                 return Err(invalid("Tray upload does not match the saved file"));
@@ -145,7 +168,12 @@ impl TrayStore {
                 remove(&finished).await?;
                 return Err(not_found());
             }
-            matches_chunk(&mut fs::File::open(finished.join("data")).await?, offset, bytes).await?;
+            matches_chunk(
+                &mut fs::File::open(finished.join("data")).await?,
+                offset,
+                bytes,
+            )
+            .await?;
             return Ok(Some(saved));
         }
         let uploads = dir.join("uploads");
@@ -153,7 +181,8 @@ impl TrayStore {
         if offset == 0 {
             fs::create_dir_all(&uploads).await?;
             let mut entries = fs::read_dir(&uploads).await?;
-            let cutoff = std::time::SystemTime::now() - std::time::Duration::from_millis(UPLOAD_IDLE_MS as u64);
+            let cutoff = std::time::SystemTime::now()
+                - std::time::Duration::from_millis(UPLOAD_IDLE_MS as u64);
             let mut pending = 0;
             while let Some(entry) = entries.next_entry().await? {
                 if entry.metadata().await?.modified()? < cutoff {
@@ -174,8 +203,13 @@ impl TrayStore {
         if saved.id != item.id || !same_upload(&saved) {
             return Err(invalid("Tray upload does not match the staged file"));
         }
-        let mut file = fs::OpenOptions::new().create(offset == 0).read(true).write(true)
-            .truncate(false).open(stage.join("data")).await?;
+        let mut file = fs::OpenOptions::new()
+            .create(offset == 0)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(stage.join("data"))
+            .await?;
         let length = file.metadata().await?.len();
         let end = offset + bytes.len() as u64;
         if offset > length {
@@ -207,7 +241,12 @@ impl TrayStore {
         remove(&path).await
     }
 
-    pub async fn read(&self, owner: &str, id: Uuid, offset: u64) -> std::io::Result<(TrayItem, Vec<u8>)> {
+    pub async fn read(
+        &self,
+        owner: &str,
+        id: Uuid,
+        offset: u64,
+    ) -> std::io::Result<(TrayItem, Vec<u8>)> {
         let dir = self.owner_dir(owner);
         let _guard = publication_lock(&dir).lock_owned().await;
         let path = dir.join(id.to_string());
@@ -239,34 +278,97 @@ mod tests {
     async fn publishes_only_complete_uploads_and_handles_interleaved_retries() {
         let temp = tempfile::tempdir().unwrap();
         let tray = TrayStore::new(temp.path().to_path_buf());
-        let first = new_item(Uuid::new_v4(), "payload.bin", "application/octet-stream", DOWNLOAD_CHUNK_BYTES + 1, TraySource::File);
-        let second = new_item(Uuid::new_v4(), "small.txt", "text/plain", 1, TraySource::File);
+        let first = new_item(
+            Uuid::new_v4(),
+            "payload.bin",
+            "application/octet-stream",
+            DOWNLOAD_CHUNK_BYTES + 1,
+            TraySource::File,
+        );
+        let second = new_item(
+            Uuid::new_v4(),
+            "small.txt",
+            "text/plain",
+            1,
+            TraySource::File,
+        );
         let chunk = vec![7; DOWNLOAD_CHUNK_BYTES as usize];
-        assert!(tray.put_chunk("owner", first.clone(), 0, &chunk).await.unwrap().is_none());
+        assert!(tray
+            .put_chunk("owner", first.clone(), 0, &chunk)
+            .await
+            .unwrap()
+            .is_none());
         assert!(tray.list("owner").await.unwrap().is_empty());
-        tray.put_chunk("owner", second, 0, b"x").await.unwrap().unwrap();
-        assert!(tray.put_chunk("owner", first.clone(), 0, &chunk).await.unwrap().is_none());
-        let saved = tray.put_chunk("owner", first.clone(), DOWNLOAD_CHUNK_BYTES, b"!").await.unwrap().unwrap();
+        tray.put_chunk("owner", second, 0, b"x")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tray
+            .put_chunk("owner", first.clone(), 0, &chunk)
+            .await
+            .unwrap()
+            .is_none());
+        let saved = tray
+            .put_chunk("owner", first.clone(), DOWNLOAD_CHUNK_BYTES, b"!")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(saved.id, first.id);
-        assert!(tray.put_chunk("owner", first.clone(), DOWNLOAD_CHUNK_BYTES, b"!").await.unwrap().is_some());
-        let failure = tray.put_chunk("owner", first, DOWNLOAD_CHUNK_BYTES, b"?").await.unwrap_err();
+        assert!(tray
+            .put_chunk("owner", first.clone(), DOWNLOAD_CHUNK_BYTES, b"!")
+            .await
+            .unwrap()
+            .is_some());
+        let failure = tray
+            .put_chunk("owner", first, DOWNLOAD_CHUNK_BYTES, b"?")
+            .await
+            .unwrap_err();
         assert_eq!(failure.kind(), ErrorKind::InvalidInput);
         assert_eq!(tray.read("owner", saved.id, 0).await.unwrap().1, chunk);
-        assert_eq!(tray.read("owner", saved.id, DOWNLOAD_CHUNK_BYTES).await.unwrap().1, b"!");
+        assert_eq!(
+            tray.read("owner", saved.id, DOWNLOAD_CHUNK_BYTES)
+                .await
+                .unwrap()
+                .1,
+            b"!"
+        );
     }
 
     #[tokio::test]
     async fn isolates_owners_and_removes_expired_items() {
         let temp = tempfile::tempdir().unwrap();
         let tray = TrayStore::new(temp.path().to_path_buf());
-        let item = new_item(Uuid::new_v4(), "secret.txt", "text/plain", 1, TraySource::File);
-        tray.put_chunk("one", item.clone(), 0, b"a").await.unwrap().unwrap();
+        let item = new_item(
+            Uuid::new_v4(),
+            "secret.txt",
+            "text/plain",
+            1,
+            TraySource::File,
+        );
+        tray.put_chunk("one", item.clone(), 0, b"a")
+            .await
+            .unwrap()
+            .unwrap();
         assert!(tray.list("two").await.unwrap().is_empty());
-        assert_eq!(tray.read("two", item.id, 0).await.unwrap_err().kind(), ErrorKind::NotFound);
-        assert_eq!(tray.remove("two", item.id).await.unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(
+            tray.read("two", item.id, 0).await.unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+        assert_eq!(
+            tray.remove("two", item.id).await.unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
         let path = tray.owner_dir("one").join(item.id.to_string());
-        let expired = TrayItem { pinned_at: now() - RETENTION_MS, ..item };
-        fs::write(path.join("item.json"), serde_json::to_vec(&expired).unwrap()).await.unwrap();
+        let expired = TrayItem {
+            pinned_at: now() - RETENTION_MS,
+            ..item
+        };
+        fs::write(
+            path.join("item.json"),
+            serde_json::to_vec(&expired).unwrap(),
+        )
+        .await
+        .unwrap();
         assert!(tray.list("one").await.unwrap().is_empty());
         assert!(!path.exists());
     }
