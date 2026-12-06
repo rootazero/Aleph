@@ -5088,6 +5088,70 @@ test("Memory sidebar submits search once and fences an old Agent result", async 
   expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
 });
 
+test("Vault filters the loaded notes and opens exact shared paths", async () => {
+  const rows = [
+    { id: "reference/shared", agent_id: "org", content: "Shared manual", category: "custom" },
+    { id: "feedback/one", agent_id: "other__u-owner", content: "Feedback entry", category: "feedback" },
+    { id: "goal-lessons/one", agent_id: "other__u-owner", content: "Lesson entry", category: "goal-lessons" },
+  ];
+  const hits = [
+    { id: "reference/shared", agent_id: "org", name: "Shared org", category: "reference" },
+    { id: "reference/shared", agent_id: "other__u-owner", name: "Shared private", category: "reference" },
+    { id: "legacy/shared", name: "Shared legacy", category: "reference" },
+  ];
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [{ id: "other", name: "Other Agent", is_default: true }] }),
+      "memory.stats": () => ({ totalFacts: 3, totalMemories: 7 }),
+      "memory.listFacts": () => ({ facts: rows, total: rows.length }),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "graph.search": () => ({ results: [...hits, ...Array.from({ length: 29 }, (_, i) => ({
+        id: `reference/match-${i}`, agent_id: "org", name: `Shared match ${i}`, category: "reference",
+      }))] }),
+      "graph.node_detail": (params) => (params as { agent_id: string }).agent_id === "org"
+        ? { node: hits[0], content: "Org shared body", backlinks: [] }
+        : { node: hits[1], content: "Private shared body", backlinks: [] },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+  } } });
+  await app.waitFor("3 notes · 7 raw records");
+  expect(rpcParams(app, "memory.stats")).toEqual([{ agent_id: "other" }]);
+  await app.press("label:Facts");
+  await app.waitFor("Shared manual");
+  expect(app.shows("Feedback entry")).toBe(false);
+  await app.press("label:Feedback");
+  await app.waitFor("Feedback entry");
+  expect(app.shows("Shared manual")).toBe(false);
+  await app.press("label:Lessons");
+  await app.waitFor("Lesson entry");
+  await app.press("Export memory facts");
+  await app.waitFor("Exported 3 memory facts.");
+  expect(rpcParams(app, "memory.listFacts").at(-1)).toEqual({ agent_id: "other", limit: 1000, offset: 0 });
+  await app.type("label:Search notes", "shared");
+  await app.submit("label:Search notes");
+  await app.waitFor("Shared org");
+  await app.waitFor("Shared legacy");
+  expect(rpcCalls(app, "graph.node_detail")).toBe(0);
+  await app.press("Next matches");
+  await app.waitFor("31–32 of 32 matches");
+  expect(rpcCalls(app, "graph.search")).toBe(1);
+  await app.press("Previous matches");
+  await app.press("Shared org");
+  await app.waitFor("Org shared body");
+  await app.press("Back to notes");
+  await app.press("Shared private");
+  await app.waitFor("Private shared body");
+  expect(rpcParams(app, "graph.node_detail")).toEqual([
+    { agent_id: "org", node_id: "reference/shared" },
+    { agent_id: "other__u-owner", node_id: "reference/shared" },
+  ]);
+  await app.press("Back to notes");
+  await app.waitFor("Shared legacy");
+  expect(rpcCalls(app, "graph.search")).toBe(1);
+});
+
 test("Vault pages by Agent and opens the exact partition returned by Core", async () => {
   const rows = Array.from({ length: 30 }, (_, index) => ({
     id: `reference/note-${index}`, agent_id: "main__u-owner", content: `Vault note ${index}`, category: "reference",

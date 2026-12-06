@@ -1,5 +1,5 @@
 import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, TextView } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
 import { PANEL_CONTROL, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
@@ -8,6 +8,7 @@ import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import { MemoryDiagnostics } from "../shell/MemoryDiagnostics";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
+import { MemoryExport } from "./MemoryExport";
 import { NebulaCanvas } from "./NebulaCanvas";
 import { CuratedMemory } from "./CuratedMemory";
 import { MemoryProvenance } from "./MemoryProvenance";
@@ -15,7 +16,7 @@ import { MemoryWriteLedger } from "./MemoryWriteLedger";
 import type { Scene } from "./nebulaViewport";
 
 type NoteAddress = { agent_id: string; node_id: string };
-type NoteRow = { id: string; agent_id?: string; name: string; category: string };
+export type NoteRow = { id: string; agent_id?: string; name: string; category: string };
 type GraphWindow = { nodes: NoteRow[]; total?: number; focus?: NoteAddress; truncated?: boolean };
 type GraphView = GraphWindow & { scene: Scene; labels: string[]; index: Map<string, number>; windowKey: string };
 type Detail = {
@@ -433,6 +434,8 @@ export function MemoryNebula(props: {
           <MemoryDiagnostics sdk={props.sdk} agentId={activePartition()} />
         </Scroll>
       </If>
+      <If when={searchError()}><Text class="text-destructive">{searchError()}</Text></If>
+      <If when={searching()}><Text class="text-muted-foreground">Searching…</Text></If>
       <If when={!vault()}>
         <View class="flex-row items-center gap-2">
           <Button onPress={() => void loadGraph(graph()?.focus)} disabled={!partition() || graphLoading()} class="px-3 py-2">
@@ -453,8 +456,6 @@ export function MemoryNebula(props: {
             </Button>
           </View>
         </If>
-        <If when={searchError()}><Text class="text-destructive">{searchError()}</Text></If>
-        <If when={searching()}><Text class="text-muted-foreground">Searching…</Text></If>
         <If when={connected() && graphLoading()}><Text class="text-muted-foreground">Loading graph…</Text></If>
         <If when={graph()}>
           {(view) => (
@@ -497,8 +498,11 @@ export function MemoryNebula(props: {
               </If>
             )}
           </List>}>
+            <Each of={partition() ? [activePartition()] : []} key={(id) => id}>
+              {(id) => <MemoryExport sdk={props.sdk} agentId={id} />}
+            </Each>
             <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
-              agentId={partition} query={query} rawQuery={rawQuery} raw={raw}
+              agentId={partition} query={query} rawQuery={rawQuery} raw={raw} searchHits={hits} onClearSearch={resetSearch}
               onChangeCollection={(next) => {
                 clearSelection();
                 resetSearch();
@@ -591,7 +595,7 @@ export function MemoryNebula(props: {
                   )}
                 </If>
                 <If when={detail()} else={<If when={!detailError() && connected()}><Text class="text-muted-foreground">Loading note…</Text></If>}>
-                  <Text class="text-foreground">{detail()?.content}</Text>
+                  <TextView markdown={detail()?.content ?? ""} options={{ html: false, mdx: false }} links="report" selectable />
                   <Each of={[note().address]} key={addressKey}>
                     {(target) => <MemoryProvenance sdk={props.sdk} kind="note" agentId={target().agent_id} target={target().node_id} />}
                   </Each>

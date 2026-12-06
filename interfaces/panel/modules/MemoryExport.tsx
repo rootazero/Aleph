@@ -5,7 +5,7 @@ import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
 
-export function MemoryExport(props: { sdk: PanelSdk }) {
+export function MemoryExport(props: { sdk: PanelSdk; agentId?: () => string }) {
   const saving = signal(false);
   const status = signal("");
   let disposed = false;
@@ -14,13 +14,16 @@ export function MemoryExport(props: { sdk: PanelSdk }) {
 
   async function save() {
     if (!active() || saving()) return;
+    const agentId = () => props.agentId?.() ?? "main";
+    const requestedAgent = agentId();
+    const scoped = () => active() && requestedAgent === agentId();
     saving.set(true);
     status.set("");
     try {
-      const page = await props.sdk.invoke("memory.listFacts", { agent_id: "main", limit: FACT_LIMIT, offset: 0 }) as {
+      const page = await props.sdk.invoke("memory.listFacts", { agent_id: requestedAgent, limit: FACT_LIMIT, offset: 0 }) as {
         facts: unknown[]; total: number;
       };
-      if (!active()) return;
+      if (!scoped()) return;
       if (!Array.isArray(page?.facts) || page.facts.length > FACT_LIMIT ||
           !Number.isSafeInteger(page.total) || page.total < page.facts.length) {
         throw new Error("Invalid memory export response");
@@ -43,11 +46,11 @@ export function MemoryExport(props: { sdk: PanelSdk }) {
         if (response?.ok !== true) throw new Error("The host could not save the memory export");
         saved = true;
       }
-      if (active() && saved) {
+      if (scoped() && saved) {
         status.set(truncated ? `Exported ${count} of ${page.total} available memory facts.` : `Exported ${count} memory facts.`);
       }
     } catch {
-      if (active()) status.set("Unable to export memory facts.");
+      if (scoped()) status.set("Unable to export memory facts.");
     } finally {
       if (active()) saving.set(false);
     }
