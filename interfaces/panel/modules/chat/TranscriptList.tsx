@@ -75,6 +75,8 @@ export function TranscriptList(props: {
   revealPhase: (key: string) => RevealPhase;
   sdk: PanelSdk;
   fullscreen: () => string | null;
+  inspectRequest: () => { key: string } | null;
+  dismissInspectRequest: () => void;
   setFullscreen: (key: string | null) => void;
   onThoughts: (run: string) => void;
   scrollback: () => Scrollback;
@@ -256,6 +258,15 @@ export function TranscriptList(props: {
       requestAnimationFrame(() => { if (!props.fullscreen() && launchers.get(key) === ref) ref.focus(); });
     }
   };
+  effect(() => {
+    const target = props.inspectRequest();
+    if (target) untracked(() => {
+      props.dismissInspectRequest();
+      if (!props.row(target.key)) return;
+      if (!open().has(target.key)) toggle(target.key);
+      toggleFullscreen(target.key);
+    });
+  });
   effect(() => {
     props.callKeys();
     untracked(() => {

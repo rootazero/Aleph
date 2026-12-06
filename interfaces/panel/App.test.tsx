@@ -5330,6 +5330,9 @@ test("Chat renders the restored, live and settled session plan", async () => {
     "chat.history": () => ({ session_key: "s-1", plan, messages: [{ role: "assistant", content: answer }] }),
   });
   const app = await openChat(handlers);
+  await app.press("Activity");
+  await app.waitFor("Pending · Check the diff");
+  await app.press("label:Close workspace");
   await app.press("label:Show plan");
   await app.waitFor("Pending · Check the diff");
   await app.type("label:Message", "Verify the release");
@@ -5707,6 +5710,8 @@ test("Chat resolves only a current approval using Core’s offered decisions", a
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
   });
   const app = await openChat(handlers);
+  await app.waitFor("Fixture action");
+  await app.press("Waiting for approval");
   await app.waitFor("Fixture action");
   expect(app.texts()).not.toContain("Foreign action");
   expect(app.texts()).not.toContain("Allow once");

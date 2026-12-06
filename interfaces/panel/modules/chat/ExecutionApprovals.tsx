@@ -105,12 +105,12 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
   return { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty: !sessionKey };
 }
 
-export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals> }) {
+export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean }) {
   const { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty } = props.state;
   cleanup(() => { confirming.set(null); denial.set(null); });
   return (
     <View class="gap-1">
-      <If when={showEmpty && !failed() && entries().length === 0}>
+      <If when={(props.showEmpty ?? showEmpty) && !failed() && entries().length === 0}>
         <Text>{loaded() ? "No execution approvals waiting." : "Loading execution approvals…"}</Text>
       </If>
       <If when={failed()}>
