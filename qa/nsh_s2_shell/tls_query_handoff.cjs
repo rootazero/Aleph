@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { chromium, expect } = require('@playwright/test');
 
 const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -479,8 +480,10 @@ async function verifyWorkspaceSettings(page, browser, options) {
   await input('Workspace description').fill('Original description');
   await input('Workspace icon').fill('W');
   await button('Save workspace').click();
-  await expect(row).toBeVisible();
   await expect(input('Workspace name')).toHaveValue('NSH workspace');
+  await expect.poll(() => calls.find(call => call.method === 'workspace.create')?.reply?.result?.workspace?.id).toBe(id);
+  if (fixture.width === 390) await expect(row).toHaveCount(0);
+  else await expect(row).toBeVisible();
   await input('Workspace description').fill('Updated description');
   await button('Save workspace').click();
   await expect.poll(() => calls.find(call => call.method === 'workspace.update')?.reply?.result?.workspace?.description).toBe('Updated description');
@@ -493,6 +496,7 @@ async function verifyWorkspaceSettings(page, browser, options) {
   assert(!calls.some(call => call.method === 'workspace.archive'));
   await button('Archive workspace').click();
   await button('Confirm archive').click();
+  await expect(button('Restore workspace')).toBeVisible();
   await expect(row).toHaveCount(0);
   assert.equal(calls.find(call => call.method === 'workspace.archive').reply.result.ok, true);
   await page.reload();
@@ -502,6 +506,7 @@ async function verifyWorkspaceSettings(page, browser, options) {
   await expect(input('Workspace icon')).toHaveValue('W');
   await button('Restore workspace').click();
   await expect.poll(() => calls.find(call => call.method === 'workspace.unarchive')?.reply?.result?.workspace?.is_archived).toBe(false);
+  if (fixture.width === 390) await button('Back to workspaces').click();
   await button('Hide archived workspaces').click();
   await expect(row).toBeVisible();
   assert(requests.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
@@ -688,7 +693,7 @@ async function verifyAcpSettings(page, browser, options) {
   return { route, created: true, probe: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
 }
 
-async function verifyNetworkSettings(page) {
+async function verifyNetworkSettings(page, browser, options) {
   const route = '/settings/network/';
   const calls = [];
   const paths = [];
@@ -720,43 +725,81 @@ async function verifyNetworkSettings(page) {
   await expect(connection).toBeVisible();
   await expect(page.getByText(new URL(fixture.origin).host, { exact: true })).toBeVisible();
   const button = name => page.getByRole('button', { name, exact: true });
-  const name = 'nsh-network-node';
-  if (fixture.width === 390) {
-    await expect(button('Load nodes')).toHaveCount(0);
-    await page.reload();
-    await expect(connection).toBeVisible();
-    assert.deepEqual(calls, []);
-  } else {
-    await button('Load nodes').click();
-    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
-    const nodeName = page.getByRole('textbox', { name: 'Node name', exact: true });
-    await nodeName.fill(name);
-    await button('Enroll node').click();
-    const offline = page.getByText(`${name} · offline`, { exact: true });
-    await expect(offline).toBeVisible();
-    const enroll = calls.find(call => call.method === 'cluster.enroll');
-    assert(enroll?.reply?.result?.node_id);
-    await page.reload();
-    await button('Load nodes').click();
-    await expect(offline).toBeVisible();
-    await button(`Deregister ${name}`).click();
-    await button('Cancel').click();
-    assert(!calls.some(call => call.method === 'cluster.deregister'));
-    await button(`Deregister ${name}`).click();
-    await button('Confirm deregistration').click();
-    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
-    const removal = calls.find(call => call.method === 'cluster.deregister');
-    assert.equal(removal?.params.node, enroll.reply.result.node_id);
-    assert.equal(removal?.reply?.result?.node_id, enroll.reply.result.node_id);
-    assert.equal(removal.reply.result.device_removed, true);
-    await page.reload();
-    await button('Load nodes').click();
-    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
-    assert(calls.length >= 6 && calls.every(call => call.reply?.result));
+  const name = "nsh GPU '研发'";
+  await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+  const nodeName = page.getByRole('textbox', { name: 'Node name', exact: true });
+  const center = page.getByRole('textbox', { name: 'Cluster center address', exact: true });
+  await nodeName.fill(name);
+  await button('Enroll node').click();
+  const offline = page.getByText(`${name} · offline`, { exact: true });
+  await expect(offline).toBeVisible();
+  await expect(page.getByText('Never connected', { exact: true })).toBeVisible();
+  const enroll = calls.find(call => call.method === 'cluster.enroll');
+  assert(enroll?.reply?.result?.node_id);
+  await expect(center).toHaveValue('');
+  await expect(button('Copy join command')).toBeDisabled();
+  const workerCenter = 'wss://worker.example.test/cluster';
+  await center.fill(workerCenter);
+  const copyCommand = button('Copy join command');
+  await expect(copyCommand).toBeEnabled();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: fixture.origin });
+  async function clipboardCommand() {
+    await copyCommand.click();
+    await expect(page.getByText('Copied.', { exact: true })).toBeVisible();
+    return page.evaluate(() => navigator.clipboard.readText());
   }
+  const posix = await clipboardCommand();
+  assert.equal(posix, `aleph-server node --center='${workerCenter}' --name='nsh GPU '\\''研发'\\'''`);
+  const args = ['node', `--center=${workerCenter}`, `--name=${name}`];
+  const shell = spawnSync('/bin/sh', ['-c', `set -- ${posix.slice('aleph-server '.length)}\nprintf '%s\\n' "$@"`], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.deepEqual(shell.stdout.trimEnd().split('\n'), args);
+  await button('Command format powershell').click();
+  assert.equal(await clipboardCommand(), `aleph-server node --center='${workerCenter}' --name='nsh GPU ''研发'''`);
+  await page.reload();
+  await expect(offline).toBeVisible();
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    const denial = [];
+    member.page.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/v1/ws') return;
+      let rosterId;
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const { id, method } = JSON.parse(payload.subarray(4));
+        if (method === 'environments.list') rosterId = id;
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        if (rosterId !== undefined && reply.id === rosterId) denial.push(reply);
+      });
+    });
+    await member.page.goto(`${fixture.origin}${route}`);
+    await expect.poll(() => denial[0]?.error?.code).toBeTruthy();
+    await expect(member.page.getByText(`${name} · offline`, { exact: true })).toHaveCount(0);
+    await expect(member.page.getByRole('button', { name: 'Enroll node', exact: true })).toHaveCount(0);
+  } finally {
+    await memberContext.close();
+  }
+  await button(`Deregister ${name}`).click();
+  await button('Cancel').click();
+  assert(!calls.some(call => call.method === 'cluster.deregister'));
+  await button(`Deregister ${name}`).click();
+  await button('Confirm deregistration').click();
+  await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+  const removal = calls.find(call => call.method === 'cluster.deregister');
+  assert.equal(removal?.params.node, enroll.reply.result.node_id);
+  assert.equal(removal?.reply?.result?.node_id, enroll.reply.result.node_id);
+  assert.equal(removal.reply.result.device_removed, true);
+  await page.reload();
+  await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+  assert(calls.length >= 6 && calls.every(call => call.reply?.result));
   assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
   assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
-  return { route, connection: true, nodeLifecycle: fixture.width === 1100, legacyAssets: 0 };
+  return { route, connection: true, nodeLifecycle: true, memberDenied: true, width: fixture.width, legacyAssets: 0 };
 }
 
 async function verifyGeneralSettings(page) {
@@ -1130,22 +1173,25 @@ async function verifyPhoneAlerts(page) {
     channel: 'chrome', args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`],
   });
   try {
+    const gatewaySettings = fixture.networkSettings || fixture.workspaceSettings;
     const options = {
       viewport: { width: fixture.width, height: 850 },
-      ...(fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord
+      ...(gatewaySettings || fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord
         ? { locale: 'en-US' } : {}),
     };
     const paired = await browser.newContext(options);
     const first = await openBookmark(paired, fixture.operator);
     assert.equal(first.status, 204);
-    await first.page.getByPlaceholder('Message Aleph').waitFor();
+    if (!gatewaySettings) await first.page.getByPlaceholder('Message Aleph').waitFor();
     const active = await cookie(paired);
     assert.deepEqual(
       [active?.secure, active?.httpOnly, active?.sameSite, active?.path],
       [true, true, 'Strict', '/'],
     );
-    await first.page.reload();
-    await first.page.getByPlaceholder('Message Aleph').waitFor();
+    if (!gatewaySettings) {
+      await first.page.reload();
+      await first.page.getByPlaceholder('Message Aleph').waitFor();
+    }
     if (fixture.dashboardBookmarks) {
       const dashboard = await verifyDashboardBookmarks(first.page);
       fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
@@ -1159,7 +1205,7 @@ async function verifyPhoneAlerts(page) {
         if (fixture.bookmarkInventory) report = { inventory: await verifyBookmarkInventory(paired) };
         else if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
         else if (fixture.phoneAlerts) report = { alerts: await verifyPhoneAlerts(first.page) };
-        else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
+        else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page, browser, options) };
         else if (fixture.browserSettings) {
           report = { browser: await verifyBrowserSettings(first.page) };
           report.browser.memberAuthorization = await verifyBrowserMember(browser, options);

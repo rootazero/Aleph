@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "capabilities": {
+    "clipboard": true,
     "picker": true,
     "webview": { "hosts": [], "runtimeOrigin": true },
     "host": [
