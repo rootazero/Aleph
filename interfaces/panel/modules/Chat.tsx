@@ -262,8 +262,11 @@ export function Chat(props: {
     const retained = sdk.chatComposer(key);
     // Session changes restore explicitly; a refusal only merges the live draft.
     if (key === observedSession && retained && retained !== observedComposer) {
-      draft.set(retained.text);
-      attachments.restoreSubmitted(retained.files as DraftFile[]);
+      batch(() => {
+        draft.set(retained.text);
+        if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
+        else attachments.restoreSubmitted(retained.files as DraftFile[]);
+      });
     }
     observedSession = key;
     observedComposer = retained;
@@ -1019,7 +1022,13 @@ export function Chat(props: {
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       ++historyRequest;
       if (result.session_key !== sessionKey()) ++conversationEpoch;
-      sessionKey.set(result.session_key);
+      batch(() => {
+        if (key === null) {
+          const retained = sdk.chatComposer(result.session_key);
+          if (retained) { draft.set(retained.text); attachments.replace(retained.files as DraftFile[]); }
+        }
+        sessionKey.set(result.session_key);
+      });
       if (typeof params.mode === "string") firstMode = { key: result.session_key, run: result.run_id, value: params.mode, finished: false };
       if (key !== result.session_key) {
         sessionTitle.set(null);

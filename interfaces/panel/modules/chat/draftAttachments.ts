@@ -42,6 +42,7 @@ export function createDraftAttachments(active: () => boolean,
   const error = signal<string | null>(null);
   let generation = 0;
   let disposed = false;
+  const transfers = new Map<number, { files: DraftFile[]; receive(files: DraftFile[]): void }>();
   const isCurrent = () => !disposed && active();
   const remainingBytes = (entries: DraftFile[]) => MAX_ATTACHMENT_BYTES -
     entries.reduce((total, entry) => total + attachmentBytes(entry), 0);
@@ -69,8 +70,10 @@ export function createDraftAttachments(active: () => boolean,
     error.set(null);
     try {
       const picked = await pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: bytes });
-      if (!isCurrent() || started !== generation) return;
-      const current = files();
+      const transferred = transfers.get(started);
+      transfers.delete(started);
+      if (!transferred && (!isCurrent() || started !== generation)) return;
+      const current = transferred?.files ?? files();
       let budget = remainingBytes(current);
       let omitted = false;
       const added: DraftFile[] = [];
@@ -82,17 +85,23 @@ export function createDraftAttachments(active: () => boolean,
         budget -= file.size;
         added.push({ id: ++nextId, file });
       }
+      if (transferred) { transferred.receive(added); return; }
       if (added.length) files.set([...current, ...added]);
       if (omitted) error.set("Some files exceed the limit of 10 attachments and 512 KiB per message.");
     } catch {
       if (isCurrent() && started === generation) error.set("Could not open the file picker.");
     } finally {
+      transfers.delete(started);
       if (isCurrent()) picking.set(false);
     }
   }
 
   return {
     files, error, picking, clear, replace, choose, active: isCurrent,
+    transfer: (receive: (files: DraftFile[]) => void) => untracked(() => {
+      if (picking()) transfers.set(generation, { files: files(), receive });
+      replace([]);
+    }),
     restoreSubmitted: (restored: DraftFile[]) => untracked(() => {
       const current = files();
       const missing = restored.filter((entry) => !current.some((file) => file.id === entry.id));
