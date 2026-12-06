@@ -38,7 +38,7 @@
 
 ---
 
-### 任务 0 — 锁定基线与比较夹具 / Task 0 — Pin the baseline and comparison fixtures
+### Task 0: 锁定基线与比较夹具 / Pin the baseline and comparison fixtures
 
 **Files / 文件:** `qa/nsh_s2_shell/{README.md,run.py,web-panel.cjs,tls_query_handoff.cjs}`. 只在现有收据缺少可比计时或请求计数时扩展证据字段。 / Extend evidence only where current receipts lack comparable timing or RPC counts.
 
@@ -48,7 +48,7 @@
 - [ ] 固定重叠动作和计时边界。以触发读取的动作到首份 Core 数据呈现为可比延迟，另记路由到数据与交互次数。记录 30 次预热后样本的中位数、p95、读写 RPC 次数和固定空闲窗口请求数。旧版缺失的紧凑集群与事件刷新单列功能证据。 / Pin overlapping actions and timing boundaries. Compare from the action that requests data to first Core-backed display. Record route-to-data and interaction counts separately. Collect 30 measured samples after warm-up, median, p95, RPC counts, and requests in a fixed idle window. Report newly available compact cluster and live refresh separately.
 - [ ] 依据 [S2 Replay](../../../qa/nsh_s2_shell/README.md#replay--复跑-macos-arm64) 构建本地 Shell、Gateway 和 Web 资产。先保存基线收据与图像，再更改产品文件。 / Build local Shell, Gateway, and Web assets using S2 Replay. Capture baseline receipts and screenshots before product changes.
 
-### 任务 1 — 共用设置外壳与执行 / Task 1 — Shared settings chrome and execution
+### Task 1: 共用设置外壳与执行 / Shared settings chrome and execution
 
 **Files / 文件:** `interfaces/panel/shell/{Settings,SettingsSidebar,PanelChrome,SettingsControls,GatewayExecution}.tsx`, `interfaces/panel/shell/settingsSections.ts`, `interfaces/panel/App.test.tsx`, and `qa/nsh_s2_shell/web-panel.cjs`.
 
@@ -61,7 +61,7 @@
 - [ ] 运行 `nsh test interfaces/panel --filter 'execution'` 和 `nsh check interfaces/panel`，验证已有 Capability 卡及直接访问路由。 / Pass the focused test and type check with the Capability card and direct route still present.
 - [ ] 提交 `feat(panel): restore execution settings and shared settings navigation`。 / Commit the slice.
 
-### 任务 2 — 工作区名录、详情与并发 / Task 2 — Workspace roster, detail, and concurrent edits
+### Task 2: 工作区名录、详情与并发 / Workspace roster, detail, and concurrent edits
 
 **Files / 文件:** `interfaces/panel/shell/{GatewayWorkspaces,Settings}.tsx`, `interfaces/panel/App.test.tsx`, and `qa/nsh_s2_shell/tls_query_handoff.cjs`.
 
@@ -74,7 +74,7 @@
 - [ ] 运行 `nsh test interfaces/panel --filter 'Workspace settings'` 与 `nsh check interfaces/panel`，两者均通过。 / Pass the focused tests and type check.
 - [ ] 提交 `feat(panel): restore workspace roster and reconcile live edits`。 / Commit the workspace slice.
 
-### 任务 3 — 服务连接、集群实时与接入 / Task 3 — Service connection, live cluster, and node join
+### Task 3: 服务连接、集群实时与接入 / Service connection, live cluster, and node join
 
 **Files / 文件:** `interfaces/panel/shell/GatewayNetwork.tsx`, `interfaces/panel/shell/nodeJoinCommand{,.test}.ts`, `interfaces/panel/App.test.tsx`, `qa/nsh_s2_shell/tls_query_handoff.cjs`.
 
@@ -87,7 +87,7 @@
 - [ ] 运行上述两组测试与 `nsh check interfaces/panel`，三者均通过。 / Pass both test groups and type checking.
 - [ ] 提交 `feat(panel): restore live cluster settings and node join guidance`。 / Commit the cluster slice.
 
-### 任务 4 — 真实宿主验收、度量与引用 / Task 4 — Real host verification, measurement, and references
+### Task 4: 真实宿主验收、度量与引用 / Real host verification, measurement, and references
 
 **Files / 文件:** `qa/nsh_s2_shell/{run.py,README.md}`, `docs/reference/{FEATURE_LOCATOR,DESKTOP_SHELL,CLUSTER}.md`. Amend existing fixtures from tasks 0–3 when needed.
 
