@@ -668,6 +668,9 @@ def receipt(args):
                      or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
+        if args.execution_settings and os.environ.get('ALEPH_QA_EXECUTION_READ_SAMPLES') == '1':
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
         if args.nebula == 'normal' or preview_memory:
             seed_curated_memory(aleph)
         if args.project_memory:
