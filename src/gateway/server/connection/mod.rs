@@ -467,9 +467,15 @@ fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
 
 #[cfg(test)]
 #[test]
-fn v1_team_changed_notification_is_admitted_after_shared_event_checks() {
+fn v1_team_changed_projects_a_directory_invalidation() {
     let wire = serde_json::json!({"topic":"team.changed", "data":{"team_id":"t1"}}).to_string();
-    assert!(v1_event_admitted(&wire, true));
+    let projected = v1_event_wire(wire, true).expect("team invalidation is mounted");
+    let frame: serde_json::Value = serde_json::from_str(&projected).unwrap();
+    assert_eq!(frame["method"], "event");
+    assert_eq!(
+        frame["params"],
+        serde_json::json!({"topic":"team.changed", "data":{}})
+    );
 }
 
 #[cfg(test)]
@@ -633,7 +639,6 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
     crate::capability::group::TOPIC,
     "cron.job.changed",
-    "team.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
@@ -666,28 +671,35 @@ fn visibility_payload<'a>(
 /// nothing it cannot name.
 ///
 /// [`admit_event`]: event_admission::admit_event
-pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
-    serde_json::from_str::<serde_json::Value>(wire)
-        .ok()
-        .is_some_and(|frame| {
-            let (topic, data) = extract_topic_and_data(&frame);
-            if topic == "tools.changed" {
-                return data
-                    .and_then(|payload| payload.get("scope"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("skills");
-            }
-            if topic == "stream.agent_trace" {
-                return has_session_store
-                    && matches!(
-                        crate::gateway::event_visibility::session_identity_of(
-                            topic,
-                            visibility_payload(&frame, data),
-                        ),
-                        crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
-                            if !id.is_empty()
-                    );
-            }
+pub(super) fn v1_event_wire(wire: String, has_session_store: bool) -> Option<String> {
+    let frame = serde_json::from_str::<serde_json::Value>(&wire).ok()?;
+    let (topic, data) = extract_topic_and_data(&frame);
+    if topic == "team.changed" {
+        // The global invalidation directs each client to its authorized directory.
+        return serde_json::to_string(&JsonRpcRequest::notification(
+            aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+            Some(serde_json::json!({"topic": topic, "data": {}})),
+        ))
+        .ok();
+    }
+    let admitted = match topic {
+        "tools.changed" => {
+            data.and_then(|payload| payload.get("scope"))
+                .and_then(serde_json::Value::as_str)
+                == Some("skills")
+        }
+        "stream.agent_trace" => {
+            has_session_store
+                && matches!(
+                    crate::gateway::event_visibility::session_identity_of(
+                        topic,
+                        visibility_payload(&frame, data),
+                    ),
+                    crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
+                        if !id.is_empty()
+                )
+        }
+        _ => {
             V1_EVENT_TOPICS.contains(&topic)
                 || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(
                     |(team_id, kind)| {
@@ -711,7 +723,14 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
                         }
                     },
                 )
-        })
+        }
+    };
+    admitted.then_some(wire)
+}
+
+#[cfg(test)]
+fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
+    v1_event_wire(wire.to_string(), has_session_store).is_some()
 }
 
 // Bring every helper used by the orchestrator into this module's scope.

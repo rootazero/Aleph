@@ -16,10 +16,12 @@ use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
 use tracing::{debug, info, warn};
 
+#[cfg(test)]
+use super::v1_event_admitted;
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
     is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_event_admitted, visibility_payload, wall_admits,
+    ui_display_admits_connection, v1_event_wire, visibility_payload, wall_admits,
     ConnectionContext,
 };
 
@@ -410,9 +412,7 @@ impl V1EventFeed {
             EventVerdict::Send(wire) => (wire, false),
             EventVerdict::ToolPresentation(wire) => (wire, true),
         };
-        if !v1_event_admitted(&wire, ctx.session_store.is_some()) {
-            return None;
-        }
+        let wire = v1_event_wire(wire, ctx.session_store.is_some())?;
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.

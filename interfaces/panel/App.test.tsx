@@ -4837,26 +4837,35 @@ async function openTeamsPage(app: Awaited<ReturnType<typeof openPanel>>, page: s
   await app.press(`label:${page}`);
 }
 
-test("Teams plan shows dependency layers and opens their task details", async () => {
+test("Teams plan reads past the board limit and shows dependency layers and faults", async () => {
   const tasks = [
     { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
     { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+    ...Array.from({ length: 253 }, (_, index) => ({
+      id: `fixture-${index}`, team_id: "team-1", subject: `Fixture task ${index}`, status: "completed", dependencies: [], created_at: index + 3,
+    })),
+    { id: "orphan", team_id: "team-1", subject: "Orphan", status: "blocked", dependencies: ["missing"], created_at: 256 },
+    { id: "cycle", team_id: "team-1", subject: "Cycle", status: "blocked", dependencies: ["cycle"], created_at: 257 },
   ];
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
-      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: true, tasks: tasks.slice(0, 256) } } : { tasks },
     "teams.list_task_runs": () => ({ runs: [] }),
     "teams.list_task_comments": () => ({ comments: [] }),
     "teams.list_task_events": () => ({ events: [] }),
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
+  await app.waitFor("Load all tasks");
   await openTeamsPage(app, "Plan");
   await app.waitFor("Layer 1");
   await app.waitFor("Layer 2");
   await app.waitFor("Review release → Publish release");
+  await app.waitFor("Missing task missing → Orphan");
+  await app.waitFor("Dependency cycle or blocked by a cycle");
+  await app.waitFor("label:Open plan task Cycle");
   expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
   await app.press("label:Open plan task Publish release");
   await app.waitFor("No runs.");
