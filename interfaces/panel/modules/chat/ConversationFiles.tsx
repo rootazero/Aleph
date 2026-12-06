@@ -28,7 +28,7 @@ function isMarkdown(mime: string | undefined) {
   return mediaType === "text/markdown" || mediaType === "text/x-markdown";
 }
 
-export function ConversationFiles(props: { sessionKey: string; projectId?: string | null; sdk: PanelSdk; close: () => void }) {
+export function ConversationFiles(props: { sessionKey: string; projectId?: string | null; sdk: PanelSdk }) {
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
@@ -200,9 +200,8 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
   void refresh();
 
   return (
-    <View class="flex-1 gap-2">
+    <View class="min-h-0 flex-1 gap-2 p-3">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="font-medium">Conversation files</Text>
         <If when={props.projectId}>
           <Button onPress={() => workspace.set(!workspace())}>
             <Text>{showWorkspace() ? "Published files" : "Project workspace"}</Text>
@@ -213,7 +212,6 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
           <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
           <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
         </If>
-        <Button accessibilityLabel="Close conversation files" onPress={props.close}><Text>Close</Text></Button>
       </View>
       <If when={!showWorkspace()}>
         <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>

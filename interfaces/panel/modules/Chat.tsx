@@ -1,10 +1,11 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, type InputRef, type Signal, Text, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_NAVIGATION } from "../shell/panelLook";
+import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
@@ -123,6 +124,8 @@ export function Chat(props: {
     setSidebarContent: (content: ChatSidebarContent | null) => void;
   };
   diffViewMode: () => DiffViewMode;
+  workspaceWidth: () => number | null;
+  changeWorkspaceWidth: (width: number | null) => void;
   fontFactor: () => number;
 }) {
   const { sdk } = props;
@@ -133,6 +136,11 @@ export function Chat(props: {
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const showFiles = signal(false);
+  let filesButton: ViewRef | undefined;
+  const closeFiles = () => {
+    showFiles.set(false);
+    requestAnimationFrame(() => { if (sdk.active() && !showFiles()) filesButton?.focus(); });
+  };
   const routedCanvas = signal(props.canvasRoute?.() ?? null);
   const showCanvas = signal(routedCanvas() !== null);
   const canvasOpen = () => showCanvas() && (routedCanvas() !== null || horizontalSizeClass() !== "compact");
@@ -144,7 +152,10 @@ export function Chat(props: {
     });
   });
   const setFullscreen = (key: string | null) => {
-    if (key) showContext.set(false);
+    if (key) {
+      showContext.set(false);
+      showFiles.set(false);
+    }
     fullscreen.set(key);
     props.setReaderMode(key !== null);
   };
@@ -1070,7 +1081,7 @@ export function Chat(props: {
   const contextStatus = () => vialStatus(occupancy());
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
-  const showCommands = () => desktop() && !fullscreen() && !showFiles() && !sending()
+  const showCommands = () => desktop() && !fullscreen() && !sending()
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
@@ -1177,6 +1188,8 @@ export function Chat(props: {
     cleanup(() => desktopControls.setSidebarContent(null));
   }
 
+  const filesSession = () => showFiles() && !team() && !canvasOpen() && !thoughtTarget() ? sessionKey() : null;
+
   return (
     <View class="flex-1 flex-row bg-background">
       <If when={showBrowser() && sdk.connection().native_browser_workspace}>
@@ -1197,6 +1210,10 @@ export function Chat(props: {
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
       </If>
+      <WorkspacePane open={filesSession() !== null}
+        preferredWidth={props.workspaceWidth()} onCommitWidth={props.changeWorkspaceWidth}
+        title={chinese() ? "会话文件" : "Conversation files"} closeLabel={chinese() ? "关闭会话文件" : "Close conversation files"}
+        chinese={chinese()} close={closeFiles} main={
       <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : desktop()
         ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
@@ -1253,15 +1270,16 @@ export function Chat(props: {
                   <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={startConversation}
                     class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"><Text>New conversation</Text></Button>
                 </If>
-                <If when={historyReady() && !waitingForAdmission() && !showFiles()}>
+                <If when={historyReady() && !waitingForAdmission()}>
                   <Button class="shrink-0 flex-row items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                     accessibilityLabel="Context" accessibilityDescription={contextStatus()} tooltip={contextStatus()}
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
                     <ContextVial level={contextLevel} />
                     <Text>Context</Text>
                   </Button>
-                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
-                    accessibilityLabel="Open conversation files"><Text>Files</Text></Button>
+                  <Button ref={(node) => { filesButton = node; }} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
+                    onPress={() => showFiles.set(true)} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
+                    expanded={showFiles()}><Text>{chinese() ? "文件" : "Files"}</Text></Button>
                 </If>
               </If>
               <If when={sessionKey() && historyReady() && effectiveMode() === "design" && sdk.connection().native_browser_workspace}>
@@ -1278,7 +1296,7 @@ export function Chat(props: {
             </View>
           </View>
         </If>
-        <If when={showContext() && sessionKey() && !showFiles()}>
+        <If when={showContext() && sessionKey()}>
           <View class="gap-1">
             <View class="flex-row flex-wrap gap-2">
               <If when={occupancy()}>{(measure) => <Text class="text-muted-foreground">
@@ -1301,10 +1319,7 @@ export function Chat(props: {
           {(key) => <DesignPreview sdk={sdk} sessionKey={key()} chinese={chinese} beginCapture={beginDesignCapture}
             close={() => designPreviewOpen.set(false)} />}
         </If>
-        <If when={showFiles() ? sessionKey() : null}>
-          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} close={() => showFiles.set(false)} />}
-        </If>
-        <If when={!loading() && historyReady() && !showFiles()}>
+        <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
@@ -1368,7 +1383,7 @@ export function Chat(props: {
             </Button>
           </View>
         </If>
-        <If when={!fullscreen() && !showFiles()}>
+        <If when={!fullscreen()}>
           <Questionnaire state={clarification} fontFactor={props.fontFactor} />
           <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
@@ -1399,10 +1414,10 @@ export function Chat(props: {
             <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
           </View>
         </If>
-        <If when={!fullscreen() && !showFiles() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
+        <If when={!fullscreen() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
-        <View class={fullscreen() || showFiles() ? "hidden" : desktop()
+        <View class={fullscreen() ? "hidden" : desktop()
           ? `${PANEL_CARD} gap-2 p-2 shadow-sm` : "flex-row items-end gap-2"}>
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
@@ -1470,7 +1485,11 @@ export function Chat(props: {
             </View>
           </If>
         </View>
-      </View>
+      </View>}>
+        <Each of={[filesSession()].filter((key): key is string => key !== null)}>
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} />}
+        </Each>
+      </WorkspacePane>
     </View>
     </View>
   );

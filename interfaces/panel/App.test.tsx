@@ -4979,11 +4979,20 @@ test("conversation file previews render Markdown and preserve literal text", asy
     },
   });
   const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
   await app.press("label:Open conversation files");
+  await app.waitFor("label:Preview release.md");
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.shows("label:Message")).toBe(true);
   await app.press("label:Preview release.md");
   await app.waitFor("Release notes");
   await app.waitFor("Ready for review.");
   expect(app.shows("Preview truncated.")).toBe(true);
+  await app.setViewport(390, 844);
+  await app.waitFor("Ready for review.");
+  expect(app.shows("label:Message")).toBe(false);
+  await app.setViewport(1320, 844);
+  await app.waitFor("label:Message");
   await app.press("Back to files");
   await app.press("label:Preview literal.txt");
   await app.waitFor("text:" + content);
@@ -4991,6 +5000,9 @@ test("conversation file previews render Markdown and preserve literal text", asy
   expect(rpcParams(app, "artifacts.read_text")).toEqual([
     { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
   ]);
+  await app.press("label:Close conversation files");
+  await app.waitFor("label:Open conversation files");
+  expect(app.shows("text:" + content)).toBe(false);
 });
 
 test("project chat reopens its bound workspace and opens a published document on demand", async () => {
