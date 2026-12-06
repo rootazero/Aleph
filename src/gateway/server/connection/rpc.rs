@@ -227,7 +227,7 @@ impl RpcExecutor {
                         if parsed.is_success() || applied_partial {
                             // A partial note mutation has already changed the file.
                             // Preserve its structured outcome for same-key retries.
-                            parsed.id = serde_json::Value::Null;
+                            parsed.id = None;
                             if let Ok(receipt) = serde_json::to_value(parsed) {
                                 slot.complete(receipt);
                             }

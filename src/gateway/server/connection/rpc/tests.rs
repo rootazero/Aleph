@@ -946,10 +946,15 @@ async fn panel_raw_delete_requires_bound_visible_owner() {
         let store = store.clone();
         move |request| {
             let store = store.clone();
-            Box::pin(async move { crate::gateway::handlers::memory::handle_delete(request, store).await })
+            Box::pin(async move {
+                crate::gateway::handlers::memory::handle_delete(request, store).await
+            })
         }
     });
-    let executor = executor(handlers, Arc::new(RateLimiter::new(RateLimitConfig::default())));
+    let executor = executor(
+        handlers,
+        Arc::new(RateLimiter::new(RateLimitConfig::default())),
+    );
     let owner = peer("u-alice");
     let bound_owner = bound_tests::bind(&owner).await;
     let foreign = bound_tests::bind(&peer("u-bob")).await;
@@ -962,21 +967,42 @@ async fn panel_raw_delete_requires_bound_visible_owner() {
     };
 
     let guest = peer("guest");
-    guest.connections.write().await.get_mut("guest").unwrap().caller_role = "guest".into();
+    guest
+        .connections
+        .write()
+        .await
+        .get_mut("guest")
+        .unwrap()
+        .caller_role = "guest".into();
     assert_eq!(
         invoke(&executor, &guest, request(1)).await["error"]["code"],
         AUTH_REQUIRED
     );
     let hidden = invoke(&executor, &foreign, request(2)).await;
-    assert_eq!(hidden["error"]["code"], INTERNAL_ERROR, "response: {hidden}");
-    assert_eq!(store.raw_owner(&record.id).await.unwrap().as_deref(), Some("main__u-alice"));
-    assert_eq!(invoke(&executor, &bound_owner, request(3)).await["result"]["ok"], true);
+    assert_eq!(
+        hidden["error"]["code"], INTERNAL_ERROR,
+        "response: {hidden}"
+    );
+    assert_eq!(
+        store.raw_owner(&record.id).await.unwrap().as_deref(),
+        Some("main__u-alice")
+    );
+    assert_eq!(
+        invoke(&executor, &bound_owner, request(3)).await["result"]["ok"],
+        true
+    );
     assert_eq!(store.raw_owner(&record.id).await.unwrap(), None);
-    assert_eq!(invoke(&executor, &foreign, request(4)).await["error"], hidden["error"]);
+    assert_eq!(
+        invoke(&executor, &foreign, request(4)).await["error"],
+        hidden["error"]
+    );
 
     // The existing authenticated CLI endpoint can still delete its own data.
     store.insert_raw_memory(&record).await.unwrap();
-    assert_eq!(invoke(&executor, &owner, request(5)).await["result"]["ok"], true);
+    assert_eq!(
+        invoke(&executor, &owner, request(5)).await["result"]["ok"],
+        true
+    );
 }
 
 #[tokio::test]
@@ -1077,10 +1103,7 @@ async fn checked_graph_writes_require_a_bound_caller_and_key() {
     ) else {
         panic!("expected a new slot");
     };
-    slot.complete(json!(JsonRpcResponse::success(
-        serde_json::Value::Null,
-        json!({"hit": 99}),
-    )));
+    slot.complete(json!(JsonRpcResponse::success(None, json!({"hit": 99}))));
     assert_eq!(
         invoke(&executor, &bound, foreign).await["error"]["code"],
         RESOURCE_NOT_FOUND
