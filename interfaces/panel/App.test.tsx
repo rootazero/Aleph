@@ -4461,9 +4461,9 @@ test("Capability groups show an empty state in the Gateway language", async () =
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
   let pending = [
-    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
-    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
-    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] } },
+    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 },
+    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
+    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
   ];
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
@@ -4482,7 +4482,9 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ overlay: "alerts" });
   await app.press("Allow once");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([{ id: "approval-one", decision: "allow-once" }]);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions).toEqual([{ id: "approval-one", decision: "allow-once", idempotency_key: decisions[0]?.idempotency_key }]);
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
   expect(app.shows("First fixture action")).toBe(false);
   expect(app.shows("Second fixture action")).toBe(true);
   await app.host.send("aleph.route.changed", { overlay: "more" });
@@ -7836,8 +7838,8 @@ test("chunks delivered before the send reply adopt only its run", async () => {
 
 test("Chat resolves only a current approval using Core’s offered decisions", async () => {
   const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
-    reason: "Fixture reason", allowed_decisions: ["deny"] } },
-  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] } }];
+    reason: "Fixture reason", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
+  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 }];
   const { handlers } = chatGateway({
     "exec.approvals.pending": () => ({ pending: [...pending] }),
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
