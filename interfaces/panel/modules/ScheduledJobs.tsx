@@ -79,14 +79,21 @@ function loadMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
+export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void; initialAgentId?: string | null }) {
   const { sdk } = props;
   const jobs = signal<Job[] | null>(null);
   const selected = signal<Job | null>(null);
   const runs = signal<Run[] | null>(null);
   const loading = signal(false);
   const saving = signal(false);
-  const editor = signal<{ job: Job | null } | null>(null);
+  const editor = signal<{ job: Job | null; initialAgentId?: string } | null>(null);
+  // A landing agent belongs to the first new editor only; later editors start clean.
+  let landingAgent = props.initialAgentId ?? null;
+  const openNewEditor = () => {
+    const initialAgentId = landingAgent ?? undefined;
+    landingAgent = null;
+    editor.set({ job: null, initialAgentId });
+  };
   const confirmingDelete = signal(false);
   const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
@@ -237,7 +244,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         <If when={selected()} else={<View class="gap-2">
           <Text class="font-semibold text-foreground">Scheduled jobs</Text>
           <If when={jobs() != null}>
-            <Button onPress={() => editor.set({ job: null })} disabled={loading()}><Text>New scheduled job</Text></Button>
+            <Button onPress={openNewEditor} disabled={loading()}><Text>New scheduled job</Text></Button>
           </If>
           <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
           <Each of={jobs() ?? []} key={(job) => job.id}>
@@ -301,7 +308,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         </If>
       </Scroll>
     </View>}>
-      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} readJobs={readJobs}
+      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} initialAgentId={view().initialAgentId} readJobs={readJobs}
         onCancel={(reload) => {
           editor.set(null);
           if (reload) {

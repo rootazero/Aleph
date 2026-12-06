@@ -1,4 +1,4 @@
-import { List, signal, Text, View } from "nsh";
+import { horizontalSizeClass, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
@@ -46,8 +46,26 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
   const page = signal<"overview" | "settings" | "files" | "skills" | "channels" | "teams">("overview");
+  const linkError = signal<string | null>(null);
   let detailRead = 0;
   let rosterRead = 0;
+
+  // Workflow links only move the shell between workspaces it already owns.
+  function openSessions(agent: AgentSummary) {
+    linkError.set(null);
+    // A compact screen shows the standalone list; a wide screen keeps the conversation open.
+    const target = horizontalSizeClass() === "compact" ? "aleph:sessions" : "aleph:chat";
+    if (!sdk.navigate(target, { filter_agent_id: agent.id })) {
+      linkError.set(label("会话工作区不可用。", "The sessions workspace is unavailable."));
+    }
+  }
+
+  function openDashboard(agent: AgentSummary, section: "jobs" | "trace") {
+    linkError.set(null);
+    if (!sdk.navigate("aleph:overview", { section, agent_id: agent.id })) {
+      linkError.set(label("概览工作区不可用。", "The Dashboard workspace is unavailable."));
+    }
+  }
 
   async function open(agent: AgentSummary | null) {
     const read = ++detailRead;
@@ -166,6 +184,14 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       ]} />
       <If when={page() === "overview"}>
         <View class="gap-2">
+          <View class="flex-row flex-wrap gap-2">
+            <Button onPress={() => openSessions(agent())}><Text>{label("智能体会话", "Agent sessions")}</Text></Button>
+            <Button onPress={() => openDashboard(agent(), "jobs")}><Text>{label("智能体计划任务", "Agent scheduled jobs")}</Text></Button>
+            <Button onPress={() => openDashboard(agent(), "trace")}><Text>{label("智能体追踪", "Agent trace")}</Text></Button>
+          </View>
+          <If when={linkError()}>
+            {(message) => <Text class="text-destructive">{message()}</Text>}
+          </If>
           <AgentManage sdk={sdk} agent={agent()} onChanged={() => { void open(null); void refresh(); }} />
           <If when={detailFailed()}>
             <Text class="text-destructive">Agent details are unavailable.</Text>
