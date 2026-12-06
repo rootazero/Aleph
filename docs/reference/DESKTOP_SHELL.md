@@ -14,6 +14,10 @@ The Local shell checks `/ready` after the Gateway binds. Local uses Desktop IPC 
 
 原生 Local 的 Chat → Browser 通过 Desktop IPC 打开操作员浏览工作区，页面由 Browser Provider 中的 Obscura 或 Chromium 渲染，NSH 呈现画面与转发输入。 / Chat → Browser on native Local opens the operator workspace over Desktop IPC. Obscura or Chromium renders pages under Browser Provider ownership, and NSH presents frames and forwards input. [Browser Provider](BROWSER_PROVIDER.md#桌面浏览工作区--desktop-browser-workspace)
 
+## 浏览器设置 / Browser settings
+
+Settings → Browser 在原生 Local 的 Desktop IPC 与同源 Gateway Web v1 上共用 NSH 页面。页面自动读取设置，分组呈现默认模式、Playwright CLI、Chrome DevTools 和安全选项，逐字段保存并显示 Gateway 的保存与重启状态。缺少运行时时可直接打开 Settings → Runtimes。 / Settings → Browser shares one NSH screen across native Local Desktop IPC and same-origin Gateway Web v1. It loads settings on entry, groups default mode, Playwright CLI, Chrome DevTools, and security, and saves one field at a time. The screen displays the Gateway's save and restart status and links to Settings → Runtimes when dependencies are missing. [Browser Provider](BROWSER_PROVIDER.md#panel-浏览器设置--panel-browser-settings)
+
 ## 系统集成 / Native integration
 
 | 功能 / Feature | 入口与行为 / Entry point and behavior |
