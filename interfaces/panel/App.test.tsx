@@ -4587,7 +4587,7 @@ test("Agent directory serializes writes through acknowledged roster reconciliati
     expect(app.enabled("Save Agent settings")).toBe(false);
     expect(app.enabled("label:Change default agent")).toBe(false);
     const selection = app.press("label:Open agent Main Agent");
-    await app.waitFor("Workspace files · 0");
+    await app.waitUntil(() => app.shows("main") && app.accessibility("label:Open agent Main Agent")?.selected === true);
     const page = app.press("label:Agent teams");
     await app.waitFor("No team memberships");
     hold = false;
@@ -4624,7 +4624,7 @@ test("Agent directory reconciles acknowledged delete after detail unmount and pr
   try {
     await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
     const navigation = app.press("label:Open agent Main Agent");
-    await app.waitFor("Workspace files · 0");
+    await app.waitUntil(() => app.shows("main") && app.accessibility("label:Open agent Main Agent")?.selected === true);
     const page = app.press("label:Agent teams");
     await app.waitFor("No team memberships");
     release();
