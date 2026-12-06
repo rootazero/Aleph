@@ -20,15 +20,16 @@ Historical workflows are traced to `4cc118298a232ae0f442c85806f3aec70f9b0106`. T
 | 聊天、思考和用量 / Chat, thought and usage | 会话、分栏、输入、用量和已完成思考可查。 / Conversations, panes, composition, usage, and completed thoughts. | Chat 复用共享输入样式，Context 明细使用阻尼弹簧。水瓶颜色跟随主题，读取 Core 实测分项和模型窗口。未知窗口、零占用和超额占用由 NSH 测试覆盖。ThoughtReader 保留原文、翻译、双语及取消请求。 / Chat uses shared field styling and a damped spring for context details. The vial follows the theme and reads measured usage and model capacity from Core. NSH tests cover unknown, zero, and over-capacity inputs. ThoughtReader supports original text, translation, bilingual display, and cancellation. [Chat](../../interfaces/panel/modules/Chat.tsx) · [Vial](../../interfaces/panel/modules/chat/ContextVial.tsx) |
 | Overview 与 Jobs | 健康、统计、定时任务及最近运行。 / Health, statistics, schedules, and recent runs. | Overview 从与 Jobs 相同的 Core 方法读取，最多八项任务，各取最近 20 次，按从旧到新显示。历史全局活动计数没有等价的作用域契约，旧 Restart 实际使用 shutdown。 / Overview uses the same Core methods as Jobs for up to eight jobs, with up to 20 runs per job in chronological order. The historical activity counter has no equivalent scoped contract, and the old Restart action called shutdown. [Overview](../../interfaces/panel/modules/Overview.tsx) · [Scheduled Jobs](../../interfaces/panel/modules/ScheduledJobs.tsx) |
 | Agent | 目录和 `/agents/{id}/{tab}` 详情。 / Directory and detail links. | Web 支持直达、刷新、前进、后退。在可见名单中找不到的 Agent 返回目录。文件浏览和编辑沿用 Agents 工作区。 / Web supports direct links, reload, and browser history. An agent outside the visible roster falls back to the directory. File browsing and editing use the existing workspace. [Agents](../../interfaces/panel/modules/Agents.tsx) · [Web host](../../interfaces/panel/web/host.js) |
-| Teams | 看板筛选、任务状态操作、确认和解散。 / Board filters, task transitions, confirmation, and disbanding. | 按标题、负责人和状态过滤。详情按钮调用现有 Core 操作并等待作用域回读，解散有确认。当前 Core 禁止运行中直接暂停。旧跨列拖放的效果由详情键盘操作提供，拖放手势仍有差异。 / Filter by title, owner, and status. Detail actions invoke existing Core operations and wait for scoped readback. Disbanding requires confirmation. Core forbids direct pause from an in-progress task. Keyboard actions provide the supported transitions while the original cross-column drag gesture remains open. [Teams](../../interfaces/panel/modules/Teams.tsx) · [Team details](../../interfaces/panel/modules/TeamDetails.tsx) |
+| Teams | 看板筛选、任务状态操作、确认和解散。 / Board filters, task transitions, confirmation, and disbanding. | 宽屏按状态分列，窄屏保留列表。两者按标题、负责人和状态过滤。详情按钮调用现有 Core 操作并等待作用域回读，解散有确认。当前 Core 禁止运行中直接暂停。详情支持键盘迁移，跨列拖放仍有差异。 / Wide screens group tasks into status columns and compact screens retain the list. Both filter by title, owner, and status. Detail actions invoke existing Core operations and wait for scoped readback. Disbanding requires confirmation. Core forbids direct pause from an in-progress task. Keyboard actions support transitions from task details. The cross-column drag gesture remains open. [Teams](../../interfaces/panel/modules/Teams.tsx) · [Team details](../../interfaces/panel/modules/TeamDetails.tsx) |
 | Memory 与 Vault | 星图、纠正记录、作用域选择、选取、导出和删除。 / Graph, corrections, scope selection, export, and deletion. | 原始记录和笔记使用独立选集，均可在同一 Agent 范围内跨页选择。Markdown 最多 50 条完整记录。删除按已挂载的权限和返回的记录地址逐条回读，保留失败项。事实继续使用现有 JSON 导出。 / Raw records and notes have separate selections that persist across pages within the agent scope. A Markdown export includes up to 50 complete records. Deletion uses the mounted permissions and each returned record address. Failed items remain selected. Facts retain the existing JSON export. [Memory Nebula](../../interfaces/panel/modules/MemoryNebula.tsx) · [Vault](../../interfaces/panel/modules/MemoryVault.tsx) |
 | Projects 与工作区 / Projects and workspaces | 目录、文件、详情、成员及内嵌项目对话。 / Directory, files, detail, members, and inline project chat. | 共用标题、列表行和控件。项目变更通过授权事件触发回读，保留打开的页和草稿。项目房间由 Core 分配，在 Chat 打开并提供返回同一项目的操作。原内嵌布局仍有差异。 / Shared headers, rows, and controls. Authorized project events trigger readback while retaining the open section and draft. A Core-assigned project room opens in Chat and offers a return to the same project. The former embedded layout still differs. [Projects](../../interfaces/panel/modules/Projects.tsx) · [Project workspace](../../interfaces/panel/modules/ProjectWorkspace.tsx) |
 | 其余模块与独立宿主 / Other modules and standalone hosts | 浏览器 Viewer、终端、扩展、画布、执行和审批。 / Browser Viewer, terminal, extensions, canvas, execution, and approvals. | 现役 NSH 入口及权限由各自模块和路由维护。Panel 回归套件覆盖其通用入口，本轮没有逐项重放所有历史操作，也没有覆盖 Linux 或 Windows 原生 UI。 / Existing NSH entries and permissions are managed by their modules and routes. The Panel regression suite exercises shared entries. This round did not replay every historical action or exercise the native UI on Linux or Windows. [桌面宿主 / Desktop shell](DESKTOP_SHELL.md) · [功能定位 / Feature locator](FEATURE_LOCATOR.md) |
 
 ## 实机验收 / Live verification
 
-- `just panel-tsx-test` 通过 375 项 NSH 测试、52 项 Web 宿主测试及 `nsh check`。原生包和 Gateway Web 包均打包成功。 / `just panel-tsx-test` passed 375 NSH tests, 52 Web host tests, and `nsh check`. Both packages built successfully.
+- `just panel-tsx-test` 通过 376 项 NSH 测试、52 项 Web 宿主测试及 `nsh check`。原生包和 Gateway Web 包均打包成功。 / `just panel-tsx-test` passed 376 NSH tests, 52 Web host tests, and `nsh check`. Both packages built successfully.
 - macOS NSH Shell 和配对 Chrome 使用隔离 Gateway，验证外观、玻璃模式、字号、恢复和快捷键。还验证从桌面 Settings 打开 Alerts、离线 Chrome 外观和实际输入。 / Native macOS and paired Chrome with an isolated Gateway verified appearance, Glass mode, font scale, restore, and shortcuts. The replay also opened Alerts from desktop Settings, exercised offline Appearance in Chrome, and typed in the native composer. [Preferences QA](../../qa/nsh_prefs/README.md)
+- Chromium 在 1,100 px 验证看板状态列，在 390 px 验证紧凑列表，两种布局使用同一作用域。macOS 原生看板从侧栏打开 Teams，验证其他团队的任务不可见、开始任务后移入进行中列，且 Core 数据库记录为 `in_progress`。 / Chromium verified wide columns at 1,100 px and a compact list at 390 px with the same scope. The native macOS replay opened Teams from the sidebar, checked that the foreign team task was hidden, and verified that Start moved the task into the in-progress column and persisted `in_progress` in Core. [Task observation QA](../../qa/nsh_s2_shell/README.md)
 - Chrome 390 px 验证 Agent 书签、团队任务可见性、搜索及状态迁移、解散回读、Vault Markdown 下载和删除回读、项目名称事件回读、Overview Cron 趋势，以及聊天历史恢复后显示 `112 / 512,000`。 / Chrome at 390 px covered agent bookmarks, task visibility, search and transitions, disband readback, Vault Markdown download and deletion readback, project rename event readback, Overview Cron history, and `112 / 512,000` usage after restoring chat history. [Gateway Web QA](../../qa/nsh_s2_shell/README.md)
 - Settings 全页导航在原生 macOS 和 Chrome 两种视口（1,100 px 与 390 px）各验证 25 页。原生使用侧栏操作，Chrome 使用书签路由。 / The Settings inventory reached all 25 pages on native macOS and in both Chrome viewports (1,100 px and 390 px). The native run used the sidebar. Chrome used bookmark routes. [Settings route replay](../../qa/nsh_prefs/settings_routes.py)
 - Chrome 流式聊天回放观察到 188 个中间滚动位置。用户向上停留时，同一条消息在追加内容前后的纵坐标均为 37.75 px，点击返回最新消息也通过。 / The Chrome streaming replay observed 188 intermediate scroll offsets. While scrolled back, the same message stayed at 37.75 px before and after new content arrived. Jumping to the latest message also passed. [Streaming replay](../../qa/nsh_s3_chat/README.md)
@@ -40,11 +41,11 @@ Historical workflows are traced to `4cc118298a232ae0f442c85806f3aec70f9b0106`. T
 
 | 指标 / Metric | 基线 / Baseline | 候选 / Candidate |
 | --- | ---: | ---: |
-| NSH 测试通过 / NSH tests passed | 369 | 375 |
+| NSH 测试通过 / NSH tests passed | 369 | 376 |
 | Web 宿主测试通过 / Web host tests passed | 52 | 52 |
-| Panel 源码物理行数 / Panel source lines | 33,335 | 33,857 |
-| 桌面 Bundle 字节 / Native bundle bytes | 13,592,961 | 13,832,457 |
-| Gateway Web 包字节 / Web package bytes | 22,249,665 | 22,246,116 |
+| Panel 源码物理行数 / Panel source lines | 33,335 | 33,891 |
+| 桌面 Bundle 字节 / Native bundle bytes | 13,592,961 | 13,851,006 |
+| Gateway Web 包字节 / Web package bytes | 22,249,665 | 22,247,446 |
 
 ## 性能对照 / Performance comparison
 
@@ -69,3 +70,21 @@ The table shows the variation between baseline runs. The repeated 100-session ba
 | ---: | ---: | ---: | ---: |
 | 100 | 331.21 / 7,832.03 | 7.67 / 14.34 | 455.52 / 534.41 |
 | 1,000 | 854.99 / 2,896.72 | 19.88 / 35.34 | 727.88 / 937.88 |
+
+宽屏看板加入后，最终 Web 包沿用同一 Chrome、固定 Gateway 和夹具，每项均取得 30 个成功样本。两种负载的新上下文启动中位数均高于前两组基线。切到 Chat 的尾部延迟介于两组基线之间。 / The final Web package with the wide board used the same Chrome, fixed Gateway, and fixtures and returned 30 successful samples per operation. Fresh-context startup median was higher than both baseline runs at each session count. The p95 for switching to Chat fell between the two baseline runs.
+
+| 最终包会话数 / Final package sessions | 切到 Chat / Switch to Chat | 筛选 / Filter | 新上下文到 Overview / Fresh context to Overview |
+| ---: | ---: | ---: | ---: |
+| 100 | 345.45 / 5,383.56 | 15.03 / 31.22 | 559.65 / 735.76 |
+| 1,000 | 857.82 / 1,862.78 | 16.61 / 35.62 | 747.02 / 871.50 |
+
+全量测试结束后，按基线 100、候选 100、基线 1,000、候选 1,000 的顺序串行复跑，继续复用相同 Chrome、Gateway 和各负载的夹具。两种负载的候选启动中位数均低于这次基线，100 条会话的三项 p95 均高于同轮基线。1,000 条会话的新上下文启动等待 `Gateway: healthy` 时，基线一次超时、候选两次超时，该行分别统计 29 和 28 个成功样本，其余每组 30 个。两轮最终包测量的启动中位数变化方向不同。 / After the full test suite finished, the same Chrome, Gateway, and fixtures ran serially in this order: baseline 100, candidate 100, baseline 1,000, candidate 1,000. Both candidate startup medians fell below this baseline. At 100 sessions, all three candidate p95 values exceeded their paired baseline. Waiting for `Gateway: healthy` during fresh-context startup at 1,000 sessions timed out once in baseline and twice in the candidate, leaving 29 and 28 successful samples respectively. All other groups had 30. The startup median moved in opposite directions across the final package comparisons.
+
+| 会话 / Sessions | 指标 / Metric | 串行基线 / Serial baseline | 串行候选 / Serial candidate |
+| ---: | --- | ---: | ---: |
+| 100 | 切到 Chat / Switch to Chat | 351.98 / 1,890.36 | 342.84 / 3,968.35 |
+| 100 | 筛选 / Filter | 18.30 / 54.62 | 16.36 / 92.88 |
+| 100 | 新上下文到 Overview / Fresh context to Overview | 805.97 / 1,051.20 | 759.95 / 1,316.18 |
+| 1,000 | 切到 Chat / Switch to Chat | 835.83 / 6,873.49 | 831.61 / 1,315.09 |
+| 1,000 | 筛选 / Filter | 11.99 / 26.53 | 8.92 / 20.46 |
+| 1,000 | 新上下文到 Overview / Fresh context to Overview | 517.41 / 795.18 | 487.81 / 683.86 |
