@@ -1,8 +1,9 @@
 import { List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
-import { AgentLinks } from "./AgentLinks";
+import { AgentLinks, readAgentBindings } from "./AgentLinks";
 import { AgentManage } from "./AgentManage";
 import { type AgentDefinition, AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
@@ -10,12 +11,15 @@ import { AgentSkills } from "./AgentSkills";
 type AgentSummary = {
   id: string;
   name: string | null;
+  emoji?: string | null;
   description: string | null;
   model: string | null;
   is_default: boolean;
 };
 
 type Roster = { agents: AgentSummary[] };
+const CATEGORIES = ["All", "Channel", "Standalone"] as const;
+type Category = (typeof CATEGORIES)[number];
 
 type AgentDetail = { definition: AgentDefinition; file_count: number };
 
@@ -24,9 +28,18 @@ function modelLabel(model: AgentDetail["definition"]["model"]) {
   return model ? `${model.provider} / ${model.model}` : "System default";
 }
 
-export function Agents(props: { sdk: PanelSdk }) {
+export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const { sdk } = props;
   const agents = signal<AgentSummary[] | null>(null);
+  const bindings = signal<Map<string, string[]> | null>(null);
+  const category = signal<Category>("All");
+  const directoryRows = (rows: AgentSummary[]) => {
+    const kind = category();
+    const channels = bindings();
+    if (!channels || kind === "All") return rows;
+    return rows.filter((agent) => Boolean(channels.get(agent.id)?.length) === (kind === "Channel"));
+  };
   const loading = signal(false);
   const failed = signal(false);
   const selected = signal<AgentSummary | null>(null);
@@ -52,10 +65,21 @@ export function Agents(props: { sdk: PanelSdk }) {
     }
   }
 
+  async function refreshBindings(read: number) {
+    bindings.set(null);
+    try {
+      const channels = await readAgentBindings(sdk);
+      if (read === rosterRead && sdk.active()) bindings.set(channels);
+    } catch {
+      if (read === rosterRead && sdk.active()) category.set("All");
+    }
+  }
+
   async function refresh() {
     const read = ++rosterRead;
     loading.set(true);
     failed.set(false);
+    void refreshBindings(read);
     try {
       const roster = (await sdk.invoke("agents.list")) as Roster;
       if (!Array.isArray(roster.agents)) throw new Error("Invalid Agent roster");
@@ -72,14 +96,20 @@ export function Agents(props: { sdk: PanelSdk }) {
   void refresh();
 
   const directory = (
-    <View class="flex-1 gap-3 p-4">
-      <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-lg font-semibold text-foreground">Agents</Text>
-        <Button onPress={refresh} disabled={loading()} accessibilityLabel="Refresh agents">
-          <Text>Refresh</Text>
+    <View class={PANEL_PAGE_BODY}>
+      <View class="flex-row items-center gap-2">
+        <Button onPress={refresh} disabled={loading()} accessibilityLabel={label("刷新智能体", "Refresh agents")}>
+          <Text>{label("刷新", "Refresh")}</Text>
         </Button>
       </View>
       <AgentManage sdk={sdk} onChanged={() => void refresh()} />
+      <If when={agents() !== null && bindings() !== null}>
+        <View class="flex-row flex-wrap gap-2">
+          <Each of={CATEGORIES}>{(kind) => <Button selected={category() === kind()}
+            accessibilityState={{ selected: category() === kind() }} class="selected:bg-sidebar-accent"
+            onPress={() => category.set(kind())}><Text>{kind()}</Text></Button>}</Each>
+        </View>
+      </If>
       <If when={failed()}>
         <Text class="text-destructive">Agent directory is unavailable.</Text>
       </If>
@@ -89,16 +119,19 @@ export function Agents(props: { sdk: PanelSdk }) {
       <If when={agents()}>
         {(rows) => (
           <List
-            each={rows()}
+            each={directoryRows(rows())}
             keyExtractor={(agent) => agent.id}
-            empty={<Text class="text-muted-foreground">No agents</Text>}
+            empty={<Text class="text-muted-foreground">{rows().length ? "No agents in this category" : "No agents"}</Text>}
             class="flex-1"
           >
             {(agent) => (
               <View class="gap-1 border-b border-border px-2 py-3">
                 <Button onPress={() => void open(agent())} accessibilityLabel={`Open agent ${agent().name || agent().id}`}>
-                  <Text class="font-semibold text-foreground">{agent().name || agent().id}</Text>
+                  <Text class="font-semibold text-foreground">{[agent().emoji, agent().name || agent().id].filter(Boolean).join(" ")}</Text>
                 </Button>
+                <If when={bindings()?.get(agent().id)?.length}>
+                  <Text class="text-muted-foreground">{bindings()?.get(agent().id)?.join(" · ")}</Text>
+                </If>
                 <If when={agent().is_default}>
                   <Text class="text-muted-foreground">Default agent</Text>
                 </If>
@@ -117,20 +150,20 @@ export function Agents(props: { sdk: PanelSdk }) {
   );
 
   return <If when={selected()} else={directory}>
-    {(agent) => <View class="flex-1 gap-3 p-4">
+    {(agent) => <View class={PANEL_PAGE_BODY}>
       <View class="flex-row items-center gap-3">
-        <Button onPress={() => void open(null)}><Text>All agents</Text></Button>
+        <Button onPress={() => void open(null)}><Text>{label("全部智能体", "All agents")}</Text></Button>
         <Text class="flex-1 text-lg font-semibold text-foreground">
           {detail()?.definition.name || agent().name || agent().id}
         </Text>
       </View>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Button onPress={() => page.set("overview")} accessibilityLabel="Agent overview"><Text>Overview</Text></Button>
-        <Button onPress={() => page.set("files")} accessibilityLabel="Agent workspace files"><Text>Files</Text></Button>
-        <Button onPress={() => page.set("skills")} accessibilityLabel="Agent skills"><Text>Skills</Text></Button>
-        <Button onPress={() => page.set("channels")} accessibilityLabel="Agent channels"><Text>Channels</Text></Button>
-        <Button onPress={() => page.set("teams")} accessibilityLabel="Agent teams"><Text>Teams</Text></Button>
-      </View>
+      <PanelTabs label={label("智能体详情", "Agent details")} select={page.set} selected={page() === "settings" ? "overview" : page()} items={[
+        { key: "overview", label: label("概览", "Overview"), accessibilityLabel: label("智能体概览", "Agent overview") },
+        { key: "files", label: label("文件", "Files"), accessibilityLabel: label("智能体工作区文件", "Agent workspace files") },
+        { key: "skills", label: label("技能", "Skills"), accessibilityLabel: label("智能体技能", "Agent skills") },
+        { key: "channels", label: label("通道", "Channels"), accessibilityLabel: label("智能体通道", "Agent channels") },
+        { key: "teams", label: label("团队", "Teams"), accessibilityLabel: label("智能体团队", "Agent teams") },
+      ]} />
       <If when={page() === "overview"}>
         <View class="gap-2">
           <AgentManage sdk={sdk} agent={agent()} onChanged={() => { void open(null); void refresh(); }} />

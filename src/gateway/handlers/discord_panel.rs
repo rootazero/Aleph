@@ -1,8 +1,7 @@
 //! Discord Control Plane Panel Handlers
 //!
-//! RPC handlers that bridge the Control Plane frontend (Leptos WASM) with
-//! the Discord REST API wrapper.  Each handler corresponds to one panel
-//! action in the Discord management UI.
+//! RPC handlers that connect the Panel to the selected Discord instance's
+//! REST client.
 //!
 //! Methods:
 //!
@@ -19,7 +18,7 @@ use tracing::debug;
 
 use crate::gateway::channel::{ChannelId, ChannelStatus};
 use crate::gateway::channel_registry::ChannelRegistry;
-use crate::gateway::interfaces::discord::api;
+use crate::gateway::interfaces::discord::{api, DiscordChannel};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 
 // ---------------------------------------------------------------------------
@@ -32,33 +31,43 @@ const DEFAULT_CHANNEL_ID: &str = "discord";
 /// Minimum acceptable length for a Discord bot token.
 const MIN_TOKEN_LENGTH: usize = 50;
 
-/// Check that a Discord channel exists in the registry and is connected.
-async fn require_connected_channel(
+/// Borrow the running instance's authenticated REST client without holding its lock over I/O.
+async fn connected_discord_http(
     registry: &ChannelRegistry,
-    channel_id_str: &str,
-) -> Result<(), (i32, String)> {
-    let channel_id = ChannelId::new(channel_id_str);
-    match registry.get(&channel_id).await {
-        Some(channel_arc) => {
-            let channel = channel_arc.read().await;
-            if channel.status() != ChannelStatus::Connected {
-                Err((
-                    INTERNAL_ERROR,
-                    format!(
-                        "Discord channel '{}' is not connected (status: {:?})",
-                        channel_id_str,
-                        channel.status(),
-                    ),
-                ))
-            } else {
-                Ok(())
-            }
-        }
-        None => Err((
-            INVALID_PARAMS,
-            format!("Channel '{channel_id_str}' not found in registry"),
-        )),
+    instance_id: &str,
+) -> Result<Arc<serenity::http::Http>, (i32, String)> {
+    let handle = registry
+        .get(&ChannelId::new(instance_id))
+        .await
+        .ok_or_else(|| {
+            (
+                INVALID_PARAMS,
+                format!("Channel '{instance_id}' not found in registry"),
+            )
+        })?;
+    let channel = handle.read().await;
+    let discord = channel
+        .as_any()
+        .and_then(|adapter| adapter.downcast_ref::<DiscordChannel>())
+        .ok_or_else(|| {
+            (
+                INVALID_PARAMS,
+                format!("Channel '{instance_id}' is not a Discord instance"),
+            )
+        })?;
+    let status = channel.status();
+    if status != ChannelStatus::Connected {
+        return Err((
+            INTERNAL_ERROR,
+            format!("Discord channel '{instance_id}' is not connected (status: {status:?})"),
+        ));
     }
+    discord.management_http().ok_or_else(|| {
+        (
+            INTERNAL_ERROR,
+            format!("Discord channel '{instance_id}' has no active REST client"),
+        )
+    })
 }
 
 /// Extract a string field from params, returning an error response on failure.
@@ -117,7 +126,8 @@ pub async fn handle_validate_token(request: JsonRpcRequest) -> JsonRpcResponse {
 
     match api::validate_token(token).await {
         Ok(identity) => {
-            let value = serde_json::to_value(&identity).unwrap_or(json!({}));
+            let mut value = serde_json::to_value(&identity).unwrap_or(json!({}));
+            value["bot_id_text"] = json!(identity.bot_id.to_string());
             JsonRpcResponse::success(request.id, value)
         }
         Err(e) => JsonRpcResponse::error(
@@ -145,26 +155,11 @@ pub async fn handle_list_guilds(
         .and_then(|p| param_str(p, "channel_id"))
         .unwrap_or(DEFAULT_CHANNEL_ID);
 
-    // Check channel exists and is connected
-    if let Err((code, msg)) = require_connected_channel(&registry, channel_id).await {
-        return JsonRpcResponse::error(request.id, code, msg);
-    }
-
-    debug!("Listing guilds for Discord channel '{}'", channel_id);
-
-    // Get bot token from environment
-    let token = match std::env::var("DISCORD_BOT_TOKEN") {
-        Ok(t) => t,
-        Err(_) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                "DISCORD_BOT_TOKEN environment variable not set",
-            );
-        }
+    let http = match connected_discord_http(&registry, channel_id).await {
+        Ok(http) => http,
+        Err((code, message)) => return JsonRpcResponse::error(request.id, code, message),
     };
-
-    let http = serenity::http::Http::new(&token);
+    debug!("Listing guilds for Discord channel '{}'", channel_id);
     match api::list_guilds(&http).await {
         Ok(guilds) => {
             let value: Vec<_> = guilds
@@ -216,29 +211,14 @@ pub async fn handle_list_channels(
         }
     };
 
-    // Check channel exists and is connected
-    if let Err((code, msg)) = require_connected_channel(&registry, channel_id).await {
-        return JsonRpcResponse::error(request.id, code, msg);
-    }
-
+    let http = match connected_discord_http(&registry, channel_id).await {
+        Ok(http) => http,
+        Err((code, message)) => return JsonRpcResponse::error(request.id, code, message),
+    };
     debug!(
         "Listing channels for guild {} via Discord channel '{}'",
         guild_id, channel_id,
     );
-
-    // Get bot token from environment
-    let token = match std::env::var("DISCORD_BOT_TOKEN") {
-        Ok(t) => t,
-        Err(_) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                "DISCORD_BOT_TOKEN environment variable not set",
-            );
-        }
-    };
-
-    let http = serenity::http::Http::new(&token);
     match api::list_channels(&http, guild_id).await {
         Ok(channels) => {
             let value: Vec<_> = channels
@@ -290,29 +270,14 @@ pub async fn handle_audit_permissions(
         }
     };
 
-    // Check channel exists and is connected
-    if let Err((code, msg)) = require_connected_channel(&registry, channel_id).await {
-        return JsonRpcResponse::error(request.id, code, msg);
-    }
-
+    let http = match connected_discord_http(&registry, channel_id).await {
+        Ok(http) => http,
+        Err((code, message)) => return JsonRpcResponse::error(request.id, code, message),
+    };
     debug!(
         "Auditing permissions for guild {} via Discord channel '{}'",
         guild_id, channel_id,
     );
-
-    // Get bot token from environment
-    let token = match std::env::var("DISCORD_BOT_TOKEN") {
-        Ok(t) => t,
-        Err(_) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                "DISCORD_BOT_TOKEN environment variable not set",
-            );
-        }
-    };
-
-    let http = serenity::http::Http::new(&token);
     match api::audit_guild_permissions(&http, guild_id).await {
         Ok(audit) => {
             let value = serde_json::to_value(&audit).unwrap_or(json!({}));
@@ -387,6 +352,35 @@ mod tests {
         let res = handle_list_guilds(req, registry).await;
         assert!(res.is_error());
         assert!(res.error.unwrap().message.contains("not found"));
+    }
+
+    #[tokio::test]
+    async fn discord_management_requires_the_selected_instances_running_client() {
+        use crate::gateway::channel::Channel;
+        use crate::gateway::interfaces::discord::DiscordConfig;
+
+        let registry = ChannelRegistry::new();
+        let config = DiscordConfig {
+            bot_token: "test_token_that_is_long_enough_to_pass_validation_check".into(),
+            ..Default::default()
+        };
+        let mut other = DiscordChannel::for_test("discord", config.clone());
+        other.start().await.unwrap();
+        registry.register(Box::new(other)).await;
+        registry
+            .register(Box::new(DiscordChannel::for_test("team.alpha", config)))
+            .await;
+
+        let error = connected_discord_http(&registry, "team.alpha")
+            .await
+            .err()
+            .unwrap();
+        assert!(error.1.contains("'team.alpha' is not connected"));
+        let error = connected_discord_http(&registry, "discord")
+            .await
+            .err()
+            .unwrap();
+        assert!(error.1.contains("'discord' has no active REST client"));
     }
 
     // -- list_channels --------------------------------------------------------

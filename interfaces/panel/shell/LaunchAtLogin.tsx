@@ -1,5 +1,6 @@
-import { cleanup, host, platform, signal, Text, View } from "nsh";
+import { cleanup, host, platform, signal, Text } from "nsh";
 import { Button } from "nsh/base";
+import { SettingsGroup, SettingsRow } from "./SettingsControls";
 
 type AutostartStatus =
   | { status: "enabled" | "disabled" | "requires_approval" | "failed" }
@@ -48,10 +49,9 @@ export function LaunchAtLogin(props: { chinese: () => boolean }) {
   const canSet = () => status()?.status === "enabled" || status()?.status === "disabled" || status()?.status === "requires_approval";
   const turnOn = () => status()?.status === "disabled";
 
-  return <View class="gap-2 rounded-(--radius) border border-border bg-card p-4">
-    <Text class="text-lg text-foreground">{text("Launch at login", "开机启动")}</Text>
+  return <SettingsGroup title={text("Launch at login", "开机启动")}>
     <Text class="text-sm text-muted-foreground">{message()}</Text>
-    <View class="flex-row flex-wrap gap-2">
+    <SettingsRow>
       <If when={canSet()}>
         <Button disabled={pending() !== null} onPress={() => void request(turnOn())}>
           <Text>{turnOn() ? text("Turn on launch at login", "开启开机启动") : text("Turn off launch at login", "关闭开机启动")}</Text>
@@ -62,6 +62,6 @@ export function LaunchAtLogin(props: { chinese: () => boolean }) {
           <Text>{text("Read launch at login status", "重新读取开机启动状态")}</Text>
         </Button>
       </If>
-    </View>
-  </View>;
+    </SettingsRow>
+  </SettingsGroup>;
 }

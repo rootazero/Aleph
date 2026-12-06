@@ -14,7 +14,7 @@ type Worker = {
 };
 const workerKey = (worker: Worker) => JSON.stringify([worker.harness_id, worker.cwd, worker.session_name]);
 
-export function TeamWorkers(props: { sdk: PanelSdk; onClose: () => void }) {
+export function TeamWorkers(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const workers = signal<Worker[]>([]);
   const pending = signal(false);
@@ -88,8 +88,6 @@ export function TeamWorkers(props: { sdk: PanelSdk; onClose: () => void }) {
 
   return <View class="flex-1 gap-3">
     <View class="flex-row flex-wrap gap-2 items-center">
-      <Button onPress={props.onClose}><Text>All teams</Text></Button>
-      <Text class="flex-1 text-lg text-foreground">ACP Workers</Text>
       <Button disabled={pending()} onPress={() => void refresh()}><Text>Refresh ACP workers</Text></Button>
     </View>
     <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>

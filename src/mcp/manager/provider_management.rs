@@ -18,13 +18,21 @@ use crate::{
     thinker::prompt_layer::McpServerInstruction,
 };
 
-impl ProviderManager {
-    pub(super) async fn save_definition(&self, config: McpManagerConfig) -> Result<(), String> {
-        config.validate()?;
-        let _mutation = self.mutation.lock().await;
+pub(crate) struct PersistedDefinitions<'a> {
+    manager: &'a ProviderManager,
+    _guard: tokio::sync::RwLockWriteGuard<'a, ()>,
+}
+
+impl PersistedDefinitions<'_> {
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.manager.definitions().get(id).is_some()
+    }
+
+    pub(crate) async fn save(&self, config: McpManagerConfig) -> Result<(), String> {
+        let manager = self.manager;
         let id = &config.id;
         let replacing = {
-            let definitions = self.definitions();
+            let definitions = manager.definitions();
             match definitions.get(id) {
                 Some(row) if row.owner != DefinitionOwner::Persisted => {
                     return Err("MCP server ID is owned by a transient definition".into());
@@ -33,30 +41,53 @@ impl ProviderManager {
                 None => false,
             }
         };
-        if replacing {
-            self.stop_server_locked(id).await?;
-        }
-        let mut stored = self.config.lock().await;
+        let mut stored = manager.config.lock().await;
         let mut candidate = stored.clone();
         candidate.upsert_server(config.clone());
         candidate
-            .save(&self.config_path)
+            .save(&manager.config_path)
             .await
             .map_err(|error| error.to_string())?;
         *stored = candidate;
         drop(stored);
+
+        // Failed persistence must not tear down the current connection. Once
+        // the definition is durable, a cleanup error cannot undo the edit.
+        if replacing {
+            if let Err(error) = manager.stop_server_locked(id).await {
+                tracing::warn!(server_id = %id, %error, "Failed to retire replaced MCP connection");
+            }
+        }
         let event = McpManagerEvent::ServerAdded {
             server_id: id.clone(),
             server_name: config.name.clone(),
         };
-        self.definitions()
-            .insert(config, DefinitionOwner::Persisted)?;
-        let _ = self.events.send(event);
+        // All definition writers acquire the same mutation lock, so ownership
+        // still agrees with the check above after persistence and cleanup.
+        manager
+            .definitions()
+            .insert(config, DefinitionOwner::Persisted)
+            .expect("persisted MCP definition ownership checked under mutation lock");
+        let _ = manager.events.send(event);
         Ok(())
+    }
+}
+
+impl ProviderManager {
+    pub(super) async fn lock_persisted_definitions(&self) -> PersistedDefinitions<'_> {
+        PersistedDefinitions {
+            manager: self,
+            _guard: self.mutation.write().await,
+        }
+    }
+
+    pub(super) async fn save_definition(&self, config: McpManagerConfig) -> Result<(), String> {
+        config.validate()?;
+        self.lock_persisted_definitions().await.save(config).await
     }
 
     pub(super) async fn remove_definition(&self, id: &str) -> Result<(), String> {
-        let _mutation = self.mutation.lock().await;
+        let _mutation = self.mutation.write().await;
         let owner = DefinitionOwner::Persisted;
         let mut stored = self.config.lock().await;
         let mut candidate = stored.clone();
@@ -80,7 +111,7 @@ impl ProviderManager {
         scope: ScopeKey,
     ) -> Result<Uuid, String> {
         config.validate()?;
-        let _mutation = self.mutation.lock().await;
+        let _mutation = self.mutation.write().await;
         let token = Uuid::new_v4();
         let event = McpManagerEvent::ServerAdded {
             server_id: config.id.clone(),
@@ -98,7 +129,7 @@ impl ProviderManager {
         scope: ScopeKey,
         token: Uuid,
     ) -> Result<(), String> {
-        let _mutation = self.mutation.lock().await;
+        let _mutation = self.mutation.write().await;
         self.remove_locked(id, &DefinitionOwner::Transient { scope, token })
             .await
     }
@@ -122,7 +153,7 @@ impl ProviderManager {
 
     pub(super) async fn start_server(self: &Arc<Self>, id: &str) -> Result<(), String> {
         let attempt = {
-            let _mutation = self.mutation.lock().await;
+            let _mutation = self.mutation.write().await;
             self.start(id, &PluginAccess::LocalOperator, true)
                 .ok_or("MCP server is unavailable")?
         };
@@ -137,7 +168,7 @@ impl ProviderManager {
     }
 
     pub(super) async fn stop_server(&self, id: &str) -> Result<(), String> {
-        let _mutation = self.mutation.lock().await;
+        let _mutation = self.mutation.write().await;
         self.stop_server_locked(id).await
     }
 

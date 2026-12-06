@@ -1,7 +1,8 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Input, Radio, RadioGroup, Switch } from "nsh/base";
+import { Input, Radio, RadioGroup, Switch } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
+import { SettingsButton, SettingsGroup } from "./SettingsControls";
 import { RpcError, type ConnectionState, type PanelSdk } from "./sdk";
 
 type Writable = {
@@ -55,8 +56,6 @@ const LABELS: Record<TextField | Flag, Copy> = {
 };
 const BOUNDS = { nav_timeout_secs: [5, 300], action_timeout_secs: [1, 60] } as const;
 const SECURITY = ["block_private", "block_secrets_in_url", "block_secrets_in_input", "redact_secrets_in_content"] as const;
-const GROUP = "gap-3 rounded-(--radius) border border-border bg-card p-4";
-const HEADING = "font-semibold text-foreground";
 const MUTED = "text-sm text-muted-foreground";
 
 const formatDraft = (value: number | string[]) => Array.isArray(value) ? value.join("\n") : String(value);
@@ -227,7 +226,8 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean })
   const feedback = (field: Field) => <If when={edits()[field]}>{edit => <View class="gap-1">
     <Text class={MUTED} accessibilityLiveRegion="polite">{message(edit())}</Text>
     <If when={action(edit())}>{(act) =>
-      <Button class={PANEL_CONTROL} onPress={() => act()()}><Text>{edit().kind === "refused" ? t("Retry save", "重试保存") : t("Check again", "再次回读")}</Text></Button>
+      <SettingsButton onPress={() => act()()}
+        label={edit().kind === "refused" ? t("Retry save", "重试保存") : t("Check again", "再次回读")} />
     }</If>
   </View>}</If>;
   const choices = <K extends "default_driver" | "devtools_profile",>(field: K, heading: string,
@@ -270,17 +270,19 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean })
     <Text class={MUTED}>{t("Choose how Aleph opens browsers and which network destinations it can access.", "选择 Aleph 打开浏览器的方式，以及可以访问的网络目标。")}</Text>
     <If when={!settings()}>
       <Text class={MUTED} accessibilityLiveRegion="polite">{readError() ?? t("Loading browser settings…", "正在读取浏览器设置…")}</Text>
-      <If when={readError() && connected()}><Button class={PANEL_CONTROL} onPress={() => void load()}><Text>{t("Retry loading", "重试读取")}</Text></Button></If>
+      <If when={readError() && connected()}>
+        <SettingsButton onPress={() => void load()} label={t("Retry loading", "重试读取")} />
+      </If>
     </If>
     <If when={settings()}>
-      <View class={GROUP}>
-        <Text class={HEADING}>{t("Default browser mode", "默认浏览器模式")}</Text>
+      <SettingsGroup title={t("Default browser mode", "默认浏览器模式")} gap="gap-3">
         {choices("default_driver", t("Default browser mode", "默认浏览器模式"), DRIVERS)}
         <Text class={MUTED} accessibilityLiveRegion="polite">{verdict().message}</Text>
-        <If when={verdict().link}><Button class={PANEL_CONTROL} onPress={() => sdk.navigateSection("runtimes")}><Text>{t("Open Runtimes", "打开运行时")}</Text></Button></If>
-      </View>
-      <View class={GROUP}>
-        <Text class={HEADING}>{t("Playwright CLI engine", "Playwright CLI 引擎")}</Text>
+        <If when={verdict().link}>
+          <SettingsButton onPress={() => sdk.navigateSection("runtimes")} label={t("Open Runtimes", "打开运行时")} />
+        </If>
+      </SettingsGroup>
+      <SettingsGroup title={t("Playwright CLI engine", "Playwright CLI 引擎")} gap="gap-3">
         {toggle("headless")}
         <If when={settings()?.headless_shadowed_by?.length}>
           <Text class={MUTED}>{t(`These profiles override headless mode: ${settings()?.headless_shadowed_by?.join(", ")}`,
@@ -288,18 +290,16 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean })
         </If>
         {input("nav_timeout_secs")}
         {input("action_timeout_secs")}
-      </View>
-      <View class={GROUP}>
-        <Text class={HEADING}>{t("DevTools profile", "DevTools 配置")}</Text>
+      </SettingsGroup>
+      <SettingsGroup title={t("DevTools profile", "DevTools 配置")} gap="gap-3">
         {choices("devtools_profile", t("DevTools profile", "DevTools 配置"), PROFILES)}
-      </View>
-      <View class={GROUP}>
-        <Text class={HEADING}>{t("Security", "安全")}</Text>
+      </SettingsGroup>
+      <SettingsGroup title={t("Security", "安全")} gap="gap-3">
         <Each of={SECURITY}>{field => toggle(field())}</Each>
         <Text class={MUTED}>{t("Enter one domain per line.", "每行输入一个域名。")}</Text>
         {input("blocked_domains", true)}
         {input("allowed_domains", true)}
-      </View>
+      </SettingsGroup>
     </If>
   </View>;
 }

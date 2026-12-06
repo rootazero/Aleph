@@ -86,7 +86,7 @@ const BOOKMARK_READS = new Map([
   ['#/settings/acp', 'config.get:acp'],
   ['#/settings/behavior', 'behavior_config.get'],
   ['#/settings/browser', 'browser_config.get'],
-  ['#/settings/channels', 'config.get:channels'],
+  ['#/settings/channels', 'channels.list'],
   ['#/settings/channels/discord', 'config.get:channels'],
   ['#/settings/channels/voice_call', 'config.get:channels'],
   ['#/settings/embedding-providers', 'embedding_providers.list'],
@@ -527,38 +527,62 @@ async function verifyMcpSettings(page, browser, options) {
   const route = '/settings/mcp/';
   const canonical = `${fixture.origin}/v1/panel/#/settings/mcp`;
   const paths = [];
+  const calls = [];
   page.on('request', request => paths.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const { method } = JSON.parse(payload.subarray(4));
+      if (method?.startsWith('mcp_config.') || method === 'capabilities.settings.list') calls.push(method);
+    });
+  });
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(canonical);
   const button = name => page.getByRole('button', { name, exact: true });
-  const field = name => page.getByLabel(name, { exact: true });
+  const field = name => page.getByLabel(name, { exact: true }).and(page.locator('input, textarea'));
   const id = 'nsh-mcp-fixture';
   const row = button(`Open MCP server ${id}`);
   await button('New MCP server').click();
-  await field('Server name').fill(id);
-  await field('Command').fill('/usr/bin/true');
+  await expect(page.getByRole('dialog', { name: 'Create MCP server' })).toBeVisible();
+  const serverName = field('Server name');
+  await serverName.pressSequentially(id);
+  await expect(serverName).toHaveValue(id);
+  await expect(serverName).toBeFocused();
+  await expect(page.getByRole('dialog', { name: 'Create MCP server' })).toHaveCount(1);
+  await field('Command').fill('fixture');
   await field('Arguments').fill('--initial');
-  await button('Start automatically').click();
+  await page.getByRole('checkbox', { name: 'Discover automatically', exact: true }).click();
   await button('Add environment variable').click();
   await field('Environment key 1').fill('FIXTURE_TOKEN');
   await field('Environment value 1').fill('synthetic-fixture-value');
   await button('Save MCP server').click();
+  await expect(page.getByRole('dialog', { name: 'Create MCP server' })).toHaveCount(0);
+  const usage = page.getByText(/^3 calls(?: ·|$)/);
   await expect(row).toBeVisible();
+  await expect(usage).toBeVisible();
   await row.click();
+  await expect(page.getByRole('dialog', { name: `Edit ${id}` })).toBeVisible();
   await expect(field('Arguments')).toHaveValue('--initial');
   await expect(field('Environment key 1')).toHaveValue('FIXTURE_TOKEN');
   await expect(field('Environment value 1')).toHaveValue('');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: `Edit ${id}` })).toHaveCount(0);
+  await row.click();
   await field('Arguments').fill('--updated');
   await button('Save MCP server').click();
   await expect(button('New MCP server')).toBeEnabled();
   await page.reload();
+  await expect(usage).toBeVisible();
   await row.click();
   await expect(field('Arguments')).toHaveValue('--updated');
   await expect(field('Environment key 1')).toHaveValue('FIXTURE_TOKEN');
   await expect(field('Environment value 1')).toHaveValue('');
   await button('Remove MCP server').click();
+  await expect(page.getByRole('alertdialog', { name: `Remove ${id}?` })).toBeVisible();
   await button('Cancel removal').click();
-  await expect(row).toBeVisible();
+  await expect(page.getByRole('dialog', { name: `Edit ${id}` })).toBeVisible();
+  assert(!calls.includes('mcp_config.delete'));
   await button('Remove MCP server').click();
   await button('Confirm removal').click();
   await expect(row).toHaveCount(0);
@@ -570,7 +594,7 @@ async function verifyMcpSettings(page, browser, options) {
   try {
     const member = await openBookmark(memberContext, fixture.legacy);
     assert.equal(member.status, 204);
-    const denialCodes = [];
+    const denials = [];
     member.page.on('websocket', socket => {
       if (new URL(socket.url()).pathname !== '/v1/ws') return;
       let listId;
@@ -582,17 +606,21 @@ async function verifyMcpSettings(page, browser, options) {
       socket.on('framereceived', ({ payload }) => {
         if (!Buffer.isBuffer(payload)) return;
         const reply = JSON.parse(payload.subarray(4));
-        if (listId !== undefined && listId === reply.id && reply.error) denialCodes.push(reply.error.code);
+        if (listId !== undefined && listId === reply.id && reply.error) denials.push(reply.error);
       });
     });
     await member.page.goto(`${fixture.origin}${route}`);
     await member.page.waitForURL(canonical);
-    await expect.poll(() => denialCodes.length).toBe(1);
-    await expect(member.page.getByRole('button', { name: 'New MCP server' })).toBeDisabled();
+    await expect.poll(() => denials.map(({ code, message }) => [code, message])).toEqual([
+      [-32000, 'Not authorized: this method requires operator privileges'],
+    ]);
+    await expect(member.page.getByRole('button', { name: /^(New MCP server|新增 MCP 服务)$/ })).toBeDisabled();
   } finally {
     await memberContext.close();
   }
-  return { route, created: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
+  const rpcCounts = Object.fromEntries([...new Set(calls)].map(method => [method, calls.filter(call => call === method).length]));
+  for (const action of ['create', 'update', 'delete']) assert.equal(rpcCounts[`mcp_config.${action}`], 1);
+  return { route, created: true, updated: true, usageRetained: true, removed: true, memberDenied: true, legacyAssets: 0, rpcCounts };
 }
 
 async function verifyAcpSettings(page, browser, options) {
@@ -922,12 +950,14 @@ async function verifyChannels(page, browser, options) {
   });
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(canonical);
-  await expect(page.getByText('Channels loaded.')).toBeVisible();
   await expect(page.getByRole('heading', {name: 'Webhook', exact: true})).toBeVisible();
-  await page.getByLabel('Channel ID', {exact: true}).fill('nsh-webhook-fixture');
-  await page.getByText('Create channel', {exact: true}).click();
-  await expect(page.getByRole('heading', {name: 'nsh-webhook-fixture', exact: true})).toBeVisible();
+  await page.getByRole('button', { name: 'Add instance', exact: true }).click();
+  await page.locator('input[aria-label="Channel ID"]').fill('nsh-webhook-fixture');
+  await page.getByRole('button', { name: 'Create channel', exact: true }).click();
+  const instance = page.getByRole('button', { name: /^nsh-webhook-fixture · / });
+  await expect(instance).toBeVisible();
   const secret = page.locator('input[aria-label="Secret"]');
+  await expect(secret).toHaveAttribute('type', 'password');
   await secret.fill('isolated-nsh-secret');
   const callback = page.locator('input[aria-label="Callback URL"]');
   await callback.fill('https://example.invalid/nsh-channel');
@@ -935,19 +965,19 @@ async function verifyChannels(page, browser, options) {
   await expect(page.getByText('Channel change read back from Core.')).toBeVisible();
   await expect(secret).toHaveValue('');
   await page.reload();
-  await expect(page.getByText('Channels loaded.')).toBeVisible();
-  await page.getByText(/^nsh-webhook-fixture · /).click();
   await expect(callback).toHaveValue('https://example.invalid/nsh-channel');
-  await expect(page.getByText('Sender pairing', {exact: true})).toBeVisible();
-  await page.getByText('Delete channel', {exact: true}).click();
-  await page.getByText('Cancel', {exact: true}).click();
-  await expect(page.getByText(/^nsh-webhook-fixture · /)).toBeVisible();
-  await page.getByText('Delete channel', {exact: true}).click();
-  await page.getByText('Confirm delete channel', {exact: true}).click();
-  await expect(page.getByText(/^nsh-webhook-fixture · /)).toHaveCount(0);
+  await expect(secret).toHaveValue('');
+  await expect(page.getByText('Credential stored. Leave blank to keep it.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Pairing', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(instance).toBeVisible();
+  await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(instance).toHaveCount(0);
   assert.deepEqual(failures, []);
   assert.deepEqual(legacyAssets, []);
-  return { route, created: true, updated: true, deleted: true, pairingRoster: true, legacyAssets: legacyAssets.length };
+  return { route, created: true, updated: true, deleted: true, credentialReadback: true, pairingRoster: true, legacyAssets: legacyAssets.length };
 }
 
 async function verifyDiscord(page) {
@@ -958,14 +988,20 @@ async function verifyDiscord(page) {
   });
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/channels/discord`);
+  await page.getByRole('button', { name: 'Add instance', exact: true }).click();
+  const id = 'nsh-discord-fixture';
+  await page.locator('input[aria-label="Channel ID"]').fill(id);
+  await page.getByRole('button', { name: 'Create channel', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Discord bot', exact: true })).toBeVisible();
-  const token = page.getByLabel('Discord bot token', { exact: true });
+  const token = page.locator('input[aria-label="Bot Token"]');
   await token.fill('short-fixture-token');
   await page.getByRole('button', { name: 'Validate Discord bot', exact: true }).click();
   await expect(page.getByText(/Token too short/)).toBeVisible();
-  await expect(token).toHaveValue('');
   await page.getByRole('button', { name: 'Load Discord servers', exact: true }).click();
-  await expect(page.getByText(/Channel 'discord' not found in registry/)).toBeVisible();
+  await expect(page.getByText(/Channel 'nsh-discord-fixture' not found in registry|Discord channel 'nsh-discord-fixture' is not connected/)).toBeVisible();
+  await page.getByRole('button', { name: 'Delete channel', exact: true }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^nsh-discord-fixture · / })).toHaveCount(0);
   assert.deepEqual(legacyAssets, []);
   return { route, invalidTokenRefused: true, unconfiguredChannelRefused: true, legacyAssets: 0 };
 }
@@ -1096,7 +1132,8 @@ async function verifyPhoneAlerts(page) {
   try {
     const options = {
       viewport: { width: fixture.width, height: 850 },
-      ...(fixture.rerankingUrl || fixture.generationUrl ? { locale: 'en-US' } : {}),
+      ...(fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord
+        ? { locale: 'en-US' } : {}),
     };
     const paired = await browser.newContext(options);
     const first = await openBookmark(paired, fixture.operator);

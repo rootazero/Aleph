@@ -265,6 +265,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "mcp_config.provider_start",
     "mcp_config.provider_stop",
     "channels.list",
+    "channels.set_agent",
     "channel.create",
     "channel.start",
     "channel.stop",
@@ -396,6 +397,9 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
             )
         }),
         "config.patch" => request.params.as_ref().is_some_and(|params| {
+            if params.get("channel_id").is_some() {
+                return crate::gateway::handlers::config::exact_channel_patch_id(params).is_some();
+            }
             let Some(path) = params.get("path").and_then(Value::as_str) else {
                 return false;
             };
@@ -461,6 +465,24 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
         "config.patch",
         Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))
     ));
+    assert!(mounted(
+        "config.patch",
+        Some(json!({
+            "path": "channels", "channel_id": "team.alpha",
+            "patch": {"allowed_channels": ["9007199254740993"]}
+        }))
+    ));
+    for params in [
+        json!({"path": "channels", "channel_id": "", "patch": {"token": "x"}}),
+        json!({"path": "channels", "channel_id": false, "patch": {"token": "x"}}),
+        json!({"path": "acp", "channel_id": "team.alpha", "patch": {"enabled": false}}),
+        json!({"path": "channels.team", "channel_id": "team.alpha", "patch": {"token": "x"}}),
+        json!({"path": "channels", "channel_id": "team.alpha", "patch": {"type": "discord"}}),
+        json!({"path": "channels", "channel_id": "team.alpha", "patch": {"has_bot_token": false}}),
+        json!({"path": "channels", "channel_id": "team.alpha", "patch": {"enabled": false}}),
+    ] {
+        assert!(!mounted("config.patch", Some(params)));
+    }
 }
 
 #[cfg(test)]
