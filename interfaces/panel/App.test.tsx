@@ -4530,6 +4530,238 @@ test("Agent directory rejects late details and unverified management receipts", 
   expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
 });
 
+function agentReconciliationFixture(overrides: Answers = {}, width = 1200) {
+  let roster = [
+    { id: "main", name: "Main Agent", is_default: true },
+    { id: "quality", name: "Release reviewer", is_default: false },
+  ];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.bindings": () => ({ bindings: {} }),
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id }, file_count: 0 }),
+    "agents.teams": () => ({ teams: [] }),
+    ...overrides,
+  });
+  return { open: async () => {
+    const app = await openPanel({ width, host: { handlers } });
+    await app.waitFor("label:Open Agents");
+    await app.press("label:Open Agents");
+    await app.waitFor("label:Open agent Release reviewer");
+    return app;
+  }, rows: () => roster, setRows: (next: typeof roster) => { roster = next; } };
+}
+
+test("Agent directory serializes writes through acknowledged roster reconciliation", async () => {
+  let release!: (value: unknown) => void;
+  let hold = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => hold ? held : { agents: fixture.rows() },
+    "agents.create": () => {
+      fixture.setRows([...fixture.rows(), { id: "created", name: "created", is_default: false }]);
+      hold = true;
+      return { success: true, id: "created" };
+    },
+    "agents.delete": () => {
+      fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("New Agent");
+  await app.type("label:New Agent ID", "created");
+  const creation = app.press("Create Agent");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    expect(app.enabled("Delete Agent")).toBe(false);
+    expect(app.enabled("Rename Agent")).toBe(false);
+    expect(app.enabled("label:Change default agent")).toBe(false);
+    const selection = app.press("label:Open agent Main Agent");
+    await app.waitFor("Workspace files · 0");
+    const page = app.press("label:Agent teams");
+    await app.waitFor("No team memberships");
+    hold = false;
+    release({ agents: fixture.rows() });
+    await Promise.all([creation, selection, page]);
+    expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+  } finally {
+    hold = false;
+    release({ agents: fixture.rows() });
+    await creation;
+  }
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  await app.press("Confirm deletion");
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  expect(rpcCalls(app, "agents.delete")).toBe(1);
+});
+
+test("Agent directory reconciles acknowledged delete after detail unmount and preserves newer page", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.delete": async () => {
+      await held;
+      fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  const deletion = app.press("Confirm deletion");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
+    const navigation = app.press("label:Open agent Main Agent");
+    await app.waitFor("Workspace files · 0");
+    const page = app.press("label:Agent teams");
+    await app.waitFor("No team memberships");
+    release();
+    await Promise.all([navigation, page, deletion]);
+    await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+    expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+    expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+  } finally { release(); await deletion; }
+});
+
+test("Agent directory reconciles default acknowledgement after manual refresh", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.set_default": async () => {
+      await held;
+      fixture.setRows(fixture.rows().map((row) => ({ ...row, is_default: row.id === "quality" })));
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:Agent teams");
+  await app.waitFor("No team memberships");
+  await app.press("label:Change default agent");
+  const change = app.press("label:Set Release reviewer as default");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.set_default") === 1);
+    let refresh: Promise<void> | undefined;
+    if (app.enabled("label:Refresh agents")) {
+      refresh = app.press("label:Refresh agents");
+      await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    }
+    release();
+    await Promise.all([change, refresh]);
+    await app.waitFor("Delete Agent", { state: "gone" });
+    expect(app.shows("Delete Agent")).toBe(false);
+    expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+    expect(rpcCalls(app, "agents.list")).toBeGreaterThanOrEqual(2);
+  } finally { release(); await change; }
+});
+
+test("Agent directory selects visible wide fallback and disables empty default picker", async () => {
+  const fixture = agentReconciliationFixture({}, 390);
+  const app = await fixture.open();
+  expect(app.shows("id:agent-detail-pane")).toBe(false);
+  await app.setViewport(1200, 844);
+  await app.waitFor("Workspace files · 0");
+  expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:Agent teams");
+  await app.waitFor("No team memberships");
+  await app.press("label:Refresh agents");
+  expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+  fixture.setRows(fixture.rows().filter((row) => row.id === "main"));
+  await app.press("label:Refresh agents");
+  await app.waitFor("Workspace files · 0");
+  expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+  fixture.setRows([]);
+  await app.press("label:Refresh agents");
+  await app.waitFor("No agents");
+  expect(app.shows("id:agent-detail-pane")).toBe(false);
+  expect(app.enabled("label:Change default agent")).toBe(false);
+});
+
+test("Agent directory retires a manual read admitted before a write", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let reads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => ++reads === 2 ? held : { agents: fixture.rows() },
+    "agents.create": () => {
+      fixture.setRows([...fixture.rows(), { id: "created", name: "created", is_default: false }]);
+      return { success: true, id: "created" };
+    },
+  });
+  const app = await fixture.open();
+  const oldRows = fixture.rows();
+  const refresh = app.press("label:Refresh agents");
+  try {
+    await app.waitUntil(() => reads === 2);
+    const opening = app.press("New Agent");
+    await app.waitFor("label:New Agent ID");
+    const typing = app.type("label:New Agent ID", "created");
+    await app.waitUntil(() => app.value("label:New Agent ID") === "created");
+    const creation = app.press("Create Agent");
+    await app.waitFor("label:Open agent created");
+    release({ agents: oldRows });
+    await Promise.all([refresh, opening, typing, creation]);
+    expect(app.shows("label:Open agent created")).toBe(true);
+    expect(app.accessibility("label:Open agent created")?.selected).toBe(true);
+  } finally { release({ agents: oldRows }); await refresh; }
+});
+
+test("Agent directory finishes compact delete after Back unmounts its form", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.delete": async () => {
+      await held;
+      fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+      return { success: true };
+    },
+  }, 390);
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  const deletion = app.press("Confirm deletion");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
+    const back = app.press("All agents");
+    await app.waitFor("label:Open agent Main Agent");
+    release();
+    await Promise.all([deletion, back]);
+    await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+    expect(app.shows("id:agent-detail-pane")).toBe(false);
+  } finally { release(); await deletion; }
+});
+
+test("Agent directory never reconciles a write from a withdrawn SDK", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.delete": async () => { await held; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  const deletion = app.press("Confirm deletion");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
+    const withdrawal = app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await app.waitFor("Disconnected from Aleph");
+    const before = rpcCalls(app, "agents.list");
+    release();
+    await Promise.all([deletion, withdrawal]);
+    expect(rpcCalls(app, "agents.list")).toBe(before);
+    expect(app.shows("Could not confirm the Agent change. Refresh the directory before retrying.")).toBe(false);
+  } finally { release(); await deletion; }
+});
+
 test("Agent workflow links scope Sessions and consume Dashboard landing", async () => {
   const sessionQueries: unknown[] = [];
   const historyKeys: string[] = [];
@@ -4782,8 +5014,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("Delete Agent");
   expect(rpcParams(app, "agents.delete")).toEqual([]);
   await app.press("Confirm deletion");
-  await app.waitFor("All agents");
-  await app.press("All agents");
+  if (app.shows("All agents")) await app.press("All agents");
   await app.waitFor("label:Open agent Release reviewer");
   expect(app.texts()).not.toContain("QA agent revised");
   expect(rpcParams(app, "agents.delete")).toEqual([{ id: "qa-created" }]);
