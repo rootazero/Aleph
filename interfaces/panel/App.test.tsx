@@ -1306,7 +1306,7 @@ const initialSecurity = {
   custom_pii_rules: [],
   secrets_protection: {},
   sandbox_rate_limit: { enabled: true, read: rateBucket, write: rateBucket, dangerous: rateBucket, admin: rateBucket },
-  builtin_pii: { enabled: true, email: "warn", phone: "off", id_card: "block", bank_card: "off" },
+  builtin_pii: { enabled: true, email: true, phone: false, id_card: true, bank_card: false },
 };
 
 async function openSecurity(answers: Answers, options: Partial<OpenOptions> = {}) {

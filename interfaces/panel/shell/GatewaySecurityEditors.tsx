@@ -14,7 +14,6 @@ const detectors = [
   ["email", "email"], ["phone", "phone"], ["id_card", "identity number"], ["bank_card", "bank card"],
 ] as const;
 type Detector = typeof detectors[number][0];
-type BuiltinPii = { enabled: boolean } & Record<Detector, PiiAction>;
 type DetectorSwitches = Record<Detector | "enabled", boolean>;
 
 const rateBuckets = [["read", "Read"], ["write", "Write"], ["dangerous", "Dangerous"], ["admin", "Admin"]] as const;
@@ -41,7 +40,7 @@ export type SecurityConfig = {
   sandbox_rate_limit: RateLimits<number>;
 };
 
-export type SecuritySnapshot = SecurityConfig & { revision?: string; builtin_pii?: BuiltinPii };
+export type SecuritySnapshot = SecurityConfig & { revision?: string; builtin_pii?: DetectorSwitches };
 type RuleRow<T> = T & { key: number };
 export type SecurityDraft = {
   network: NetworkAccess;
@@ -90,8 +89,7 @@ export function draftOf(config: SecuritySnapshot, nextKey: () => number): Securi
     leakPatterns: rows(config.secrets_protection.custom_leak_patterns),
     piiRules: rows(config.custom_pii_rules),
     rate: mapRateLimits(config.sandbox_rate_limit, String),
-    builtinPii: pii && { enabled: pii.enabled, email: pii.email !== "off", phone: pii.phone !== "off",
-      id_card: pii.id_card !== "off", bank_card: pii.bank_card !== "off" },
+    builtinPii: pii && { ...pii },
   };
 }
 
