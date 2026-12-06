@@ -5,6 +5,13 @@ import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
 
+export async function saveMemoryExport(content: string): Promise<boolean> {
+  if (PanelModel.nativeExportAvailable()) return PanelModel.saveNativeMemoryExport(content);
+  const response = await host.call("aleph.saveMemoryExport", { content }) as { ok?: boolean } | null;
+  if (response?.ok !== true) throw new Error("The host could not save the memory export");
+  return true;
+}
+
 export function MemoryExport(props: { sdk: PanelSdk; agentId?: () => string }) {
   const saving = signal(false);
   const status = signal("");
@@ -38,14 +45,7 @@ export function MemoryExport(props: { sdk: PanelSdk; agentId?: () => string }) {
         truncated,
         facts: page.facts,
       }, null, 2);
-      let saved: boolean;
-      if (PanelModel.nativeExportAvailable()) {
-        saved = await PanelModel.saveNativeMemoryExport(content);
-      } else {
-        const response = await host.call("aleph.saveMemoryExport", { content }) as { ok?: boolean } | null;
-        if (response?.ok !== true) throw new Error("The host could not save the memory export");
-        saved = true;
-      }
+      const saved = await saveMemoryExport(content);
       if (scoped() && saved) {
         status.set(truncated ? `Exported ${count} of ${page.total} available memory facts.` : `Exported ${count} memory facts.`);
       }

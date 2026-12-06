@@ -1139,7 +1139,7 @@ impl NebulaModel {
         for _ in 0..8 {
             layout.step(&mut positions);
         }
-        let points: Vec<_> = positions.iter().map(|point| [point.x, point.y]).collect();
+        let points: Vec<_> = positions.iter().map(|point| [point.x, point.y, point.z]).collect();
         fn pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
             if a <= b {
                 (a, b)
@@ -1224,6 +1224,13 @@ mod tests {
             ]
         }));
         assert_eq!(scene["points"].as_array().unwrap().len(), 2);
+        let points = scene["points"].as_array().unwrap();
+        assert_eq!(points.len(), 2);
+        for point in points {
+            let position = point.as_array().unwrap();
+            assert_eq!(position.len(), 3);
+            assert!(position.iter().all(|value| value.as_f64().is_some_and(f64::is_finite)));
+        }
         assert_eq!(scene["communities"], json!([12, null]));
         assert_eq!(scene["bridges"], json!([true, false]));
         assert_eq!(

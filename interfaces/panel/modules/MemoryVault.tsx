@@ -1,6 +1,8 @@
 import { cleanup, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
-import type { PanelSdk } from "../shell/sdk";
+import { RpcError, type PanelSdk } from "../shell/sdk";
+import { newIdempotencyKey } from "./chatIdempotency";
+import { saveMemoryExport } from "./MemoryExport";
 import type { NoteRow } from "./MemoryNebula";
 import { MemoryProvenance } from "./MemoryProvenance";
 
@@ -9,6 +11,29 @@ type Fact = { id: string; agent_id?: string; content: string; category: string }
 type Page = { facts: Fact[]; total: number };
 type RawRecord = { id: string; agent_id: string; content: string };
 type RawPage = { memories: RawRecord[]; total: number };
+type NoteAddress = { agent_id: string; node_id: string };
+type BatchRow = { id: string; agent_id: string; content: string; key: string; revision?: string };
+type BatchFailure = { row: BatchRow; message: string; retry: boolean };
+
+function newBatch() {
+  return {
+    selecting: signal(false), selection: signal<BatchRow[]>([]), busy: signal(false),
+    message: signal(""), failures: signal<BatchFailure[]>([]), deleted: signal<BatchRow[]>([]), refresh: signal(0),
+  };
+}
+
+export function createMemoryBatchScopes() {
+  const scopes = new Map<string, ReturnType<typeof newBatch>>();
+  return (agent: string | null, raw: boolean) => {
+    const key = JSON.stringify([agent, raw]);
+    let state = scopes.get(key);
+    if (!state) {
+      state = newBatch();
+      scopes.set(key, state);
+    }
+    return state;
+  };
+}
 type MemoryStats = { totalFacts: number; totalMemories: number };
 type VaultFacet = "all" | "facts" | "feedback" | "lessons";
 const FACETS: { id: VaultFacet; label: string }[] = [
@@ -35,7 +60,11 @@ export function MemoryVault(props: {
   searchHits: () => NoteRow[] | null;
   onClearSearch: () => void;
   onChangeCollection: (raw: boolean) => void;
-  onSelect: (address: { agent_id: string; node_id: string }, name: string) => void;
+  onSelect: (address: NoteAddress, name: string) => void;
+  canDeleteNote: () => boolean;
+  canDeleteRaw: () => boolean;
+  onDeleteSettled: (agent: string | null, deleted: NoteAddress[]) => void;
+  batchScope: ReturnType<typeof createMemoryBatchScopes>;
 }) {
   const agentId = () => props.agentId();
   const page = signal<Page | RawPage | null>(null);
@@ -46,12 +75,162 @@ export function MemoryVault(props: {
   const offset = signal(0);
   const loading = signal(false);
   const error = signal<string | null>(null);
+  const confirming = signal(false);
+  let batchScope = 0;
   let request = 0;
   let statsRequest = 0;
-  cleanup(() => { request += 1; statsRequest += 1; });
+  cleanup(() => { request += 1; statsRequest += 1; batchScope += 1; });
   const current = (generation: number) => props.sdk.active() && request === generation;
 
   const raw = () => props.raw();
+  const canDelete = () => raw() ? props.canDeleteRaw() : props.canDeleteNote();
+  const connected = () => props.sdk.connection().state === "connected";
+  const rowKey = (row: { id: string; agent_id?: string }) => JSON.stringify([row.agent_id ?? null, row.id]);
+  const batchAddress = (row: BatchRow): NoteAddress => ({ agent_id: row.agent_id, node_id: row.id });
+
+  const batchState = () => props.batchScope(agentId(), raw());
+  const selection = () => batchState().selection();
+  const selecting = () => batchState().selecting();
+  const busy = () => batchState().busy();
+  const failures = () => batchState().failures();
+  const deletedRows = () => batchState().deleted();
+  const batchMessage = () => batchState().message();
+
+  function clearBatch() {
+    const state = batchState();
+    state.selecting.set(false);
+    state.selection.set([]);
+    state.failures.set([]);
+    state.deleted.set([]);
+    state.message.set("");
+    confirming.set(false);
+  }
+
+  effect(() => {
+    agentId();
+    raw();
+    batchScope += 1;
+    confirming.set(false);
+  });
+
+  function isSelected(row: Fact | RawRecord) {
+    const key = rowKey(row);
+    return selection().some((item) => rowKey(item) === key);
+  }
+
+  function toggleRow(row: Fact | RawRecord) {
+    if (!row.agent_id || busy() || confirming()) return;
+    const { id, agent_id, content } = row;
+    const existing = selection().find((item) => item.id === id && item.agent_id === agent_id);
+    const state = batchState();
+    state.selection.set(existing ? selection().filter((item) => item !== existing) :
+      [...selection(), { id, agent_id, content, key: newIdempotencyKey() }]);
+    state.failures.set([]);
+    state.deleted.set([]);
+    state.message.set("");
+  }
+
+  async function readSelectedNote(row: BatchRow) {
+    const detail = await props.sdk.invoke("graph.node_detail", batchAddress(row)) as {
+      node?: { id?: string; agent_id?: string }; content?: string; revision?: string;
+    };
+    return detail?.node?.id === row.id && detail.node.agent_id === row.agent_id ? detail : null;
+  }
+
+  async function runBatch(action: "delete" | "export") {
+    if (!connected() || busy() || (action === "delete" && (!confirming() || !canDelete()))) return;
+    const state = batchState();
+    const rows = state.selection();
+    if (!rows.length) return;
+    const isRaw = raw();
+    const agent = agentId();
+    const scope = batchScope;
+    const live = () => scope === batchScope && props.sdk.active();
+    const deleted: NoteAddress[] = [];
+    const exported: { id: string; agent_id: string; content: string }[] = [];
+    const failed = action === "delete" ? state.failures().filter((failure) => !failure.retry) : [];
+    const completed = action === "delete" ? [...state.deleted()] : [];
+    state.busy.set(true);
+    confirming.set(false);
+    state.message.set("");
+    try {
+      for (const selectedRow of rows) {
+        let row = selectedRow;
+        let sent = false;
+        try {
+          if (!live() || !connected()) {
+            if (action === "export") return;
+            failed.push({ row, message: "Deletion paused. Request was not sent.", retry: true });
+            continue;
+          }
+          if (action === "export") {
+            const detail = isRaw ? null : await readSelectedNote(row);
+            const content = isRaw ? row.content : detail?.revision ? detail.content : undefined;
+            if (typeof content !== "string") throw new Error("Exact note unavailable.");
+            exported.push({ id: row.id, agent_id: row.agent_id, content });
+            continue;
+          }
+          if (!isRaw && !row.revision) {
+            const revision = (await readSelectedNote(row))?.revision;
+            if (!revision) {
+              failed.push({ row, message: "Exact note revision unavailable.", retry: false });
+              continue;
+            }
+            row = { ...row, revision };
+          }
+          if (!live() || !connected() || !canDelete()) {
+            failed.push({ row, message: "Deletion paused. Request was not sent.", retry: true });
+            continue;
+          }
+          sent = true;
+          if (isRaw) {
+            const result = await props.sdk.invokeOnConnection("memory.delete", { id: row.id, idempotency_key: row.key }) as { ok?: boolean };
+            if (result?.ok !== true) throw new Error("Unconfirmed deletion.");
+          } else {
+            const address = batchAddress(row);
+            const result = await props.sdk.invokeOnConnection("graph.mutate_note", {
+              address, revision: row.revision, action: { type: "delete" }, idempotency_key: row.key,
+            }) as { address?: NoteAddress; status?: string };
+            if (result?.status !== "deleted" || result.address?.agent_id !== address.agent_id ||
+                result.address.node_id !== address.node_id) throw new Error("Unconfirmed deletion.");
+            deleted.push(address);
+          }
+          completed.push(row);
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : String(cause);
+          const rpc = cause instanceof RpcError ? cause : null;
+          const data = rpc?.data as { reconciliation_required?: boolean; address?: NoteAddress } | undefined;
+          const partial = action === "delete" && !isRaw && data?.reconciliation_required === true &&
+            data.address?.agent_id === row.agent_id && data.address.node_id === row.id;
+          if (partial) deleted.push(batchAddress(row));
+          const terminal = partial || rpc && [-32031, -32009, -32008, -32000, -32601, -32602].includes(rpc.code);
+          const unknown = action === "delete" && sent && (!rpc || rpc.code === -32090);
+          failed.push({ row, message: unknown ? `Deletion outcome unknown. ${message}` : message,
+            retry: action === "delete" && !terminal && !message.startsWith("No raw memory found") });
+        }
+      }
+      if (action === "delete") {
+        state.deleted.set(completed);
+        state.failures.set(failed);
+        state.selection.set(failed.filter((failure) => failure.retry).map((failure) => failure.row));
+        state.message.set(`${completed.length} deleted · ${failed.length} failed`);
+        state.refresh.update((revision) => revision + 1);
+        if (deleted.length) props.onDeleteSettled(agent, deleted);
+      } else if (live()) {
+        state.failures.set(failed);
+        if (exported.length) {
+          const content = JSON.stringify({ export_type: isRaw ? "raw_records" : "knowledge_notes", items: exported }, null, 2);
+          if (await saveMemoryExport(content) && live()) state.message.set(`${exported.length} exported · ${failed.length} unavailable`);
+        } else {
+          state.message.set("Selected items are unavailable for export.");
+        }
+      }
+    } catch {
+      if (live()) state.message.set("Unable to save the selected memory export.");
+    } finally {
+      state.busy.set(false);
+    }
+  }
   const pageLimit = () => raw() ? 20 : PAGE_SIZE;
   const records = () => {
     const result = page();
@@ -91,6 +270,7 @@ export function MemoryVault(props: {
   effect(() => {
     const id = agentId();
     props.refreshGeneration();
+    batchState().refresh();
     if (id) untracked(() => void loadStats(id));
   });
 
@@ -131,6 +311,7 @@ export function MemoryVault(props: {
     const readingRaw = raw();
     const submission = readingRaw ? props.rawQuery()?.generation : undefined;
     props.refreshGeneration();
+    batchState().refresh();
     if (!id) return;
     const samePage = previous?.id === id && previous.raw === readingRaw && previous.submission === submission;
     previous = { id, raw: readingRaw, submission };
@@ -149,10 +330,46 @@ export function MemoryVault(props: {
           void loadStats(id);
         }
       }}><Text>{raw() ? "Refresh records" : "Refresh notes"}</Text></Button>
-      <Button disabled={!agentId() || props.editing()} onPress={() => props.onChangeCollection(!raw())}>
+      <Button disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => props.onChangeCollection(!raw())}>
         <Text>{raw() ? "Knowledge notes" : "Raw records"}</Text>
       </Button>
+      <Button disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => {
+        if (selecting()) clearBatch();
+        else batchState().selecting.set(true);
+      }}><Text>{selecting() ? "Done selecting" : "Select items"}</Text></Button>
     </View>
+    <If when={selecting()}>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Text>{`${selection().length} selected`}</Text>
+        <Button disabled={!selection().length || !connected() || busy() || confirming()}
+          onPress={() => void runBatch("export")}><Text>Export selected</Text></Button>
+        <If when={canDelete()}>
+          <Button disabled={!selection().length || !connected() || busy() || confirming()}
+            onPress={() => confirming.set(true)}><Text>{failures().some((failure) => failure.retry)
+              ? "Retry failed deletes" : "Delete selected"}</Text></Button>
+        </If>
+      </View>
+    </If>
+    <If when={confirming()}>
+      <View class="gap-1">
+        <Text>{`Permanently delete ${selection().length} selected ${raw() ? "raw records" : "notes"}?`}</Text>
+        <View class="flex-row gap-2">
+          <Button onPress={() => confirming.set(false)}><Text>Cancel</Text></Button>
+          <Button disabled={!canDelete() || !connected()} onPress={() => void runBatch("delete")}><Text>Confirm batch delete</Text></Button>
+        </View>
+      </View>
+    </If>
+    <If when={batchMessage()}><Text accessibilityLiveRegion="polite">{batchMessage()}</Text></If>
+    <If when={deletedRows().length > 0 || failures().length > 0}>
+      <Scroll class="max-h-28">
+        <Each of={deletedRows()} key={rowKey}>{(row) => <Text class="text-muted-foreground">
+          {`${row().content.slice(0, 80)} · Deleted`}
+        </Text>}</Each>
+        <Each of={failures()} key={(failure) => rowKey(failure.row)}>{(failure) => <Text class="text-destructive">
+          {`${failure().row.content.slice(0, 80)} · ${failure().message}`}
+        </Text>}</Each>
+      </Scroll>
+    </If>
     <If when={!raw()}>
       <View class="flex-row flex-wrap gap-1">
         <Each of={FACETS} key={(item) => item.id}>{(item) => <Button accessibilityLabel={item().label}
@@ -163,12 +380,15 @@ export function MemoryVault(props: {
       </View>
     </If>
       <View class="flex-1 min-h-0 gap-2">
-        <If when={raw()} else={<List each={visibleNotes()} keyExtractor={(note) => JSON.stringify([note.agent_id ?? null, note.id])} class="flex-1"
+        <If when={raw()} else={<List each={visibleNotes()} keyExtractor={rowKey} class="flex-1"
           empty={<Text class="text-muted-foreground">{searchHits() ? "No matching notes" : error() ?? (loading() ? "Loading notes…" : "No notes")}</Text>}>
           {(note) => <If when={note().agent_id} else={<Text class="py-2 text-muted-foreground">{note().content}</Text>}>
-            {(owner) => <Button class="items-start" disabled={props.editing()} onPress={() => {
-              props.onSelect({ agent_id: owner(), node_id: note().id }, note().content);
-            }}>
+            {(owner) => <Button class="items-start" disabled={props.editing() || busy() || confirming()}
+              selected={selecting() && isSelected(note())}
+              accessibilityLabel={selecting() ? `Select ${note().content}` : undefined} onPress={() => {
+                if (selecting()) toggleRow(note());
+                else props.onSelect({ agent_id: owner(), node_id: note().id }, note().content);
+              }}>
               <Text class="text-foreground">{note().content}</Text>
               <Text class="text-muted-foreground">{owner()} · {note().category}</Text>
             </Button>}
@@ -177,7 +397,10 @@ export function MemoryVault(props: {
           <View class="flex-1 min-h-0 gap-2">
             <List each={records()} keyExtractor={(record) => record.id} class="flex-1"
               empty={<Text class="text-muted-foreground">{error() ?? (loading() ? "Loading records…" : "No records")}</Text>}>
-              {(record) => <Button class="items-start" onPress={() => rawRecord.set(record())}>
+              {(record) => <Button class="items-start" disabled={busy() || confirming()}
+                selected={selecting() && isSelected(record())}
+                accessibilityLabel={selecting() ? `Select ${record().content.slice(0, 120)}` : undefined}
+                onPress={() => selecting() ? toggleRow(record()) : rawRecord.set(record())}>
                 <Text class="text-foreground">{record().content.slice(0, 120)}</Text>
                 <Text class="text-muted-foreground">{record().agent_id}</Text>
               </Button>}

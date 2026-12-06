@@ -7,7 +7,7 @@ import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import { MemoryDiagnostics } from "../shell/MemoryDiagnostics";
 import { newIdempotencyKey } from "./chatIdempotency";
-import { MemoryVault } from "./MemoryVault";
+import { MemoryVault, type createMemoryBatchScopes } from "./MemoryVault";
 import { MemoryExport } from "./MemoryExport";
 import { NebulaCanvas } from "./NebulaCanvas";
 import { CuratedMemory } from "./CuratedMemory";
@@ -58,6 +58,8 @@ type Agent = { id: string; name: string | null; is_default?: boolean };
 export function MemoryNebula(props: {
   sdk: PanelSdk;
   canMutate: () => boolean;
+  canDeleteRaw: () => boolean;
+  batchScope: ReturnType<typeof createMemoryBatchScopes>;
   route?: () => PanelRoute | null;
   chinese: () => boolean;
   registerFilterFocus: FilterFocusRegistration;
@@ -65,6 +67,7 @@ export function MemoryNebula(props: {
   openMemorySettings: () => void;
 }) {
   const view = signal<MemoryView>("galaxy");
+  const density = signal(1);
   const vault = () => view() === "vault";
   const raw = signal(false);
   const rawQuery = signal<{ term: string; generation: number } | null>(null);
@@ -90,6 +93,7 @@ export function MemoryNebula(props: {
     choosingAgent.set(false);
     if (partition() === id) return;
     memoryOverlay.set(null);
+    recentNotes.set([]);
     clearSelection();
     resetSearch();
     rawQuery.set(null);
@@ -108,6 +112,7 @@ export function MemoryNebula(props: {
   const searching = signal(false);
   const searchError = signal<string | null>(null);
   const selected = signal<Selected | null>(null);
+  const recentNotes = signal<Selected[]>([]);
   const detail = signal<Detail | null>(null);
   const detailError = signal<string | null>(null);
   const draft = signal<NoteDraft | null>(null);
@@ -180,10 +185,7 @@ export function MemoryNebula(props: {
       graph.set({ ...response, scene, labels: response.nodes.map((note) => note.name), index, windowKey });
       if (center && target) {
         const position = index.get(addressKey(target));
-        const note = selected();
-        if (position !== undefined && note && addressKey(note.address) === addressKey(target)) {
-          focusIndex(position);
-        }
+        if (position !== undefined) focusIndex(position);
       }
     } catch (error) {
       if (current() && request === graphRequest) graphError.set(errorMessage(error));
@@ -234,7 +236,9 @@ export function MemoryNebula(props: {
       if (reportedAddress && addressKey(reportedAddress) !== addressKey(target)) {
         throw new Error("The gateway returned a different note address.");
       }
-      selected.set({ address: target, name: response.node.name });
+      const opened = { address: target, name: response.node.name };
+      selected.set(opened);
+      recentNotes.update((entries) => [opened, ...entries.filter((entry) => addressKey(entry.address) !== addressKey(target))].slice(0, 5));
       detail.set(response);
     } catch (error) {
       if (current() && request === detailRequest) detailError.set(errorMessage(error));
@@ -325,6 +329,9 @@ export function MemoryNebula(props: {
       if (focus && addressKey(focus) === addressKey(pending.address)) {
         focus = deleted ? undefined : result.address;
       }
+      if (deleted || result.status === "renamed") {
+        recentNotes.update((entries) => entries.filter((entry) => addressKey(entry.address) !== addressKey(pending.address)));
+      }
       if (deleted) {
         clearSelection();
       } else {
@@ -351,6 +358,17 @@ export function MemoryNebula(props: {
     } finally {
       if (!disposed && props.sdk.active()) saving.set(false);
     }
+  }
+
+  function refreshBatch(agent: string | null, deleted: NoteAddress[]) {
+    if (!current() || agent !== partition()) return;
+    const wasDeleted = (target: NoteAddress) => deleted.some((item) => addressKey(item) === addressKey(target));
+    const selection = selected();
+    if (selection && wasDeleted(selection.address)) clearSelection();
+    const focus = graph()?.focus;
+    recentNotes.update((entries) => entries.filter((entry) => !wasDeleted(entry.address)));
+    resetSearch();
+    void loadGraph(focus && !wasDeleted(focus) ? focus : undefined);
   }
 
   function centerSelected() {
@@ -398,6 +416,16 @@ export function MemoryNebula(props: {
     <Button onPress={() => void search()} disabled={!partition() || searching()}>
       <Text>{raw() ? "Search records" : "Search"}</Text>
     </Button>
+    <If when={!vault()}>
+      <View class="flex-row items-center flex-wrap gap-1">
+        <Button accessibilityLabel="Show fewer relations" onPress={() => density.update((level) => level - 1)} disabled={density() === 0}>
+          <Text>{label("减少连线", "Fewer links")}</Text>
+        </Button>
+        <Button accessibilityLabel="Show more relations" onPress={() => density.update((level) => level + 1)} disabled={density() === 2}>
+          <Text>{label("增加连线", "More links")}</Text>
+        </Button>
+      </View>
+    </If>
     <NavigationRow label={label("记忆设置", "Memory settings")} onPress={props.openMemorySettings} />
   </View>;
   effect(() => {
@@ -468,6 +496,7 @@ export function MemoryNebula(props: {
                   scene={view().scene}
                   windowKey={view().windowKey}
                   selected={selectedIndex}
+                  density={density}
                   labels={() => view().labels}
                   focusRequest={focusRequest}
                   onSelect={(index) => {
@@ -501,8 +530,9 @@ export function MemoryNebula(props: {
             <Each of={partition() ? [activePartition()] : []} key={(id) => id}>
               {(id) => <MemoryExport sdk={props.sdk} agentId={id} />}
             </Each>
-            <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
+            <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()} batchScope={props.batchScope}
               agentId={partition} query={query} rawQuery={rawQuery} raw={raw} searchHits={hits} onClearSearch={resetSearch}
+              canDeleteNote={props.canMutate} canDeleteRaw={props.canDeleteRaw} onDeleteSettled={refreshBatch}
               onChangeCollection={(next) => {
                 clearSelection();
                 resetSearch();
@@ -611,6 +641,14 @@ export function MemoryNebula(props: {
                       </If>
                     )}
                   </Each>
+                  <If when={recentNotes().length > 1}>
+                    <Text class="font-semibold text-foreground">{label("最近查看", "Recently viewed")}</Text>
+                    <Each of={recentNotes().filter((entry) => addressKey(entry.address) !== addressKey(note().address))} key={(entry) => addressKey(entry.address)}>
+                      {(entry) => <Button disabled={!connected() || !!draft()} onPress={() => void select(entry().address, entry().name)} class="items-start">
+                        <Text class="text-foreground">{entry().name}</Text>
+                      </Button>}
+                    </Each>
+                  </If>
                 </If>
               </Scroll>
             </PaneFrame>

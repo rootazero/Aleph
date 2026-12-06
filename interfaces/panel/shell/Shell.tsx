@@ -10,6 +10,7 @@ import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
+import { createMemoryBatchScopes } from "../modules/MemoryVault";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
@@ -125,6 +126,7 @@ export function Shell() {
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
+  let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
@@ -135,6 +137,7 @@ export function Shell() {
     observationPositions.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
+    memoryBatchScopes = createMemoryBatchScopes();
     identity = null;
   };
   // The snapshot and storage key the current view was made from.
@@ -801,6 +804,7 @@ export function Shell() {
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
+                          memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")} />;
                       }}
@@ -893,6 +897,7 @@ function ModuleSlot(props: {
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
+  memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
   openMemorySettings: () => void;
   registerFilterFocus: FilterFocusRegistration;
 }) {
@@ -939,7 +944,9 @@ function ModuleSlot(props: {
     case "aleph:memory-nebula":
       return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
         registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setMemorySidebar}
-        openMemorySettings={props.openMemorySettings} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />;
+        openMemorySettings={props.openMemorySettings} batchScope={props.memoryBatchScopes}
+        canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}
+        canDeleteRaw={() => props.tab?.permissions.includes("memory.delete") === true} />;
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }
