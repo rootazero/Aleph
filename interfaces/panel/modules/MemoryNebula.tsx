@@ -528,9 +528,9 @@ export function MemoryNebula(props: {
             )}
           </List>}>
             <Each of={partition() ? [activePartition()] : []} key={(id) => id}>
-              {(id) => <MemoryExport sdk={props.sdk} agentId={id} />}
+              {(id) => <MemoryExport sdk={props.sdk} chinese={props.chinese} agentId={id} />}
             </Each>
-            <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()} batchScope={props.batchScope}
+            <MemoryVault sdk={props.sdk} chinese={props.chinese} refreshGeneration={vaultRevision} editing={() => !!draft()} batchScope={props.batchScope}
               agentId={partition} query={query} rawQuery={rawQuery} raw={raw} searchHits={hits} onClearSearch={resetSearch}
               canDeleteNote={props.canMutate} canDeleteRaw={props.canDeleteRaw} onDeleteSettled={refreshBatch}
               onChangeCollection={(next) => {

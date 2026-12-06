@@ -128,13 +128,15 @@ Add `--web-only --gateway-logs` to open `/v1/panel/#/dashboard/logs` in a fresh 
 
 ## Agent workspace files / Agent 工作区文件
 
-Add `--web-only --agent-files` to browse a synthetic persona file, or use `--agent-file-edit` to save it. The driver checks the `agents.files` requests, rereads the saved text, and verifies the exact UTF-8 bytes in the isolated Gateway home. Both paths use a 390 px viewport.
+Add `--web-only --agent-files` to browse a synthetic persona file, or use `--agent-file-edit` to save it. The driver checks the `agents.files` requests, rereads the saved text, and verifies the exact UTF-8 bytes in the isolated Gateway home. Both paths use a 390 px viewport. Add `--preview-bookmarks` with `--agent-files` to check legacy redirects, encoded IDs, unknown tabs, malformed IDs, and opening a file from the old detail path.
 
-加 `--web-only --agent-files` 浏览合成的 persona 文件。使用 `--agent-file-edit` 保存后，驱动验证 `agents.files` 请求、Core 回读和隔离 Gateway 的 UTF-8 文件内容。两条路径都使用 390 像素视口。
+加 `--web-only --agent-files` 浏览合成的 persona 文件。使用 `--agent-file-edit` 保存后，驱动验证 `agents.files` 请求、Core 回读和隔离 Gateway 的 UTF-8 文件内容。两条路径都使用 390 像素视口。`--preview-bookmarks` 与 `--agent-files` 一起使用时，验证旧路径重定向、编码后的 ID、未知页签、无效 ID，以及通过旧详情地址打开文件。
 
 ## Task observation / 任务观察
 
-Add `--observation` to exercise the actual Teams board through Chromium. The fixture writes into the isolated Gateway databases, checks the displayed scoped task and its refresh, exhausts the observation window, and verifies the `resync_required` exchange and cursor-free snapshot at 390 px. / 加 `--observation` 在 Chromium 验证真实任务板、可见范围、游标过期后的重取快照及 390 px 视口。写入仅发生在隔离 Gateway 的夹具数据库。
+Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. It filters by task title and checks Core readback and persisted status after Start and Complete. At 1,600 px it drags the task between columns, verifies that cancelling a completion sends zero writes, and reads the confirmed result from Core. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。脚本另在 1,600 px 跨列拖动，检查取消完成时没有写请求，并从 Core 回读确认后的状态。
+
+`--security-settings` 在 390 px 编辑结构化 Shell 规则与 Sandbox Read 限额，通过 Core 保存并回读，再检查隔离 Gateway 的 TOML。 / At 390 px, `--security-settings` edits a structured Shell rule and the Sandbox Read limit, verifies the Core write and readback, and checks the isolated Gateway TOML.
 
 ## Memory Nebula fixtures / 记忆星云夹具
 

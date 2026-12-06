@@ -649,6 +649,16 @@ async function verifyRawMemory(page, frames, step, shot, memoryOff) {
     await selectItems.click();
     const ownerRow = page.getByLabel('Select Owner raw record 00', { exact: true }).and(page.locator(':visible'));
     await ownerRow.click();
+    const downloading = page.waitForEvent('download');
+    await page.getByText('Export Markdown', { exact: true }).click();
+    const download = await downloading;
+    assert.equal(download.suggestedFilename(), 'aleph-memory.md');
+    const markdown = await fs.readFile(await download.path(), 'utf8');
+    assert.match(markdown, /`s5-raw-00` · main__u-owner/);
+    assert.match(markdown, /Owner raw record 00/);
+    assert.doesNotMatch(markdown, /Organization raw|Foreign raw/);
+    await page.getByText('Exported 1 entries.', { exact: true }).waitFor();
+    step('memory_raw_markdown', { file: download.suggestedFilename(), bytes: Buffer.byteLength(markdown) });
     const deletes = () => frames.filter(({ request }) => request.method === 'memory.delete');
     assert.equal(deletes().length, 0);
     await page.getByText('Delete selected', { exact: true }).click();
@@ -688,6 +698,23 @@ async function verifyTeamDetails(page, frames, step, shot) {
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByText('Team details', { exact: true }).click();
+  await page.getByText('Disband team', { exact: true }).click();
+  await page.getByText('Keep team', { exact: true }).click();
+  assert.equal(frames.filter(({ request }) => request.method === 'teams.disband').length, 0);
+  await page.getByText('Disband team', { exact: true }).click();
+  await page.getByText('Confirm disband', { exact: true }).click();
+  await page.getByText('Status · disbanded', { exact: true }).waitFor();
+  const writes = frames.filter(({ request }) => request.method === 'teams.disband');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].request.params.team_id, 's4-owned');
+  assert.equal(writes[0].response.result.success, true);
+  assert.equal(frames.filter(({ request }) => request.method === 'teams.get').at(-1).response.result.team.status, 'disbanded');
+  await page.getByText('All teams', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('team_disband_confirmed', { teamId: 's4-owned', status: 'disbanded', narrowWidth: 390 });
 }
 
 async function verifyTeamTaskActivity(page, fixture, frames, step, shot) {
@@ -916,7 +943,8 @@ async function verifyObservation(page, fixture, frames, step, shot) {
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('pending', { exact: true }).waitFor();
+  await page.getByText('pending · 1', { exact: true }).waitFor();
+  await page.getByText('blocked · 0', { exact: true }).waitFor();
   assert.equal(await page.getByText('S4 Private', { exact: true }).count(), 0);
   await page.screenshot({ path: shot('observation-baseline') });
 
@@ -930,12 +958,14 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
   writeFixture(1, 'completed');
   await page.getByText('Refresh tasks', { exact: true }).click();
-  await page.getByText('completed', { exact: true }).waitFor();
+  await page.getByText('completed · 1', { exact: true }).waitFor();
   writeFixture(257, 'paused');
   await page.getByText('Refresh tasks', { exact: true }).click();
-  await page.getByText('paused', { exact: true }).waitFor();
+  await page.getByText('paused · 1', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 720 });
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await page.getByText('paused', { exact: true }).waitFor();
+  await page.getByText('paused · 1', { exact: true }).waitFor({ state: 'hidden' });
   await page.screenshot({ path: shot('observation-recovered-narrow') });
   await page.setViewportSize({ width: 1100, height: 720 });
   await page.getByText('All teams', { exact: true }).click();
@@ -953,6 +983,56 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.deepEqual([...new Set(frames.map(({ request }) => request.method))].sort(),
     ['teams.list', 'teams.list_tasks']);
   step('scoped_task_observation', { statuses, privateTeamVisible: false, narrowWidth: 390 });
+
+  writeFixture(1, 'pending');
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel('Search tasks', { exact: true }).fill('no matching fixture');
+  await page.getByText('No matching tasks', { exact: true }).waitFor();
+  await page.getByLabel('Search tasks', { exact: true }).fill('PUBLISH');
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).click();
+  await page.getByText('Start task', { exact: true }).click();
+  await page.getByText('Complete task', { exact: true }).waitFor();
+  await page.getByText('Complete task', { exact: true }).click();
+  await page.getByText('completed', { exact: true }).first().waitFor();
+  const writes = frames.filter(({ request }) => request.method === 'teams.update_task');
+  assert.deepEqual(writes.map(({ request, response }) => [request.params.task_id, request.params.status, response.result.task.status]), [
+    ['s4-visible-task', 'in_progress', 'in_progress'], ['s4-visible-task', 'completed', 'completed'],
+  ]);
+  await page.screenshot({ path: shot('team-lifecycle-completed') });
+  step('scoped_task_lifecycle', { taskId: 's4-visible-task', transitions: ['in_progress', 'completed'] });
+  await page.getByText('All teams', { exact: true }).click();
+  await page.setViewportSize({ width: 1600, height: 720 });
+  writeFixture(1, 'pending');
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  const moves = () => frames.filter(({ request }) => request.method === 'teams.update_task').slice(writes.length);
+  async function dropOn(source, destination) {
+    const column = page.getByTestId(`task-column-${source.replaceAll(' ', '_')}`);
+    const handle = column.getByLabel('Drag task S4 publish notes', { exact: true });
+    const from = await handle.boundingBox();
+    const to = await page.getByText(`${destination} · 0`, { exact: true }).boundingBox();
+    assert.ok(from && to && to.x + to.width / 2 < page.viewportSize().width, `Drag target ${destination} is not visible`);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+    } finally {
+      await page.mouse.up();
+    }
+  }
+  await dropOn('pending', 'in progress');
+  await page.getByText('in progress · 1', { exact: true }).waitFor();
+  await page.getByTestId('task-column-pending').getByLabel('Drag task S4 publish notes', { exact: true }).waitFor({ state: 'detached' });
+  await dropOn('in progress', 'completed');
+  await page.getByRole('button', { name: 'Cancel task move', exact: true }).click();
+  assert.equal(moves().length, 1);
+  await dropOn('in progress', 'completed');
+  await page.getByRole('button', { name: 'Confirm task move', exact: true }).click();
+  await page.getByText('completed · 1', { exact: true }).waitFor();
+  assert.deepEqual(moves().map(({ response }) => response.result.task.status), ['in_progress', 'completed']);
+  await page.screenshot({ path: shot('team-drag-completed') });
+  step('scoped_task_drag', { transitions: ['in_progress', 'completed'], cancelledWithoutWrite: true });
+  await page.getByText('All teams', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyDashboard(page, system, memory, runtimes, step, shot) {
@@ -1000,12 +1080,13 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   await page.goto(`${origin}${PANEL_PATH}#/dashboard/subagents`);
   await page.getByText('No subagents in visible sessions.', { exact: true }).waitFor();
   await page.goto(`${origin}${PANEL_PATH}#/dashboard/trace`);
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.getByLabel('Trace task ID', { exact: true }).waitFor();
   assert.equal(await page.getByText('No subagents in visible sessions.', { exact: true }).count(), 0);
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform,
-    coldRoute: true, history: true, routeReload: true, subagentDeepLink: true,
-    unimplementedRoutesFallBack: ['trace'] });
+    coldRoute: true, history: true, routeReload: true, subagentDeepLink: true, traceDeepLink: true });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390, preview = false) {
@@ -1014,7 +1095,6 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   const bookmark = preview ? '#/dashboard/cron' : '#/dashboard/tasks';
   const destination = `${origin}${PANEL_PATH}${bookmark}`;
   const reminder = page.getByText('S5 release reminder · Disabled', { exact: true });
-  let listReads = 2;
   if (preview) {
     const overview = `${origin}${PANEL_PATH}#/dashboard/overview`;
     await page.goto(overview);
@@ -1033,7 +1113,6 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     await page.getByText('Gateway: healthy', { exact: true }).waitFor();
     await page.goForward();
     await page.waitForURL(destination);
-    listReads += 1;
   } else {
     await page.goto(destination);
   }
@@ -1041,6 +1120,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.reload();
   await reminder.waitFor();
   assert.equal(page.url(), destination);
+  const beforeOpen = frames.length;
   await page.getByRole('button', { name: 'Open scheduled job S5 release reminder' }).click();
   await page.getByText(/^Schedule · Once · /).waitFor();
   await page.getByText('Last delivery · Delivered', { exact: true }).waitFor();
@@ -1050,14 +1130,17 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Delivery · Delivered', { exact: true }).waitFor();
   await page.getByText('23 ms', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.innerWidth), width);
-  assert.deepEqual(frames.map(({ request }) => request.method), [...Array(listReads).fill('cron.list'), 'cron.runs']);
-  const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
+  const listed = frames.slice(0, beforeOpen).filter(({ request }) => request.method === 'cron.list').at(-1);
+  const job = listed?.response.result.jobs.find(({ id }) => id === jobId);
+  assert.ok(job, 'Expected the scheduled job to come from Core');
   assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
   assert.equal(job.enabled, false);
   assert.equal(job.last_delivery_status, 'delivered');
   assert.deepEqual(job.failure_alert, { after: 3, cooldown_ms: 90000,
     target: { kind: 'Memory', tags: [], importance: null } });
-  const history = frames[listReads];
+  const detailReads = frames.slice(beforeOpen).filter(({ request }) => request.method === 'cron.runs');
+  assert.equal(detailReads.length, 1);
+  const [history] = detailReads;
   assert.deepEqual(history.request.params, { job_id: jobId, limit: 20 });
   assert.deepEqual(history.response.result.runs.map(({ id, status, delivery_status }) => [id, status, delivery_status]),
     [['s5-fixture-run', 'ok', 'Delivered']]);
@@ -1116,8 +1199,16 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     const status = toggle ? 'Enabled' : 'Disabled';
     await page.getByText(`S5 release reminder · ${status}`, { exact: true }).waitFor();
   }
+  const beforeOverview = frames.length;
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  if (!toggle && !action && !preview) {
+    await page.getByLabel('S5 release reminder, oldest to newest: ok', { exact: true }).waitFor();
+    const trend = frames.slice(beforeOverview).find(({ request }) => request.method === 'cron.runs' && request.params.job_id === jobId);
+    assert.equal(trend.response.result.runs[0].id, 's5-fixture-run');
+    await page.screenshot({ path: shot('overview-scheduled-activity') });
+    step('overview_scheduled_activity', { width, jobId, runId: 's5-fixture-run' });
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
   step('scheduled_job_and_run_history', { width, jobId, enabled: false, runCount: 1,
     bookmark, legacyBookmark: preview, lastDelivery: job.last_delivery_status,
@@ -1322,7 +1413,9 @@ async function verifyProjectWorkspace(page, frames, step, shot) {
   ]);
   assert(reads.every(({ request }) => request.params.project_id === 'p-s5-visible'));
   assert.deepEqual(reads[0].response.result.entries.map(({ name }) => name), ['docs', 'empty']);
-  assert.deepEqual(reads[1].response.result, { root_bound: true, entries: [] });
+  const { workspace_path } = frames.find(({ request }) => request.method === 'projects.get').response.result.project;
+  assert.ok(workspace_path);
+  assert.deepEqual(reads[1].response.result, { root_bound: true, entries: [], workspace_path });
   assert.deepEqual(reads[4].response.result, { content: 'S5 scoped workspace preview\n', truncated: false });
   await page.screenshot({ path: shot('project-workspace-narrow') });
   await page.getByText('Project overview', { exact: true }).click();
@@ -2033,7 +2126,12 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   if (fixture.project_folder) await verifyProjectBinding(page, frames, step, shot, fixture.project_folder);
   if (fixture.project_channels) await verifyProjectChannels(page, frames, step, shot, fixture.project_channel_write);
   if (rename) {
+    const activityPage = await page.context().newPage();
+    await activityPage.goto(new URL('/v1/panel/#/dashboard/overview', page.url()).href);
+    await activityPage.getByText('No recent activity.', { exact: true }).waitFor();
     assert.equal(frames[1].response.result.project.manageable, true);
+    const projectReads = () => frames.filter(({ request }) => request.method === 'projects.get');
+    const readsBeforeRename = projectReads().length;
     await page.getByText('Rename project', { exact: true }).click();
     await page.getByRole('textbox', { name: 'Project name', exact: true }).fill(name);
     await page.getByText('Save project name', { exact: true }).click();
@@ -2043,8 +2141,17 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     assert.equal(writes.length, 1);
     assert.deepEqual(writes[0].request.params, { id: 'p-s5-visible', name });
     assert.equal(writes[0].response.result.project.name, name);
+    for (let attempt = 0; attempt < 100 && projectReads().length === readsBeforeRename; attempt++) {
+      await page.waitForTimeout(50);
+    }
+    assert.equal(projectReads().length, readsBeforeRename + 1);
+    assert.equal(projectReads().at(-1).response.result.project.name, name);
     await page.screenshot({ path: shot('project-rename-narrow') });
-    step('project_rename', { narrowWidth: 390, projectId: 'p-s5-visible' });
+    await activityPage.getByText('Project updated', { exact: true }).waitFor();
+    assert.equal(await activityPage.getByText('p-s5-visible', { exact: true }).count(), 0);
+    await activityPage.screenshot({ path: shot('overview-recent-activity') });
+    await activityPage.close();
+    step('project_rename', { narrowWidth: 390, projectId: 'p-s5-visible', eventReadback: true, overviewActivity: true });
   }
   if (archive) {
     await page.getByText('Archive project', { exact: true }).click();
@@ -2317,12 +2424,45 @@ async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifySecuritySettings(page, frames, step, shot) {
+  const pattern = '^aleph-round-two-fixture$';
+  const rate = 57;
+  const field = page.getByRole('textbox', { name: 'Read Maximum requests', exact: true });
+  await openSettingsBookmark(page, 'security', field, { open: false });
+  const before = frames.at(-1)?.response.result;
+  const writeStart = frames.length;
+  assert.ok(before, 'Expected a Security read before editing');
+  await page.getByRole('button', { name: 'Enable custom shell rules', exact: true }).click();
+  await page.getByRole('button', { name: 'Add Blocked shell rule', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Blocked shell rule 1 Pattern', exact: true }).fill(pattern);
+  await field.fill(String(rate));
+  await page.getByRole('button', { name: 'Save security settings', exact: true }).click();
+  await page.getByText(/^Security settings saved\./).waitFor();
+  const observed = frames.slice(writeStart);
+  assert.deepEqual(observed.map(({ request }) => request.method), [
+    'security_config.update', 'security_config.get',
+  ]);
+  const saved = observed[1].response.result;
+  assert.equal(saved.shell_security.enable_custom_patterns, true);
+  assert.deepEqual(saved.shell_security.custom_blocked, [{ pattern }]);
+  assert.equal(saved.sandbox_rate_limit.read.max_requests, rate);
+  assert.equal(saved.network_access, before.network_access);
+  assert.deepEqual(saved.secrets_protection, before.secrets_protection);
+  await page.screenshot({ path: shot('security-typed-settings') });
+  step('security_settings', { pattern, rate, width: page.viewportSize().width });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'sessions', 'Open session history', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'sessions', 'Next session history page', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('21 sessions', { exact: true }).waitFor();
+  // Each visit to the bookmark loads the first page. Continue from the last visit.
+  assert.ok(frames.length > 0);
+  for (const { request } of frames) assert.deepEqual(request.params, { limit: 20, offset: 0 });
+  frames.splice(0, frames.length - 1);
   assert.equal(frames[0].response.result.sessions.length, 20);
   await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
   await page.getByText('agent:main:main:s100', { exact: true }).waitFor();
@@ -2623,6 +2763,7 @@ async function run(fixturePath) {
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
+    const securitySettingsFrames = fixture.security_settings ? recordRpcFrames(page, 'security_config.') : null;
     const skillSettingsFrames = fixture.skill_settings
       ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
@@ -2659,6 +2800,7 @@ async function run(fixturePath) {
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
     const graphRequests = [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.', graphRequests) : [];
+    const rawCapabilityFrames = fixture.memory_raw ? recordRpcFrames(page, 'panel.capabilities.snapshot') : [];
     const vaultFrames = fixture.nebula === 'normal' || fixture.memory_raw ? recordRpcFrames(page, 'memory.') : [];
     page.on('console', (message) => {
       if (message.type() === 'error' || message.type() === 'warning') {
@@ -2778,6 +2920,40 @@ async function run(fixturePath) {
         return;
       }
     }
+    if (fixture.preview_bookmarks && fixture.agent_files) {
+      const readEntry = (path) => new Promise((resolve, reject) => {
+        https.get(new URL(path, fixture.origin), { ca: fixture.certificate, timeout: 10000 }, (response) => {
+          response.resume();
+          response.on('end', () => resolve(response));
+          response.on('error', reject);
+        }).on('timeout', function () { this.destroy(new Error('Agent bookmark request timed out')); }).on('error', reject);
+      });
+      const escapes = 'team%2Fblue%20%26%22%23';
+      for (const [path, hash] of [
+        ['/agents/main', 'main/overview'],
+        ['/agents/main/retired-tab', 'main/overview'],
+        [`/agents/${escapes}/skills/`, `${escapes}/skills`],
+      ]) {
+        const entry = await readEntry(path);
+        assert.equal(entry.statusCode, 307, path);
+        assert.equal(entry.headers.location, `${PANEL_PATH}#/agents/${hash}`);
+        assert.equal(entry.headers['cache-control'], 'no-store');
+      }
+      const malformed = await readEntry('/agents/main%00/files');
+      assert.equal(malformed.statusCode, 404);
+      assert.equal(malformed.headers.location, undefined);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const legacy = new URL('/agents/main/files', fixture.origin);
+      const response = await page.goto(legacy.href);
+      assert.equal(response.status(), 200, `Agent bookmark returned HTTP ${response.status()}`);
+      assert.equal(response.request().redirectedFrom()?.url(), legacy.href);
+      await page.waitForURL('**/#/agents/main/files');
+      await page.getByLabel('Open file S5-QA.md', { exact: true }).click();
+      await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
+      step('legacy_agent_bookmark', { path: legacy.pathname, tab: 'files', narrowWidth: 390 });
+      report.ok = true;
+      return;
+    }
     if (fixture.preview_bookmarks && !fixture.gateway_logs) {
       const memoryPage = await context.newPage();
       const memoryFrames = recordRpcFrames(memoryPage, 'memory.listFacts');
@@ -2891,6 +3067,7 @@ async function run(fixturePath) {
     await page.screenshot({ path: shot('agent-overview-narrow') });
     if (fixture.agent_files) {
       await page.getByLabel('Agent workspace files', { exact: true }).click();
+      await page.waitForURL('**/#/agents/main/files');
       await page.getByLabel('Open file S5-QA.md', { exact: true }).click();
       await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
       assert.deepEqual(agentFrames.filter(({ request }) => request.method.startsWith('agents.files.')).map(({ request }) =>
@@ -2930,6 +3107,15 @@ async function run(fixturePath) {
         assert.equal(await page.getByText('Create IDENTITY.md', { exact: true }).count(), 0);
         step('agent_file_create', { id: 'main', filename: 'IDENTITY.md', narrowWidth: 390 });
       }
+      await page.goBack();
+      await page.waitForURL('**/#/agents/main/overview');
+      await page.getByText(/^Workspace files · \d+$/).waitFor();
+      await page.goForward();
+      await page.waitForURL('**/#/agents/main/files');
+      await page.getByLabel('Open file S5-QA.md', { exact: true }).waitFor();
+      await page.reload();
+      await page.getByLabel('Open file S5-QA.md', { exact: true }).waitFor();
+      step('agent_bookmark_roundtrip', { id: 'main', tab: 'files', narrowWidth: 390 });
     }
     if (fixture.agent_catalog) {
       await page.getByLabel('Agent channels', { exact: true }).click();
@@ -3058,7 +3244,13 @@ async function run(fixturePath) {
       }
     }
 
-    if (fixture.memory_raw) await verifyRawMemory(page, vaultFrames, step, shot, fixture.nebula === 'off');
+    if (fixture.memory_raw) {
+      const nebula = rawCapabilityFrames.at(-1)?.response.result?.declarations.find(({ descriptor }) =>
+        descriptor.key.plugin_id === 'aleph' && descriptor.key.tab_id === 'memory-nebula');
+      assert.ok(nebula?.descriptor.permissions.includes('memory.delete'),
+        `Memory Vault lacks the mounted deletion permission: ${JSON.stringify(nebula?.descriptor.permissions)}`);
+      await verifyRawMemory(page, vaultFrames, step, shot, fixture.nebula === 'off');
+    }
     if (fixture.observe_tasks) await verifyObservation(page, fixture, observationFrames, step, shot);
     if (fixture.team_details) await verifyTeamDetails(page, observationFrames, step, shot);
     if (fixture.team_task_activity) await verifyTeamTaskActivity(page, fixture, observationFrames, step, shot);
@@ -3081,6 +3273,11 @@ async function run(fixturePath) {
     ]) {
       if (!frames) continue;
       await verify(page, frames, step, shot);
+      await page.goto(settingsLanding);
+      await waitForSettingsLanding();
+    }
+    if (securitySettingsFrames) {
+      await verifySecuritySettings(page, securitySettingsFrames, step, shot);
       await page.goto(settingsLanding);
       await waitForSettingsLanding();
     }

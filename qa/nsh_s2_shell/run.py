@@ -965,6 +965,7 @@ verified = true'''), encoding='utf-8')
                     'provider_settings': args.provider_settings,
                     'embedding_settings': args.embedding_settings,
                     'execution_settings': args.execution_settings,
+                    'security_settings': args.security_settings,
                     'skill_settings': args.skill_settings,
                     'memory_settings': args.memory_settings,
                     'memory_member_ticket': memory_member_ticket,
@@ -1127,6 +1128,13 @@ verified = true'''), encoding='utf-8')
                     execution = config.get('execution', {})
                     require(execution.get('default_timeout_secs') == limits['timeout'],
                             'Execution timeout was not persisted')
+                if args.security_settings:
+                    receipt = next(step for step in web_report['steps'] if step['name'] == 'security_settings')
+                    settings = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(settings['security']['custom_blocked'] == [{'pattern': receipt['pattern']}],
+                            'The structured Shell rule was not persisted')
+                    require(settings['sandbox']['rate_limit']['read']['max_requests'] == receipt['rate'],
+                            'The structured Sandbox rate limit was not persisted')
                 if args.chat_approval:
                     files = list(root.rglob(fixture_provider.APPROVAL_FILE))
                     require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
@@ -1337,6 +1345,7 @@ def main():
                         help='test the legacy URL for the selected preview surface, defaulting to Memory')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
+    parser.add_argument('--security-settings', action='store_true', help='verify structured Shell and Sandbox settings and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
     parser.add_argument('--embedding-settings', action='store_true', help='verify the redacted embedding directory and persisted active selection')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')

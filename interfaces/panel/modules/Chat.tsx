@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, t
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PANEL_CONTROL } from "../shell/panelLook";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD } from "../shell/panelLook";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
@@ -1250,10 +1250,12 @@ export function Chat(props: {
                   class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                   <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>▤</Text>
                 </Button>
-                <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
-                  class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                  <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
-                </Button>
+                <If when={!props.desktop?.showSidebar()}>
+                  <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
+                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                    <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
+                  </Button>
+                </If>
               </If>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
@@ -1320,7 +1322,8 @@ export function Chat(props: {
             close={() => designPreviewOpen.set(false)} />}
         </If>
         <If when={showFiles() ? sessionKey() : null}>
-          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} close={() => showFiles.set(false)} />}
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
+            close={() => showFiles.set(false)} />}
         </If>
         <If when={!loading() && historyReady() && !showFiles()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
@@ -1421,7 +1424,7 @@ export function Chat(props: {
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : desktop()
-          ? `${PANEL_CARD} gap-2 p-2 shadow-sm` : "flex-row items-end gap-2"}>
+          ? `${PANEL_CARD} gap-2 p-2` : "flex-row items-end gap-2"}>
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
@@ -1455,7 +1458,7 @@ export function Chat(props: {
             placeholder={chinese() ? "发送消息…" : "Message Aleph"}
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class={desktop() ? "min-h-7 px-1 py-1 text-foreground" : "flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"}
+            class={desktop() ? "min-h-7 px-1 py-1 text-foreground" : `flex-1 ${PANEL_FIELD}`}
           />
           <If when={desktop()} else={sendButton}>
             <View class="flex-row items-end gap-2">

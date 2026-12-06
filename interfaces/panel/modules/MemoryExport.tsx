@@ -5,14 +5,15 @@ import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
 
-export async function saveMemoryExport(content: string): Promise<boolean> {
-  if (PanelModel.nativeExportAvailable()) return PanelModel.saveNativeMemoryExport(content);
-  const response = await host.call("aleph.saveMemoryExport", { content }) as { ok?: boolean } | null;
+export async function saveMemoryExport(content: string, format: "json" | "markdown" = "json"): Promise<boolean> {
+  if (PanelModel.nativeExportAvailable()) return PanelModel.saveNativeMemoryExport(content, format);
+  const response = await host.call("aleph.saveMemoryExport", format === "json" ? { content } : { content, format }) as { ok?: boolean } | null;
   if (response?.ok !== true) throw new Error("The host could not save the memory export");
   return true;
 }
 
-export function MemoryExport(props: { sdk: PanelSdk; agentId?: () => string }) {
+export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; agentId?: () => string }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const saving = signal(false);
   const status = signal("");
   let disposed = false;
@@ -47,17 +48,21 @@ export function MemoryExport(props: { sdk: PanelSdk; agentId?: () => string }) {
       }, null, 2);
       const saved = await saveMemoryExport(content);
       if (scoped() && saved) {
-        status.set(truncated ? `Exported ${count} of ${page.total} available memory facts.` : `Exported ${count} memory facts.`);
+        status.set(truncated
+          ? label(`已导出 ${page.total} 条可用记忆事实中的 ${count} 条。`, `Exported ${count} of ${page.total} available memory facts.`)
+          : label(`已导出 ${count} 条记忆事实。`, `Exported ${count} memory facts.`));
       }
     } catch {
-      if (scoped()) status.set("Unable to export memory facts.");
+      if (scoped()) status.set(label("无法导出记忆事实。", "Unable to export memory facts."));
     } finally {
       if (active()) saving.set(false);
     }
   }
 
   return <View class="gap-1">
-    <Button disabled={saving()} onPress={() => void save()}><Text>{saving() ? "Preparing export…" : "Export memory facts"}</Text></Button>
+    <Button disabled={saving()} onPress={() => void save()}>
+      <Text>{saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")}</Text>
+    </Button>
     <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
   </View>;
 }
