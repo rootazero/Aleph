@@ -61,18 +61,9 @@ reaching a LAN core behaves exactly like a browser opening the core's IP:
 
 Three ways to authorize a device, all equivalent to a browser login:
 
-- **QR / link** — `Settings → Security → Pair a new device` mints a ticket and
-  shows `http(s)://<ip>:<port>/?bt=<ticket>`. **The URL is resolved by the
-  server** (`gateway.ticket.create` → `urls`, from
-  `tls::discover_interface_ips`), not by the browser: a Panel building it from
-  its own `window.location` emits `http://127.0.0.1:<port>/…` whenever the
-  operator generates it from the local desktop App.
-- **Typed pairing code** — the same ticket, read off the QR and typed into the
-  Panel's authorize box. The only path when a phone cannot scan.
-- **Shared token** — recovery / manual entry. It never expires and doubles as
-  the secret vault's master key, so it must **never** ride a URL or QR; the
-  ticket flow exists precisely to keep long-lived credentials out of browser
-  history, `Referer` headers, and access logs.
+- **二维码与链接 / QR and link** — `Settings → Security → Gateway credentials` 的 `Create pairing ticket` 从 `gateway.ticket.create` 获取短期代码、有效期和 Core 生成的 `urls`。NSH 在本地按选中链接的原始字节生成二维码，复制动作使用同一完整链接。过期、隐藏、替换、轮换共享令牌或连接会话结束时，Panel 撤下临时配对材料。 / Core issues the short-lived code, expiry and URLs. The shared NSH Panel encodes the selected URL locally and uses the same complete URL for copying. It clears pairing material on expiry, dismissal, replacement, token rotation or the end of the connection session. [配对控件 / Pairing controls](../../interfaces/panel/shell/GatewayCredentials.tsx) · [Core 票据 / Core tickets](../../src/gateway/handlers/gateway_ticket.rs)
+- **手输配对代码 / Typed pairing code** — 可从同一凭据区域读取或复制代码，并在待配对 Panel 中输入。 / Read or copy the issued code from the same credentials section and enter it on the device you are pairing.
+- **共享令牌 / Shared token** — 用于恢复与手动授权。令牌长期有效，同时也是凭据保险库的主密钥。只在提示输入凭据的界面中使用共享令牌。 / Use the long-lived shared token for recovery and manual authorization. It also serves as the secret vault master key. Enter it only in the credential prompt.
 
 Headless cores mint a ticket with `aleph-server pair` (opens the 0600
 `security.db` directly, WAL — the daemon need not be running).
@@ -2022,32 +2013,21 @@ ingress 清洗**整体替换字段**，于是被清洗过的 `web_fetch.content`
 
 SSRF blocks are logged with context, hostname, and rejection reason for security monitoring.
 
-### Panel Configuration
+### Panel Configuration / Panel 配置
 
-Users configure SSRF settings via the Panel UI (Settings → Security → Outbound Request Protection):
+管理员在 `Settings → Security` 一次保存网关监听、出站保护、Shell 规则、Secrets 保护、沙箱限流和 PII 草稿。Core 的 `security_config.get` 返回配置与 `revision`。`security_config.update` 在锁定同一配置路径后检查可选的 `expected_revision`，校验合并后的设置，并原子替换配置文件。陈旧草稿收到 `-32031`，可在 Panel 中显式重新加载。旧调用方可以省略 `expected_revision` 和 `builtin_pii`。 / Admins save gateway binding, outbound protection, shell rules, secrets protection, sandbox limits and PII together. `security_config.get` returns the settings and a `revision`. When supplied, `security_config.update` checks `expected_revision` under the lock for the same configuration path, validates the merged settings and replaces the file atomically. Stale drafts receive `-32031` and can explicitly reload. Older callers can omit `expected_revision` and `builtin_pii`. [Security RPC](../../src/gateway/handlers/security_config.rs) · [TOML 写入 / TOML updates](../../src/gateway/handlers/security_config/toml_io.rs)
 
-| Setting | Config Key | Default |
-|---------|-----------|---------|
-| Enable SSRF Protection | `security.ssrf.enabled` | `true` |
-| Allow tools to access LAN | `security.ssrf.allow_tool_private_network` | `false` |
-| Allow webhooks to access LAN | `security.ssrf.allow_webhook_private_network` | `false` |
-| Max redirects | `security.ssrf.max_redirects` | `5` |
-| Trusted host allowlist | `security.ssrf.allowed_hosts` | `[]` |
-| Blocked host denylist | `security.ssrf.blocked_hosts` | `[]` |
+网关监听、出站保护、Shell 规则、Secrets 保护及沙箱限流修改在 Gateway 重启后生效。内置 PII 开关和自定义 PII 规则保存后热加载。Search 保存仍兼容原有 PII 开关，只合并自己负责的五个 `[privacy]` 字段，并保留此前提交的自定义规则与启用的动作级别。 / Changes to gateway binding, outbound protection, shell rules, secrets protection and sandbox limits take effect after a Gateway restart. Built-in PII settings and custom PII rules reload after saving. Search saves still accept the existing PII toggles. They merge the five fields Search owns in `[privacy]` and retain previously saved custom rules and enabled action levels. [Search 写入 / Search updates](../../src/gateway/handlers/search_config/update.rs)
 
-**Config file** (`~/.aleph/config.toml`):
+| 出站设置 / Outbound setting | 规范配置键 / Canonical key | 默认值 / Default |
+| --- | --- | --- |
+| 出站保护 / SSRF protection | `ssrf.enabled` | `true` |
+| 私网访问 / Private network access | `ssrf.allow_private_network` | `false` |
+| 最大跳转次数 / Maximum redirects | `ssrf.max_redirects` | `5` |
+| 允许的主机 / Allowed hosts | `ssrf.allowed_hosts` | `[]` |
+| 拒绝的主机 / Blocked hosts | `ssrf.blocked_hosts` | `[]` |
 
-```toml
-[security.ssrf]
-enabled = true
-allow_tool_private_network = false
-allow_webhook_private_network = false
-max_redirects = 5
-allowed_hosts = ["*.corp.internal"]
-blocked_hosts = ["*.malware.com"]
-```
-
-**RPC**: `security_config.get` / `security_config.update` — read/write via Gateway JSON-RPC.
+Core 仍读取旧 `[security.ssrf]` 的对应值。通过 Panel 修改出站配置时，Core 将这些字段迁移到 `[ssrf]`，包括把旧的 `allow_tool_private_network` 映射到 `allow_private_network`。其他旧字段保留在配置文件中。 / Core still reads corresponding `[security.ssrf]` values. Saving outbound changes through the Panel migrates those fields to `[ssrf]`, including `allow_tool_private_network` to `allow_private_network`. Other legacy fields remain in the file.
 
 ### Security Guarantees
 
