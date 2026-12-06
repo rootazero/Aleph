@@ -4762,6 +4762,111 @@ test("Agent directory never reconciles a write from a withdrawn SDK", async () =
   } finally { release(); await deletion; }
 });
 
+for (const operation of ["rename", "create", "delete", "default"] as const) {
+  for (const readFailure of [false, true]) test(`Agent directory preserves verified state on ${operation} ${readFailure ? "read failure" : "postcondition mismatch"}`, async () => {
+    let acknowledged = false;
+    const fixture = agentReconciliationFixture({
+      "agents.list": () => acknowledged ? readFailure ? null : { agents: [
+        { id: "main", name: "Unverified main", is_default: true },
+        { id: "quality", name: "Unverified other name", is_default: false },
+      ] } : { agents: fixture.rows() },
+      "agents.update": () => { acknowledged = true; return { success: true }; },
+      "agents.create": () => { acknowledged = true; return { success: true, id: "created" }; },
+      "agents.delete": () => { acknowledged = true; return { success: true }; },
+      "agents.set_default": () => { acknowledged = true; return { success: true }; },
+    });
+    const app = await fixture.open();
+    await app.press("label:Open agent Release reviewer");
+    if (operation === "rename") {
+      await app.press("Rename Agent");
+      await app.type("label:Agent name", " revised");
+      await app.press("Save Agent");
+    } else if (operation === "create") {
+      await app.press("New Agent");
+      await app.type("label:New Agent ID", "created");
+      await app.press("Create Agent");
+    } else if (operation === "delete") {
+      await app.press("Delete Agent");
+      await app.press("Confirm deletion");
+    } else {
+      await app.press("label:Change default agent");
+      await app.press("label:Set Release reviewer as default");
+    }
+    await app.waitFor(operation === "default" ? "Default update unconfirmed. Refresh the directory before retrying."
+      : "Could not confirm the Agent change. Refresh the directory before retrying.");
+    expect(app.shows("label:Open agent Main Agent")).toBe(true);
+    expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+    expect(app.shows("label:Open agent Unverified other name")).toBe(false);
+    expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+    expect(app.shows("Delete Agent")).toBe(true);
+  });
+}
+
+for (const filter of ["Channel", "All", "Denied"] as const) test(`Agent directory waits for matching bindings only for ${filter} fallback`, async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let bindingReads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.bindings": () => ++bindingReads === 1
+      ? { bindings: { quality: ["quality-channel"], other: ["other-channel"] } } : held,
+  });
+  fixture.setRows([...fixture.rows(), { id: "other", name: "Other Agent", is_default: false }]);
+  const app = await fixture.open();
+  await app.waitFor("quality-channel");
+  await app.press("label:Open agent Release reviewer");
+  if (filter !== "All") await app.press("Channel");
+  fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+  const readsBefore = rpcParams(app, "agents.get").filter((params) => params.id === "main").length;
+  const refreshing = app.press("label:Refresh agents");
+  try {
+    await app.waitUntil(() => bindingReads === 2 && rpcCalls(app, "agents.list") === 2);
+    await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+    if (filter !== "All") {
+      expect(rpcParams(app, "agents.get").filter((params) => params.id === "main")).toHaveLength(readsBefore);
+    } else {
+      await app.waitFor("Workspace files · 0");
+      expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    }
+    release(filter === "Denied" ? new FixtureRefusal("Permission denied") : { bindings: { other: ["other-channel"] } });
+    await refreshing;
+    await app.waitFor("Workspace files · 0");
+    await app.waitUntil(() => app.accessibility(`label:Open agent ${filter === "Channel" ? "Other Agent" : "Main Agent"}`)?.selected === true);
+    if (filter === "Channel") {
+      expect(app.shows("label:Open agent Main Agent")).toBe(false);
+      await app.press("All");
+      expect(app.accessibility("label:Open agent Other Agent")?.selected).toBe(true);
+    } else if (filter === "Denied") expect(app.shows("Channel")).toBe(false);
+  } finally { release({ bindings: { other: ["other-channel"] } }); await refreshing; }
+});
+
+test("Agent directory pending create preserves later settings navigation", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let reads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => ++reads === 2 ? held : { agents: fixture.rows() },
+    "agents.create": () => {
+      fixture.setRows([...fixture.rows(), { id: "created", name: "created", is_default: false }]);
+      return { success: true, id: "created" };
+    },
+  });
+  const app = await fixture.open();
+  await app.waitFor("Edit Agent settings");
+  await app.press("New Agent");
+  await app.type("label:New Agent ID", "created");
+  const creation = app.press("Create Agent");
+  try {
+    await app.waitUntil(() => reads === 2);
+    const settings = app.press("Edit Agent settings");
+    await app.waitFor("Save Agent settings");
+    release({ agents: fixture.rows() });
+    await Promise.all([creation, settings]);
+    await app.waitFor("label:Open agent created");
+    expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    expect(app.shows("Save Agent settings")).toBe(true);
+  } finally { release({ agents: fixture.rows() }); await creation; }
+});
+
 test("Agent workflow links scope Sessions and consume Dashboard landing", async () => {
   const sessionQueries: unknown[] = [];
   const historyKeys: string[] = [];
