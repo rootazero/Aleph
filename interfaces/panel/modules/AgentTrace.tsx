@@ -23,7 +23,7 @@ function TraceEntry(props: { entry(): TraceRow }) {
   );
 }
 
-export function AgentTrace(props: { sdk: PanelSdk; onClose(): void }) {
+export function AgentTrace(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const mode = signal<"live" | "replay">("live");
   const live = signal<LiveRow[]>([]);
@@ -116,7 +116,6 @@ export function AgentTrace(props: { sdk: PanelSdk; onClose(): void }) {
 
   return (
     <View class="flex-1 gap-3 p-4">
-      <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
       <Text class="font-semibold text-foreground">Agent Trace</Text>
       <View class="flex-row flex-wrap items-center gap-2">
         <Button onPress={showLive}><Text>Live trace</Text></Button>

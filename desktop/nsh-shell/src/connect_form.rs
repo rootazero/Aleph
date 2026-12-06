@@ -407,7 +407,7 @@ mod tests {
             home: None,
             #[cfg(feature = "embedded-core")]
             service: crate::local_service::LocalService::new(
-                Box::new(|| Ok(())),
+                Box::new(|| Ok(false)),
                 Box::new(|| Ok(false)),
             ),
             #[cfg(feature = "embedded-core")]

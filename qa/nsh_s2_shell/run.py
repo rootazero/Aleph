@@ -669,8 +669,14 @@ def receipt(args):
                      memory_enabled=(args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory or args.memory_raw
                      or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
-                     cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
-        if args.execution_settings and os.environ.get('ALEPH_QA_EXECUTION_READ_SAMPLES') == '1':
+                     cron_enabled=args.scheduled_jobs or args.dashboard,
+                     preview_bookmarks=args.preview_bookmarks or args.dashboard)
+        if args.dashboard:
+            # The combined smoke test opens several fresh WebSockets within one auth window.
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[gateway.rate_limit.auth]\nmax_requests = 40\n')
+        if args.dashboard or (args.execution_settings and os.environ.get('ALEPH_QA_EXECUTION_READ_SAMPLES') == '1'):
+            # Combined scenarios share the same origin and complete many reads in one window.
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
         if args.nebula == 'normal' or preview_memory:
@@ -850,6 +856,12 @@ verified = true'''), encoding='utf-8')
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
                 if scheduled_job:
                     seed_scheduled_run(cron_db, scheduled_job)
+                dashboard_member_ticket = None
+                if args.dashboard:
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                   "VALUES ('u-overview-member', 'Overview member fixture', 'member', 'active', 1700000000)")
+                    dashboard_member_ticket = pairing_ticket(args.server, root, env, 'u-overview-member')
                 log_member_ticket = None
                 if args.gateway_logs:
                     log_dir = aleph / 'logs'
@@ -912,6 +924,7 @@ verified = true'''), encoding='utf-8')
                     'agent_catalog': args.agent_catalog,
                     'agent_manage': args.agent_manage,
                     'dashboard': args.dashboard,
+                    'dashboard_member_ticket': dashboard_member_ticket,
                     'scheduled_job': scheduled_job,
                     'scheduled_job_toggle': args.scheduled_job_toggle,
                     'scheduled_job_action': args.scheduled_job_action,

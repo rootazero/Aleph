@@ -777,57 +777,136 @@ with sqlite3.connect(sys.argv[1]) as db:
   step('scoped_task_observation', { statuses, privateTeamVisible: false, narrowWidth: 390 });
 }
 
-async function verifyDashboard(page, system, memory, runtimes, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/runtimes`);
-  await page.getByText('Runtimes', { exact: true }).waitFor();
-  await page.getByText('Back to Overview', { exact: true }).click();
+async function openDashboardSection(page, label) {
+  const nav = page.getByLabel('Overview navigation', { exact: true });
+  if (!await nav.isVisible()) await page.getByRole('button', { name: 'Back to Overview', exact: true }).click();
+  await nav.getByLabel(label, { exact: true }).click();
+}
+
+async function openDashboardHome(page) {
+  await openDashboardSection(page, 'Open overview home');
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+}
+
+async function verifyDashboard(page, frames, fixture, browser, step, shot) {
+  const { system, memory, runtimes, activity } = frames;
+  const width = fixture.viewport_width ?? 1100;
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+  const index = await page.goto(`${fixture.origin}/dashboard`);
+  assert.equal(new URL(page.url()).hash, '#/dashboard');
+  assert.equal(new URL(index.request().redirectedFrom().url()).pathname, '/dashboard');
+  const nav = page.getByLabel('Overview navigation', { exact: true });
+  await nav.waitFor();
+  assert.deepEqual(await nav.getByRole('button').allTextContents(), [
+    'Overview', 'Agent Trace', 'Subagents', 'Scheduled Tasks', 'Server Logs', 'Runtimes', 'Usage',
+  ]);
+  if (width === 390) {
+    assert.equal(await page.getByText('Active tasks', { exact: true }).count(), 0);
+    await page.screenshot({ path: shot('dashboard-menu') });
+  }
+  await nav.getByLabel('Open overview home', { exact: true }).click();
   await page.getByText(/^Platform · /).waitFor();
   await page.getByText(/^\d+ facts · \d+ memories$/).waitFor();
-  const info = system.find(({ request }) => request.method === 'system.info').response.result;
-  assert.ok(info.version);
+  assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
+  const info = system.find(({ response }) => !!response.result?.version).response.result;
   assert.ok(info.cpu_count > 0);
   await page.getByText(`Platform · ${info.platform}`, { exact: true }).waitFor();
-  const stats = memory[0].response.result;
-  assert.deepEqual(memory[0].request.params, { agent_id: 'main' });
-  assert.equal(typeof stats.totalFacts, 'number');
-  assert.equal(typeof stats.totalMemories, 'number');
+  const stats = memory.find(({ response }) => !!response.result).response.result;
+  assert.deepEqual(memory.at(-1).request.params, { agent_id: 'main' });
   await page.getByText(`${stats.totalFacts} facts · ${stats.totalMemories} memories`, { exact: true }).waitFor();
-  await page.getByText('Open runtimes', { exact: true }).click();
-  await page.getByText('Runtimes', { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, '#/dashboard/runtimes');
-  for (let attempt = 0; attempt < 100 && runtimes.length < 2; attempt++) await page.waitForTimeout(100);
-  assert.ok(runtimes[0].response.result.runtimes.length > 0);
-  assert.ok(runtimes[1].response.result.runtimes.length > 0);
-  await page.getByText('Rescan runtimes', { exact: true }).click();
-  for (let attempt = 0; attempt < 100 && runtimes.length < 3; attempt++) await page.waitForTimeout(100);
-  await page.getByText('Checking runtimes…', { exact: true }).waitFor({ state: 'hidden' });
-  assert.deepEqual(runtimes.map(({ request }) => request.method), ['runtimes.list', 'runtimes.list', 'runtimes.refresh']);
-  const inventory = runtimes[2].response.result.runtimes;
-  assert.ok(inventory.length > 0);
-  await page.screenshot({ path: shot('dashboard-runtimes-refreshed') });
-  await page.getByText(inventory[0].name, { exact: true }).first().waitFor();
-  await page.screenshot({ path: shot('dashboard-runtimes-narrow') });
-  await page.getByText('Back to Overview', { exact: true }).click();
+  const total = activity.find(({ response }) => Number.isSafeInteger(response.result?.active_total))?.response.result.active_total;
+  assert.equal(total, 0);
+  await page.getByText('0', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Restart Gateway', exact: true }).count(), 0);
+  await page.screenshot({ path: shot('dashboard-home') });
+  const beforeReconnect = activity.length;
+  await page.getByRole('button', { name: 'Reconnect Gateway', exact: true }).click();
+  await page.waitForFunction(() => location.hash === '#/dashboard/overview');
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
+  const activityDeadline = Date.now() + 15_000;
+  while (activity.length === beforeReconnect && Date.now() < activityDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.ok(activity.length > beforeReconnect, 'Overview must reread task counts after reconnect');
+  if (width === 390) await page.getByRole('button', { name: 'Back to Overview', exact: true }).waitFor();
+
+  const memberContext = await browser.newContext({ locale: 'en-US', viewport: { width, height: 844 } });
+  try {
+    const member = await memberContext.newPage();
+    const memberActivity = recordRpcFrames(member, 'activity.stats');
+    const memberJoins = recordTopicFrames(member, 'presence.joined');
+    const memberLeaves = recordTopicFrames(member, 'presence.left');
+    await member.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/overview`);
+    await member.getByPlaceholder('Pairing ticket or device token').fill(fixture.dashboard_member_ticket);
+    await member.getByText('Pair with ticket').click();
+    await member.getByText('Administrator access required', { exact: true }).first().waitFor();
+    assert.equal(memberActivity[0]?.response.error?.code, -32000);
+    await page.getByText('A client connected', { exact: true }).first().waitFor();
+    assert.ok(frames.joined.length > 0);
+    for (const data of frames.joined) {
+      assert.deepEqual(Object.keys(data), ['timestamp']);
+      assert.ok(Number.isSafeInteger(data.timestamp) && data.timestamp > 0);
+    }
+    await page.getByRole('button', { name: 'Clear activity', exact: true }).click();
+    await page.getByText('No recent activity', { exact: true }).waitFor();
+    const second = await memberContext.newPage();
+    await second.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/overview`);
+    await second.getByText('Administrator access required', { exact: true }).first().waitFor();
+    await page.getByText('A client connected', { exact: true }).first().waitFor();
+    await second.close();
+    await page.getByText('A client disconnected', { exact: true }).first().waitFor();
+    assert.ok(frames.left.length > 0);
+    for (const data of frames.left) {
+      assert.deepEqual(Object.keys(data), ['timestamp']);
+      assert.ok(Number.isSafeInteger(data.timestamp) && data.timestamp > 0);
+    }
+    assert.deepEqual(memberJoins, []);
+    assert.deepEqual(memberLeaves, []);
+    await page.screenshot({ path: shot('dashboard-activity') });
+  } finally {
+    await memberContext.close();
+  }
+
+  await page.getByRole('button', { name: 'View all logs', exact: true }).click();
+  await page.getByRole('button', { name: 'Refresh Gateway logs', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/dashboard/logs');
   await page.goBack();
-  await page.getByText('Runtimes', { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, '#/dashboard/runtimes');
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.goForward();
+  await page.getByRole('button', { name: 'Refresh Gateway logs', exact: true }).waitFor();
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/runtimes`);
+  await page.getByRole('button', { name: 'Rescan runtimes', exact: true }).click();
+  await page.getByText('Checking runtimes…', { exact: true }).waitFor({ state: 'hidden' });
+  const inventory = runtimes.find(({ request }) => request.method === 'runtimes.refresh')?.response.result.runtimes;
+  assert.ok(inventory?.length > 0);
+  await page.getByText(inventory[0].name, { exact: true }).first().waitFor();
+  await page.screenshot({ path: shot('dashboard-runtimes') });
   await page.reload();
-  await page.getByText('Runtimes', { exact: true }).waitFor();
-  await page.getByText('Back to Overview', { exact: true }).click();
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
-  const origin = new URL(page.url()).origin;
-  await page.goto(`${origin}${PANEL_PATH}#/dashboard/subagents`);
-  await page.getByText('No subagents in visible sessions.', { exact: true }).waitFor();
-  await page.goto(`${origin}${PANEL_PATH}#/dashboard/trace`);
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
-  assert.equal(await page.getByText('No subagents in visible sessions.', { exact: true }).count(), 0);
-  await page.setViewportSize({ width: 1100, height: 720 });
-  step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform,
-    coldRoute: true, history: true, routeReload: true, subagentDeepLink: true,
-    unimplementedRoutesFallBack: ['trace'] });
+  await page.getByRole('button', { name: 'Rescan runtimes', exact: true }).waitFor();
+  for (const [section, text] of [
+    ['trace', 'Waiting for agent trace events…'], ['subagents', 'No subagents in visible sessions.'],
+    ['cron', 'New scheduled job'], ['usage', 'Run slots'],
+  ]) {
+    await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/${section}`);
+    await page.getByText(text, { exact: true }).waitFor();
+  }
+  await openDashboardHome(page);
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/settings/general`);
+  await page.getByRole('button', { name: 'Chinese', exact: true }).click();
+  await page.getByText('语言已保存', { exact: true }).waitFor();
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard`);
+  const menu = page.getByLabel('概览导航', { exact: true });
+  await menu.getByRole('button', { name: '概览', exact: true }).click();
+  await page.getByText('活跃任务', { exact: true }).waitFor();
+  await page.screenshot({ path: shot('dashboard-home-zh') });
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/settings/general`);
+  await page.getByRole('button', { name: '英语', exact: true }).click();
+  await page.getByText('Language saved', { exact: true }).waitFor();
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/overview`);
+  await page.getByText('Active tasks', { exact: true }).waitFor();
+  step('dashboard_overview_and_sections', { width, runtimes: inventory.length, platform: info.platform,
+    activeTotal: total, memberDenial: -32000, adminPresenceMinimized: true, memberPresenceEvents: 0,
+    coldRoute: true, history: true, routeReload: true, chineseHome: true });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390, preview = false) {
@@ -938,8 +1017,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     const status = toggle ? 'Enabled' : 'Disabled';
     await page.getByText(`S5 release reminder · ${status}`, { exact: true }).waitFor();
   }
-  await page.getByText('Back to Overview', { exact: true }).click();
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await openDashboardHome(page);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('scheduled_job_and_run_history', { width, jobId, enabled: false, runCount: 1,
     bookmark, legacyBookmark: preview, lastDelivery: job.last_delivery_status,
@@ -949,8 +1027,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
 
 async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
-  await page.getByText('Open scheduled jobs', { exact: true }).click();
-  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  await openDashboardSection(page, 'Open scheduled jobs');
   await page.getByText('New scheduled job', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder');
   await page.getByRole('textbox', { name: 'Scheduled job prompt', exact: true }).fill('Synthetic schedule editor prompt');
@@ -977,9 +1054,18 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).waitFor();
   await page.getByText('No recorded runs.', { exact: true }).waitFor();
   await page.getByText('Edit scheduled job', { exact: true }).click();
+  async function saveChanges() {
+    const before = frames.length;
+    await page.getByText('Save job changes', { exact: true }).click();
+    try {
+      await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+    } catch (cause) {
+      const replies = frames.slice(before).map(({ request, response }) => ({ method: request.method, error: response.error }));
+      throw new Error(`Scheduled job update did not appear: ${JSON.stringify(replies)}`, { cause });
+    }
+  }
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder revised');
-  await page.getByText('Save job changes', { exact: true }).click();
-  await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+  await saveChanges();
   await page.getByText('S5 created reminder revised · Disabled', { exact: true }).waitFor();
   const updateFrame = frames.find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(updateFrame.request.params, { job_id: id, name: 'S5 created reminder revised' });
@@ -996,8 +1082,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
     await page.getByText('Edit scheduled job', { exact: true }).click();
     await page.getByRole('radio', { name: `Alert via ${target.kind}`, exact: true }).click();
     if (target.url) await page.getByRole('textbox', { name: 'Failure alert webhook URL', exact: true }).fill(target.url);
-    await page.getByText('Save job changes', { exact: true }).click();
-    await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+    await saveChanges();
     const update = frames.slice(firstFrame).find(({ request }) => request.method === 'cron.update');
     const requestedTarget = target.url ? { kind: target.kind, url: target.url } : { kind: target.kind };
     assert.deepEqual(update.request.params, { job_id: id, failure_alert: { ...alert, target: requestedTarget } });
@@ -1014,8 +1099,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('Edit scheduled job', { exact: true }).click();
   await page.getByRole('checkbox', { name: 'Enable failure alert', exact: true }).click();
-  await page.getByText('Save job changes', { exact: true }).click();
-  await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+  await saveChanges();
   const clearFrame = frames.slice(beforeClear).find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(clearFrame.request.params, { job_id: id, failure_alert: null });
   assert.equal(clearFrame.response.result.job.failure_alert ?? null, null);
@@ -1024,8 +1108,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   assert.equal(await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.innerWidth), width);
   await page.getByText('All scheduled jobs', { exact: true }).click();
-  await page.getByText('Back to Overview', { exact: true }).click();
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await openDashboardHome(page);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('scheduled_job_edited', { width, jobId: id,
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
@@ -1097,9 +1180,9 @@ async function verifyUsageBookmark(page, step) {
     path: entry.pathname, history: true, teamId: 's5-agent-team' });
 }
 
-async function verifyUsage(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByText('Open usage', { exact: true }).click();
+async function verifyUsage(page, frames, step, shot, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+  await openDashboardSection(page, 'Open usage');
   await page.getByText('Run slots', { exact: true }).waitFor();
   await page.getByText(/^Queued messages · \d+$/).waitFor();
   const firstRun = frames.find(({ request }) => request.method === 'gateway.metrics.run_concurrency');
@@ -1118,11 +1201,9 @@ async function verifyUsage(page, frames, step, shot) {
   for (let attempt = 0; attempt < 100 && frames.length < 4; attempt++) await page.waitForTimeout(100);
   assert.equal(frames.filter(({ request }) => request.method === 'gateway.metrics.run_concurrency').length, 2);
   assert.equal(frames.filter(({ request }) => request.method === 'gateway.metrics.lanes').length, 2);
-  await page.screenshot({ path: shot('dashboard-usage-narrow') });
-  await page.getByText('Back to Overview', { exact: true }).click();
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
-  await page.setViewportSize({ width: 1100, height: 720 });
-  step('dashboard_runtime_usage', { narrowWidth: 390, slots: counters.global_total, lanes: lanes.length });
+  await page.screenshot({ path: shot('dashboard-usage') });
+  await openDashboardHome(page);
+  step('dashboard_runtime_usage', { width, slots: counters.global_total, lanes: lanes.length });
 }
 
 async function verifyProjectWorkspace(page, frames, step, shot) {
@@ -2019,9 +2100,9 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   step('project_directory', { narrowWidth: 390, projectId: 'p-s5-visible' });
 }
 
-async function verifySubagents(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByText('Open subagents', { exact: true }).click();
+async function verifySubagents(page, frames, step, shot, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+  await openDashboardSection(page, 'Open subagents');
   const empty = page.getByText('No subagents in visible sessions.', { exact: true });
   await empty.waitFor();
   await page.getByRole('radio', { name: 'Failed', exact: true }).click();
@@ -2036,11 +2117,9 @@ async function verifySubagents(page, frames, step, shot) {
   assert.deepEqual(frames.map(({ request }) => request.method), ['subagent.tree', 'subagent.tree']);
   for (const { response } of frames) assert.deepEqual(response.result, { count: 0, nodes: [] });
   await empty.waitFor();
-  await page.screenshot({ path: shot('subagents-narrow') });
-  await page.getByText('Back to Overview', { exact: true }).click();
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
-  await page.setViewportSize({ width: 1100, height: 720 });
-  step('dashboard_subagents', { narrowWidth: 390, reads: frames.length, localFilterAndSort: true });
+  await page.screenshot({ path: shot('subagents') });
+  await openDashboardHome(page);
+  step('dashboard_subagents', { width, reads: frames.length, localFilterAndSort: true });
 }
 
 async function verifyGatewayBehavior(page, frames, step, shot, legacyWidth) {
@@ -2571,6 +2650,9 @@ async function run(fixturePath) {
       system: recordRpcFrames(page, 'system.'),
       memory: recordRpcFrames(page, 'memory.stats'),
       runtimes: recordRpcFrames(page, 'runtimes.'),
+      activity: recordRpcFrames(page, 'activity.stats'),
+      joined: recordTopicFrames(page, 'presence.joined'),
+      left: recordTopicFrames(page, 'presence.left'),
     } : null;
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
@@ -2694,6 +2776,11 @@ async function run(fixturePath) {
       report.ok = true;
       return;
     }
+    if (!fixture.gateway_logs && width === 390) {
+      const home = page.getByLabel('Open overview home', { exact: true });
+      await home.or(page.getByText('Gateway: healthy', { exact: true })).first().waitFor({ timeout: 30000 });
+      if (await home.isVisible()) await home.click();
+    }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
     if (fixture.preview_bookmarks && fixture.dashboard) {
@@ -2765,7 +2852,9 @@ async function run(fixturePath) {
     }));
     step('paired_overview_healthy', { cookies });
     if (dashboardFrames) {
-      await verifyDashboard(page, dashboardFrames.system, dashboardFrames.memory, dashboardFrames.runtimes, step, shot);
+      await verifyDashboard(page, dashboardFrames, fixture, browser, step, shot);
+      // Count section-specific RPCs from the start of their dedicated checks.
+      for (const frames of [cronFrames, usageFrames, subagentFrames]) frames.length = 0;
     }
     if (fixture.scheduled_job) {
       await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot,
@@ -2774,8 +2863,8 @@ async function run(fixturePath) {
     if (fixture.scheduled_job_editor) {
       await verifyScheduledJobEditor(page, cronFrames, step, shot, fixture.viewport_width ?? undefined);
     }
-    if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
-    if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
+    if (fixture.usage) await verifyUsage(page, usageFrames, step, shot, fixture.viewport_width);
+    if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot, fixture.viewport_width);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
     await page.getByLabel('Open Sessions').click();
     for (let attempt = 0; attempt < 150 && !sessionListFrames.length; attempt++) {
@@ -2814,12 +2903,12 @@ async function run(fixturePath) {
     await page.getByText('Main Agent', { exact: true }).waitFor({ timeout: 15000 });
     await page.getByText('Default agent', { exact: true }).waitFor({ timeout: 15000 });
     await page.getByLabel('Refresh agents', { exact: true }).click();
-    for (let attempt = 0; attempt < 100 && agentFrames.length < 2; attempt++) {
+    const rosterReads = () => agentFrames.filter(({ request }) => request.method === 'agents.list');
+    for (let attempt = 0; attempt < 100 && rosterReads().length < 2; attempt++) {
       await page.waitForTimeout(100);
     }
-    assert.equal(agentFrames.length, 2);
-    for (const { request, response } of agentFrames) {
-      assert.equal(request.method, 'agents.list');
+    assert.equal(rosterReads().length, 2);
+    for (const { response } of rosterReads()) {
       assert.equal(response.result.default_id, 'main');
       assert.ok(response.result.agents.some((agent) => agent.id === 'main' && agent.is_default));
     }
@@ -2834,7 +2923,7 @@ async function run(fixturePath) {
     assert.equal(await agentName.count(), 1);
     assert.equal(await page.locator('#app > .nsh-root').count(), 1);
     await page.screenshot({ path: shot('agents-narrow') });
-    step('agent_directory', { defaultAgent: 'main', reads: agentFrames.length, narrowWidth: 390 });
+    step('agent_directory', { defaultAgent: 'main', reads: rosterReads().length, narrowWidth: 390 });
     await page.getByLabel('Open agent Main Agent', { exact: true }).click();
     await page.getByText(/^Workspace files · \d+$/).waitFor();
     const details = agentFrames.filter(({ request }) => request.method === 'agents.get');

@@ -15,6 +15,21 @@ S2 外壳回执的复跑装置：一个隔离 Gateway 同时服务桌面嵌入�
 - `winlist.swift`: JSON lines for a process's windows, so `screencapture -l` can capture the shell window.
 - `evidence/`: the run the receipt cites.
 
+## Overview Web QA / 概览网页验收
+
+Build the Gateway and the Panel Web package from the same checkout. Run the paired Chromium flow separately at each width, using a fresh `--out` directory. The test exercises the historical bookmarks, dashboard sections, owner and member authorization, and owner-only presence updates. / 从同一检出构建 Gateway 和 Panel Web 包，每种窗口宽度使用独立的 `--out` 目录。夹具验证历史书签、概览子页、管理员和普通成员授权，以及仅管理员可收的连接活动。
+
+```bash
+just panel-tsx-web
+python3 qa/nsh_s2_shell/run.py --server target/debug/aleph-server \
+  --web 'interfaces/panel/out-web/Aleph Panel' --node-modules /path/to/node_modules \
+  --web-only --dashboard --scheduled-jobs --scheduled-job-toggle \
+  --scheduled-job-action run --scheduled-job-editor --usage --subagents \
+  --viewport-width 1100 --out target/qa-overview-wide
+```
+
+Repeat with `--viewport-width 390 --out target/qa-overview-compact`. The combined fixture raises the authentication and default RPC limits in its temporary Gateway configuration. / 将宽度改为 `390`，输出改为 `target/qa-overview-compact` 复跑。组合测试会在临时 Gateway 配置中提高认证和普通 RPC 上限。
+
 ## Native restart regression
 
 在已登录的 macOS 桌面运行。需要 Python 3.11+、`swiftc` 和运行终端的 macOS「辅助功能」权限。夹具通过辅助功能树读取状态和点击按钮。改名场景会将窗口 A 置前，用原生键盘事件粘贴标题，随后恢复剪贴板。测试无需屏幕录制。先构建当前工作区的 Gateway 和嵌入 TSX 的 NSH Shell：

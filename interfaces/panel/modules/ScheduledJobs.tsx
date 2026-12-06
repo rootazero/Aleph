@@ -22,6 +22,7 @@ export type Job = {
   next_run_at?: number | null;
   last_run_at?: number | null;
   running_at_ms?: number | null;
+  consecutive_errors?: number | null;
   last_delivery_status?: string | null;
   failure_alert?: FailureAlert | null;
 };
@@ -52,6 +53,26 @@ function dateLabel(value: number): string {
   return new Date(value).toLocaleString();
 }
 
+function runMarker(status: string): { symbol: string; color: string } {
+  switch (status.toLowerCase()) {
+    case "success": case "ok": case "completed": return { symbol: "✓", color: "text-primary" };
+    case "failed": case "error": return { symbol: "×", color: "text-destructive" };
+    case "running": return { symbol: "◐", color: "text-foreground" };
+    case "skipped": case "missed": return { symbol: "–", color: "text-muted-foreground" };
+    default: return { symbol: "?", color: "text-muted-foreground" };
+  }
+}
+
+function RunTimeline(props: { runs: Run[] }) {
+  return <View class="flex-row flex-wrap gap-1" accessibilityLabel="Recent run timeline">
+    <Each of={props.runs.slice(0, 12).reverse()} key={(run) => run.id}>{(run) => <View class="rounded border border-border px-2 py-1">
+      <Text class={runMarker(run().status).color} accessibilityLabel={`${dateLabel(run().started_at)} · ${run().status}`}>
+        {runMarker(run().status).symbol}
+      </Text>
+    </View>}</Each>
+  </View>;
+}
+
 function scheduleLabel(value: Schedule | null): string {
   if (value?.kind === "cron") return value.expr;
   if (value?.kind === "every") return `Every ${value.every_ms / 1000} seconds`;
@@ -79,7 +100,7 @@ function loadMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
+export function ScheduledJobs(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const jobs = signal<Job[] | null>(null);
   const selected = signal<Job | null>(null);
@@ -225,7 +246,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
   return (
     <If when={editor()} else={<View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <If when={selected()} else={<Button onPress={props.onClose}><Text>Back to Overview</Text></Button>}>
+        <If when={selected()}>
           <Button onPress={() => void load(null)} disabled={saving()}><Text>All scheduled jobs</Text></Button>
         </If>
         <Button onPress={() => void load(selected())} disabled={loading() || saving()}><Text>Refresh scheduled jobs</Text></Button>
@@ -276,6 +297,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
             <If when={job().next_run_at}>{(value) => <Text class="text-foreground">Next run · {dateLabel(value())}</Text>}</If>
             <If when={job().last_run_at}>{(value) => <Text class="text-foreground">Last run · {dateLabel(value())}</Text>}</If>
             <If when={job().running_at_ms}><Text class="text-foreground">Running</Text></If>
+            <If when={(job().consecutive_errors ?? 0) > 0}>
+              <Text class="text-destructive">Consecutive failures · {job().consecutive_errors}</Text>
+            </If>
             <If when={job().last_delivery_status}>{(status) =>
               <Text class="text-foreground">Last delivery · {deliveryLabel(status())}</Text>}
             </If>
@@ -286,6 +310,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
             </View>}</If>
             <Text class="text-muted-foreground">{job().prompt}</Text>
             <Text class="font-semibold text-foreground">Recent runs</Text>
+            <If when={(runs()?.length ?? 0) > 0}><RunTimeline runs={runs() ?? []} /></If>
             <If when={runs()?.length === 0}><Text class="text-muted-foreground">No recorded runs.</Text></If>
             <Each of={runs() ?? []} key={(run) => run.id}>
               {(run) => <View class="gap-1 rounded-md border border-border p-3">

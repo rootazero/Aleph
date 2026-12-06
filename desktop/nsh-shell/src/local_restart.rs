@@ -153,7 +153,7 @@ mod tests {
             Box::new(move || {
                 counted_launches.fetch_add(1, Ordering::SeqCst);
                 gate.lock().unwrap().recv().unwrap();
-                Ok(())
+                Ok(true)
             }),
             Box::new(move || {
                 counted_stops.fetch_add(1, Ordering::SeqCst);
@@ -206,7 +206,7 @@ mod tests {
         let service = LocalService::new(
             Box::new(move || {
                 launched.fetch_add(1, Ordering::SeqCst);
-                Ok(())
+                Ok(true)
             }),
             Box::new(move || {
                 if stopped.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -227,6 +227,21 @@ mod tests {
         assert_eq!(status.message, None);
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert_eq!(launches.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn restart_cannot_succeed_when_another_listener_becomes_ready() {
+        let service = LocalService::new(Box::new(|| Ok(false)), Box::new(|| Ok(true)))
+            .with_ownership(|| true);
+        let restart = LocalRestart::new(service.clone());
+        restart.request().unwrap();
+        let status = wait(&restart);
+        assert_eq!(status.state, State::Failed);
+        assert_eq!(
+            status.message.as_deref(),
+            Some("The ready Gateway is owned by another process")
+        );
+        assert_eq!(service.phase(), crate::local_service::ServerPhase::Ready);
     }
 
     #[test]

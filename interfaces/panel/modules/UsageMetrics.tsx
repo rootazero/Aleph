@@ -1,5 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Progress } from "nsh/base";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 
 type Lane = {
@@ -31,14 +31,30 @@ type TeamUsage = {
   per_agent: (TokenCounts & { agent_id: string })[];
 };
 
+const TOKEN_CATEGORIES = [
+  { key: "input_tokens", label: "Input" },
+  { key: "output_tokens", label: "Output" },
+  { key: "cache_read_tokens", label: "Cache read" },
+  { key: "cache_creation_tokens", label: "Cache write" },
+  { key: "reasoning_tokens", label: "Reasoning" },
+] as const;
+
 function TokenBreakdown(props: { counts: TokenCounts }) {
-  return <View class="gap-1">
+  const total = () => TOKEN_CATEGORIES.reduce((sum, category) => sum + props.counts[category.key], 0);
+  return <View class="gap-2">
     <Text class="text-foreground">{props.counts.call_count} calls · {props.counts.input_tokens} input · {props.counts.output_tokens} output</Text>
-    <Text class="text-muted-foreground">Cache read {props.counts.cache_read_tokens} · cache write {props.counts.cache_creation_tokens} · reasoning {props.counts.reasoning_tokens}</Text>
+    <Each of={TOKEN_CATEGORIES} key={(category) => category.key}>{(category) => {
+      const count = () => props.counts[category().key];
+      const percent = () => total() > 0 ? 100 * count() / total() : 0;
+      return <View class="gap-1">
+        <Text class="text-muted-foreground">{category().label} · {count().toLocaleString()} ({Math.round(percent())}%)</Text>
+        <Progress value={percent()} accessibilityLabel={`${category().label} share of reported token categories`} />
+      </View>;
+    }}</Each>
   </View>;
 }
 
-export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
+export function UsageMetrics(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const lanes = signal<Lane[] | null>(null);
   const run = signal<RunMetrics | null>(null);
@@ -132,7 +148,6 @@ export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
   return (
     <View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
         <Button onPress={() => void refresh()} disabled={loading()}><Text>Refresh usage</Text></Button>
       </View>
       <Scroll class="flex-1" scrollbar>

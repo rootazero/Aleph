@@ -483,15 +483,12 @@ impl Drop for Handle {
                 client.retire_panel_connection();
             }
         }
-        for name in FUNCTIONS
-            .into_iter()
-            .chain([
-                AUTOSTART_STATUS,
-                AUTOSTART_SET,
-                "aleph.localRestartStatus",
-                "aleph.localRestart",
-            ])
-        {
+        for name in FUNCTIONS.into_iter().chain([
+            AUTOSTART_STATUS,
+            AUTOSTART_SET,
+            "aleph.localRestartStatus",
+            "aleph.localRestart",
+        ]) {
             self.shared.host.remove_handler(name);
         }
         if let Some(pending) = self
