@@ -3225,6 +3225,54 @@ for (const outcome of ["committed", "uncommitted", "new identity"] as const) {
   });
 }
 
+for (const occupied of [true, false]) {
+  test(`Workspace settings retain an interrupted create draft: ${occupied ? "occupied ID" : "available ID"}`, async () => {
+    const timestamp = "2026-12-06T00:00:00Z";
+    const existing = { id: "design", name: "Another client's workspace", description: "External", icon: null,
+      profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+    let finish!: (result: unknown) => void;
+    let start!: () => void;
+    const receipt = new Promise(resolve => { finish = resolve; });
+    const dispatched = new Promise<void>(resolve => { start = resolve; });
+    let reconnecting = false;
+    const handlers = gateway({
+      "workspace.list": () => ({ workspaces: occupied && reconnecting ? [existing] : [] }),
+      "workspace.get": () => ({ workspace: existing }),
+      "workspace.create": () => { start(); return receipt; },
+    });
+    const app = await openPanel({ host: { handlers: { ...handlers,
+      "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "workspace.get" && !occupied
+        ? { error: { code: -32009, message: "Workspace not found" } } : handlers["aleph.rpc"](call),
+    } } });
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Workspaces");
+    await app.press("label:New workspace");
+    await app.type("label:Workspace ID", "design");
+    await app.type("label:Workspace name", "My draft");
+    const submit = app.press("label:Save workspace");
+    try {
+      await dispatched;
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+      reconnecting = true;
+      await app.host.send("aleph.connection", CONNECTED);
+    } finally {
+      finish({});
+      await submit;
+    }
+    await app.waitFor(occupied ? "This workspace ID is already in use. Choose another ID to save this draft."
+      : "No saved workspace was found for the interrupted create. You can save the draft.");
+    expect(app.value("label:Workspace ID")).toBe("design");
+    expect(app.value("label:Workspace name")).toBe("My draft");
+    expect(rpcCalls(app, "workspace.get")).toBe(1);
+    expect(rpcCalls(app, "workspace.create")).toBe(1);
+    expect(app.enabled("label:Save workspace")).toBe(!occupied);
+    if (occupied) {
+      await app.type("label:Workspace ID", "-retry");
+      expect(app.enabled("label:Save workspace")).toBe(true);
+    }
+  });
+}
+
 test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
   const app = await openPanel({ host: { handlers: {

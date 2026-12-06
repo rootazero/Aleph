@@ -30,7 +30,8 @@ export function createWorkspaceEditor() {
     draft: signal<Draft | null>(null),
     base: signal<EditBase | null>(null),
     detail: signal<Detail | null>(null),
-    pendingWrite: signal<{ id: string; creating: boolean; acknowledged: readonly Field[] } | null>(null),
+    pendingWrite: signal<{ id: string; unconfirmedCreate: boolean; acknowledged: readonly Field[] } | null>(null),
+    occupiedId: signal<string | null>(null),
   };
 }
 
@@ -38,16 +39,17 @@ export function GatewayWorkspaces(props: {
   sdk: PanelSdk; chinese: () => boolean; density: () => Density;
   editor: ReturnType<typeof createWorkspaceEditor>;
 }) {
-  const { sdk, editor: { draft, base, detail, pendingWrite } } = props;
+  const { sdk, editor: { draft, base, detail, pendingWrite, occupiedId } } = props;
   const rows = signal<Row[] | null>(null);
   const includeArchived = signal(false);
   const width = signal(0);
   const wide = () => horizontalSizeClass() !== "compact" && width() >= 610;
   const busy = signal(false);
   const error = signal<string | null>(null);
-  const recovered = signal(false);
+  const recovered = signal<"workspace" | "available" | null>(null);
   const confirmArchive = signal(false);
   const needsRefresh = () => pendingWrite() !== null;
+  const creationIdOccupied = () => !detail() && occupiedId() !== null && draft()?.id.trim() === occupiedId();
   const detailReadFailed = signal(false);
   let disposed = false;
   let refreshPending = false;
@@ -76,11 +78,16 @@ export function GatewayWorkspaces(props: {
     if (live() && archived === includeArchived()) rows.set(roster);
   }
 
-  async function readDetail(id: string, preserveDraft = false, acknowledged: readonly Field[] = []) {
+  async function fetchDetail(id: string) {
     const params = PanelModel.workspaceRef(id) as Record<string, unknown>;
+    const result = PanelModel.workspaceDetail(await sdk.invoke("workspace.get", params)) as Detail | null;
+    if (!result || result.id !== id) throw new Error(tr("Gateway returned an unreadable workspace.", "网关返回了无法读取的工作区。"));
+    return result;
+  }
+
+  async function readDetail(id: string, preserveDraft = false, acknowledged: readonly Field[] = []) {
     try {
-      const result = PanelModel.workspaceDetail(await sdk.invoke("workspace.get", params)) as Detail | null;
-      if (!result || result.id !== id) throw new Error(tr("Gateway returned an unreadable workspace.", "网关返回了无法读取的工作区。"));
+      const result = await fetchDetail(id);
       if (!live()) return;
       const remote = draftOf(result);
       const local = preserveDraft ? draft() : null;
@@ -137,18 +144,25 @@ export function GatewayWorkspaces(props: {
       const target = recovery?.id ?? id;
       const readTarget = async () => {
         if (!target) return;
-        try {
+        if (!recovery?.unconfirmedCreate) {
           await readDetail(target, true, recovery?.acknowledged);
+          return;
+        }
+        try {
+          await fetchDetail(target);
+          return "occupied" as const;
         } catch (failure) {
-          if (!recovery?.creating || !(failure instanceof RpcError) || failure.code !== RESOURCE_NOT_FOUND) throw failure;
+          if (!(failure instanceof RpcError) || failure.code !== RESOURCE_NOT_FOUND) throw failure;
+          return "available" as const;
         }
       };
-      const results = await Promise.allSettled([readRoster(), readTarget()]);
-      const failure = results.find(result => result.status === "rejected");
-      if (failure?.status === "rejected") throw failure.reason;
+      const [roster, targetResult] = await Promise.allSettled([readRoster(), readTarget()]);
+      if (roster.status === "rejected") throw roster.reason;
+      if (targetResult.status === "rejected") throw targetResult.reason;
       if (recovery && live()) {
+        if (recovery.unconfirmedCreate) occupiedId.set(targetResult.value === "occupied" ? recovery.id : null);
         pendingWrite.set(null);
-        recovered.set(true);
+        recovered.set(targetResult.value === "occupied" ? null : targetResult.value ?? "workspace");
       }
     });
   }
@@ -171,7 +185,8 @@ export function GatewayWorkspaces(props: {
   function resetEditor() {
     batch(() => {
       confirmArchive.set(false);
-      recovered.set(false);
+      recovered.set(null);
+      occupiedId.set(null);
       detail.set(null);
       base.set(null);
       draft.set(null);
@@ -209,9 +224,8 @@ export function GatewayWorkspaces(props: {
 
   async function write(method: string, id: string, params: unknown, changed: readonly Field[] = []) {
     if (!params || typeof params !== "object") throw new Error(tr("Could not prepare workspace settings.", "无法构造工作区设置。"));
-    recovered.set(false);
-    const pending = { id, creating: method === "workspace.create" };
-    pendingWrite.set({ ...pending, acknowledged: [] });
+    recovered.set(null);
+    pendingWrite.set({ id, unconfirmedCreate: method === "workspace.create", acknowledged: [] });
     try {
       await sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() });
     } catch (failure) {
@@ -224,7 +238,7 @@ export function GatewayWorkspaces(props: {
       throw failure;
     }
     if (!live()) return;
-    pendingWrite.set({ ...pending, acknowledged: changed });
+    pendingWrite.set({ id, unconfirmedCreate: false, acknowledged: changed });
     await readRoster();
     if (!live()) return;
     await readDetail(id, true, changed);
@@ -234,7 +248,7 @@ export function GatewayWorkspaces(props: {
   function save() {
     const local = draft();
     const current = detail();
-    if (!local || !local.id.trim() || current?.is_archived || blocked() || fields.some(conflict)) return;
+    if (!local || !local.id.trim() || current?.is_archived || blocked() || creationIdOccupied() || fields.some(conflict)) return;
     const id = local.id.trim();
     const before = draftOf(current);
     const name = current && local.name === before.name ? before.name : local.name.trim() || id;
@@ -263,7 +277,8 @@ export function GatewayWorkspaces(props: {
   refresh(true, true);
   return <View class="gap-3" onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-    <If when={recovered()}><Text accessibilityLiveRegion="polite">{tr("Workspace reloaded after an interrupted change.", "工作区改动中断后已重新读取。")}</Text></If>
+    <If when={recovered() === "workspace"}><Text accessibilityLiveRegion="polite">{tr("Workspace reloaded after an interrupted change.", "工作区改动中断后已重新读取。")}</Text></If>
+    <If when={recovered() === "available"}><Text accessibilityLiveRegion="polite">{tr("No saved workspace was found for the interrupted create. You can save the draft.", "创建中断后未查到已保存的工作区。可以保存草稿。")}</Text></If>
     <View class={`${wide() ? "flex-row" : ""} items-start gap-3`}>
       <If when={wide() || !draft()}>
         <PaneFrame role="page" label={tr("Workspace roster", "工作区列表")} testID="workspace-roster"
@@ -303,6 +318,7 @@ export function GatewayWorkspaces(props: {
               <Text>{tr("Workspace ID", "工作区 ID")}</Text>
               <SettingsInput accessibilityLabel={tr("Workspace ID", "工作区 ID")} value={local().id} disabled={busy() || blocked()}
                 placeholder="e.g. design-team" onChange={({ value }) => update("id", value)} />
+              <If when={creationIdOccupied()}><Text accessibilityLiveRegion="polite" class="text-destructive">{tr("This workspace ID is already in use. Choose another ID to save this draft.", "此工作区 ID 已被使用。请换一个 ID 保存草稿。")}</Text></If>
             </If>
             <Each of={fields} key={(field) => field}>{(field) => {
               const label = () => tr(fieldLabels[field()][0], fieldLabels[field()][1]);
@@ -327,7 +343,7 @@ export function GatewayWorkspaces(props: {
             <SettingsRow>
               <If when={!detail()?.is_archived}>
                 <SettingsButton label={tr("Save workspace", "保存工作区")} tone="primary" onPress={save}
-                  disabled={busy() || blocked() || !local().id.trim() || fields.some(conflict)} />
+                  disabled={busy() || blocked() || creationIdOccupied() || !local().id.trim() || fields.some(conflict)} />
               </If>
               <If when={detail()?.is_archived ? detail() : null}>{(row) =>
                 <SettingsButton label={tr("Restore workspace", "恢复工作区")} disabled={busy() || blocked()} onPress={() => changeArchiveState(row())} />
