@@ -15,7 +15,7 @@ Rust Core 提供 `aleph config capabilities` 与共享 NSH 设置页使用的启
 | Gateway channels / Gateway 通道 | `channels.<instance>.enabled` | Feishu and generic Webhook reconcile through the registry. Other channel providers may need a restart to enable. / 飞书和通用 Webhook 由 registry 协调，其他通道启用时可能需要重启。 |
 | Capability groups / 能力组 | `capability_groups.<group>.enabled` | A member needs both its own switch and its group’s switch enabled. / 成员开关与所属组开关均启用时，成员才获准运行。 |
 | Plugins and Skills | `data/plugins.toml` uses `entries.<plugin-id>.enabled` or `instances.<scoped-key>.enabled`. `data/skills.toml` uses `entries.<skill-id>.enabled`. | The owner applies UI and CLI changes during the session. Restart the Gateway after editing either owner file directly. / UI 和 CLI 修改由 owner 在当前会话中应用。直接编辑这两个 owner 文件后需重启 Gateway。 |
-| MCP servers / MCP 服务 | `mcp.server_enabled.<server-id>` | Missing entries default to enabled. `auto_start` still governs eager startup. A disabled server rejects demand startup. / 缺省条目表示启用，`auto_start` 控制是否预先启动，已禁用服务拒绝按需启动。 |
+| MCP servers / MCP 服务 | `mcp.server_enabled.<server-id>` | Missing entries default to enabled. The Panel places the switch next to its saved definition by `mcp:<id>`. The definition’s `auto_start` controls eligibility for automatic discovery. A disabled server rejects demand startup. / 缺省条目表示启用。Panel 按 `mcp:<id>` 将开关与持久定义放在同一条目，定义里的 `auto_start` 控制是否参与自动发现。已禁用服务拒绝按需启动。 |
 | Built-in slash commands / 内置斜杠命令 | `commands.builtin_enabled.<catalog-id>` | Missing entries default to enabled. The `/help`, `/stop`, and `/abort` recovery commands retain their existing permissions. / 缺省条目表示启用，`/help`、`/stop` 和 `/abort` 保留原有权限。 |
 
 In the table, `data/` is relative to `ALEPH_HOME`. Edit the other fields in the main `config.toml` and apply them with `aleph config reload`. Follow the returned reload or restart status. Keep identifiers containing dots quoted when writing TOML table names, for example `[channels."web.1"]`.
@@ -33,6 +33,10 @@ An opaque revision accompanies each item. A client submits the last observed rev
 The Web and Desktop IPC Panel sends `idempotency_key` with each `capabilities.settings.set` request. The Gateway uses this key to deduplicate mutation attempts before handing `id`, `enabled`, and `revision` to Core. Strict Gateway mode requires the key. [RPC adapter](../../src/gateway/handlers/capability_settings.rs) · [Panel client](../../interfaces/panel/shell/capabilitySettings.ts)
 
 Web 和 Desktop IPC Panel 的每个 `capabilities.settings.set` 请求都携带 `idempotency_key`。Gateway 先按此键对写入尝试去重，再把 `id`、`enabled` 与 `revision` 交给 Core。严格模式要求携带该键。[RPC 适配](../../src/gateway/handlers/capability_settings.rs) · [Panel 客户端](../../interfaces/panel/shell/capabilitySettings.ts)
+
+ACP Harnesses uses `acp:native` for the global switch and `acp.set_enabled` for an individual harness when the manager is mounted. `acp.presets_meta` can return the preset directory even when ACP is off. Desktop IPC and Web use the same admin authorization. The v1 write idempotency contract covers both `acp.set_enabled` and `capabilities.settings.set`. [ACP Settings](../../interfaces/panel/shell/GatewayAcp.tsx) · [Gateway handlers](../../src/gateway/handlers/acp_config.rs)
+
+ACP 适配器页使用 `acp:native` 切换全局设置。管理器已挂载时，`acp.set_enabled` 单独启停适配器。ACP 关闭时仍可通过 `acp.presets_meta` 读取预设目录。桌面 IPC 与 Web 共用管理员授权。`acp.set_enabled` 和 `capabilities.settings.set` 均遵循 v1 写入幂等契约。
 
 The same scope and activation rules govern slash suggestions and dispatch. `/mcp:<server-id>` lists the visible tools offered by that server. An operator can choose a listed tool explicitly. `/cron` and `/loop` resolve through the built-in catalog. Use the row’s canonical ID for a TOML entry, for example `"builtin:cron_manage" = false` under `[commands.builtin_enabled]` for `/cron`.
 

@@ -152,6 +152,32 @@ test("whole_turn_uses_final_summary_without_rendering_spoken_words", async () =>
   expect(host.captured.length).toBe(1);
 });
 
+test("Voice can show captions for the owned turn and clears them when hidden", async () => {
+  const host = fixture({ deferSynthesis: true });
+  const app = await openVoice(host);
+  await app.waitFor("Show captions");
+  await app.press("Show captions");
+  await app.press(START);
+  await app.waitFor(TRANSCRIPT);
+  await app.waitUntil(() => host.sent.length === 1);
+  await app.host.send("aleph.event", terminal("unrelated-run"));
+  expect(app.shows(REPLY)).toBe(false);
+  const finish = app.host.send("aleph.event", terminal("voice-run-1"));
+  try {
+    await app.waitUntil(() => host.synthesized.length === 1);
+    expect(app.shows(REPLY)).toBe(true);
+    const hide = app.host.send("aleph.voice.visibility", { visible: false });
+    await app.waitUntil(() => app.count("Hide captions") === 0);
+    expect(app.shows(TRANSCRIPT)).toBe(false);
+    expect(app.shows(REPLY)).toBe(false);
+    host.finishSynthesis();
+    await Promise.all([finish, hide]);
+    expect(host.played).toEqual([]);
+  } finally {
+    host.finishSynthesis();
+  }
+});
+
 test("Voice hide and module removal stop their owned run, without auto-start on show", async () => {
   const host = fixture();
   const app = await openVoice(host);

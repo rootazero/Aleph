@@ -26,8 +26,8 @@ async function layoutEntries(page) {
 }
 
 function recordRpcFrames(page, prefix, requests) {
-  const frames = [];
   const prefixes = Array.isArray(prefix) ? prefix : [prefix];
+  const frames = [];
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/v1/ws') return;
     const pending = new Map();
@@ -38,7 +38,7 @@ function recordRpcFrames(page, prefix, requests) {
     };
     socket.on('framesent', ({ payload }) => {
       const request = decode(payload);
-      if (!prefixes.some((value) => request.method.startsWith(value))) return;
+      if (!prefixes.some((current) => request.method?.startsWith(current))) return;
       requests?.push(request);
       pending.set(request.id, request);
     });
@@ -2092,7 +2092,7 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
   else await page.setViewportSize({ width: legacyWidth, height: legacyWidth === 390 ? 844 : 720 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
-  const button = page.getByRole('button', { name: action, exact: true });
+  const target = typeof action === 'string' ? page.getByRole('button', { name: action, exact: true }) : action;
   const overview = page.getByLabel('Settings overview', { exact: true });
   if (legacyWidth === undefined) {
     await page.goto(bookmark.href);
@@ -2104,7 +2104,7 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
     assert.equal(new URL(response.request().redirectedFrom().url()).pathname, oldPath);
     assert.equal(page.url(), bookmark.href);
   }
-  await button.waitFor();
+  await target.waitFor();
   assert.equal(await overview.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
   await page.waitForURL(entry.href);
@@ -2116,8 +2116,8 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
   await page.goForward();
   await page.waitForURL(bookmark.href);
   if (reload) await page.reload();
-  if (open) await button.click();
-  else await button.waitFor();
+  if (open) await target.click();
+  else await target.waitFor();
   assert.equal(new URL(page.url()).hash, bookmark.hash);
   return bookmark.hash;
 }
@@ -2176,26 +2176,73 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function measureExecutionReads(page, frames, field, manual) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const entry = new URL('/v1/panel/#/settings', page.url());
+  const execution = new URL('#/settings/execution', entry);
+  const configure = page.getByRole('button', { name: 'Configure execution limits', exact: true });
+  const samples = [];
+  for (let trial = 0; trial < 35; trial += 1) {
+    await page.goto(entry.href);
+    await page.getByLabel('Settings overview', { exact: true }).waitFor();
+    // Let the overview settle before timing navigation. Rapid route loops can overlap host work.
+    await page.waitForTimeout(1000);
+    const frameStart = frames.length;
+    const routeStart = performance.now();
+    await page.goto(execution.href);
+    if (manual) await configure.waitFor();
+    const actionStart = manual ? performance.now() : routeStart;
+    if (manual) await configure.click();
+    await field.waitFor().catch((error) => {
+      const methods = frames.slice(frameStart).map(({ request, response }) => [request.method, response.error?.code]);
+      throw new Error(`Execution measurement trial ${trial + 1} at ${page.url()}, RPCs ${JSON.stringify(methods)}`, { cause: error });
+    });
+    const result = frames.at(-1)?.response.result;
+    assert.equal(await field.inputValue(), String(result?.default_timeout_secs));
+    const displayed = performance.now();
+    assert.deepEqual(frames.slice(frameStart).map(({ request }) => request.method), ['execution_config.get']);
+    if (trial >= 5) samples.push({ route_ms: displayed - routeStart, read_action_ms: displayed - actionStart, extra_clicks: Number(manual), reads: 1 });
+  }
+  const idleStart = frames.length;
+  const idleMs = 3000;
+  await new Promise(resolve => setTimeout(resolve, idleMs));
+  const summarize = key => {
+    const sorted = samples.map(sample => sample[key]).sort((left, right) => left - right);
+    return { median: (sorted[14] + sorted[15]) / 2, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] };
+  };
+  return {
+    browser: page.context().browser().version(), viewport: page.viewportSize(), warmup: 5,
+    samples, route_ms: summarize('route_ms'), read_action_ms: summarize('read_action_ms'),
+    idle_ms: idleMs, idle_rpcs: frames.length - idleStart,
+  };
+}
+
 async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
+  const manual = process.env.ALEPH_QA_EXECUTION_LEGACY_CONFIGURE === '1';
+  const route = await openSettingsBookmark(page, 'execution', manual ? 'Configure execution limits' : field, {
+    reload: legacyWidth !== undefined, legacyWidth, open: manual,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
   await field.waitFor();
-  const before = frames[0].response.result;
+  const readbackStart = frames.length - 1;
+  const before = frames[readbackStart].response.result;
   const timeout = before.default_timeout_secs === 95 ? 96 : 95;
   await field.fill(String(timeout));
   await page.getByRole('button', { name: 'Save execution limits', exact: true }).click();
   await page.getByText(/^Execution limits saved./).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), [
+  const observed = frames.slice(readbackStart);
+  assert.deepEqual(observed.map(({ request }) => request.method), [
     'execution_config.get', 'execution_config.update', 'execution_config.get',
   ]);
-  assert.deepEqual(frames[1].request.params, { default_timeout_secs: timeout });
-  assert.equal(frames[1].response.result.success, true);
-  assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
+  assert.deepEqual(observed[1].request.params, { default_timeout_secs: timeout });
+  assert.equal(observed[1].response.result.success, true);
+  assert.deepEqual(observed[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
-  step('execution_settings', { timeout, ...viewport, impact: frames[1].response.result.reload_impact.kind, route });
+  step('execution_settings', { timeout, ...viewport, impact: observed[1].response.result.reload_impact.kind, route });
+  if (process.env.ALEPH_QA_EXECUTION_READ_SAMPLES === '1') {
+    step('execution_read_measurement', await measureExecutionReads(page, frames, field, manual));
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
@@ -2306,13 +2353,14 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
 }
 
 async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'skills', 'Refresh skill status', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  const skill = page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true });
+  const detail = page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true });
+  if (!(await detail.isVisible())) await page.getByRole('button', { name: 'Refresh skill status', exact: true }).click();
   try {
-    await skill.click();
+    await detail.click();
   } catch (error) {
     const replies = frames.slice(-4).map(({ request, response }) => ({
       method: request.method, error: response.error, catalog: response.result?.catalog,
@@ -2321,60 +2369,79 @@ async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
     }));
     throw new Error(`Fixture skill did not appear: ${JSON.stringify(replies)}`, { cause: error });
   }
+  await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
+  await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
+  const activation = frames.find(({ request }) => request.method === 'capabilities.settings.set');
+  const item = activation?.response?.result?.item;
+  assert.equal(activation?.request.params.id, 'skill:s5-persona-check');
+  assert.equal(activation?.request.params.enabled, false);
+  assert.ok(activation?.request.params.revision, 'The Panel did not send the current revision');
+  assert.equal(item?.configured_enabled, false);
+  assert.notEqual(item?.revision, activation.request.params.revision);
   await page.getByRole('button', { name: 'Set skill scope standalone', exact: true }).click();
   await page.getByText('Scope: standalone', { exact: true }).waitFor();
-  await page.getByText('Skill settings confirmed.', { exact: true }).waitFor();
   const updates = frames.filter(({ request }) => request.method === 'skills.update');
-  const keys = updates.map(({ request }) => request.params.idempotency_key);
-  for (const key of keys) assert.match(key, /^[0-9a-f-]{36}$/i);
-  assert.equal(new Set(keys).size, updates.length);
-  assert.deepEqual(updates.map(({ request }) => {
-    const { idempotency_key, ...params } = request.params;
-    return params;
-  }), [{ skill_id: 's5-persona-check', scope: 'standalone' }]);
-  const saved = frames.filter(({ request }) => request.method === 'skills.refresh').at(-1)
-    ?.response.result?.skills.find((skill) => skill.id === 's5-persona-check');
-  assert.equal(saved?.scope, 'standalone');
-
-  const activation = page.getByRole('checkbox', { name: 's5-persona-check', exact: true });
-  await activation.click();
-  let activationWrite;
-  for (let attempt = 0; !activationWrite && attempt < 100; attempt += 1) {
-    activationWrite = frames.find(({ request }) => request.method === 'capabilities.settings.set');
-    if (!activationWrite) await page.waitForTimeout(100);
-  }
-  assert.equal(activationWrite?.request.params.id, 'skill:s5-persona-check');
-  assert.equal(activationWrite.request.params.enabled, false);
-  assert.match(activationWrite.request.params.idempotency_key, /^[0-9a-f-]{36}$/i);
-  assert.equal(activationWrite.response.error, undefined, JSON.stringify(activationWrite.response));
-  assert.equal(activationWrite.response.result.item.configured_enabled, false);
+  assert.match(activation.request.params.idempotency_key, /^[0-9a-f-]{36}$/i);
+  assert.equal(updates.length, 1, 'Scope uses skills.update and activation uses the Capability method');
+  const { idempotency_key, ...params } = updates[0].request.params;
+  assert.match(idempotency_key, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(params, { skill_id: 's5-persona-check', scope: 'standalone' });
+  const saved = updates[0].response.result.skill;
+  assert.equal(saved.disabled, true);
+  assert.equal(saved.scope, 'standalone');
   await page.screenshot({ path: shot('skill-settings-narrow') });
-  step('skill_settings', { skill: saved.id, disabled: true, scope: saved.scope, ...viewport, route });
+  const reads = frames.filter(({ request }) => ['skills.status', 'skills.refresh'].includes(request.method));
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope,
+    activation: activation.response.result.outcome, catalogReads: reads.length, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyMemorySettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings', {
-    reload: legacyWidth !== undefined, legacyWidth,
+async function verifyMemorySettings(page, frames, capabilityFrames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'memory', 'Save memory settings', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  await page.getByText('Memory is configured off.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
-  await page.getByText(/^Memory configuration saved\./).waitFor();
-  await page.getByText('Memory is configured on.', { exact: true }).waitFor();
-  assert.deepEqual(frames.filter(({ request }) => request.method === 'memory_config.update').map(({ request }) => request.params), [{ enabled: true }]);
-  const configured = () => frames.filter(({ request }) => request.method === 'memory_config.get').at(-1)?.response?.result;
-  assert.equal(configured()?.enabled, true);
-  await page.getByRole('textbox', { name: 'Protected memory categories', exact: true }).fill('preference, project');
-  await page.getByRole('textbox', { name: 'Dreaming start (HH:MM)', exact: true }).fill('03:30');
-  await page.getByRole('button', { name: 'Save memory settings', exact: true }).click();
-  await page.getByText('Memory settings saved.', { exact: true }).waitFor();
-  assert.deepEqual(configured()?.memory_decay?.protected_types, ['preference', 'project']);
-  assert.equal(configured()?.dreaming?.window_start_local, '03:30');
+  await page.getByText('sqlite-vec', { exact: true }).waitFor();
+  const activation = page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true });
+  await activation.waitFor().catch(async (error) => {
+    await page.screenshot({ path: shot('memory-settings-failure') });
+    const observed = capabilityFrames.map(({ request, response }) => ({
+      method: request.method, error: response.error, memory: response.result?.items?.find((item) => item.kind === 'memory'),
+    }));
+    throw new Error(`Memory activation unavailable: ${JSON.stringify(observed)}`, { cause: error });
+  });
+  assert.equal(await activation.isChecked(), false);
+  await activation.click();
+  await page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true, checked: true }).waitFor();
+  const threshold = page.getByRole('textbox', { name: 'Compression turn threshold', exact: true });
+  const interval = page.getByRole('textbox', { name: 'Compression interval in seconds', exact: true });
+  assert.ok((await threshold.boundingBox()).y < (await interval.boundingBox()).y, 'narrow form should stack compression fields');
   await page.screenshot({ path: shot('memory-settings-narrow') });
-  step('memory_settings', { savedEnabled: true, protectedTypes: configured().memory_decay.protected_types,
-    dreamingStart: configured().dreaming.window_start_local, ...viewport, route });
+  await threshold.fill('23');
+  await page.getByRole('textbox', { name: 'Protected fact types (comma-separated)', exact: true }).fill('preference, project');
+  await page.getByRole('textbox', { name: 'Dream window start (HH:MM)', exact: true }).fill('03:30');
+  const save = page.getByRole('button', { name: 'Save memory settings', exact: true });
+  const started = performance.now();
+  await save.click();
+  await page.getByText('Memory settings saved.', { exact: true }).waitFor();
+  const saveMilliseconds = performance.now() - started;
+  const writes = frames.filter(({ request }) => request.method === 'memory_config.update');
+  assert.deepEqual(writes.map(({ request }) => request.params), [{ compression: { turn_threshold: 23 },
+    memory_decay: { protected_types: ['preference', 'project'] }, dreaming: { window_start_local: '03:30' } }]);
+  assert.equal(frames.at(-1).request.method, 'memory_config.get');
+  assert.equal(frames.at(-1).response.result.compression.turn_threshold, 23);
+  const { memory_decay, dreaming } = frames.at(-1).response.result;
+  assert.deepEqual(memory_decay.protected_types, ['preference', 'project']);
+  assert.equal(dreaming.window_start_local, '03:30');
+  step('memory_settings', { savedEnabled: true, threshold: 23, protectedTypes: memory_decay.protected_types,
+    dreamingStart: dreaming.window_start_local, saveMilliseconds, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
+  await threshold.scrollIntoViewIfNeeded();
+  const first = await threshold.boundingBox();
+  const second = await interval.boundingBox();
+  assert.equal(first.y, second.y, 'wide form should place compression fields side by side');
+  assert.ok(first.x < second.x);
+  await page.screenshot({ path: shot('memory-settings-wide') });
 }
 
 async function verifyGatewayLogs(page, frames, requests, step, shot) {
@@ -2514,8 +2581,12 @@ async function run(fixturePath) {
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
-    const skillSettingsFrames = fixture.skill_settings ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
+    const skillSettingsFrames = fixture.skill_settings
+      ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
+    const memoryCapabilityFrames = fixture.memory_settings ? recordRpcFrames(page, 'capabilities.settings.') : null;
+    const verifyMemory = (page, frames, step, shot, width) =>
+      verifyMemorySettings(page, frames, memoryCapabilityFrames, step, shot, width);
     const sessionHistoryFrames = fixture.session_history ? recordRpcFrames(page, 'memory.sessions.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
@@ -2651,7 +2722,7 @@ async function run(fixturePath) {
       const settingsCases = [
         [providerSettingsFrames, verifyProviderSettings], [embeddingSettingsFrames, verifyEmbeddingSettings],
         [executionSettingsFrames, verifyExecutionSettings], [skillSettingsFrames, verifySkillSettings],
-        [memorySettingsFrames, verifyMemorySettings],
+        [memorySettingsFrames, verifyMemory],
       ].filter(([frames]) => frames);
       for (const [frames, verify] of settingsCases) {
         await verify(page, frames, step, shot, width);
@@ -2963,7 +3034,7 @@ async function run(fixturePath) {
       [embeddingSettingsFrames, verifyEmbeddingSettings],
       [executionSettingsFrames, verifyExecutionSettings],
       [skillSettingsFrames, verifySkillSettings],
-      [memorySettingsFrames, verifyMemorySettings],
+      [memorySettingsFrames, verifyMemory],
     ]) {
       if (!frames) continue;
       await verify(page, frames, step, shot);
@@ -2979,6 +3050,7 @@ async function run(fixturePath) {
     const moveUp = page.getByLabel('Move Capabilities up');
     await moveUp.waitFor();
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
+    // Once Capabilities reaches the first position, the move control is disabled.
     for (let position = 1; position < menuSize && await moveUp.isEnabled(); position += 1) {
       await moveUp.click();
     }
@@ -3045,6 +3117,41 @@ async function run(fixturePath) {
       assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
       await page.screenshot({ path: shot('gateway-logs-denied') });
       step('gateway_logs_member_denied', { width, changedSubject: true, code: -32000 });
+    }
+    if (fixture.memory_settings) {
+      const beforeConfig = memorySettingsFrames.length;
+      const beforeActivation = memoryCapabilityFrames.length;
+      await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.memory_member_ticket);
+      await page.getByText('Pair with ticket').click();
+      await page.getByLabel('Open Overview', { exact: true }).waitFor();
+      await page.goto(`${fixture.origin}/v1/panel/#/settings/memory`);
+      await page.getByText('Memory settings require administrator permission.', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Retry capability settings', exact: true }).waitFor();
+      for (const [frames, before, method] of [
+        [memorySettingsFrames, beforeConfig, 'memory_config.get'],
+        [memoryCapabilityFrames, beforeActivation, 'capabilities.settings.list'],
+      ]) {
+        const reply = frames.slice(before).find(({ request }) => request.method === method)?.response;
+        assert.equal(reply?.error?.code, -32000, method);
+        assert.equal(reply?.result, undefined, method);
+      }
+      assert.equal(await page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true }).count(), 0);
+      const diagnostics = [
+        ['memory.retrieve_with_trace', 'Run retrieval trace', { query: 'scoped memory fixture', limit: 10 }],
+        ['dreaming.list_insights', 'Dream Insights', { limit: 20, agent_id: 'main' }],
+        ['memory.list_corrections', 'Corrections', { limit: 25, include_distilled: true }],
+      ].map(([method, action, request]) => ({ method, action, request, frames: recordRpcFrames(page, method) }));
+      await page.reload();
+      await page.getByRole('button', { name: 'Retrieval Debug', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Memory retrieval query', exact: true }).fill(diagnostics[0].request.query);
+      for (const { method, action, request, frames } of diagnostics) {
+        await page.getByRole('button', { name: action, exact: true }).click();
+        for (let attempt = 0; attempt < 50 && !frames.length; attempt++) await page.waitForTimeout(100);
+        assert.deepEqual(frames[0]?.request.params, request, method);
+        assert.notEqual(frames[0]?.response.error?.code, -32601, method);
+        assert.notEqual(frames[0]?.response.error?.code, -32000, method);
+      }
+      step('memory_settings_member_denied', { code: -32000, diagnosticsInvoked: 3 });
     }
     if (attachmentAddress) {
       const memberPage = await context.newPage();

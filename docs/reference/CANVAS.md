@@ -10,6 +10,8 @@
 
 NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它与会话和草稿关联。`canvas.apply` 与模型的 `canvas` 工具共用 Core 的 CanvasStore 和版本校验。Design 评审走同一入口。 / NSH Chat uses `CanvasEditor.tsx` to read and edit the current canvas. `Chat.tsx` connects it to the conversation and draft. The `canvas.apply` RPC and model-facing `canvas` tool share Core’s CanvasStore and revision checks. Design review uses these same entry points. [Editor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [Chat](../../interfaces/panel/modules/Chat.tsx) · [Store](../../src/canvas/store.rs) · [Design workflow](DESIGN_WORKFLOW.md)
 
+宽屏与紧凑对话可打开同一编辑器。版组顺序和演示视口由画布修订管理，手绘轮廓使用 Rust 的确定性种子。选中的图元可导出 PNG 或 SVG。SVG 保留支持的显现动画，桌面经系统保存框写入，Web 由浏览器下载。 / Wide and compact Chat open the same editor. Canvas revisions carry deck order and presentation framing. The sketch outline uses a deterministic Rust seed. Selection export supports PNG and SVG, and SVG preserves supported reveal animations. Desktop uses the system save dialog and Web uses the browser download. [Decks](../../interfaces/panel/modules/chat/CanvasDecks.tsx) · [Sketch kernel](../../shared/ui_logic/src/canvas_sketch.rs) · [SVG export](../../interfaces/panel/modules/chat/canvasExport.ts)
+
 下文保留数据模型和 Core 协议细节。涉及 `interfaces/webchat` 的客户端实现记录对应迁移前版本。 / The sections below retain the data model and Core protocol details. References to `interfaces/webchat` describe the client before migration.
 
 ## 1. 四层架构
@@ -17,9 +19,9 @@ NSH Chat 的 `CanvasEditor.tsx` 读取和修改当前画布，`Chat.tsx` 将它�
 依赖单向 Interface → Core → Domain（R1/R4/R6），wire 契约单一源：
 
 ```
-Panel 右栏宿主        interfaces/webchat/src/components/workspace_panel.rs   WorkspaceBody 体切换 tab 条 + 左缘 resizer；Canvas 体 keep-alive（§6）
-NSH Panel             interfaces/panel/modules/chat/CanvasEditor.tsx   共享 Canvas 编辑器与浏览器 HTML 渲染入口
-   ↕ JSON-RPC (WS)          interfaces/webchat/src/{api,state}/canvas.rs
+NSH Panel             interfaces/panel/modules/chat/CanvasEditor.tsx   共享 Canvas 编辑与浏览器 HTML 入口
+Panel SDK             interfaces/panel/shell/sdk.ts                     Canvas RPC 与连接代际检查
+   ↕ Desktop IPC / Remote WS / Web v1
 Gateway RPC 面        src/gateway/handlers/canvas.rs                        canvas.* 八方法族
 Gateway 事件面        GatewayEventFrame::CanvasUpdated                      topic "canvas.updated"，ByCanvasScope 可见性分类
 Gateway 字节面        src/gateway/server/canvas_asset_route.rs              GET /canvas-asset/{cap}/{canvas_id}/{asset_id}

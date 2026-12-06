@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, Scroll, s
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_NAVIGATION, PanelTabs } from "../shell/panelLook";
+import { PANEL_CARD, PANEL_CONTROL, PanelTabs } from "../shell/panelLook";
 import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
@@ -12,6 +12,7 @@ import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
+import { PaneFrame } from "../shell/PanelChrome";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
@@ -112,6 +113,7 @@ type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
 export function Chat(props: {
   sdk: PanelSdk;
+  registerFilterFocus?: import("../shell/ListFilter").FilterFocusRegistration;
   chinese: () => boolean;
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
@@ -127,6 +129,7 @@ export function Chat(props: {
   diffViewMode: () => DiffViewMode;
   workspaceWidth: () => number | null;
   changeWorkspaceWidth: (width: number | null) => void;
+  typingSpeed: () => number;
   fontFactor: () => number;
 }) {
   const { sdk } = props;
@@ -235,6 +238,7 @@ export function Chat(props: {
   const plan = signal<Plan | null>(null);
   const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
+  const pendingReveals = new Set<string>();
   const immediateRow = signal<string | null>(null);
   const revealPhase = (key: string): RevealPhase => {
     if (key !== keys().at(-1) || recovering() || clarification.pending() || immediateRow() === key) return "immediate";
@@ -243,8 +247,17 @@ export function Chat(props: {
     return activeRun() && row?.kind === "text" && row.streaming ? "live" : "immediate";
   };
   const flushReveal = () => {
+    const completed = settling();
     settling.set(null);
     immediateRow.set(keys().at(-1) ?? null);
+    if (completed && sdk.active()) void load(completed.run);
+  };
+  const onRevealPending = (key: string, pending: boolean) => {
+    if (pending) pendingReveals.add(key);
+    else {
+      pendingReveals.delete(key);
+      if (settling()?.key === key) flushReveal();
+    }
   };
   const missingPrefix = signal(false);
   const unconfirmed = signal(false);
@@ -446,7 +459,7 @@ export function Chat(props: {
 
   const load = async (terminalRun?: string, preparedHistory?: History) => {
     const key = sessionKey();
-    if (!key) return;
+    if (!key || settling()) return;
     const request = ++historyRequest;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const modeRequest = ++modeRead;
@@ -468,6 +481,8 @@ export function Chat(props: {
         history = await readLatestHistory(key, room, null);
         if (!current()) return;
       }
+      // A committed row has a different key and would discard the live reveal.
+      if (settling()) return;
       const messages = history.messages;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
@@ -628,7 +643,7 @@ export function Chat(props: {
       if (failed && data?.run_id && data.run_id === settling()?.run) flushReveal();
       if (run && patch.terminalRun === run) {
         const key = keys().at(-1);
-        if (key && !failed && revealPhase(key) === "live") settling.set({ key, run });
+        if (key && !failed && revealPhase(key) === "live" && pendingReveals.has(key)) settling.set({ key, run });
         else flushReveal();
       }
       apply(patch, true);
@@ -1078,7 +1093,7 @@ export function Chat(props: {
       report(failure);
     }
   };
-  sdk.commands.register({ id: "stop", label: "Stop reply", keywords: ["abort", "cancel"], run: () => void stop() });
+  sdk.commands.register({ id: "stop", label: "Stop reply", run: () => void stop() });
 
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
   const contextLevel = () => vialLevel(occupancy());
@@ -1089,6 +1104,7 @@ export function Chat(props: {
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
+    registerFilterFocus={props.registerFilterFocus}
     teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
     focusRequest={focusSessions} onFocusHandled={() => focusSessions.set(null)} workspace={{
     selected: sessionKey,
@@ -1269,7 +1285,7 @@ export function Chat(props: {
   return (
     <View class="flex-1 min-w-0 flex-row bg-background">
       <If when={!desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
-        <View class={`w-60 ${PANEL_NAVIGATION}`}>{sessionWorkspace()}</View>
+        <PaneFrame role="navigation" class="w-60">{sessionWorkspace()}</PaneFrame>
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese}
         preferredWorkspaceWidth={props.workspaceWidth()} onWorkspaceWidth={props.changeWorkspaceWidth}
@@ -1401,8 +1417,8 @@ export function Chat(props: {
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
-            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
-            fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
+            else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
+            onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {

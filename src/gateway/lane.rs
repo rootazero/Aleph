@@ -203,6 +203,7 @@ impl Lane {
             // Its write twins `extensions.install` / `.toggle` / `.uninstall`
             // keep their System / Mutate classification.
             "extensions.installed" | "mcp_config.provider_status" => Some(Self::Query),
+            "acp.presets_meta" => Some(Self::Query),
             // agent.resume re-triggers an interrupted run — it starts agent
             // execution exactly like agent.run, it just supplies the input from
             // the session log instead of the request. The `.resume` suffix

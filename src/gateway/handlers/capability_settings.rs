@@ -23,7 +23,7 @@ pub(crate) async fn set(
     patcher: Arc<ConfigPatcher>,
     event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
-    // Gateway deduplication handles this key before dispatch.
+    // Gateway handles the transport key before the strict settings DTO is parsed.
     if let Some(fields) = req
         .params
         .as_mut()

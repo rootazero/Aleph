@@ -2,7 +2,7 @@
 """Verify native NSH cross-window updates after restarting an isolated Gateway."""
 
 import argparse
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -11,13 +11,13 @@ import platform
 import plistlib
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 
+from desktop_ipc import desktop_rpc
 from run import Gateway, fixture_port, require, write_config
 
 
@@ -39,43 +39,6 @@ class NoAccessibilityTree(TimeoutError):
 
 def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-
-
-@contextmanager
-def desktop_rpc(endpoint, *, on_notification=None):
-    # Framed JSON-RPC, the same local transport as the Shell.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(8)
-        connection.connect(str(endpoint))
-        with connection.makefile('rwb') as stream:
-            request_id = 0
-
-            def call(method, params):
-                nonlocal request_id
-                request_id += 1
-                payload = json.dumps({'jsonrpc': '2.0', 'id': request_id,
-                                      'method': method, 'params': params}).encode()
-                stream.write(len(payload).to_bytes(4, 'big') + payload)
-                stream.flush()
-                deadline = time.monotonic() + 8
-                while time.monotonic() < deadline:
-                    size = int.from_bytes(stream.read(4), 'big')
-                    require(0 < size <= 1_048_576, f'invalid Desktop IPC frame for {method}')
-                    frame = json.loads(stream.read(size))
-                    if frame.get('id') == request_id:
-                        require('result' in frame, f'{method} failed: {frame.get("error")}')
-                        return frame['result']
-                    if on_notification is not None and 'method' in frame and 'id' not in frame:
-                        on_notification(frame)
-                raise RuntimeError(f'no Desktop IPC response to {method}')
-
-            call('system.hello', {
-                'protocol': {'major': 1, 'minor': 1},
-                'client': {'name': 'session-restart-qa', 'version': '1',
-                           'platform': 'macos', 'ui_runtime': 'test'},
-                'features': ['live_events', 'chat_transcript'],
-            })
-            yield call
 
 
 def seed_session(endpoint, *, mode='chat'):

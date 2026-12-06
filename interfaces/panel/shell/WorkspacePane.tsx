@@ -1,6 +1,7 @@
 import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { PANEL_CONTROL, PANEL_TRAILING_PANE } from "./panelLook";
+import { PaneFrame } from "./PanelChrome";
+import { PANEL_CONTROL } from "./panelLook";
 
 const MAIN_MIN = 320;
 const WORKSPACE_MIN = 280;
@@ -55,7 +56,7 @@ export function WorkspacePane(props: {
         <ResizablePanel visible={props.open} fixed={!compact()} size={compact() ? null : width()}
           minSize={compact() ? 0 : WORKSPACE_MIN} maxSize={compact() ? null : maximum()}
           onResize={({ size }) => { if (props.open && !compact()) props.onCommitWidth(clamp(size)); }}>
-          <View class={PANEL_TRAILING_PANE} accessible accessibilityLabel={props.title} role="region"
+          <PaneFrame role="detail" detailEdge="none" class="flex-1" label={props.title}
             testID="panel-workspace-pane" captureKeys={["Escape"]} onKeyDown={({ key }) => {
               if (key === "Escape" && props.open) props.close();
             }}>
@@ -78,7 +79,7 @@ export function WorkspacePane(props: {
               </View>
             </If>
             {props.children}
-          </View>
+          </PaneFrame>
         </ResizablePanel>
       </ResizablePanelGroup>
     </View>

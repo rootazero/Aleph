@@ -30,3 +30,24 @@ export type PanelView = {
   repair: "corrupt" | "unknown_version" | null;
   projectionError: string | null;
 };
+
+export const CHINESE_TABS: Record<string, string> = {
+  "aleph:overview": "概览",
+  "aleph:chat": "对话",
+  "aleph:sessions": "会话",
+  "aleph:projects": "项目",
+  "aleph:agents": "智能体",
+  "aleph:teams": "团队",
+  "aleph:memory-nebula": "记忆",
+  "aleph:capabilities": "能力",
+  "aleph:terminal": "终端",
+  "aleph:voice": "语音",
+};
+
+export function localizedTabLabel(key: string, label: string, chinese: boolean): string {
+  return (chinese ? CHINESE_TABS[key] : undefined) ?? label;
+}
+
+export function tabLabel(view: PanelView | null, key: string, chinese: boolean): string {
+  return localizedTabLabel(key, view?.tabs.find((tab) => tab.key === key)?.label ?? key, chinese);
+}

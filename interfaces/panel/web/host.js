@@ -308,6 +308,48 @@ export async function createHost(player, env = globalThis) {
     return { blob: new Blob(chunks), filename };
   }
 
+  function downloadBlob(blob, filename) {
+    const url = env.URL.createObjectURL(blob);
+    const link = env.document.createElement("a");
+    try {
+      link.href = url;
+      link.download = filename;
+      env.document.body.append(link);
+      link.click();
+    } finally {
+      link.remove();
+      env.setTimeout(() => env.URL.revokeObjectURL(url), 1_000);
+    }
+    return { ok: true };
+  }
+
+  function saveGeneratedExport(data, kind) {
+    if (state.state !== "connected" || !isVisible() || !env.document?.body || typeof data?.content !== "string") {
+      return failure(HOST_UNAVAILABLE, "Panel export unavailable");
+    }
+    const limit = 8 * 1024 * 1024;
+    try {
+      let blob, filename;
+      if (kind === "memory") {
+        blob = new Blob([data.content], { type: "application/json" });
+        filename = "aleph-memory.json";
+      } else if (data.format === "svg") {
+        blob = new Blob([data.content], { type: "image/svg+xml" });
+        filename = "aleph-canvas.svg";
+      } else if (data.format === "png" && data.content.length <= 4 * Math.ceil(limit / 3)) {
+        const bytes = Uint8Array.from(atob(data.content), (character) => character.charCodeAt(0));
+        blob = new Blob([bytes], { type: "image/png" });
+        filename = "aleph-canvas.png";
+      } else {
+        return failure(HOST_UNAVAILABLE, "Invalid Canvas export");
+      }
+      if (blob.size > limit) return failure(HOST_UNAVAILABLE, "Panel export is too large");
+      return downloadBlob(blob, filename);
+    } catch {
+      return failure(HOST_UNAVAILABLE, "Panel export unavailable");
+    }
+  }
+
   async function downloadArtifact(data) {
     const boundSocket = socket;
     const current = () => state.state === "connected" && socket === boundSocket && isVisible();
@@ -336,18 +378,7 @@ export async function createHost(player, env = globalThis) {
         blob = await response.blob();
       }
       if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, "file download unavailable");
-      const url = env.URL.createObjectURL(blob);
-      const link = env.document.createElement("a");
-      try {
-        link.href = url;
-        link.download = filename;
-        env.document.body.append(link);
-        link.click();
-      } finally {
-        link.remove();
-        env.setTimeout(() => env.URL.revokeObjectURL(url), 1_000);
-      }
-      return { ok: true };
+      return downloadBlob(blob, filename);
     } catch {
       return failure(HOST_UNAVAILABLE, "conversation download unavailable");
     }
@@ -790,6 +821,10 @@ export async function createHost(player, env = globalThis) {
           return setFontScale(data);
         case "aleph.downloadArtifact":
           return downloadArtifact(data);
+        case "aleph.saveMemoryExport":
+          return saveGeneratedExport(data, "memory");
+        case "aleph.saveCanvasExport":
+          return saveGeneratedExport(data, "canvas");
         case "aleph.voice.availability":
         case "aleph.voice.capture":
         case "aleph.voice.finish":

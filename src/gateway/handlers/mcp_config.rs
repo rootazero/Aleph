@@ -10,7 +10,7 @@
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tracing::{error, info};
 
 use super::super::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
@@ -21,7 +21,7 @@ use crate::gateway::mcp_provider::ProviderSnapshot;
 use crate::gateway::security::SharedTokenManager;
 use crate::hub::secrets::{field_key, secret_ref};
 use crate::hub::types::ExtensionKind;
-use crate::mcp::manager::{McpManagerConfig, McpManagerHandle};
+use crate::mcp::manager::{McpManagerConfig, McpManagerHandle, PersistedDefinitions};
 
 // ============================================================================
 // Types
@@ -163,37 +163,18 @@ fn info_from_config(cfg: &McpManagerConfig) -> McpServerInfo {
 
 /// Fill in each row's `usage` from the shared report.
 ///
-/// Joined by `id`, which is what the sidecar keys on — the same registry ids
-/// this list is built from, so the two cannot drift the way a name-based join
-/// would. A row keeps `usage: None` when the report has no entry for it, which
-/// happens only if the inventory itself could not be read; that is deliberately
-/// distinct from `Some(UsageSummary { calls: Some(0), .. })` — "unknown" versus
-/// "known to be never used".
-async fn attach_usage(servers: &mut [McpServerInfo], mcp: &McpManagerHandle) {
-    // Aliased: this module already imports a DIFFERENT `ExtensionKind` at the
-    // top (`hub::types`, the install-target discriminant). A bare `use` here
-    // would shadow it inside this function only, which compiles and reads as
-    // though the two were the same type.
-    use crate::tools::usage::report::ExtensionKind as UsageKind;
-    use aleph_protocol::extension_usage::UsageSummary;
-
+/// Project the usage sidecar over the definitions already read for this response.
+/// The sidecar keys on stable IDs, so a renamed server keeps its history.
+async fn attach_usage(servers: &mut [McpServerInfo]) {
     if servers.is_empty() {
         return;
     }
-    // The handle is passed through (costing one extra status lookup on top
-    // of the list we already have) rather than joining the sidecar here by
-    // hand: re-deriving the join would be a second definition of what a row
-    // means, and the `—`-vs-`0` distinction is exactly the thing that must have
-    // only one.
-    let report = crate::tools::usage::report::build_report_now(Some(mcp)).await;
-    for row in servers.iter_mut() {
-        if let Some(entry) = report
-            .entries
-            .iter()
-            .find(|e| e.kind == UsageKind::Mcp && e.id == row.id)
-        {
-            row.usage = Some(UsageSummary::from(entry));
-        }
+    let rows = servers
+        .iter()
+        .map(|row| (row.id.as_str(), row.name.as_str(), row.enabled));
+    let summaries = crate::tools::usage::report::summarize_mcp(rows).await;
+    for (row, usage) in servers.iter_mut().zip(summaries) {
+        row.usage = Some(usage);
     }
 }
 
@@ -262,7 +243,7 @@ pub async fn handle_list(request: JsonRpcRequest, mcp: McpManagerHandle) -> Json
     match mcp.list_server_configs().await {
         Ok(configs) => {
             let mut servers: Vec<McpServerInfo> = configs.iter().map(info_from_config).collect();
-            attach_usage(&mut servers, &mcp).await;
+            attach_usage(&mut servers).await;
             JsonRpcResponse::success(request.id, json!({ "servers": servers }))
         }
         Err(e) => JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
@@ -285,13 +266,9 @@ pub async fn handle_get(request: JsonRpcRequest, mcp: McpManagerHandle) -> JsonR
         Ok(p) => p,
         Err(e) => return e,
     };
-    let configs = match mcp.list_server_configs().await {
-        Ok(c) => c,
-        Err(e) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
-    };
-    match configs.iter().find(|c| c.id == params.id) {
+    match mcp.get_server_config(&params.id).await {
         Some(cfg) => {
-            JsonRpcResponse::success(request.id, json!({ "server": info_from_config(cfg) }))
+            JsonRpcResponse::success(request.id, json!({ "server": info_from_config(&cfg) }))
         }
         None => JsonRpcResponse::error(
             request.id,
@@ -329,6 +306,60 @@ fn publish_mcp_change(event_bus: &GatewayEventBus, action: &str, server: &str) {
     }
 }
 
+async fn save_definition(
+    request: &JsonRpcRequest,
+    definitions: &PersistedDefinitions<'_>,
+    vault: &SharedTokenManager,
+    config: McpManagerConfig,
+    writes: &[(String, String)],
+) -> Result<(), JsonRpcResponse> {
+    if let Err(reason) = config.validate() {
+        return Err(JsonRpcResponse::error(
+            request.id.clone(),
+            INVALID_PARAMS,
+            reason,
+        ));
+    }
+    let references: HashSet<_> = writes.iter().map(|(name, _)| secret_ref(name)).collect();
+    let mut seen = HashSet::new();
+    if config
+        .env
+        .values()
+        .any(|value| references.contains(value) && !seen.insert(value))
+    {
+        return Err(JsonRpcResponse::error(
+            request.id.clone(),
+            INVALID_PARAMS,
+            "MCP environment fields share a credential name",
+        ));
+    }
+    let receipt = vault.store_secret_batch_with_receipt(writes).map_err(|_| {
+        JsonRpcResponse::error(
+            request.id.clone(),
+            INTERNAL_ERROR,
+            "Failed to store MCP credentials",
+        )
+    })?;
+    if let Err(error) = definitions.save(config).await {
+        error!(%error, "Failed to save MCP definition");
+        if vault.rollback_secret_batch(receipt).is_err() {
+            error!("Failed to restore MCP credentials after definition save failed");
+            return Err(JsonRpcResponse::error_with_data(
+                request.id.clone(),
+                INTERNAL_ERROR,
+                "Could not confirm the MCP configuration outcome",
+                json!({ "reason": "mcp_config_outcome_unknown" }),
+            ));
+        }
+        return Err(JsonRpcResponse::error(
+            request.id.clone(),
+            INTERNAL_ERROR,
+            "Failed to save MCP definition",
+        ));
+    }
+    Ok(())
+}
+
 /// Create a new MCP server in the manager store.
 pub async fn handle_create(
     request: JsonRpcRequest,
@@ -341,32 +372,16 @@ pub async fn handle_create(
         Err(e) => return e,
     };
     let id = derive_server_id(&params.name);
-
-    // Duplicate check against the live store.
-    match mcp.list_server_configs().await {
-        Ok(configs) if configs.iter().any(|c| c.id == id) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!("MCP server already exists: {}", params.name),
-            );
-        }
-        Ok(_) => {}
-        Err(e) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
+    let definitions = mcp.lock_persisted_definitions().await;
+    if definitions.contains(&id) {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            format!("MCP server already exists: {}", params.name),
+        );
     }
 
-    // Route secret env vars into the vault; build the env with `{{secret:..}}`.
     let (env, writes) = plan_secret_env(&id, params.config.env, &HashMap::new());
-    for (name, value) in &writes {
-        if let Err(e) = vault.store_secret(name, value) {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to store secret {name}: {e}"),
-            );
-        }
-    }
-
     let mut cfg = McpManagerConfig::stdio(&id, &params.name, params.config.command)
         .with_args(params.config.args)
         .with_env(env)
@@ -381,15 +396,8 @@ pub async fn handle_create(
         cfg = cfg.with_timeout(t);
     }
 
-    // Refuse a `cwd` this host cannot apply before anything is persisted: an
-    // accepted-then-dropped cwd starts the server against the wrong tree while
-    // every call still looks healthy.
-    if let Err(reason) = cfg.validate() {
-        return JsonRpcResponse::error(request.id, INVALID_PARAMS, reason);
-    }
-
-    if let Err(e) = mcp.add_server(cfg).await {
-        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string());
+    if let Err(response) = save_definition(&request, &definitions, &vault, cfg, &writes).await {
+        return response;
     }
 
     publish_mcp_change(&event_bus, "created", &params.name);
@@ -420,11 +428,8 @@ pub async fn handle_update(
         Err(e) => return e,
     };
 
-    let configs = match mcp.list_server_configs().await {
-        Ok(c) => c,
-        Err(e) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, e.to_string()),
-    };
-    let Some(existing) = configs.into_iter().find(|c| c.id == params.id) else {
+    let definitions = mcp.lock_persisted_definitions().await;
+    let Some(existing) = mcp.get_server_config(&params.id).await else {
         return JsonRpcResponse::error(
             request.id,
             INVALID_PARAMS,
@@ -432,33 +437,7 @@ pub async fn handle_update(
         );
     };
 
-    // Blank secrets keep the stored ref; new values rotate into the vault.
     let (env, writes) = plan_secret_env(&params.id, params.config.env, &existing.env);
-
-    // Backup old vault values that will be overwritten
-    let mut old_values = Vec::new();
-    for (name, _) in &writes {
-        if let Ok(old_val) = vault.get_secret(name) {
-            old_values.push((name.clone(), old_val));
-        }
-    }
-
-    for (name, value) in &writes {
-        if let Err(e) = vault.store_secret(name, value) {
-            // Restore overwritten values
-            for (old_name, old_val) in &old_values {
-                if let Some(old_secret) = old_val {
-                    let _ = vault.store_secret(old_name, old_secret.expose());
-                }
-            }
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to store secret {name}: {e}"),
-            );
-        }
-    }
-
     // Preserve transport/url/auto_start/timeout/tool_filter; for stdio servers
     // also update command/args/requires_runtime from the panel. A remote
     // (url-bearing) server is env-only-editable here so its url is never lost.
@@ -484,44 +463,12 @@ pub async fn handle_update(
     if !is_remote {
         new_cfg.command = Some(params.config.command);
         new_cfg.args = params.config.args;
-        new_cfg.requires_runtime = params.config.requires_runtime;
+        if let Some(runtime) = params.config.requires_runtime {
+            new_cfg.requires_runtime = Some(runtime);
+        }
     }
-
-    // Same fail-loud rule as create, and before the remove/add swap: refusing
-    // here leaves the running server untouched instead of tearing it down for
-    // a config that cannot start.
-    if let Err(reason) = new_cfg.validate() {
-        return JsonRpcResponse::error(request.id, INVALID_PARAMS, reason);
-    }
-
-    // Restart cleanly so the running client picks up the new config.
-    //
-    // The swap is explicit. The removal is not optional — it is the step that
-    // drops the old entry from the store — so a failure is reported instead of
-    // being swallowed into the next call's error. And a failed re-add puts
-    // the previous configuration back, because the removal already succeeded
-    // and leaving the server unregistered would destroy a working entry.
-    if let Err(e) = mcp.remove_server(&params.id).await {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!(
-                "Failed to remove MCP server '{}' before the update: {e}",
-                params.id
-            ),
-        );
-    }
-    if let Err(e) = mcp.add_server(new_cfg).await {
-        let restore = mcp.add_server(existing).await;
-        let restore_note = match restore {
-            Ok(()) => "; the previous configuration was restored".to_string(),
-            Err(re) => format!("; restoring the previous configuration failed too: {re}"),
-        };
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to add the updated MCP server: {e}{restore_note}"),
-        );
+    if let Err(response) = save_definition(&request, &definitions, &vault, new_cfg, &writes).await {
+        return response;
     }
 
     publish_mcp_change(&event_bus, "updated", &existing.name);
@@ -732,6 +679,159 @@ mod tests {
             v.get("usage").is_none(),
             "absent usage must be omitted, never serialized as a zero count"
         );
+    }
+
+    #[tokio::test]
+    async fn rejected_create_and_update_leave_vault_values_untouched() {
+        use crate::{gateway::security::SecurityStore, mcp::manager::test_support::ManagerFixture};
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let bus = Arc::new(GatewayEventBus::new());
+        let token = field_key(ExtensionKind::Mcp, "existing", "API_TOKEN");
+        vault.store_secret(&token, "previous").unwrap();
+        let manager =
+            ManagerFixture::new([McpManagerConfig::stdio("existing", "Existing", "fixture")
+                .with_env(env(&[("API_TOKEN", &secret_ref(&token))]))]);
+        let invalid = json!({
+            "command": "fixture",
+            "cwd": dir.path().join("missing"),
+            "env": { "API_TOKEN": "replacement", "NEW_SECRET": "new" }
+        });
+
+        let created = handle_create(
+            JsonRpcRequest::with_id(
+                "mcp_config.create",
+                Some(json!({ "name": "New", "config": invalid })),
+                json!(1),
+            ),
+            manager.handle.clone(),
+            vault.clone(),
+            bus.clone(),
+        )
+        .await;
+        assert_eq!(created.error.unwrap().code, INVALID_PARAMS);
+        assert!(vault
+            .get_secret(&field_key(ExtensionKind::Mcp, "New", "API_TOKEN"))
+            .unwrap()
+            .is_none());
+
+        let updated = handle_update(
+            JsonRpcRequest::with_id(
+                "mcp_config.update",
+                Some(json!({ "id": "existing", "config": invalid })),
+                json!(2),
+            ),
+            manager.handle.clone(),
+            vault.clone(),
+            bus,
+        )
+        .await;
+        assert_eq!(updated.error.unwrap().code, INVALID_PARAMS);
+        assert_eq!(
+            vault.get_secret(&token).unwrap().unwrap().expose(),
+            "previous"
+        );
+        assert!(vault
+            .get_secret(&field_key(ExtensionKind::Mcp, "existing", "NEW_SECRET"))
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn failed_config_commit_restores_rotated_and_previously_absent_secrets() {
+        use crate::{gateway::security::SecurityStore, mcp::manager::test_support::ManagerFixture};
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let token = field_key(ExtensionKind::Mcp, "existing", "API_TOKEN");
+        vault.store_secret(&token, "previous").unwrap();
+        let manager =
+            ManagerFixture::new([McpManagerConfig::stdio("existing", "Existing", "fixture")
+                .with_env(env(&[("API_TOKEN", &secret_ref(&token))]))]);
+        manager.block_config_writes();
+        let rotation = json!({ "id": "existing", "config": { "command": "changed",
+            "env": { "API_TOKEN": "replacement", "NEW_SECRET": "new" } } });
+
+        let reply = handle_update(
+            JsonRpcRequest::with_id("mcp_config.update", Some(rotation), json!(1)),
+            manager.handle.clone(),
+            vault.clone(),
+            Arc::new(GatewayEventBus::new()),
+        )
+        .await;
+        assert_eq!(reply.error.unwrap().code, INTERNAL_ERROR);
+        assert_eq!(
+            vault.get_secret(&token).unwrap().unwrap().expose(),
+            "previous"
+        );
+        let new = field_key(ExtensionKind::Mcp, "existing", "NEW_SECRET");
+        assert!(vault.get_secret(&new).unwrap().is_none());
+        let configs = manager.handle.list_server_configs().await.unwrap();
+        assert_eq!(configs[0].command.as_deref(), Some("fixture"));
+    }
+
+    #[tokio::test]
+    async fn remote_edit_and_duplicate_create_preserve_the_saved_definition() {
+        use crate::{gateway::security::SecurityStore, mcp::manager::test_support::ManagerFixture};
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let bus = Arc::new(GatewayEventBus::new());
+        let token = "external-token";
+        let remote = McpManagerConfig::sse("remote", "remote", "https://example.invalid/mcp")
+            .with_runtime("external")
+            .with_timeout(45)
+            .with_auto_start(false)
+            .with_headers(env(&[("Authorization", &secret_ref(token))]))
+            .with_env(env(&[("API_TOKEN", &secret_ref(token))]));
+        let manager = ManagerFixture::new([remote.clone()]);
+        let duplicate = handle_create(
+            JsonRpcRequest::with_id(
+                "mcp_config.create",
+                Some(json!({ "name": "remote", "config": {
+                "command": "replace", "env": { "NEW_SECRET": "ignored" } } })),
+                json!(1),
+            ),
+            manager.handle.clone(),
+            vault.clone(),
+            bus.clone(),
+        )
+        .await;
+        assert_eq!(duplicate.error.unwrap().code, INVALID_PARAMS);
+        assert!(vault.list_secret_names().unwrap().is_empty());
+
+        let updated = handle_update(
+            JsonRpcRequest::with_id(
+                "mcp_config.update",
+                Some(json!({ "id": "remote", "config": {
+                "command": "", "enabled": true, "timeout_seconds": 7,
+                "env": { "API_TOKEN": "", "REGION": "test" } } })),
+                json!(2),
+            ),
+            manager.handle.clone(),
+            vault.clone(),
+            bus,
+        )
+        .await;
+        assert_eq!(updated.result, Some(json!({ "ok": true })));
+        let configs = manager.handle.list_server_configs().await.unwrap();
+        let mut expected = serde_json::to_value(remote).unwrap();
+        expected["env"]["REGION"] = json!("test");
+        assert_eq!(serde_json::to_value(&configs[0]).unwrap(), expected);
+        assert!(vault.list_secret_names().unwrap().is_empty());
     }
 
     #[test]

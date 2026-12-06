@@ -1,6 +1,7 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
-import { PANEL_FIELD, SidebarAction, SidebarLabel } from "./panelLook";
+import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
+import { NavigationRow } from "./PanelChrome";
+import type { Density } from "./prefs";
 import { SETTINGS_GROUPS, settingsPage, type SettingsSection } from "./settingsSections";
 
 export function SettingsSidebar(props: {
@@ -8,6 +9,8 @@ export function SettingsSidebar(props: {
   chinese: () => boolean;
   select: (section: SettingsSection) => void;
   inline?: boolean;
+  density?: () => Density;
+  registerFilterFocus?: FilterFocusRegistration;
 }) {
   const query = signal("");
   const locale = () => props.chinese() ? 1 : 0;
@@ -26,10 +29,10 @@ export function SettingsSidebar(props: {
               {(page) => {
                 const active = () => settingsPage(props.section())?.[0] === page()[0];
                 const label = () => page()[locale() + 1];
-                return <SidebarAction label={`${props.chinese() ? "设置页：" : "Settings page: "}${label()}`}
-                  selected={active()} onPress={() => props.select(page()[0])}>
-                  <SidebarLabel>{label()}</SidebarLabel>
-                </SidebarAction>;
+                return <NavigationRow label={`${props.chinese() ? "设置页：" : "Settings page: "}${label()}`}
+                  selected={active()} density={props.density?.()} onPress={() => props.select(page()[0])}>
+                  <Text class="text-sm text-sidebar-foreground">{label()}</Text>
+                </NavigationRow>;
               }}
             </Each>
           </View>}
@@ -41,13 +44,12 @@ export function SettingsSidebar(props: {
 
   return <View class={props.inline ? "gap-2" : "flex-1 min-h-0 gap-2"}>
     <If when={!props.inline}>
-      <SidebarAction label={props.chinese() ? "设置页：概览" : "Settings page: Overview"}
-        selected={props.section() === "all"} onPress={() => props.select("all")}>
-        <SidebarLabel>{props.chinese() ? "概览" : "Overview"}</SidebarLabel>
-      </SidebarAction>
+      <NavigationRow label={props.chinese() ? "设置页：概览" : "Settings page: Overview"}
+        selected={props.section() === "all"} density={props.density?.()} onPress={() => props.select("all")}>
+        <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "概览" : "Overview"}</Text>
+      </NavigationRow>
     </If>
-    <Input class={PANEL_FIELD}
-      accessibilityLabel={searchLabel()} placeholder={searchLabel()} value={query()} onChange={({ value }) => query.set(value)} />
+    <ListFilter label={searchLabel()} value={query} onChange={query.set} registerFocus={props.registerFilterFocus} />
     <If when={props.inline} else={<Scroll class="flex-1 min-h-0" scrollbar>{pageList()}</Scroll>}>
       {pageList()}
     </If>

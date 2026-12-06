@@ -1,16 +1,13 @@
 import { Text, View, type JSX } from "nsh";
 import { Switch } from "nsh/base";
 import { PANEL_CARD } from "./panelLook";
-import { SettingsButton } from "./SettingsControls";
+import { SettingsButton, SettingsGroup } from "./SettingsControls";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
 import { capabilityBadge, capabilityBadgeLabel } from "./capabilityRows";
 import type { CapabilitySetting } from "./capabilitySettings";
 
 export function SettingsSection(props: { title: string; children: JSX.Element }) {
-  return <View class="gap-2">
-    <Text class="text-sm font-semibold text-foreground">{props.title}</Text>
-    <View class={PANEL_CARD}>{props.children}</View>
-  </View>;
+  return <SettingsGroup title={props.title} gap="gap-0">{props.children}</SettingsGroup>;
 }
 
 export function SettingsRow(props: { title: string; divided?: boolean; control?: JSX.Element; children: JSX.Element }) {
@@ -64,7 +61,7 @@ export function CapabilitySettingRow(props: {
   return <SettingsRow title={props.item().label} divided={props.divided} control={
     <Switch accessibilityLabel={props.item().label} accessibilityHint={props.lockedHint}
       checked={props.item().configured_enabled}
-      disabled={!props.item().editable || props.model.writing() !== null || !!props.model.loadError()}
+      disabled={!props.item().editable || props.model.loading() || props.model.writing() !== null || !!props.model.loadError()}
       onChange={({ checked }) => void props.model.set(props.item(), checked)}
       hitSlop={6} class="mt-0.5 shrink-0 rounded-full focus-visible:outline focus-visible:outline-ring disabled:opacity-50"
       trackClass={`h-5 w-9 flex-row rounded-full p-0.5 ${props.item().configured_enabled ? "justify-end bg-primary" : "bg-muted"}`}
@@ -80,7 +77,7 @@ export function CapabilitySettingRow(props: {
       <Text class="text-sm text-destructive">{props.item().blocked_reason}</Text>
     </If>
     <If when={props.model.notice()?.id === props.item().id}>
-      <Text class="text-sm text-muted-foreground">{props.model.notice()?.text}</Text>
+      <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{props.model.notice()?.text(props.chinese())}</Text>
     </If>
   </SettingsRow>;
 }

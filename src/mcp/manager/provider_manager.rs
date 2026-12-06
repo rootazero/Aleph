@@ -7,7 +7,7 @@ use aleph_mcp_provider_ipc::{
     Response, WireFailure,
 };
 use tokio::{
-    sync::{broadcast, mpsc, Mutex, Semaphore},
+    sync::{broadcast, mpsc, Mutex, RwLock as AsyncRwLock, Semaphore},
     time::{timeout_at, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -41,7 +41,7 @@ pub(super) struct ProviderManager {
     pub(super) tool_barriers: std::sync::OnceLock<mpsc::Sender<tokio::sync::oneshot::Sender<()>>>,
     pub(super) config: Mutex<McpPersistentConfig>,
     pub(super) config_path: PathBuf,
-    pub(super) mutation: Mutex<()>,
+    pub(super) mutation: AsyncRwLock<()>,
     pub(super) secrets: RwLock<Option<Arc<dyn AsyncSecretResolver>>>,
     pub(super) sampling: RwLock<Option<Arc<SamplingCallback>>>,
     ownership: Arc<OwnershipTree>,
@@ -70,7 +70,7 @@ impl ProviderManager {
             tool_barriers: std::sync::OnceLock::new(),
             config: Mutex::new(config),
             config_path,
-            mutation: Mutex::new(()),
+            mutation: AsyncRwLock::new(()),
             secrets: RwLock::new(None),
             sampling: RwLock::new(None),
             ownership,
@@ -228,7 +228,13 @@ impl ProviderManager {
         let (spec, oauth) = tokio::select! {
             biased;
             () = attempt.cancelled.cancelled() => return Err("MCP connection admission ended".into()),
-            result = timeout_at(deadline, connection_spec(key.clone(), config.clone(), secrets.as_deref(), sampling)) => {
+            result = timeout_at(deadline, async {
+                // A failed definition write may roll back its credentials. Keep
+                // them out of new bindings until the transaction has settled.
+                // Cancellation must interrupt this read while a writer retires us.
+                let _credentials = self.mutation.read().await;
+                connection_spec(key.clone(), config.clone(), secrets.as_deref(), sampling).await
+            }) => {
                 result.map_err(|_| "MCP credential resolution timed out")??
             }
         };
