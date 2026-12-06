@@ -49,7 +49,7 @@ pub struct GroundingEvidence {
 }
 
 impl GroundingEvidence {
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self) -> std::result::Result<(), String> {
         if !grounding_kind_valid(&self.kind) {
             return Err(format!(
                 "grounding.kind '{}' invalid — must be one of exit_code | numeric | line_count",

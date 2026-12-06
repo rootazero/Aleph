@@ -366,7 +366,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
               </If>
               <If when={page() === "plan" || page() === "replay"}>
                 <Each of={[page() as "plan" | "replay"]} key={(mode) => mode}>{(mode) =>
-                  <TeamHistory sdk={sdk} teamId={row().id} mode={mode()} chinese={props.chinese}
+                  <TeamHistory sdk={sdk} teamId={row().id} mode={mode()} chinese={props.chinese} wide={wide}
                     readTasks={() => taskReader.read(row().id)} invalidate={() => taskReader.invalidate(row().id)}
                     onUnavailable={() => unavailable(row().id)} />
                 }</Each>
