@@ -1191,6 +1191,215 @@ test("settings policies refreshes standing grants after confirmed revocation", a
   expect(rpcCalls(app, "exec.grants.list")).toBe(2);
 });
 
+test("Gateway Search filters its catalog and preserves the compact list", async () => {
+  const app = await openPanel({ width: 1320, height: 844, host: { handlers: gateway({
+    "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: "", max_results: 100, timeout_seconds: 300, backends: [] }),
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Search");
+  await app.waitFor("label:Filter search providers");
+  await app.type("label:Filter search providers", "GOOG");
+  expect(app.shows("label:Brave Search")).toBe(false);
+  await app.setViewport(390, 844);
+  await app.press("label:Google Custom Search");
+  await app.waitFor("label:Search engine ID");
+  expect(app.shows("label:Filter search providers")).toBe(false);
+  await app.press("label:Back to list");
+  await app.waitFor("label:Filter search providers");
+  expect(app.shows("label:Brave Search")).toBe(false);
+  expect(rpcCalls(app, "search_config.get")).toBe(1);
+  expect(rpcCalls(app, "fetch_config.get")).toBe(1);
+});
+
+test("Gateway Search renders each preset and preserves extended global values during a Fetch failure", async () => {
+  let fetchReads = 0;
+  const app = await openPanel({ width: 1320, height: 844, host: { handlers: gateway({
+    "search_config.get": () => ({ supports_patch_v1: true, enabled: false, default_provider: "",
+      max_results: 100, timeout_seconds: 300, backends: [] }),
+    "fetch_config.get": () => ++fetchReads === 1 ? new FixtureRefusal("Fetch unavailable")
+      : ({ supports_patch_v1: true, backends: [] }),
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Search");
+  await app.waitFor("label:Retry Fetch");
+  await app.press("label:Search settings");
+  await app.waitFor("label:Maximum search results");
+  expect(app.value("label:Maximum search results")).toBe("100");
+  expect(app.value("label:Search timeout (seconds)")).toBe("300");
+
+  const presets = [
+    ["Tavily", true, true, false, false],
+    ["Brave Search", true, true, false, false],
+    ["Google Custom Search", true, true, true, false],
+    ["Bing", true, true, false, false],
+    ["SearXNG", false, true, false, true],
+    ["Exa", true, true, false, false],
+    ["Firecrawl", true, true, false, false],
+    ["DuckDuckGo", false, false, false, false],
+    ["Jina", true, false, false, false],
+  ] as const;
+  for (const [name, key, url, engineId, engines] of presets) {
+    await app.press(`label:${name}`);
+    await app.waitFor("label:Test connection");
+    expect(app.shows("label:API key")).toBe(key);
+    expect(app.shows("label:Base URL")).toBe(url);
+    expect(app.shows("label:Search engine ID")).toBe(engineId);
+    expect(app.shows("label:SearXNG engines")).toBe(engines);
+  }
+  await app.press("label:Retry Fetch");
+  await app.waitFor("label:Add Crawl4AI");
+  expect(rpcCalls(app, "search_config.get")).toBe(1);
+  expect(rpcCalls(app, "fetch_config.get")).toBe(2);
+});
+
+test("Gateway Search reconciles an acknowledged save without repeating it", async () => {
+  const brave = { name: "brave", provider_type: "brave", has_api_key: true, verified: false };
+  let reads = 0;
+  let patch: Record<string, unknown> | undefined;
+  const app = await openPanel({ width: 1320, height: 844, host: { handlers: gateway({
+    "search_config.get": () => {
+      if (++reads === 2) return new FixtureRefusal("readback unavailable");
+      return { supports_patch_v1: true, enabled: true, default_provider: "", max_results: 5, timeout_seconds: 10,
+        backends: [{ ...brave, ...(patch ? { base_url: "https://fixture.example.org" } : {}) }] };
+    },
+    "search_config.update": params => {
+      patch = (params as { patch: Record<string, unknown> }).patch;
+      return { success: true, reload_impact: { kind: "restart" } };
+    },
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Search");
+  await app.press("label:Brave Search · Configured");
+  await app.type("label:Base URL", "https://fixture.example.org");
+  await app.press("label:Save");
+  await app.waitFor("label:Retry readback");
+  await app.press("label:Retry readback");
+  await app.waitFor("Restart Gateway to apply the saved settings.");
+  expect(patch).toEqual({ backends: [{ name: "brave", base_url: "https://fixture.example.org" }] });
+  expect(rpcCalls(app, "search_config.update")).toBe(1);
+  expect(rpcCalls(app, "search_config.get")).toBe(3);
+});
+
+test("Gateway Search only enables the default action after saved verification", async () => {
+  let verified = false;
+  let defaultProvider = "";
+  const probes: unknown[] = [];
+  const app = await openPanel({ width: 1320, height: 844, host: { handlers: gateway({
+    "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: defaultProvider,
+      max_results: 5, timeout_seconds: 10,
+      backends: [{ name: "brave", provider_type: "brave", has_api_key: true, verified }] }),
+    "search_config.test": params => {
+      const { idempotency_key, ...fields } = params as Record<string, unknown>;
+      expect(typeof idempotency_key).toBe("string");
+      probes.push(fields);
+      verified = fields.mode === "saved";
+      return { success: true, verified };
+    },
+    "search_config.update": params => {
+      defaultProvider = (params as { patch: { default_provider: string } }).patch.default_provider;
+      return { success: true };
+    },
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Search");
+  await app.press("label:Brave Search · Configured");
+  await app.type("label:Base URL", "https://draft.example.org");
+  await app.press("label:Test connection");
+  await app.waitFor("Draft connection succeeded. Save and test it to verify the provider.");
+  expect(rpcCalls(app, "search_config.get")).toBe(1);
+  await app.press("label:Brave Search · Configured");
+  await app.press("label:Test connection");
+  await app.waitFor("Saved connection verified.");
+  await app.press("label:Set as default");
+  await app.waitFor("label:Brave Search · Default");
+  expect(probes).toEqual([
+    { name: "brave", mode: "draft", base_url: "https://draft.example.org" },
+    { name: "brave", mode: "saved" },
+  ]);
+  expect(defaultProvider).toBe("brave");
+  expect(rpcCalls(app, "search_config.update")).toBe(1);
+});
+
+test("Gateway Search creates and removes a custom service in Chinese", async () => {
+  let language = "en";
+  let backend: { name: string; provider_type: string; base_url: string; engines: string } | undefined;
+  const app = await openPanel({ width: 1320, height: 844, host: { handlers: gateway({
+    "general_config.get": () => ({ language }),
+    "general_config.update": params => { language = (params as { language: string }).language; return {}; },
+    "search_config.get": () => ({ supports_patch_v1: true, enabled: true, default_provider: "",
+      max_results: 5, timeout_seconds: 10, backends: backend ? [backend] : [] }),
+    "search_config.update": params => {
+      backend = (params as { patch: { backends: NonNullable<typeof backend>[] } }).patch.backends[0];
+      return { success: true };
+    },
+    "search_config.deleteBackend": () => { backend = undefined; return { success: true }; },
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: [] }),
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: General");
+  await app.press("label:Chinese");
+  await app.press("label:设置页：搜索");
+  await app.press("label:添加自定义搜索服务");
+  await app.press("label:服务类型 SearXNG");
+  await app.type("label:服务名称", "office");
+  await app.clear("label:Base URL");
+  await app.type("label:Base URL", "https://office.example.org");
+  await app.type("label:SearXNG 引擎", "bing");
+  await app.press("label:保存");
+  await app.waitFor("label:office · 已配置");
+  expect(backend).toEqual({ name: "office", provider_type: "searxng", base_url: "https://office.example.org", engines: "bing" });
+  await app.press("label:移除服务");
+  await app.press("label:取消");
+  expect(rpcCalls(app, "search_config.deleteBackend")).toBe(0);
+  await app.press("label:移除服务");
+  await app.press("label:确认移除");
+  await app.waitFor("label:office · 已配置", { state: "gone" });
+  expect(rpcCalls(app, "search_config.deleteBackend")).toBe(1);
+});
+
+test("Gateway Search keeps Fetch editable with a legacy Search response", async () => {
+  let fetchPatch: unknown;
+  const app = await openPanel({ width: 1320, height: 844, host: { handlers: gateway({
+    "search_config.get": () => ({ enabled: true, default_provider: "", max_results: 5, timeout_seconds: 10, backends: [] }),
+    "fetch_config.get": () => ({ supports_patch_v1: true, backends: fetchPatch
+      ? [{ name: "crawl4ai", provider_type: "crawl4ai", base_url: "https://crawl.example.org", timeout_seconds: 30 }]
+      : [] }),
+    "fetch_config.update": params => {
+      fetchPatch = (params as { patch: unknown }).patch;
+      return { success: true, reload_impact: { kind: "restart" } };
+    },
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Search");
+  await app.waitFor("Upgrade the Gateway to edit or test these settings.");
+  await app.press("label:Add Crawl4AI");
+  await app.type("label:Base URL", "https://crawl.example.org");
+  await app.press("label:Save");
+  await app.waitFor("Restart Gateway to apply the saved settings.");
+  expect(fetchPatch).toEqual({ backends: [{ name: "crawl4ai", provider_type: "crawl4ai", base_url: "https://crawl.example.org", timeout_seconds: 30 }] });
+  await app.press("label:Firecrawl Fetch");
+  await app.waitFor("Shared key required");
+  await app.press("label:Open Firecrawl Search settings");
+  await app.waitFor("label:API key");
+  expect(rpcCalls(app, "search_config.update")).toBe(0);
+  expect(rpcCalls(app, "fetch_config.test")).toBe(0);
+});
+
 test("desktop Settings routes within its own sidebar", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");

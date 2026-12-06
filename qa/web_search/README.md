@@ -1,5 +1,7 @@
 # qa/web_search — the web search face on a real wire
 
+NSH 设置页的配置写入、连接验证和 Desktop IPC 验收另有记录。下面的 fixture 覆盖工具运行时的供应商参数、注册表顺序与回退。 / The NSH settings receipt covers configuration writes, connection verification, and Desktop IPC. The fixture below exercises tool-runtime provider parameters, registry order, and fallback. [NSH 搜索设置验收 / NSH Search settings verification](../../docs/superpowers/runs/2026-12-06-nsh-search-settings-verification.md)
+
 Six phases, each one claim:
 
 | phase | claim | why an in-process test cannot make it |

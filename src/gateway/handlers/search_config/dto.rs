@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub struct SearchBackendDto {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_type: Option<String>,
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -33,6 +35,8 @@ pub struct SearchBackendDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchConfigDto {
+    #[serde(default)]
+    pub supports_patch_v1: bool,
     pub enabled: bool,
     pub default_provider: String,
     pub max_results: u64,
@@ -44,6 +48,18 @@ pub struct SearchConfigDto {
     pub pii_scrub_credit_card: bool,
     #[serde(default)]
     pub backends: Vec<SearchBackendDto>,
+}
+
+pub(crate) fn same_connection(
+    left: &crate::config::types::SearchBackendConfig,
+    right: &crate::config::types::SearchBackendConfig,
+) -> bool {
+    left.provider_type == right.provider_type
+        && left.api_key == right.api_key
+        && left.base_url == right.base_url
+        && left.engine_id == right.engine_id
+        && left.engines == right.engines
+        && left.allow_private_upstream == right.allow_private_upstream
 }
 
 /// Vault key prefix for search provider API keys
