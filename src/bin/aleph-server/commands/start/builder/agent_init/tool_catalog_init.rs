@@ -33,6 +33,7 @@ pub(super) async fn init_tool_catalog(
     canonical_tools: Arc<alephcore::tools::ToolHandlerRegistry>,
     facade: Option<Arc<alephcore::capability::zahir_facade::ZahirFacade>>,
     capability_policy: Arc<alephcore::capability::policy::PolicyEngine>,
+    event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
 ) -> Arc<alephcore::tool_metadata::ToolCatalog> {
     use alephcore::executor::BUILTIN_TOOL_DEFINITIONS;
 
@@ -279,6 +280,35 @@ pub(super) async fn init_tool_catalog(
                 capability_policy.clone(),
             )
         });
+        // V1 exposes this single operation through the same guarded tool
+        // ingress. The generic tools.invoke method remains outside V1.
+        {
+            let registry = reg.clone();
+            let agents = agents_for_invoke.clone();
+            let policy = Arc::clone(&capability_policy);
+            let event_bus = Arc::clone(&event_bus);
+            server
+                .handlers_mut()
+                .register("teams.create_from_template", move |req| {
+                    let registry = registry.clone();
+                    let agents = Some(agents.clone());
+                    let policy = Arc::clone(&policy);
+                    let event_bus = Arc::clone(&event_bus);
+                    async move {
+                        let response = alephcore::gateway::handlers::tools_invoke::handle_create_from_template(
+                            req, registry, agents, policy,
+                        )
+                        .await;
+                        if let Some(team_id) = response.result.as_ref().and_then(|value| value.get("team_id")).and_then(serde_json::Value::as_str) {
+                            let _ = event_bus.publish_frame(&alephcore::gateway::events::GatewayEventFrame::TeamChanged {
+                                team_id: team_id.to_owned(),
+                                change: alephcore::gateway::events::ChangeKind::Created,
+                            });
+                        }
+                        response
+                    }
+                });
+        }
         server.handlers_mut().register("tools.invoke", move |req| {
             let registry = reg.clone();
             let agents = Some(agents_for_invoke.clone());

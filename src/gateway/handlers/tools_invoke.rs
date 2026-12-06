@@ -98,6 +98,77 @@ pub struct InvokeParams {
     pub agent_id: Option<String>,
 }
 
+/// The V1 Teams creation surface accepts only template materialization inputs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateFromTemplateParams {
+    template: String,
+    team_name: String,
+    goal: Option<String>,
+    idempotency_key: String,
+}
+
+/// Reuse the production direct-tool path, including its caller, agent,
+/// capability-policy and execution-journal checks, without exposing that
+/// generic path to V1 clients.
+pub async fn handle_create_from_template<R>(
+    request: JsonRpcRequest,
+    registry: Arc<R>,
+    agents: Option<Arc<AgentRegistry>>,
+    policy: Arc<crate::capability::policy::PolicyEngine>,
+) -> JsonRpcResponse
+where
+    R: ToolRegistry + ?Sized + 'static,
+{
+    let params: CreateFromTemplateParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    if params.template.trim().is_empty()
+        || params.team_name.trim().is_empty()
+        || params.idempotency_key.trim().is_empty()
+    {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "template, team_name and idempotency_key must not be empty",
+        );
+    }
+    let arguments = json!({
+        "template": params.template,
+        "team_name": params.team_name,
+        "goal": params.goal,
+    });
+    let invocation = JsonRpcRequest::new(
+        "tools.invoke",
+        Some(json!({"tool_name": "team_from_template", "arguments": arguments})),
+        request.id,
+    );
+    let mut response = handle_invoke(invocation, registry, agents, policy).await;
+    let team_id = response
+        .result
+        .as_ref()
+        .and_then(|value| value.get("result"))
+        .and_then(|result| result.get("team_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if response.result.is_some() {
+        match team_id {
+            Some(team_id) => response.result = Some(json!({"team_id": team_id})),
+            None => {
+                response.result = None;
+                response.error = JsonRpcResponse::error(
+                    response.id.clone(),
+                    INTERNAL_ERROR,
+                    "team_from_template returned no team_id",
+                )
+                .error;
+            }
+        }
+    }
+    response
+}
+
 /// Real handler — executes the tool directly via the registry trait.
 ///
 /// `agents` is optional: when present, the request's `agent_id` (default
@@ -952,6 +1023,43 @@ mod tests {
                 assert!(reg.last_call().is_some());
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn v1_template_creation_forwards_only_the_named_tool_and_returns_team_id() {
+        crate::gateway::caller_identity::CALLER_ROLE
+            .scope(Some("member".to_string()), async {
+                let reg = Arc::new(StubRegistry::new().with_ok(
+                    "team_from_template",
+                    json!({"team_id": "team-1", "leader_id": "private"}),
+                ));
+                let req = JsonRpcRequest::with_id(
+                    "teams.create_from_template",
+                    Some(json!({"template":"software-dev", "team_name":"Demo", "goal":"Ship", "idempotency_key":"k1"})),
+                    json!(1),
+                );
+                let resp = handle_create_from_template(req, reg.clone(), None, empty_policy()).await;
+                assert_eq!(resp.result, Some(json!({"team_id":"team-1"})));
+                let (name, args) = reg.last_call().expect("tool executed");
+                assert_eq!(name, "team_from_template");
+                assert_eq!(args, json!({"template":"software-dev", "team_name":"Demo", "goal":"Ship"}));
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn v1_template_creation_rejects_extra_inputs_and_missing_key_before_execution() {
+        let reg = Arc::new(StubRegistry::new());
+        for params in [
+            json!({"template":"x", "team_name":"Demo", "idempotency_key":"k", "tool_name":"file_write"}),
+            json!({"template":"x", "team_name":"Demo"}),
+            json!({"template":"x", "team_name":"Demo", "idempotency_key":" "}),
+        ] {
+            let req = JsonRpcRequest::with_id("teams.create_from_template", Some(params), json!(1));
+            let resp = handle_create_from_template(req, reg.clone(), None, empty_policy()).await;
+            assert_eq!(resp.error.unwrap().code, INVALID_PARAMS);
+        }
+        assert!(reg.last_call().is_none());
     }
 
     /// `channel_message` is in none of `OPERATOR_TOOLS` / `dangerous_tools`'s
