@@ -771,6 +771,10 @@ export function Shell() {
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
+                onResetAppearance={() => {
+                  const current = prefs();
+                  if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
+                }}
                 onDiffViewMode={changeDiffViewMode}
                 view={view}
                 onMove={(key, forward) => edit((stored) => PanelModel.moveTab(stored, key, forward))}

@@ -6,8 +6,8 @@ import { MemoryDiagnostics } from "./MemoryDiagnostics";
 type MemorySettings = {
   enabled: boolean;
   compression: { turn_threshold: number; background_interval_seconds: number };
-  memory_decay: { half_life_days: number; min_strength: number };
-};
+  memory_decay: { half_life_days: number; min_strength: number; protected_types?: string[] };
+} & Record<string, unknown>;
 type MemorySummary = { enabled?: boolean };
 
 function wholeNumber(value: string, label: string) {
@@ -16,6 +16,59 @@ function wholeNumber(value: string, label: string) {
     throw new Error(`Enter a whole number between 0 and 4294967295 for ${label}.`);
   }
   return parsed;
+}
+
+type MemoryValue = string | number | boolean | string[];
+const ADVANCED_GROUPS = [
+  { title: "Memory decay", section: "memory_decay", fields: [["protected_types", "Protected memory categories"]] },
+  { title: "Dreaming", section: "dreaming", fields: [
+    ["enabled", "Enable Dreaming"], ["window_start_local", "Dreaming start (HH:MM)"],
+    ["window_end_local", "Dreaming end (HH:MM)"], ["max_duration_seconds", "Maximum Dreaming duration (seconds)"],
+  ] },
+  { title: "Retrieval ranking", section: "", fields: [["rrf_k", "RRF constant"], ["bm25_bonus_weight", "BM25 bonus weight"]] },
+  { title: "Retrieval scoring", section: "retrieval_scoring", fields: [
+    ["recency_enabled", "Score recent memories"], ["recency_half_life_days", "Recency half-life (days)"],
+    ["recency_weight", "Recency weight"], ["reinforcement_enabled", "Score frequently recalled memories"],
+    ["reinforcement_weight", "Reinforcement weight"], ["mmr_enabled", "Diversify near-duplicate results"],
+    ["mmr_lambda", "Relevance versus diversity"],
+  ] },
+] as const;
+
+function settingsSection(config: MemorySettings, section: string): Record<string, unknown> {
+  if (!section) return config;
+  const value = config[section];
+  return value && typeof value === "object" ? value as Record<string, unknown> : {};
+}
+
+function editable(value: unknown): value is MemoryValue {
+  return typeof value === "boolean" || typeof value === "string" || typeof value === "number" ||
+    (Array.isArray(value) && value.every((entry) => typeof entry === "string"));
+}
+
+function parseAdvanced(value: MemoryValue, edit: string | boolean, key: string, label: string): MemoryValue {
+  if (typeof edit === "boolean") return edit;
+  if (Array.isArray(value)) return [...new Set(edit.split(",").map((part) => part.trim()).filter(Boolean))];
+  if (typeof value === "string") {
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(edit)) throw new Error(`Use HH:MM for ${label}.`);
+    return edit;
+  }
+  if (key === "rrf_k" || key === "max_duration_seconds") return wholeNumber(edit, label);
+  const number = Number(edit);
+  if (!edit.trim() || !Number.isFinite(number) || Math.abs(number) > 3.4028234663852886e38) {
+    throw new Error(`Enter a finite number for ${label}.`);
+  }
+  return number;
+}
+
+function formatSetting(value: unknown) {
+  return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+function sameSetting(saved: unknown, requested: MemoryValue, key: string) {
+  return typeof saved === "number" && typeof requested === "number" &&
+    key !== "rrf_k" && key !== "max_duration_seconds"
+    ? Math.fround(saved) === Math.fround(requested)
+    : JSON.stringify(saved) === JSON.stringify(requested);
 }
 
 export function GatewayMemory(props: { sdk: PanelSdk }) {
@@ -28,6 +81,9 @@ export function GatewayMemory(props: { sdk: PanelSdk }) {
   const compressionInterval = signal("");
   const decayHalfLife = signal("");
   const decayMinimum = signal("");
+  const edits = signal<Partial<Record<string, string | boolean>>>({});
+  const editField = (section: string, key: string, value: string | boolean) =>
+    edits.set({ ...edits(), [`${section}.${key}`]: value });
   let disposed = false;
   const active = () => !disposed && sdk.active();
   cleanup(() => { disposed = true; });
@@ -52,6 +108,7 @@ export function GatewayMemory(props: { sdk: PanelSdk }) {
     compressionInterval.set(String(settings.compression.background_interval_seconds));
     decayHalfLife.set(String(settings.memory_decay.half_life_days));
     decayMinimum.set(String(settings.memory_decay.min_strength));
+    edits.set({});
   }
 
   async function run(operation: () => Promise<void>) {
@@ -85,7 +142,8 @@ export function GatewayMemory(props: { sdk: PanelSdk }) {
   }
 
   async function saveSettings() {
-    if (!config()) return;
+    const previous = config();
+    if (!previous) return;
     const halfLife = Number(decayHalfLife());
     const minimum = Number(decayMinimum());
     if (!Number.isFinite(halfLife) || halfLife <= 0 || !decayMinimum().trim() || minimum < 0 || minimum > 1 || !Number.isFinite(minimum)) {
@@ -95,9 +153,24 @@ export function GatewayMemory(props: { sdk: PanelSdk }) {
       turn_threshold: wholeNumber(turnThreshold(), "compression turn threshold"),
       background_interval_seconds: wholeNumber(compressionInterval(), "compression interval"),
     };
-    const receipt = await sdk.invoke("memory_config.update", {
-      compression, memory_decay: { half_life_days: halfLife, min_strength: minimum },
-    }) as { success?: boolean } | null;
+    const memoryDecay: Record<string, MemoryValue> = { half_life_days: halfLife, min_strength: minimum };
+    const patch: Record<string, unknown> = { compression, memory_decay: memoryDecay };
+    const changed: { section: string; key: string; value: MemoryValue }[] = [];
+    for (const group of ADVANCED_GROUPS) {
+      for (const [key, label] of group.fields) {
+        const edit = edits()[`${group.section}.${key}`];
+        const initial = settingsSection(previous, group.section)[key];
+        if (edit === undefined || !editable(initial)) continue;
+        const value = parseAdvanced(initial, edit, key, label);
+        if (!group.section) patch[key] = value;
+        else {
+          const fields = (patch[group.section] ??= {}) as Record<string, MemoryValue>;
+          fields[key] = value;
+        }
+        changed.push({ section: group.section, key, value });
+      }
+    }
+    const receipt = await sdk.invoke("memory_config.update", patch) as { success?: boolean } | null;
     if (!active()) return;
     if (receipt?.success !== true) throw new Error("The Gateway did not confirm the memory settings.");
     await load();
@@ -106,8 +179,9 @@ export function GatewayMemory(props: { sdk: PanelSdk }) {
     if (saved?.compression.turn_threshold !== compression.turn_threshold ||
         saved.compression.background_interval_seconds !== compression.background_interval_seconds ||
         Math.fround(saved.memory_decay.half_life_days) !== Math.fround(halfLife) ||
-        Math.fround(saved.memory_decay.min_strength) !== Math.fround(minimum)) {
-      throw new Error("The Gateway reports different compression or decay values.");
+        Math.fround(saved.memory_decay.min_strength) !== Math.fround(minimum) ||
+        changed.some(({ section, key, value }) => !sameSetting(settingsSection(saved, section)[key], value, key))) {
+      throw new Error("The Gateway reports different memory settings.");
     }
     feedback.set("Memory settings saved.");
   }
@@ -137,6 +211,37 @@ export function GatewayMemory(props: { sdk: PanelSdk }) {
             onChange={({ value }) => decayHalfLife.set(value)} />
           <Input accessibilityLabel="Memory decay minimum strength" value={decayMinimum()} disabled={busy()}
             onChange={({ value }) => decayMinimum.set(value)} />
+          <Each of={ADVANCED_GROUPS} key={(group) => group.title}>
+            {(group) => {
+              const available = () => group().fields.filter(([key]) => editable(settingsSection(settings(), group().section)[key]));
+              return <If when={available().length > 0}>
+                <View class="gap-2">
+                  <If when={group().section !== "memory_decay"}><Text class="text-lg text-foreground">{group().title}</Text></If>
+                  <Each of={available()} key={(field) => field[0]}>
+                    {(field) => {
+                      const section = () => group().section;
+                      const initial = () => settingsSection(settings(), section())[field()[0]];
+                      const value = () => edits()[`${section()}.${field()[0]}`] ?? initial();
+                      return <View class="gap-1">
+                        <If when={typeof initial() === "boolean"} else={
+                          <View class="gap-1">
+                            <Text>{field()[1]}</Text>
+                            <Input accessibilityLabel={field()[1]} value={formatSetting(value())}
+                              disabled={busy()} onChange={({ value: next }) => editField(section(), field()[0], next)} />
+                          </View>
+                        }>
+                          <Button accessibilityLabel={field()[1]} disabled={busy()}
+                            onPress={() => editField(section(), field()[0], value() !== true)}>
+                            <Text>{`${field()[1]} · ${value() === true ? "On" : "Off"}`}</Text>
+                          </Button>
+                        </If>
+                      </View>;
+                    }}
+                  </Each>
+                </View>
+              </If>;
+            }}
+          </Each>
           <Button disabled={busy()} onPress={() => void run(saveSettings)}><Text>Save memory settings</Text></Button>
         </View>}
       </If>

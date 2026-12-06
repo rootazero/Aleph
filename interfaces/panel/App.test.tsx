@@ -1204,6 +1204,13 @@ test("settings appearance keeps Glass and material independent", async () => {
   await web.press("label:Material aurora");
   await web.waitFor("Light ✓");
   expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+  await web.waitFor("Appearance preview");
+  await web.press("label:Chat diff layout unified");
+  await web.press("Reset appearance");
+  await web.waitFor("System ✓");
+  const reset = JSON.parse((await web.storage())[PREFS_KEY]);
+  expect(reset.appearance?.material).toBe(undefined);
+  expect(reset.diffViewMode).toBe("unified");
 });
 
 test("theme picker and Appearance apply one Panel theme", async () => {
@@ -2336,6 +2343,8 @@ test("Gateway memory saves current compression and decay settings without replac
     enabled: true,
     compression: { turn_threshold: 20, background_interval_seconds: 3600 },
     memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
+    dreaming: { enabled: false, window_start_local: "02:00", window_end_local: "05:00", max_duration_seconds: 300 },
+    retrieval_scoring: { recency_enabled: true, mmr_lambda: 0.7 },
     embedding: { providers: [{ name: "preserve-me" }] },
   };
   const updates: unknown[] = [];
@@ -2345,9 +2354,14 @@ test("Gateway memory saves current compression and decay settings without replac
     "memory_config.summary": () => ({ enabled: true }),
     "memory_config.update": (params) => {
       updates.push(params);
-      const patch = params as { compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay> };
+      const patch = params as {
+        compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay>;
+        dreaming: Partial<typeof memory.dreaming>; retrieval_scoring: Partial<typeof memory.retrieval_scoring>;
+      };
       Object.assign(memory.compression, patch.compression);
       Object.assign(memory.memory_decay, patch.memory_decay);
+      Object.assign(memory.dreaming, patch.dreaming);
+      Object.assign(memory.retrieval_scoring, patch.retrieval_scoring);
       return { success: true };
     },
   }) } });
@@ -2359,12 +2373,22 @@ test("Gateway memory saves current compression and decay settings without replac
   await app.type("label:Compression turn threshold", "25");
   await app.clear("label:Memory decay half-life (days)");
   await app.type("label:Memory decay half-life (days)", "60");
+  await app.clear("label:Protected memory categories");
+  await app.type("label:Protected memory categories", "project, preference, project");
+  await app.press("label:Enable Dreaming");
+  await app.clear("label:Dreaming start (HH:MM)");
+  await app.type("label:Dreaming start (HH:MM)", "03:30");
+  await app.press("label:Score recent memories");
   await app.press("Save memory settings");
   await app.waitFor("Memory settings saved.");
   expect(updates).toEqual([{
     compression: { turn_threshold: 25, background_interval_seconds: 3600 },
-    memory_decay: { half_life_days: 60, min_strength: 0.1 },
+    memory_decay: { half_life_days: 60, min_strength: 0.1, protected_types: ["project", "preference"] },
+    dreaming: { enabled: true, window_start_local: "03:30" },
+    retrieval_scoring: { recency_enabled: false },
   }]);
+  expect(memory.dreaming.window_end_local).toBe("05:00");
+  expect(memory.retrieval_scoring.mmr_lambda).toBe(0.7);
   expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
   expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
 });
@@ -6278,6 +6302,20 @@ test("mod+k opens the palette and opens a menu entry", async () => {
   await app.keyboard.press("enter");
   await app.waitFor("Release notes");
   await app.waitFor("label:Command search", { state: "gone" });
+});
+
+test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.initialRoute": () => ({ settings: "shortcuts" }),
+  } } });
+  await app.waitFor("label:设置 Settings 的快捷键");
+  await app.type("label:设置 Settings 的快捷键", "mod+j");
+  await app.submit("label:设置 Settings 的快捷键");
+  await app.waitFor("Ctrl+J");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
+  await app.press("label:清除 Settings 的快捷键");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
 });
 
 test("a rebound shortcut fires", async () => {
