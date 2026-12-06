@@ -19,6 +19,7 @@ function newBatch() {
   return {
     selecting: signal(false), selection: signal<BatchRow[]>([]), busy: signal(false),
     message: signal(""), failures: signal<BatchFailure[]>([]), deleted: signal<BatchRow[]>([]), refresh: signal(0),
+    exportMessage: signal(""),
   };
 }
 
@@ -103,6 +104,7 @@ export function MemoryVault(props: {
     state.failures.set([]);
     state.deleted.set([]);
     state.message.set("");
+    state.exportMessage.set("");
     confirming.set(false);
   }
 
@@ -128,6 +130,7 @@ export function MemoryVault(props: {
     state.failures.set([]);
     state.deleted.set([]);
     state.message.set("");
+    state.exportMessage.set("");
   }
 
   async function readSelectedNote(row: BatchRow) {
@@ -152,7 +155,8 @@ export function MemoryVault(props: {
     const completed = action === "delete" ? [...state.deleted()] : [];
     state.busy.set(true);
     confirming.set(false);
-    state.message.set("");
+    const message = action === "delete" ? state.message : state.exportMessage;
+    message.set("");
     try {
       for (const selectedRow of rows) {
         let row = selectedRow;
@@ -217,16 +221,15 @@ export function MemoryVault(props: {
         state.refresh.update((revision) => revision + 1);
         if (deleted.length) props.onDeleteSettled(agent, deleted);
       } else if (live()) {
-        state.failures.set(failed);
         if (exported.length) {
           const content = JSON.stringify({ export_type: isRaw ? "raw_records" : "knowledge_notes", items: exported }, null, 2);
-          if (await saveMemoryExport(content) && live()) state.message.set(`${exported.length} exported · ${failed.length} unavailable`);
+          if (await saveMemoryExport(content) && live()) message.set(`${exported.length} exported · ${failed.length} unavailable`);
         } else {
-          state.message.set("Selected items are unavailable for export.");
+          message.set("Selected items are unavailable for export.");
         }
       }
     } catch {
-      if (live()) state.message.set("Unable to save the selected memory export.");
+      if (live()) message.set("Unable to save the selected memory export.");
     } finally {
       state.busy.set(false);
     }
@@ -360,6 +363,7 @@ export function MemoryVault(props: {
       </View>
     </If>
     <If when={batchMessage()}><Text accessibilityLiveRegion="polite">{batchMessage()}</Text></If>
+    <If when={batchState().exportMessage()}><Text accessibilityLiveRegion="polite">{batchState().exportMessage()}</Text></If>
     <If when={deletedRows().length > 0 || failures().length > 0}>
       <Scroll class="max-h-28">
         <Each of={deletedRows()} key={rowKey}>{(row) => <Text class="text-muted-foreground">

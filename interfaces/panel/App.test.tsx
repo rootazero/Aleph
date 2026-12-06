@@ -5233,6 +5233,7 @@ test("Vault batch delete retains only retryable failures", async () => {
   });
   const read = handlers["aleph.rpc"];
   const app = await open("./App.tsx", { host: { handlers: { ...handlers,
+    "aleph.saveMemoryExport": () => ({ ok: true }),
     "aleph.rpc": (call: { method: string; params: { id: string } }) => {
       if (call.method !== "memory.delete") return read(call);
       const { id } = call.params;
@@ -5252,6 +5253,10 @@ test("Vault batch delete retains only retryable failures", async () => {
   expect(attempts).toEqual([]);
   await app.press("Confirm batch delete");
   await app.waitFor("1 deleted · 1 failed");
+  await app.waitFor("Second record · Storage unavailable");
+  await app.press("Export selected");
+  await app.waitFor("1 exported · 0 unavailable");
+  await app.waitFor("First record · Deleted");
   await app.waitFor("Second record · Storage unavailable");
   await app.press("Retry failed deletes");
   await app.press("Confirm batch delete");
