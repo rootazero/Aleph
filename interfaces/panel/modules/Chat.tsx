@@ -165,6 +165,9 @@ export function Chat(props: {
     ? { id: intent.team_id, name: intent.team_name } : null);
   const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
   const sessionTitle = signal<string | null>(typeof intent?.session_title === "string" ? intent.session_title : null);
+  // An agent link keeps the conversation and the composer; only the session list gains a filter.
+  const filterAgentId = signal(typeof intent?.filter_agent_id === "string" ? intent.filter_agent_id : null);
+  if (props.desktop && filterAgentId() !== null && !props.desktop.showSidebar()) props.desktop.toggleSidebar();
   let titleRequest = 0;
   let composer: InputRef | undefined;
   const focusComposer = () => requestAnimationFrame(() => {
@@ -1090,6 +1093,7 @@ export function Chat(props: {
   const chinese = props.chinese;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
     registerFilterFocus={props.registerFilterFocus}
+    filterAgentId={() => filterAgentId()}
     teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
     focusRequest={focusSessions} onFocusHandled={() => focusSessions.set(null)} workspace={{
     selected: sessionKey,

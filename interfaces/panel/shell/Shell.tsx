@@ -349,7 +349,12 @@ export function Shell() {
       const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
         && current.layout.active === "aleph:sessions" && key === "aleph:chat"
         && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
-      if (intent) intents.set(key, intent);
+      if (intent) {
+        // A wide agent link keeps the chat target and adds an ephemeral session filter.
+        if (key === CHAT && typeof intent.filter_agent_id === "string") {
+          intents.set(CHAT, { ...intents.get(CHAT), ...intent });
+        } else intents.set(key, intent);
+      }
       view.set(next);
       if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
       if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
@@ -357,7 +362,8 @@ export function Shell() {
     },
     navigateSection(section) {
       if (platform.os !== "web" || !host.available()) {
-        access.navigate(OVERVIEW, { section: section ?? "overview" });
+        // Overview already holds the section, so no landing intent is left for the next mount.
+        access.navigate(OVERVIEW);
         return;
       }
       navigateWeb({ section });
@@ -367,6 +373,13 @@ export function Shell() {
       const intent = intents.get(key) ?? null;
       // Landing intents are consumed once. Chat retains its session target.
       if (key === OVERVIEW || key === "aleph:sessions" || key === "aleph:projects") intents.delete(key);
+      else if (key === CHAT && intent && "filter_agent_id" in intent) {
+        // The agent filter is ephemeral; the conversation target stays for the next read.
+        const retained = { ...intent };
+        delete retained.filter_agent_id;
+        if (Object.keys(retained).length === 0) intents.delete(CHAT);
+        else intents.set(CHAT, retained);
+      }
       return intent;
     },
     rememberChat(sessionKey) {

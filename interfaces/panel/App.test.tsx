@@ -4405,6 +4405,109 @@ test("Agent directory filters authorized channel bindings and keeps the roster o
   expect(app.shows("release-channel")).toBe(false);
 });
 
+test("Agent workflow links scope Sessions and consume Dashboard landing", async () => {
+  const sessionQueries: unknown[] = [];
+  const historyKeys: string[] = [];
+  let roster = [{ id: "quality", name: "Release reviewer" }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.get": (params) => ({
+      definition: { id: (params as { id: string }).id, name: "Release reviewer" }, file_count: 0,
+    }),
+    "sessions.list": (params) => {
+      sessionQueries.push(params);
+      return { sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 };
+    },
+    "chat.history": (params) => {
+      const key = (params as { session_key?: string }).session_key ?? "";
+      historyKeys.push(key);
+      return { session_key: key, messages: [] };
+    },
+    "cron.list": () => ({ jobs: [] }),
+  });
+  const scoped = () => sessionQueries.some(
+    (params) => (params as { agent_id?: string } | undefined)?.agent_id === "quality",
+  );
+  async function openReviewer(app: Awaited<ReturnType<typeof openPanel>>) {
+    // A wide screen that already shows Chat reaches the modules through the tools menu.
+    if (app.shows("label:Open Agents")) await app.press("label:Open Agents");
+    else {
+      await app.press("label:Chat tools and pages");
+      await app.press("label:More: Agents");
+    }
+    await app.press("label:Open agent Release reviewer");
+  }
+
+  // A compact screen hands the filter to the standalone Sessions workspace.
+  const compact = await openPanel({ width: 390, host: { handlers } });
+  await openReviewer(compact);
+  await compact.press("Agent sessions");
+  await compact.waitFor("Sessions");
+  expect(scoped()).toBe(true);
+
+  // A wide screen keeps the open Chat conversation and filters its session list.
+  const wide = await openPanel({ width: 1320, host: { handlers } });
+  await wide.press("label:Open Sessions");
+  await wide.press("label:Open chat Release notes");
+  await wide.waitFor("label:Open chat Release notes");
+  const historyBefore = historyKeys.length;
+  await openReviewer(wide);
+  await wide.press("Agent sessions");
+  await wide.waitFor("label:Open chat Release notes");
+  expect(scoped()).toBe(true);
+  expect(historyKeys.slice(historyBefore).every((key) => key === "s-1")).toBe(true);
+  expect(historyKeys.slice(historyBefore).length).toBeGreaterThan(0);
+
+  // The Cron editor opens once with the verified Agent ID from the landing intent.
+  const native = await openPanel({ host: { handlers } });
+  await openReviewer(native);
+  await native.press("Agent scheduled jobs");
+  await native.waitFor("New scheduled job");
+  await native.press("New scheduled job");
+  await native.waitFor("label:Scheduled job Agent ID");
+  expect(native.value("label:Scheduled job Agent ID")).toBe("quality");
+  expect(rpcCalls(native, "agents.list")).toBeGreaterThan(1);
+  await native.press("Return to scheduled jobs");
+  await native.press("New scheduled job");
+  await native.waitFor("label:Scheduled job Agent ID");
+  expect(native.value("label:Scheduled job Agent ID")).toBe("main");
+
+  // A removed agent is never prefilled; the field stays blank with an explanation.
+  const removed = await openPanel({ host: { handlers } });
+  await openReviewer(removed);
+  await removed.press("Agent scheduled jobs");
+  await removed.waitFor("New scheduled job");
+  roster = [];
+  await removed.press("New scheduled job");
+  await removed.waitFor("label:Scheduled job Agent ID");
+  expect(removed.value("label:Scheduled job Agent ID")).toBe("");
+  expect(removed.texts().some((text) => text.includes("no longer in the Core roster"))).toBe(true);
+
+  // A plain Dashboard revisit opens Overview without the previous landing.
+  await removed.press("label:Open Agents");
+  await removed.press("label:Open Overview");
+  await removed.waitFor("Open runtimes");
+  expect(removed.shows("New scheduled job")).toBe(false);
+
+  // The Trace action lands on the agent context even with a non-null Web route.
+  // The Trace scenario needs the agent back in the Core roster.
+  roster = [{ id: "quality", name: "Release reviewer" }];
+  const webHandlers = {
+    ...handlers,
+    "aleph.initialRoute": () => ({ section: "overview" }),
+  };
+  const web = await openPanel({ platform: "web", width: 1320, host: { handlers: webHandlers } });
+  await openReviewer(web);
+  await web.press("Agent trace");
+  await web.waitFor("Live trace covers every agent.");
+  expect(web.shows("Agent · quality")).toBe(true);
+  expect(web.shows("label:Trace task ID")).toBe(true);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
