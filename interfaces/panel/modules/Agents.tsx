@@ -151,8 +151,9 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
         const owner = settings.get(agent.id);
         const authoritative = owner && (owner.saving() || owner.acknowledged() || revision !== (definitionRevision.get(agent.id) ?? 0))
           ? owner.baseline() : response.definition;
-        if (owner && authoritative === response.definition) owner.acceptDefinition(authoritative);
+        if (owner && authoritative === response.definition) owner.acceptDefinition(authoritative, owner.patch());
         detail.set({ ...response, definition: authoritative });
+        detailFailed.set(false);
       }
     } catch {
       if (read === detailRead && active() && selected()?.id === agent.id) detailFailed.set(true);
@@ -217,6 +218,10 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     } catch (cause) {
       if (read !== rosterRead || !active()) return;
       if (mutationRead) throw cause;
+      // An older transient failure cannot erase a settings transaction admitted
+      // after this read. Authorization refusals still clear the visible roster.
+      const settingsAdvanced = [...definitionRevision].some(([id, revision]) => revision !== (revisions.get(id) ?? 0));
+      if (settingsAdvanced && !(cause instanceof RpcError && cause.code === -32000)) return;
       agents.set(null); defaultAgent.set(null); selected.set(null); compactDetail.set(false);
       detailRead++; detail.set(null); detailFailed.set(false); bindings.set(null); category.set("All"); page.set("overview"); defaultMenu.set(false); linkError.set(null); failed.set(true);
     } finally { if (read === rosterRead && active()) loading.set(false); }

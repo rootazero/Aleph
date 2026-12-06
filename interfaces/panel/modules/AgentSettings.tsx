@@ -50,7 +50,7 @@ export function createAgentOptions(sdk: PanelSdk) {
 
 export function createAgentSettingsState(props: {
   active: () => boolean;
-  sdk: PanelSdk;
+  sdk: Pick<PanelSdk, "active" | "invoke">;
   definition: AgentDefinition;
   options: ReturnType<typeof createAgentOptions>;
   beginWrite: () => boolean;
@@ -113,13 +113,13 @@ export function createAgentSettingsState(props: {
     return changes;
   }
 
-  function acceptDefinition(current: AgentDefinition) {
+  function acceptDefinition(current: AgentDefinition, edits: Patch = {}) {
     baseline.set(current);
-    name.set(current.name ?? "");
-    description.set(current.identity?.description ?? "");
-    emoji.set(current.identity?.emoji ?? "");
-    users.set(current.allowed_users ?? []);
-    selectedModel.set(undefined);
+    name.set(edits.name ?? current.name ?? "");
+    description.set(edits.identity?.description ?? current.identity?.description ?? "");
+    emoji.set(edits.identity?.emoji ?? current.identity?.emoji ?? "");
+    users.set(edits.allowed_users ?? current.allowed_users ?? []);
+    selectedModel.set(edits.model);
   }
 
   async function confirmReadBack(admitted = false) {
