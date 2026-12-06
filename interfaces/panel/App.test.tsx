@@ -1145,6 +1145,104 @@ test("General ignores a delayed startup language from a replaced connection", as
   await app.waitFor("简体中文 ✓");
 });
 
+const startingPolicies = {
+  exec_tier: "auto", tiers: ["ask", "auto", "full"].map(id => ({ id })),
+  mode: "chat", modes: ["chat", "work", "code", "design"].map(id => ({ id })),
+  default: "ask", overrides: { read_file: "ask", hidden_tool: "deny" },
+};
+
+function policyGateway(answers: Answers = {}) {
+  return gateway({
+    "config.get_tool_permissions": () => startingPolicies,
+    "agents.tools_schema": () => ({ groups: [{ name: "Files", tools: [
+      { name: "read_file", description: "Read a file" },
+      { name: "write_file", description: "Write a file" },
+    ] }] }),
+    "exec.grants.list": () => ({ grants: [] }),
+    ...answers,
+  });
+}
+
+async function openPolicies(handlers: ReturnType<typeof gateway>) {
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  return app;
+}
+
+const policyUpdate = "config.update_tool_permissions";
+
+test("Policies group editing keeps off-catalog explicit overrides", async () => {
+  let refuse = true;
+  const app = await openPolicies(policyGateway({
+    [policyUpdate]: params => refuse ? new FixtureRefusal("Policy save refused") : { ...startingPolicies, ...(params as object) },
+  }));
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Files: Allow all");
+  await app.waitFor("write_file: Allow (override)");
+  await app.press("label:Files: Inherit all");
+  await app.waitFor("read_file: Ask (inherited)");
+  await app.press("label:Files: Deny all");
+  await app.waitFor("write_file: Deny (override)");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policy save refused");
+  expect(app.shows("write_file: Deny (override)")).toBe(true);
+  refuse = false;
+  await app.press("label:read_file ask");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policies saved.");
+  const changes = rpcParams(app, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([
+    { default: "ask", overrides: { read_file: "deny", write_file: "deny", hidden_tool: "deny" } },
+    { default: "ask", overrides: { read_file: "ask", write_file: "deny", hidden_tool: "deny" } },
+  ]);
+});
+
+test("Policies reset restores last loaded defaults and overrides", async () => {
+  const app = await openPolicies(policyGateway());
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Default deny");
+  await app.waitFor("write_file: Deny (inherited)");
+  await app.press("label:Files: Allow all");
+  await app.press("label:Reset tool permissions");
+  await app.waitFor("write_file: Ask (inherited)");
+  expect(app.shows("read_file: Ask (override)")).toBe(true);
+  expect(rpcCalls(app, policyUpdate)).toBe(0);
+});
+
+test("Policies Full tier requires confirmation and members cannot change presets", async () => {
+  const admin = await openPolicies(policyGateway({
+    [policyUpdate]: params => ({ ...startingPolicies, ...(params as object) }),
+  }));
+  await admin.press("label:Tier Full access");
+  await admin.waitFor("Apply the Full execution tier?");
+  expect(rpcCalls(admin, policyUpdate)).toBe(0);
+  await admin.press("label:Cancel tier change");
+  await admin.press("label:Tier Full access");
+  await admin.press("label:Confirm Full tier");
+  await admin.waitFor("Policies saved.");
+  await admin.press("label:Mode Work");
+  await admin.waitFor("Policies saved.");
+  const changes = rpcParams(admin, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([{ exec_tier: "full" }, { mode: "work" }]);
+
+  const member = await openPolicies(policyGateway({
+    "config.get_tool_permissions": () => ({ ...startingPolicies, default: undefined, overrides: undefined }),
+  }));
+  await member.waitFor("Only administrators can change policies.");
+  await member.waitFor("Chat · Current");
+  expect(member.shows("label:Save tool permissions")).toBe(false);
+  expect(member.shows("label:Tier Full access")).toBe(false);
+  expect(rpcCalls(member, "agents.tools_schema")).toBe(0);
+  expect(rpcCalls(member, policyUpdate)).toBe(0);
+});
+
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
   let refused = true;
   let grants = [{
