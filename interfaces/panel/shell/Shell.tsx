@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -129,7 +129,7 @@ export function Shell() {
   // The composer of a Chat mount that went away, kept for the next mount of the
   // same live connection (generation) and session only.
   const chatComposers = new Map<string, ChatComposerState>();
-  const composerSettlement = signal(0);
+  const composerSettlements = new Map<string, Signal<number>>();
   const chatSendFiles = new Map<string, Set<number>>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
@@ -139,6 +139,7 @@ export function Shell() {
     intents.clear();
     observationPositions.clear();
     chatComposers.clear();
+    composerSettlements.clear();
     chatSendFiles.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
@@ -291,7 +292,7 @@ export function Shell() {
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
-        if (sameTarget) { chatComposers.clear(); chatSendFiles.clear(); }
+        if (sameTarget) { chatComposers.clear(); composerSettlements.clear(); chatSendFiles.clear(); }
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
@@ -405,9 +406,12 @@ export function Shell() {
       return true;
     },
     chatComposer(sessionKey) {
-      composerSettlement();
       if (connection().state !== "connected") return null;
-      return chatComposers.get(`${generation()}#${sessionKey ?? ""}`) ?? null;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      let settlement = composerSettlements.get(key);
+      if (!settlement) { settlement = signal(0); composerSettlements.set(key, settlement); }
+      settlement();
+      return chatComposers.get(key) ?? null;
     },
     rememberChatComposer(sessionKey, state) {
       if (connection().state !== "connected") return;
@@ -419,6 +423,13 @@ export function Shell() {
         const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
         chatComposers.set(key, { ...state, files, revision });
       } else chatComposers.delete(key);
+    },
+    moveChatComposer(from, to) {
+      const source = `${generation()}#${from ?? ""}`;
+      const target = `${generation()}#${to}`;
+      const current = chatComposers.get(source);
+      chatComposers.delete(source);
+      if (current) chatComposers.set(target, current);
     },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;
@@ -457,7 +468,7 @@ export function Shell() {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
-            composerSettlement.update((value) => value + 1);
+            composerSettlements.get(key)?.update((value) => value + 1);
           }
           finishSend(outcome === "unknown");
         },

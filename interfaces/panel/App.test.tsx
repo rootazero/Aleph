@@ -6586,7 +6586,8 @@ test("Chat keeps its ordinary composer when Canvas sends a generation", async ()
     "canvas.get": () => ({ canvas, selection: [] }),
     "canvas.apply": () => ({ revision: ++revision }),
   });
-  const app = await openChat(handlers);
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
@@ -6604,6 +6605,109 @@ test("Chat keeps its ordinary composer when Canvas sends a generation", async ()
   await app.press("Close Canvas library");
   await app.waitFor("ordinary.txt");
   expect(app.value("label:Message")).toBe("ordinary draft");
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("ordinary.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("ordinary draft");
+  expect(app.shows("ordinary.txt")).toBe(true);
+});
+
+test("Chat Canvas first acknowledgement keeps pending text edits and unsent attachments", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let revision = 0;
+  const canvas = { id: "cv-pending", title: "Pending canvas", revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": () => ({ revision: ++revision }),
+    "chat.send": async () => { await held; return { session_key: "s-1", run_id: "r-1", streaming: true }; },
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "ordinary draft");
+  app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.press("Open Canvas library");
+  await app.press("label:Open canvas Pending canvas");
+  await app.press("Add image frame");
+  await app.type("label:Image prompt", "A blue square");
+  const generated = app.press("Generate image");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("Back to canvases");
+    await app.press("Close Canvas library");
+    await app.clear("label:Message");
+    await app.type("label:Message", "edited while pending");
+  } finally {
+    release();
+    await generated;
+  }
+  await app.waitFor("Stop");
+  expect(app.value("label:Message")).toBe("edited while pending");
+  expect(app.shows("ordinary.txt")).toBe(true);
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("edited while pending");
+  expect(app.shows("ordinary.txt")).toBe(true);
+});
+
+test("Chat transfers newer first-send edits to the acknowledged session only", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted text");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "newer draft");
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.waitFor("Stop");
+  expect(app.value("label:Message")).toBe("newer draft");
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("newer draft");
+});
+
+test("Chat refusal leaves another session attachment error intact", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta", message_count: 0 },
+    ], count: 2 }),
+    "chat.history": (params) => ({ session_key: (params as { session_key: string }).session_key, messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], active_run: null }),
+    "chat.send": async () => { await held; return new FixtureRefusal("Alpha refused"); },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Alpha text");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    await app.press("label:Open chat Beta");
+    app.onPick(() => [{ name: "large.txt", type: "text/plain", data: new Uint8Array(512 * 1024 + 1) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("Some files exceed the limit of 10 attachments and 512 KiB per message.");
+  } finally {
+    release();
+    await submitted;
+    await app.type("label:Message", "Beta keeps editing");
+  }
+  expect(app.shows("Some files exceed the limit of 10 attachments and 512 KiB per message.")).toBe(true);
 });
 
 test("Chat settles a held refusal in its session after remount and keeps newer text", async () => {

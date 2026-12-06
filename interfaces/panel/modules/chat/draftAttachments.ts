@@ -1,4 +1,4 @@
-import { cleanup, Picker, signal } from "nsh";
+import { cleanup, Picker, signal, untracked } from "nsh";
 import type { DesignCapture } from "./DesignPreview";
 
 export const MAX_ATTACHMENT_COUNT = 10;
@@ -34,7 +34,9 @@ export function encodeBase64(bytes: Uint8Array) {
 // IDs survive composer remounts, including files held by an in-flight send.
 let nextId = 0;
 
-export function createDraftAttachments(active: () => boolean) {
+export function createDraftAttachments(active: () => boolean,
+  pickFiles: typeof Picker.pickFiles = (options) => Picker.pickFiles(options),
+) {
   const files = signal<DraftFile[]>([]);
   const picking = signal(false);
   const error = signal<string | null>(null);
@@ -66,20 +68,21 @@ export function createDraftAttachments(active: () => boolean) {
     picking.set(true);
     error.set(null);
     try {
-      const picked = await Picker.pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: bytes });
+      const picked = await pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: bytes });
       if (!isCurrent() || started !== generation) return;
-      let budget = bytes;
+      const current = files();
+      let budget = remainingBytes(current);
       let omitted = false;
       const added: DraftFile[] = [];
       for (const { file } of picked) {
-        if (!file || file.size > budget || added.length >= remainingFiles) {
+        if (!file || file.size > budget || added.length >= MAX_ATTACHMENT_COUNT - current.length) {
           omitted = true;
           continue;
         }
         budget -= file.size;
         added.push({ id: ++nextId, file });
       }
-      if (added.length) files.set([...saved, ...added]);
+      if (added.length) files.set([...current, ...added]);
       if (omitted) error.set("Some files exceed the limit of 10 attachments and 512 KiB per message.");
     } catch {
       if (isCurrent() && started === generation) error.set("Could not open the file picker.");
@@ -90,6 +93,11 @@ export function createDraftAttachments(active: () => boolean) {
 
   return {
     files, error, picking, clear, replace, choose, active: isCurrent,
+    restoreSubmitted: (restored: DraftFile[]) => untracked(() => {
+      const current = files();
+      const missing = restored.filter((entry) => !current.some((file) => file.id === entry.id));
+      if (missing.length) files.set([...current, ...missing]);
+    }),
     available: () => files().length < MAX_ATTACHMENT_COUNT && remainingBytes(files()) > 0,
     addDesignCapture(capture: DesignCapture) {
       const entry = { id: nextId + 1, capture };
