@@ -2075,6 +2075,7 @@ mod tests {
         let (_facade, source, _, _) =
             terminal_tool_domain_with_config(Default::default(), config.clone());
         let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        server.register_terminal_handlers(source.clone());
         let patcher = ConfigPatcher::new(
             config.clone(),
             path.clone(),

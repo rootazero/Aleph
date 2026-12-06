@@ -91,14 +91,15 @@ export function Settings(props: {
   const modelWidth = signal(0);
   const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
   const section = props.section();
-  if (sdk && (section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+  if (sdk && (section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
         <SettingsButton class="ml-6 mt-3 self-start" label={props.chinese() ? "返回设置" : "Back to Settings"}
           onPress={() => props.openSection("all")} />
       </If>
-      {section === "providers" ? <GatewayProviders {...presentation} />
+      {section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
+        : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
         : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
@@ -145,9 +146,6 @@ export function Settings(props: {
         <If when={capabilities && shows("execution")}>
           {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.chinese() ? "执行能力" : "Execution capabilities"} />}
         </If>
-        <If when={capabilities && shows("memory")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["memory"]} />}
-        </If>
         <If when={capabilities && shows("commands")}>
           {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["builtin"]} title={props.chinese() ? "内置命令" : "Built-in commands"} />}
         </If>
@@ -165,9 +163,6 @@ export function Settings(props: {
         </If>
         <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
-        </If>
-        <If when={sdk && shows("acp")}>
-          {() => sdk && <GatewayAcp sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("search")}>
           {() => sdk && <GatewaySearch sdk={sdk} />}
@@ -226,7 +221,10 @@ export function Settings(props: {
         <If when={sdk && shows("plugins")}>
           {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
         </If>
-        <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
+        <If when={sdk && shows("memory")}>
+          {() => sdk && <GatewayMemory sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
+            capabilityModel={capabilities || null} />}
+        </If>
       </View>
     </Scroll>
   );

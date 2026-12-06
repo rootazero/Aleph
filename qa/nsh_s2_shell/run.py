@@ -861,6 +861,12 @@ verified = true'''), encoding='utf-8')
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-s5-log-member', 'S5 log reader fixture', 'member', 'active', 1700000000)")
                     log_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-log-member')
+                memory_member_ticket = None
+                if args.memory_settings:
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                   "VALUES ('u-memory-settings-member', 'Memory settings member fixture', 'member', 'active', 1700000000)")
+                    memory_member_ticket = pairing_ticket(args.server, root, env, 'u-memory-settings-member')
                 download_member_ticket = None
                 if args.conversation_files:
                     with sqlite3.connect(aleph / 'data' / 'security.db') as db:
@@ -920,6 +926,7 @@ verified = true'''), encoding='utf-8')
                     'execution_settings': args.execution_settings,
                     'skill_settings': args.skill_settings,
                     'memory_settings': args.memory_settings,
+                    'memory_member_ticket': memory_member_ticket,
                     'session_history': args.session_history,
                     'session_preview': args.session_preview,
                     'session_tool_outputs': args.session_tool_outputs,
@@ -1054,7 +1061,9 @@ verified = true'''), encoding='utf-8')
 
                 if args.memory_settings:
                     saved_config = tomllib.loads((aleph / 'config.toml').read_text())
-                    assert saved_config['memory']['enabled'] is True, saved_config['memory']['enabled']
+                    require(saved_config['memory']['enabled'] is True, 'Memory activation did not persist')
+                    require(saved_config['policies']['memory']['compression']['turn_threshold'] == 23,
+                            'Memory compression threshold did not persist')
                 if args.skill_settings:
                     skill_config = tomllib.loads((aleph / 'data' / 'skills.toml').read_text())
                     saved = skill_config['entries']['s5-persona-check']
