@@ -215,7 +215,7 @@ export function Settings(props: {
             </Text>
           </SettingsGroup>
         </If>
-        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
+        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("plugins")}>

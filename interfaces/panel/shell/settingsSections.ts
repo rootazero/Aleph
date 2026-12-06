@@ -21,7 +21,7 @@ export const SETTINGS_GROUPS = [
     ["policies", "Policies", "策略"], ["security", "Security", "安全"],
     ["execution", "Execution", "执行"], ["workspaces", "Workspaces", "工作区"],
   ] },
-  { title: ["Network", "网络"], pages: [["network", "Network", "网络"]] },
+  { title: ["Services & Cluster", "服务与集群"], pages: [["network", "Network & Cluster", "网络与集群"]] },
 ] as const satisfies readonly { title: readonly [string, string]; pages: readonly Page[] }[];
 
 type SettingsPage = (typeof SETTINGS_GROUPS)[number]["pages"][number];

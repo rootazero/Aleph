@@ -1990,7 +1990,7 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
   else await page.setViewportSize({ width: legacyWidth, height: legacyWidth === 390 ? 844 : 720 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
-  const button = page.getByRole('button', { name: action, exact: true });
+  const target = typeof action === 'string' ? page.getByRole('button', { name: action, exact: true }) : action;
   const overview = page.getByLabel('Settings overview', { exact: true });
   if (legacyWidth === undefined) {
     await page.goto(bookmark.href);
@@ -2002,7 +2002,7 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
     assert.equal(new URL(response.request().redirectedFrom().url()).pathname, oldPath);
     assert.equal(page.url(), bookmark.href);
   }
-  await button.waitFor();
+  await target.waitFor();
   assert.equal(await overview.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
   await page.waitForURL(entry.href);
@@ -2010,8 +2010,8 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
   await page.goForward();
   await page.waitForURL(bookmark.href);
   if (reload) await page.reload();
-  if (open) await button.click();
-  else await button.waitFor();
+  if (open) await target.click();
+  else await target.waitFor();
   assert.equal(new URL(page.url()).hash, bookmark.hash);
   return bookmark.hash;
 }
@@ -2106,25 +2106,28 @@ async function measureExecutionReads(page, frames, field) {
 }
 
 async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
+  const manual = process.env.ALEPH_QA_EXECUTION_LEGACY_CONFIGURE === '1';
+  const route = await openSettingsBookmark(page, 'execution', manual ? 'Configure execution limits' : field, {
+    reload: legacyWidth !== undefined, legacyWidth, open: manual,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
   await field.waitFor();
-  const before = frames[0].response.result;
+  const readbackStart = frames.length - 1;
+  const before = frames[readbackStart].response.result;
   const timeout = before.default_timeout_secs === 95 ? 96 : 95;
   await field.fill(String(timeout));
   await page.getByRole('button', { name: 'Save execution limits', exact: true }).click();
   await page.getByText(/^Execution limits saved./).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), [
+  const observed = frames.slice(readbackStart);
+  assert.deepEqual(observed.map(({ request }) => request.method), [
     'execution_config.get', 'execution_config.update', 'execution_config.get',
   ]);
-  assert.deepEqual(frames[1].request.params, { default_timeout_secs: timeout });
-  assert.equal(frames[1].response.result.success, true);
-  assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
+  assert.deepEqual(observed[1].request.params, { default_timeout_secs: timeout });
+  assert.equal(observed[1].response.result.success, true);
+  assert.deepEqual(observed[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
-  step('execution_settings', { timeout, ...viewport, impact: frames[1].response.result.reload_impact.kind, route });
+  step('execution_settings', { timeout, ...viewport, impact: observed[1].response.result.reload_impact.kind, route });
   if (process.env.ALEPH_QA_EXECUTION_READ_SAMPLES === '1') {
     step('execution_read_measurement', await measureExecutionReads(page, frames, field));
   }

@@ -1693,13 +1693,64 @@ test("Settings sends only the changed execution limit and shows the Core restart
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Execution");
-  await app.press("Configure execution limits");
   await app.waitFor("label:Timeout in seconds");
+  await app.waitFor("1 min 30 sec");
   await app.type("label:Timeout in seconds", "5");
   await app.press("Save execution limits");
   await app.waitFor("Execution limits saved. The Gateway requires a restart.");
   expect(rpcParams(app, "execution_config.update")).toEqual([{ default_timeout_secs: 905 }]);
   expect(rpcCalls(app, "execution_config.get")).toBe(2);
+});
+
+test("Settings execution validates both ranges and can retry failed readback", async () => {
+  let limits = { default_timeout_secs: 90, max_iterations: 40 };
+  let failRead = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "execution_config.get": () => failRead ? null : limits,
+    "execution_config.update": (params) => {
+      limits = { ...limits, ...(params as Partial<typeof limits>) };
+      return { success: true, reload_impact: { kind: "hot" } };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Execution");
+  const timeout = "label:Timeout in seconds";
+  const iterations = "label:Maximum iterations";
+  await app.waitFor(timeout);
+  const enter = async (field: string, value: string) => {
+    await app.clear(field);
+    await app.type(field, value);
+  };
+  await app.press("Save execution limits");
+  for (const [field, values, original, error] of [
+    [timeout, ["59", "604801", "90.5"], "90", "Enter a whole number from 60 to 604800 seconds."],
+    [iterations, ["4", "10001"], "40", "Enter a whole number from 5 to 10000."],
+  ] as const) {
+    for (const value of values) {
+      await enter(field, value);
+      await app.press("Save execution limits");
+      await app.waitFor(error);
+    }
+    await enter(field, original);
+  }
+  expect(rpcCalls(app, "execution_config.update")).toBe(0);
+  await enter(timeout, "60");
+  await enter(iterations, "5");
+  await app.press("Save execution limits");
+  await app.waitFor("Execution limits saved.");
+  await enter(timeout, "604800");
+  await enter(iterations, "10000");
+  failRead = true;
+  await app.press("Save execution limits");
+  await app.waitFor("The Gateway acknowledged the change. Reload to confirm the execution limits.");
+  expect(rpcParams(app, "execution_config.update")).toEqual([
+    { default_timeout_secs: 60, max_iterations: 5 },
+    { default_timeout_secs: 604800, max_iterations: 10000 },
+  ]);
+  failRead = false;
+  await app.press("Reload execution limits");
+  await app.waitFor("7 days");
+  expect(rpcCalls(app, "execution_config.update")).toBe(2);
 });
 
 test("Session history uses scoped summaries, pages, and submitted filters", async () => {
@@ -3017,7 +3068,7 @@ test("Network settings reconnect through the host bridge", async () => {
   } } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
-  await app.press("label:Settings page: Network");
+  await app.press("label:Settings page: Network & Cluster");
   await app.press("Reconnect to Aleph");
   expect(connections).toEqual([null]);
 });
