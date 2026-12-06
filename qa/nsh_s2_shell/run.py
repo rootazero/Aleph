@@ -1298,6 +1298,7 @@ def main():
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
     parser.add_argument('--team-details', action='store_true', help='verify the admitted team roster and separate task read')
     parser.add_argument('--team-task-activity', action='store_true', help='verify scoped task runs, comments, and events')
+    parser.add_argument('--teams-workspace', action='store_true', help='verify team destinations and scoped team/task reads at 390 or 1100 px')
     parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
@@ -1334,6 +1335,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
     args.chat_approval = args.chat_approval or args.phone_alerts
+    if args.teams_workspace:
+        args.team_details = True
+        args.team_task_activity = True
     args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
     args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
     args.scheduled_jobs = (args.scheduled_jobs or args.scheduled_job_toggle
