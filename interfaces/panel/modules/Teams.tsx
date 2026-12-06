@@ -1,5 +1,5 @@
-import { batch, cleanup, computed, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { batch, cleanup, computed, horizontalSizeClass, List, Scroll, signal, Text, View, type GestureResponderEvent, type ViewRef } from "nsh";
+import { Button, Dialog, Input } from "nsh/base";
 import { NavigationRow, PANEL_CARD, PANEL_FIELD, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
@@ -29,6 +29,7 @@ const TASK_ACTIONS = {
 } as const;
 
 type TaskAction = keyof typeof TASK_ACTIONS;
+const CONFIRM_DROP = new Set<TaskAction>(["complete", "fail", "cancel", "skip", "reject"]);
 
 const ACTIONS_BY_STATUS: Readonly<Record<string, readonly TaskAction[]>> = {
   pending: ["start", "pause", "skip", "cancel"],
@@ -88,20 +89,84 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
       if (column) column.push(task);
       else columns.set(status, [task]);
     }
-    const filtered = search().trim() !== "" || statusFilter() !== null;
-    return [...columns].filter(([, entries]) => !filtered || entries.length > 0);
+    return [...columns];
   });
   const emptyTasks = () => tasks()?.length
     ? tr("No matching tasks", "没有匹配的任务")
     : tasks() ? tr("No tasks", "暂无任务") : error() ?? tr("Loading tasks…", "正在加载任务…");
 
-  function taskRow(task: () => Task) {
-    return <NavigationRow label={`Open task ${task().subject}`} onPress={() => selectTask(task().id)}>
+  const columnRefs = new Map<string, ViewRef>();
+  const dragging = signal<string | null>(null);
+  const dropConfirmation = signal<{ task: Task; action: TaskAction } | null>(null);
+  let boardRef: ViewRef;
+  let drag: { task: Task; team: Team | null; x: number; y: number } | null = null;
+
+  function clearDrag() {
+    drag = null;
+    dragging.set(null);
+  }
+
+  async function releaseTask(event: GestureResponderEvent) {
+    const started = drag;
+    const board = boardRef;
+    const { pageX: x, pageY: y } = event;
+    dragging.set(null);
+    if (!started || !board || Math.hypot(x - started.x, y - started.y) < 8) {
+      clearDrag();
+      return;
+    }
+    const contains = (rect: Awaited<ReturnType<ViewRef["measure"]>>) => rect &&
+      x >= rect.pagePosition.x && x < rect.pagePosition.x + rect.bounds.size.width &&
+      y >= rect.pagePosition.y && y < rect.pagePosition.y + rect.bounds.size.height;
+    const current = () => drag === started && boardRef === board && sdk.active() &&
+      horizontalSizeClass() !== "compact" && selected() === started.team && !activeTaskId() && !changingTask();
+    try {
+      if (!contains(await board.measure()) || !current()) return;
+      const columns = taskColumns();
+      const matches = await Promise.all(taskActions(started.task.status).map(async (action) => {
+        const status = TASK_ACTIONS[action].status;
+        if (!columns.some(([columnStatus]) => columnStatus === status)) return;
+        const column = columnRefs.get(status);
+        return column && contains(await column.measure()) && columnRefs.get(status) === column ? action : undefined;
+      }));
+      if (!current() || taskColumns() !== columns) return;
+      const task = tasks()?.find((row) => row.id === started.task.id);
+      const action = matches.find((match) => match !== undefined);
+      if (!action || task?.status !== started.task.status) return;
+      if (CONFIRM_DROP.has(action)) dropConfirmation.set({ task, action });
+      else void changeTaskStatus(task, action);
+    } catch {
+      // A column can unmount while the host measures its bounds.
+    } finally {
+      if (drag === started) clearDrag();
+    }
+  }
+
+  function taskRow(task: () => Task, wide = false) {
+    const row = <NavigationRow label={`Open task ${task().subject}`} onPress={() => selectTask(task().id)}>
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-sm text-foreground">{task().subject}</Text>
         <Text class="text-sm text-muted-foreground">{statusLabel(task().status)}</Text>
       </View>
     </NavigationRow>;
+    if (!wide) return row;
+    return <View class={`flex-row items-center rounded-(--radius) ${dragging() === task().id ? "bg-muted" : ""}`}>
+      <View class="min-w-0 flex-1">{row}</View>
+      <If when={taskActions(task().status).length > 0}>
+        <View accessible accessibilityLabel={tr(`Drag task ${task().subject}`, `拖动任务 ${task().subject}`)}
+          class="shrink-0 rounded px-2 py-2 hover:bg-muted"
+          onStartShouldSetResponder={() => !changingTask() && !dropConfirmation()}
+          onResponderGrant={(event) => {
+            drag = { task: task(), team: selected(), x: event.pageX, y: event.pageY };
+            dragging.set(task().id);
+            return true;
+          }}
+          onResponderRelease={(event) => { void releaseTask(event); }}
+          onResponderTerminate={clearDrag}>
+          <Text class="text-sm text-muted-foreground">⠿</Text>
+        </View>
+      </If>
+    </View>;
   }
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
   const taskMutation = signal<{ taskId: string; action: TaskAction; key: string } | null>(null);
@@ -136,6 +201,8 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
   }
 
   function selectTask(taskId: string | null) {
+    clearDrag();
+    dropConfirmation.set(null);
     batch(() => {
       activeTaskId.set(taskId);
       taskMutation.set(null);
@@ -144,16 +211,17 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
     });
   }
 
-  async function changeTaskStatus(action: TaskAction) {
-    const task = activeTask();
-    if (!task || !sdk.active() || changingTask() || !taskActions(task.status).includes(action)) return;
+  async function changeTaskStatus(task: Task, action: TaskAction) {
+    const currentTask = tasks()?.find((row) => row.id === task.id);
+    if (currentTask?.status !== task.status || !sdk.active() || changingTask() || !taskActions(task.status).includes(action)) return;
     const attempted = taskMutation();
-    const request = attempted?.action === action ? attempted : { taskId: task.id, action, key: newIdempotencyKey() };
+    const request = attempted?.taskId === task.id && attempted.action === action
+      ? attempted : { taskId: task.id, action, key: newIdempotencyKey() };
     taskMutation.set(request);
     changingTask.set(true);
     taskError.set(null);
     const team = selected();
-    const current = () => sdk.active() && taskMutation() === request && activeTaskId() === request.taskId;
+    const current = () => sdk.active() && selected() === team && taskMutation() === request;
     try {
       const { method, status } = TASK_ACTIONS[action];
       const params = { task_id: request.taskId, idempotency_key: request.key };
@@ -261,8 +329,8 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
           truncated.set(board.truncated);
           if (activeTaskId() && !activeTask()) selectTask(null);
           const attempted = taskMutation();
-          const task = activeTask();
-          if (!attempted) changingTask.set(false);
+          const task = attempted && board.tasks.find((row) => row.id === attempted.taskId);
+          if (!attempted || !task) changingTask.set(false);
           if (attempted && task && !changingTask() && !taskActions(task.status).includes(attempted.action)) {
             taskMutation.set(null);
             taskError.set(null);
@@ -367,23 +435,46 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
                     </View>
                   </If>
                   <If when={truncated()}><Text class="text-muted-foreground">{tr("Showing a limited task list.", "仅显示部分任务。")}</Text></If>
+                  <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
                   <If when={horizontalSizeClass() !== "compact" && visibleTasks().length > 0} else={
                     <List each={visibleTasks()} keyExtractor={(task) => task.id} class="flex-1"
                       empty={<Text class="text-muted-foreground">{emptyTasks()}</Text>}>
-                      {taskRow}
+                      {(task) => taskRow(task)}
                     </List>
                   }>
-                    <Scroll horizontal scrollbar class="flex-1">
+                    <Scroll ref={(ref) => { boardRef = ref; }} horizontal scrollbar class="flex-1">
                       <View class="h-full flex-row gap-2 pb-2">
                         <Each of={taskColumns()} key={([status]) => status}>
-                          {(column) => <View class={`${PANEL_CARD} w-48 gap-2 p-2`}>
+                          {(column) => <View testID={`task-column-${column()[0]}`}
+                            ref={(ref) => { columnRefs.set(column()[0], ref); }} class={`${PANEL_CARD} w-48 gap-2 p-2`}>
                             <Text class="font-semibold text-foreground">{`${statusLabel(column()[0])} · ${column()[1].length}`}</Text>
-                            <List each={column()[1]} keyExtractor={(task) => task.id} class="flex-1">{taskRow}</List>
+                            <If when={column()[1].length > 0}>
+                              <List each={column()[1]} keyExtractor={(task) => task.id} class="flex-1">
+                                {(task) => taskRow(task, true)}
+                              </List>
+                            </If>
                           </View>}
                         </Each>
                       </View>
                     </Scroll>
                   </If>
+                  <If when={dropConfirmation()}>{(drop) =>
+                    <Dialog open role="alertdialog" accessibilityLabel={tr("Review task move", "检查任务移动")}
+                      onOpenChange={({ open }) => { if (!open) dropConfirmation.set(null); }}>
+                      <View class={`${PANEL_CARD} max-w-sm gap-3 p-4`}>
+                        <Text class="font-medium text-foreground">{tr(TASK_ACTIONS[drop().action].label, TASK_ACTIONS[drop().action].zh)}</Text>
+                        <Text>{drop().task.subject}</Text>
+                        <View class="flex-row justify-end gap-2">
+                          <Button onPress={() => dropConfirmation.set(null)}><Text>{tr("Cancel task move", "取消移动任务")}</Text></Button>
+                          <Button onPress={() => {
+                            const { task, action } = drop();
+                            dropConfirmation.set(null);
+                            void changeTaskStatus(task, action);
+                          }}><Text>{tr("Confirm task move", "确认移动任务")}</Text></Button>
+                        </View>
+                      </View>
+                    </Dialog>
+                  }</If>
                 </View>}>
                   {(task) => <View class="flex-1 gap-2">
                     <View class="flex-row flex-wrap items-center gap-2">
@@ -391,7 +482,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
                       <Text class="flex-1 text-foreground">{task().subject}</Text>
                       <Text class="text-muted-foreground">{statusLabel(task().status)}</Text>
                       <Each of={taskActions(task().status)}>{(action) =>
-                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus(action())}>
+                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus(task(), action())}>
                           <Text>{tr(TASK_ACTIONS[action()].label, TASK_ACTIONS[action()].zh)}</Text>
                         </Button>
                       }</Each>

@@ -49,7 +49,7 @@ func accessibilityTree(_ windows: [AXUIElement], target: String?,
     return rows
 }
 
-func textFieldCenter(_ element: AXUIElement) -> CGPoint? {
+func elementCenter(_ element: AXUIElement) -> CGPoint? {
     guard let position = attribute(element, kAXPositionAttribute),
           let size = attribute(element, kAXSizeAttribute),
           CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
@@ -91,6 +91,23 @@ func focusText(at point: CGPoint, in pid: pid_t) {
             .post(tap: .cghidEventTap)
         usleep(80_000)
     }
+}
+
+func drag(from: CGPoint, to: CGPoint) {
+    let source = CGEventSource(stateID: .hidSystemState)
+    func post(_ type: CGEventType, _ point: CGPoint) {
+        guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left) else {
+            fail("Could not create a pointer event")
+        }
+        event.post(tap: .cghidEventTap)
+        usleep(35_000)
+    }
+    post(.leftMouseDown, from)
+    for step in 1...15 {
+        let progress = CGFloat(step) / 15
+        post(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress))
+    }
+    post(.leftMouseUp, to)
 }
 
 func replaceText(at point: CGPoint, with text: String, in pid: pid_t) {
@@ -138,15 +155,15 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size":
+case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "drag":
     let operation = args[0]
-    let count = operation == "list" ? 2 : ["press", "focus-text"].contains(operation) ? 3 : 4
+    let count = operation == "list" ? 2 : ["press", "focus-text"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else {
         fail("NSH process \(pid) exited before the \(operation) action")
     }
     let app = AXUIElementCreateApplication(pid)
-    if operation == "replace-text" || operation == "submit-text" || operation == "arrow-from-text" {
+    if ["replace-text", "submit-text", "arrow-from-text", "drag"].contains(operation) {
         guard CGPreflightPostEventAccess() else { fail("Grant Accessibility permission to send native input") }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
             running.unhide()
@@ -173,6 +190,15 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
         var size = CGSize.zero
         guard AXValueGetValue(actual as! AXValue, .cgSize, &size) else { fail("No native window size") }
         print("\(size.width) \(size.height)")
+    } else if operation == "drag" {
+        guard let dx = Double(args[3]), let dy = Double(args[4]) else { fail("Expected a numeric drag offset") }
+        var start: CGPoint?
+        _ = accessibilityTree(windows, target: args[2]) { element, _ in
+            start = elementCenter(element)
+            return start != nil
+        }
+        guard let start else { fail("No accessible bounds for \(args[2])") }
+        drag(from: start, to: CGPoint(x: start.x + dx, y: start.y + dy))
     } else if operation == "list" {
         let rows = accessibilityTree(windows, target: nil, action: nil)
         print(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
@@ -182,7 +208,7 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
                 return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
             }
             guard role == kAXTextFieldRole || role == kAXTextAreaRole,
-                  let point = textFieldCenter(element) else { return false }
+                  let point = elementCenter(element) else { return false }
             if operation == "focus-text" {
                 focusText(at: point, in: pid)
                 return true
@@ -194,5 +220,5 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
         }
     }
 default:
-    fail("Expected check, launch, list, press, focus-text, replace-text, submit-text, arrow-from-text, or size")
+    fail("Expected check, launch, list, press, focus-text, replace-text, submit-text, arrow-from-text, size, or drag")
 }
