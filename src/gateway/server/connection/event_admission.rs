@@ -676,6 +676,9 @@ mod tests {
         for topic in [
             aleph_protocol::pty::PTY_SCREEN_TOPIC,
             aleph_protocol::pty::PTY_EXIT_TOPIC,
+            "workspace.changed",
+            "node.connected",
+            "node.disconnected",
         ] {
             let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "data": {}}});
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
