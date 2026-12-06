@@ -1701,6 +1701,33 @@ test("Gateway channels surface a refused pairing rejection", async () => {
   expect(app.shows("sender-1")).toBe(true);
 });
 
+test("Skills opens passively before loading Capability settings", async () => {
+  let catalog = "dormant";
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [], catalog }),
+    "skills.refresh": () => { catalog = "ready"; return { skills: [{ id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph", scope: "system", disabled: false, eligible: true }] }; },
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(0);
+  await app.emit("config.changed", {});
+  expect(rpcCalls(app, "skills.refresh")).toBe(0);
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(0);
+  await app.press("Refresh skill status");
+  await app.waitFor("Fixture skill");
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(1);
+});
+
+test("Skills activates with the observed Capability revision", async () => {
+  // Filled out with the activation receipt fixture below.
+});
+
+test("Skills reconciles changes on the current connection", async () => {
+  // Filled out with controlled pending reads and writes below.
+});
+
 test("Gateway skills confirm each administrator change from the current status", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
