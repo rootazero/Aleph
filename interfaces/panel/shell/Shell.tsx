@@ -25,7 +25,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -126,6 +126,9 @@ export function Shell() {
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   const observationPositions = new Map<string, ObservationPosition>();
+  // The composer of a Chat mount that went away, kept for the next mount of the
+  // same live connection (generation) and session only.
+  const chatComposers = new Map<string, ChatComposerState>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
@@ -133,6 +136,7 @@ export function Shell() {
     reembed.clear();
     intents.clear();
     observationPositions.clear();
+    chatComposers.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
     identity = null;
@@ -353,6 +357,9 @@ export function Shell() {
         // A wide agent link keeps the chat target and adds an ephemeral session filter.
         if (key === CHAT && typeof intent.filter_agent_id === "string") {
           intents.set(CHAT, { ...intents.get(CHAT), ...intent });
+        } else if (key === OVERVIEW && current.layout.active === OVERVIEW) {
+          // The mounted Overview already follows the route; an intent it cannot
+          // consume now would land on its next mount instead.
         } else intents.set(key, intent);
       }
       view.set(next);
@@ -360,10 +367,12 @@ export function Shell() {
       if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
       return true;
     },
-    navigateSection(section) {
+    navigateSection(section, from) {
       if (platform.os !== "web" || !host.available()) {
-        // Overview already holds the section, so no landing intent is left for the next mount.
-        access.navigate(OVERVIEW);
+        // An in-place Overview action already holds its section, so it queues no
+        // landing intent; every other caller needs one for the Overview it opens.
+        if (section === null || from === OVERVIEW) access.navigate(OVERVIEW);
+        else access.navigate(OVERVIEW, { section });
         return;
       }
       navigateWeb({ section });
@@ -390,6 +399,16 @@ export function Shell() {
       }
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
+    },
+    chatComposer(sessionKey) {
+      if (connection().state !== "connected") return null;
+      return chatComposers.get(`${generation()}#${sessionKey ?? ""}`) ?? null;
+    },
+    rememberChatComposer(sessionKey, state) {
+      if (connection().state !== "connected") return;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      if (state) chatComposers.set(key, state);
+      else chatComposers.delete(key);
     },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;

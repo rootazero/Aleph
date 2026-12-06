@@ -4,7 +4,7 @@ import type { DesignCapture } from "./DesignPreview";
 export const MAX_ATTACHMENT_COUNT = 10;
 export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
-type DraftFile = { id: number } & ({ file: File } | { capture: DesignCapture });
+export type DraftFile = { id: number } & ({ file: File } | { capture: DesignCapture });
 
 export function draftAttachmentName(entry: DraftFile) {
   return "file" in entry ? entry.file.name : entry.capture.locator;
@@ -45,6 +45,8 @@ export function createDraftAttachments(active: () => boolean) {
 
   function replace(next: DraftFile[]) {
     ++generation;
+    // Restored entries keep their ids, so later picks must not reuse one.
+    for (const entry of next) if (entry.id > nextId) nextId = entry.id;
     files.set(next);
     error.set(null);
   }

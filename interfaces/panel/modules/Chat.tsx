@@ -35,7 +35,7 @@ import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
-import { createDraftAttachments, draftAttachmentImage, draftAttachmentName } from "./chat/draftAttachments";
+import { createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
@@ -251,6 +251,16 @@ export function Chat(props: {
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
+  // A workspace round trip unmounts Chat, so the shell keeps the composer for the
+  // next mount of the same live connection and session.
+  const retainedComposer = sdk.chatComposer(sessionKey());
+  if (retainedComposer) {
+    draft.set(retainedComposer.text);
+    attachments.replace(retainedComposer.files as DraftFile[]);
+  }
+  effect(() => {
+    sdk.rememberChatComposer(sessionKey(), { text: draft(), files: attachments.files() });
+  });
   const designPreviewOpen = signal(false);
   const desktopDrafts = new Map<string | null, {
     text: string; files: ReturnType<typeof attachments.files>; mode: string | null; tier: string | null; memory: string | null;

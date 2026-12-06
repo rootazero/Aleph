@@ -121,7 +121,7 @@ export function AgentTrace(props: { sdk: PanelSdk; onClose(): void; contextAgent
       <If when={props.contextAgentId}>
         {(agent) => <View class="gap-1">
           <Text class="text-foreground">Agent · {agent()}</Text>
-          <Text class="text-muted-foreground">Live trace covers every agent.</Text>
+          <Text class="text-muted-foreground">Live trace shows every agent event visible to this connection.</Text>
           <Text class="text-muted-foreground">Enter a task ID to replay recorded steps for {agent()}.</Text>
         </View>}
       </If>

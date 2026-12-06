@@ -16,8 +16,15 @@ import { UsageMetrics } from "./UsageMetrics";
 
 type Health = { status?: string };
 
-function Tasks(props: { sdk: PanelSdk; onClose: () => void; initialAgentId?: string | null }) {
+function Tasks(props: { sdk: PanelSdk; onClose: () => void; initialAgentId?: () => string | null }) {
   const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
+  // The landing agent is consumed here, so a Cron subtab switch cannot restore it.
+  let landingAgent = props.initialAgentId?.() ?? null;
+  const takeLandingAgent = () => {
+    const agent = landingAgent;
+    landingAgent = null;
+    return agent;
+  };
   return (
     <View class="flex-1">
       <View class={`border-b ${PANEL_DIVIDER} px-3`}>
@@ -27,7 +34,7 @@ function Tasks(props: { sdk: PanelSdk; onClose: () => void; initialAgentId?: str
           { key: "heartbeat", label: "Heartbeat" },
         ]} />
       </View>
-      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} onClose={props.onClose} initialAgentId={props.initialAgentId} /></If>
+      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} onClose={props.onClose} initialAgentId={takeLandingAgent} /></If>
       <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} onClose={props.onClose} /></If>
       <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} onClose={props.onClose} /></If>
     </View>
@@ -50,6 +57,8 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
   const requested = landingSection ?? (route && "section" in route ? route.section : null);
   const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
   const section = signal<DashboardSection>(initialSection);
+  // The landing agent belongs to the section that asked for it, and to no other.
+  const activeLandingAgent = () => section() === landingSection ? landingAgent() : null;
   const openSection = (next: DashboardSection) => {
     section.set(next);
     // The landing agent only belongs to the workspace that was asked for.
@@ -67,6 +76,8 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
       routeApplied = true;
       return;
     }
+    // A browser history change is an exit too: the agent never reaches another section.
+    if (next !== landingSection) landingAgent.set(null);
     section.set(next);
   });
   let read = 0;
@@ -121,10 +132,10 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
         </Scroll>
       </If>
       <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "jobs"}><Tasks sdk={sdk} onClose={closeSection} initialAgentId={landingAgent()} /></If>
+      <If when={section() === "jobs"}><Tasks sdk={sdk} onClose={closeSection} initialAgentId={activeLandingAgent} /></If>
       <If when={section() === "tasks"}><Tasks sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "heartbeat"}><Heartbeat sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "trace"}><AgentTrace sdk={sdk} onClose={closeSection} contextAgentId={landingAgent() ?? undefined} /></If>
+      <If when={section() === "trace"}><AgentTrace sdk={sdk} onClose={closeSection} contextAgentId={activeLandingAgent() ?? undefined} /></If>
       <If when={section() === "extensions"}><Extensions sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "logs"}><GatewayLogs sdk={sdk} onClose={closeSection} /></If>
