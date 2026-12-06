@@ -3073,6 +3073,39 @@ test("Network settings reconnect through the host bridge", async () => {
   expect(connections).toEqual([null]);
 });
 
+test("Network settings show live nodes and enrollment on a narrow viewport", async () => {
+  const canonical = "GPU '研发'";
+  let node = { id: "node-1", name: canonical, status: "offline", last_seen_at: null as number | null };
+  let enrolled = false;
+  let denied = false;
+  const app = await openPanel({ width: 1280, host: { handlers: gateway({
+    "environments.list": () => denied ? new FixtureRefusal("Fleet access denied") : { environments: enrolled ? [node] : [] },
+    "cluster.enroll": () => { enrolled = true; return { node_id: node.id, reused: true }; },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network & Cluster");
+  await app.setViewport(390, 844);
+  await app.waitFor("No cluster nodes");
+  expect(rpcCalls(app, "environments.list")).toBe(1);
+  await app.type("label:Node name", "gpu alias");
+  await app.press("label:Enroll node");
+  await app.waitFor("Never connected");
+  expect(app.enabled("label:Copy join command")).toBe(false);
+  await app.type("label:Cluster center address", "wss://worker.example.test/cluster");
+  await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU '\\''研发'\\'''" );
+  await app.press("label:Command format powershell");
+  await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU ''研发'''" );
+  node = { ...node, status: "online", last_seen_at: Math.floor(Date.now() / 1000) };
+  await app.host.send("aleph.event", { topic: "node.connected", data: {} });
+  await app.waitFor(`${canonical} · online`);
+  denied = true;
+  await app.host.send("aleph.event", { topic: "node.disconnected", data: {} });
+  await app.waitFor("Fleet access denied");
+  expect(app.shows("label:Enroll node")).toBe(false);
+  expect(app.shows(`label:Deregister ${canonical}`)).toBe(false);
+  expect(app.shows("label:Copy join command")).toBe(false);
+});
+
 test("Workspace settings safely reconcile live changes to an open draft", async () => {
   const timestamp = "2026-12-06T00:00:00Z";
   let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
