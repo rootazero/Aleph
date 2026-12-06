@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { NavigationRow, PANEL_CONTROL, PanelHeader } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type Entry = { name: string; is_dir: boolean; size: number };
@@ -51,18 +52,17 @@ export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string }) {
   void open([]);
 
   return (
-    <View class="flex-1 gap-2">
-      <Text class="font-semibold text-foreground">{["Workspace", ...trail(), ...(filename() ? [filename()] : [])].join(" / ")}</Text>
-      <View class="flex-row flex-wrap gap-2">
+    <View class="min-h-0 flex-1 gap-2">
+      <PanelHeader title={["Workspace", ...trail(), ...(filename() ? [filename()] : [])].join(" / ")}>
         <If when={filename() || trail().length > 0}>
-          <Button onPress={() => void open(filename() ? trail() : trail().slice(0, -1))}>
+          <Button class={PANEL_CONTROL} onPress={() => void open(filename() ? trail() : trail().slice(0, -1))}>
             <Text>{filename() ? "Back to folder" : "Parent folder"}</Text>
           </Button>
         </If>
-        <Button disabled={loading()} onPress={() => void open(trail(), filename() ?? undefined)}>
+        <Button class={PANEL_CONTROL} disabled={loading()} onPress={() => void open(trail(), filename() ?? undefined)}>
           <Text>Refresh workspace</Text>
         </Button>
-      </View>
+      </PanelHeader>
       <If when={listing()?.workspace_path}>
         {(path) => <Text class="text-muted-foreground">{path()}</Text>}
       </If>
@@ -78,14 +78,14 @@ export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string }) {
               <Text class="text-muted-foreground">This folder is empty.</Text>
             </If>
             <Each of={result().entries} key={(entry) => entry.name}>
-              {(entry) => <Button class="justify-start"
-                accessibilityLabel={`Open ${entry().is_dir ? "folder" : "file"} ${entry().name}`}
+              {(entry) => <NavigationRow
+                label={`Open ${entry().is_dir ? "folder" : "file"} ${entry().name}`}
                 onPress={() => {
                   const item = entry();
                   void (item.is_dir ? open([...trail(), item.name]) : open(trail(), item.name));
                 }}>
-                <Text>{entry().name}{entry().is_dir ? " /" : ` · ${entry().size} B`}</Text>
-              </Button>}
+                <Text class="text-sm text-foreground">{entry().name}{entry().is_dir ? " /" : ` · ${entry().size} B`}</Text>
+              </NavigationRow>}
             </Each>
           </View>}</If>
           <If when={preview()}>{(result) => <View class="gap-2">

@@ -1,6 +1,6 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { PANEL_CARD, PANEL_PAGE_BODY } from "../shell/panelLook";
+import { NavigationRow, PANEL_CARD, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ProjectChannels } from "./ProjectChannels";
 import { ProjectMembers } from "./ProjectMembers";
@@ -32,21 +32,25 @@ export function Projects(props: { sdk: PanelSdk }) {
   const notice = signal<string | null>(null);
   const loading = signal(false);
   const error = signal<string | null>(null);
+  const refreshPending = signal(false);
   let generation = 0;
   cleanup(() => { generation += 1; });
 
-  async function show(id: string | null, confirmed?: string) {
+  async function show(id: string | null, confirmed?: string, preserveView = false) {
     const request = ++generation;
     const current = () => request === generation && sdk.active();
-    projectId.set(id);
-    overview.set(null);
-    section.set(null);
-    createDraft.set(null);
-    renameDraft.set(null);
-    archiveConfirm.set(false);
-    notice.set(confirmed ?? null);
-    writing.set(false);
-    if (!id) projects.set(null);
+    if (!preserveView) {
+      refreshPending.set(false);
+      projectId.set(id);
+      overview.set(null);
+      section.set(null);
+      createDraft.set(null);
+      renameDraft.set(null);
+      archiveConfirm.set(false);
+      notice.set(confirmed ?? null);
+      writing.set(false);
+      if (!id) projects.set(null);
+    }
     error.set(null);
     loading.set(true);
     try {
@@ -61,9 +65,11 @@ export function Projects(props: { sdk: PanelSdk }) {
       }
     } catch (failure) {
       if (!current()) return;
-      error.set(id && failure instanceof RpcError && failure.code === -32009
-        ? "This project is unavailable."
-        : id ? "The project could not be loaded." : "Projects could not be loaded.");
+      if (id && failure instanceof RpcError && failure.code === -32009) {
+        projectUnavailable();
+      } else {
+        error.set(id ? "The project could not be loaded." : "Projects could not be loaded.");
+      }
     } finally {
       if (current()) loading.set(false);
     }
@@ -170,6 +176,20 @@ export function Projects(props: { sdk: PanelSdk }) {
 
   const requestedProject = sdk.intent()?.project_id;
   void show(typeof requestedProject === "string" && requestedProject ? requestedProject : null);
+  cleanup(sdk.on("projects.changed", ({ topic, data }) => {
+    const changed = (data as { project_id?: unknown } | null)?.project_id;
+    if (topic === "projects.changed" && typeof changed === "string" && (!projectId() || projectId() === changed)) {
+      refreshPending.set(true);
+    }
+  }));
+  effect(() => {
+    if (refreshPending() && !loading() && !writing()) {
+      untracked(() => {
+        refreshPending.set(false);
+        void show(projectId(), undefined, true);
+      });
+    }
+  });
 
   return (
     <View class={PANEL_PAGE_BODY}>
@@ -186,7 +206,7 @@ export function Projects(props: { sdk: PanelSdk }) {
             <If when={!projectId()}>
               <If when={createDraft() === null} else={
                 <View class={`${PANEL_CARD} gap-2 p-3`}>
-                  <Input accessibilityLabel="New project name" value={createDraft() ?? ""} readonly={writing()}
+                  <Input class={PANEL_FIELD} accessibilityLabel="New project name" value={createDraft() ?? ""} readonly={writing()}
                     onChange={({ value }) => createDraft.set(value)} />
                   <View class="flex-row flex-wrap gap-2">
                     <Button disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}>
@@ -201,10 +221,10 @@ export function Projects(props: { sdk: PanelSdk }) {
               </If>
               <If when={projects()?.length === 0}><Text class="text-muted-foreground">No visible projects.</Text></If>
               <Each of={projects() ?? []} key={(project) => project.id}>
-                {(project) => <Button class="justify-start" accessibilityLabel={`Open project ${project().name}`}
+                {(project) => <NavigationRow label={`Open project ${project().name}`}
                   disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
-                  <Text>{project().name}</Text>
-                </Button>}
+                  <Text class="text-sm text-foreground">{project().name}</Text>
+                </NavigationRow>}
               </Each>
             </If>
             <If when={overview()}>

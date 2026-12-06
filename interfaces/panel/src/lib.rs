@@ -521,6 +521,7 @@ const MAX_PANEL_EXPORT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Copy)]
 pub enum PanelExport {
     Memory,
+    MemoryMarkdown,
     CanvasPng,
     CanvasSvg,
 }
@@ -529,6 +530,7 @@ impl PanelExport {
     pub fn filename(self) -> &'static str {
         match self {
             Self::Memory => "aleph-memory.json",
+            Self::MemoryMarkdown => "aleph-memory.md",
             Self::CanvasPng => "aleph-canvas.png",
             Self::CanvasSvg => "aleph-canvas.svg",
         }
@@ -743,8 +745,16 @@ impl PanelModel {
     }
 
     /// Returns false if the user cancels the native save dialog.
-    pub async fn save_native_memory_export(content: String) -> Result<bool, String> {
-        save_panel_export(PanelExport::Memory, content.into_bytes()).await
+    pub async fn save_native_memory_export(
+        content: String,
+        format: Option<String>,
+    ) -> Result<bool, String> {
+        let kind = match format.as_deref() {
+            None | Some("json") => PanelExport::Memory,
+            Some("markdown") => PanelExport::MemoryMarkdown,
+            _ => return Err("Invalid memory export".into()),
+        };
+        save_panel_export(kind, content.into_bytes()).await
     }
 
     pub async fn save_native_canvas_export(format: String, content: String) -> Result<bool, String> {

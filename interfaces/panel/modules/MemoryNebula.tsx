@@ -50,7 +50,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; route?: () => PanelRoute | null }) {
+export function MemoryNebula(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  canMutate: () => boolean;
+  canDeleteRaw: () => boolean;
+  route?: () => PanelRoute | null;
+}) {
   const vault = signal(false);
   const partition = signal<string | null>(null);
   const activePartition = () => partition() ?? "main";
@@ -313,6 +319,16 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
     ];
   }
 
+  function onVaultDeleted(addresses: NoteAddress[]) {
+    const removed = new Set(addresses.map(addressKey));
+    const active = selected()?.address;
+    const focus = graph()?.focus;
+    if (active && removed.has(addressKey(active))) clearSelection();
+    resetSearch();
+    vaultRevision.update((revision) => revision + 1);
+    void loadGraph(focus && !removed.has(addressKey(focus)) ? focus : undefined);
+  }
+
   const detailOnly = () => horizontalSizeClass() === "compact" && selected() !== null;
   void loadGraph();
 
@@ -417,6 +433,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
             )}
           </List>}>
             <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
+              chinese={props.chinese} canMutate={props.canMutate} canDeleteRaw={props.canDeleteRaw} onDeleted={onVaultDeleted}
               agentId={partition} onChangeAgent={changePartition}
               onSelect={(target, name) => void select(target, name)} onChangePartition={clearSelection} />
           </If>

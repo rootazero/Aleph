@@ -59,19 +59,25 @@ fn with_builtin_shell_tab(
     snapshot
 }
 
-pub(crate) fn project_memory_nebula(result: &mut serde_json::Value, mutation_mounted: bool) {
+pub(crate) fn project_memory_nebula(
+    result: &mut serde_json::Value,
+    mutation_mounted: bool,
+    raw_delete_mounted: bool,
+) {
     project_declaration(result, |snapshot| {
-        let permissions: &[&str] = if mutation_mounted {
-            &[GRAPH_MUTATE_NOTE_METHOD]
-        } else {
-            &[]
-        };
+        let mut permissions = Vec::new();
+        if mutation_mounted {
+            permissions.push(GRAPH_MUTATE_NOTE_METHOD);
+        }
+        if raw_delete_mounted {
+            permissions.push("memory.delete");
+        }
         with_builtin_shell_tab(
             snapshot,
             NEBULA_TAB_ID,
             "Memory Nebula",
             "network",
-            permissions,
+            &permissions,
         )
     });
 }
@@ -394,7 +400,7 @@ mod tests {
         let mut contextual = json!({
             "revision": 19, "declarations": [], "project_context": selection,
         });
-        super::project_memory_nebula(&mut contextual, false);
+        super::project_memory_nebula(&mut contextual, false, false);
         assert_eq!(contextual["project_context"], selection);
         assert_eq!(
             contextual["declarations"],
