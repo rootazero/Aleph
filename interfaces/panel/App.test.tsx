@@ -6240,6 +6240,20 @@ test("mod+k opens the palette and opens a menu entry", async () => {
   await app.waitFor("label:Command search", { state: "gone" });
 });
 
+test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.initialRoute": () => ({ settings: "shortcuts" }),
+  } } });
+  await app.waitFor("label:设置 Settings 的快捷键");
+  await app.type("label:设置 Settings 的快捷键", "mod+j");
+  await app.submit("label:设置 Settings 的快捷键");
+  await app.waitFor("Ctrl+J");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
+  await app.press("label:清除 Settings 的快捷键");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
+});
+
 test("a rebound shortcut fires", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");

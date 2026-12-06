@@ -196,7 +196,9 @@ export function Settings(props: {
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
         </If>
         <If when={props.saveFailed()}>
-          <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
+          <Text class="text-destructive">{props.chinese()
+            ? "此设备未保存设置；这些更改仅保留到 Panel 重启。"
+            : "This device did not save your settings; they last until the Panel restarts."}</Text>
         </If>
         <If when={sdk && shows("general")}>
           {() => sdk && <GatewayGeneral sdk={sdk} showHeading={false} onLanguage={props.onGatewayLanguage} />}
@@ -300,7 +302,7 @@ export function Settings(props: {
 
         <If when={shows("shortcuts")}>
           <Each of={props.shortcuts()} key={(row) => row.id}>
-            {(row) => <ShortcutEditor row={row} labelOf={props.labelOf} onBinding={props.onBinding} />}
+            {(row) => <ShortcutEditor row={row} chinese={props.chinese} labelOf={props.labelOf} onBinding={props.onBinding} />}
           </Each>
         </If>
         <If when={shows("menu")}>
@@ -324,16 +326,17 @@ export function Settings(props: {
   );
 }
 
-function problemText(row: ShortcutRow, labelOf: (id: string) => string): string | null {
+function problemText(row: ShortcutRow, labelOf: (id: string) => string, chinese: boolean): string | null {
   const problem = row.resolved.problem;
-  if (problem === "invalid") return "Invalid shortcut";
-  if (problem) return `Conflicts with ${labelOf(problem.conflict)}`;
-  if (row.failure) return `Reserved by the system: ${row.failure}`;
+  if (problem === "invalid") return chinese ? "无效快捷键" : "Invalid shortcut";
+  if (problem) return chinese ? `与 ${labelOf(problem.conflict)} 冲突` : `Conflicts with ${labelOf(problem.conflict)}`;
+  if (row.failure) return chinese ? `系统已保留：${row.failure}` : `Reserved by the system: ${row.failure}`;
   return null;
 }
 
 function ShortcutEditor(props: {
   row: () => ShortcutRow;
+  chinese: () => boolean;
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
 }) {
@@ -341,7 +344,7 @@ function ShortcutEditor(props: {
   const invalid = signal(false);
   const current = () => {
     const key = props.row().resolved.key;
-    return key ? keymap.label(key) : "None";
+    return key ? keymap.label(key) : props.chinese() ? "无" : "None";
   };
   // The text is stored as typed (`mod+j`), so it means the same key on the
   // user's other platforms; it is only checked here.
@@ -365,28 +368,28 @@ function ShortcutEditor(props: {
           value={draft()}
           onChange={({ value }) => draft.set(value)}
           onSubmit={submit}
-          placeholder="New shortcut"
-          accessibilityLabel={`Shortcut for ${props.row().label}`}
+          placeholder={props.chinese() ? "新快捷键" : "New shortcut"}
+          accessibilityLabel={props.chinese() ? `设置 ${props.row().label} 的快捷键` : `Shortcut for ${props.row().label}`}
           class="w-32 rounded-(--radius) border border-input px-2 py-1 text-foreground"
         />
         <Button
-          accessibilityLabel={`Clear shortcut for ${props.row().label}`}
+          accessibilityLabel={props.chinese() ? `清除 ${props.row().label} 的快捷键` : `Clear shortcut for ${props.row().label}`}
           onPress={() => props.onBinding(props.row().id, "cleared")}
           class="px-2"
         >
-          <Text class="text-foreground">Clear</Text>
+          <Text class="text-foreground">{props.chinese() ? "清除" : "Clear"}</Text>
         </Button>
         <If when={props.row().resolved.source !== "default"}>
           <Button
-            accessibilityLabel={`Reset shortcut for ${props.row().label}`}
+            accessibilityLabel={props.chinese() ? `重置 ${props.row().label} 的快捷键` : `Reset shortcut for ${props.row().label}`}
             onPress={() => props.onBinding(props.row().id, null)}
             class="px-2"
           >
-            <Text class="text-foreground">Reset</Text>
+            <Text class="text-foreground">{props.chinese() ? "重置" : "Reset"}</Text>
           </Button>
         </If>
       </View>
-      <If when={invalid() ? "Invalid shortcut" : problemText(props.row(), props.labelOf)}>
+      <If when={invalid() ? props.chinese() ? "无效快捷键" : "Invalid shortcut" : problemText(props.row(), props.labelOf, props.chinese())}>
         {(text) => <Text class="text-destructive">{text()}</Text>}
       </If>
     </View>
