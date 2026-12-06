@@ -2069,6 +2069,42 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function measureExecutionReads(page, frames, field) {
+  const entry = new URL('/v1/panel/#/settings', page.url());
+  const execution = new URL('#/settings/execution', entry);
+  const configure = page.getByRole('button', { name: 'Configure execution limits', exact: true });
+  const samples = [];
+  for (let trial = 0; trial < 35; trial += 1) {
+    await page.goto(entry.href);
+    await page.getByLabel('Settings overview', { exact: true }).waitFor();
+    const frameStart = frames.length;
+    const routeStart = performance.now();
+    await page.goto(execution.href);
+    await field.or(configure).waitFor();
+    const manual = await configure.isVisible();
+    const actionStart = manual ? performance.now() : routeStart;
+    if (manual) await configure.click();
+    await field.waitFor();
+    const result = frames.at(-1)?.response.result;
+    assert.equal(await field.inputValue(), String(result?.default_timeout_secs));
+    const displayed = performance.now();
+    assert.deepEqual(frames.slice(frameStart).map(({ request }) => request.method), ['execution_config.get']);
+    if (trial >= 5) samples.push({ route_ms: displayed - routeStart, read_action_ms: displayed - actionStart, extra_clicks: Number(manual), reads: 1 });
+  }
+  const idleStart = frames.length;
+  const idleMs = 3000;
+  await new Promise(resolve => setTimeout(resolve, idleMs));
+  const summarize = key => {
+    const sorted = samples.map(sample => sample[key]).sort((left, right) => left - right);
+    return { median: (sorted[14] + sorted[15]) / 2, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] };
+  };
+  return {
+    browser: page.context().browser().version(), viewport: page.viewportSize(), warmup: 5,
+    samples, route_ms: summarize('route_ms'), read_action_ms: summarize('read_action_ms'),
+    idle_ms: idleMs, idle_rpcs: frames.length - idleStart,
+  };
+}
+
 async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
   const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits', {
     reload: legacyWidth !== undefined, legacyWidth,
@@ -2089,6 +2125,9 @@ async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
   assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
   step('execution_settings', { timeout, ...viewport, impact: frames[1].response.result.reload_impact.kind, route });
+  if (process.env.ALEPH_QA_EXECUTION_READ_SAMPLES === '1') {
+    step('execution_read_measurement', await measureExecutionReads(page, frames, field));
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
