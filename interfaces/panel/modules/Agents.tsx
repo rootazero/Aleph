@@ -1,11 +1,11 @@
-import { cleanup, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
 import { PaneFrame, NavigationRow } from "../shell/PanelChrome";
 import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
-import type { PanelSdk } from "../shell/sdk";
+import { type PanelSdk, RpcError } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentLinks, readAgentBindings } from "./AgentLinks";
-import { AgentManage } from "./AgentManage";
+import { AgentManage, type AgentMutation } from "./AgentManage";
 import { type AgentDefinition, AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
 
@@ -34,15 +34,18 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const compactDetail = signal(false);
   const defaultAgent = signal<string | null>(null);
   const defaultMenu = signal(false);
-  const defaultBusy = signal(false);
+  const mutationPending = signal(false);
   const managementError = signal<string | null>(null);
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
   const page = signal<DetailPage>("overview");
   const linkError = signal<string | null>(null);
+  let navigationRevision = 0;
+  let mounted = true;
   let detailRead = 0;
   let rosterRead = 0;
-  cleanup(() => { detailRead++; rosterRead++; });
+  cleanup(() => { mounted = false; detailRead++; rosterRead++; });
+  const active = () => mounted && sdk.active();
 
   const directoryRows = (rows: AgentSummary[]) => {
     const kind = category();
@@ -63,20 +66,20 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     if (!sdk.navigate("aleph:overview", { section, agent_id: agent.id })) linkError.set(label("概览工作区不可用。", "The Dashboard workspace is unavailable."));
   }
 
-  async function open(agent: AgentSummary | null) {
+  async function open(agent: AgentSummary | null, reveal = true) {
     if (agent && selected()?.id !== agent.id) page.set("overview");
     const read = ++detailRead;
     selected.set(agent);
-    if (agent) compactDetail.set(true);
+    if (agent && reveal) compactDetail.set(true);
     detail.set(null);
     detailFailed.set(false);
     if (!agent) return;
     try {
       const response = await sdk.invoke("agents.get", { id: agent.id }) as AgentDetail | null;
       if (response?.definition.id !== agent.id) throw new Error("Missing agent details");
-      if (read === detailRead && sdk.active() && selected()?.id === agent.id) detail.set(response);
+      if (read === detailRead && active() && selected()?.id === agent.id) detail.set(response);
     } catch {
-      if (read === detailRead && sdk.active() && selected()?.id === agent.id) detailFailed.set(true);
+      if (read === detailRead && active() && selected()?.id === agent.id) detailFailed.set(true);
     }
   }
 
@@ -84,9 +87,9 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     bindings.set(null);
     try {
       const channels = await readAgentBindings(sdk);
-      if (read === rosterRead && sdk.active() && !failed()) bindings.set(channels);
+      if (read === rosterRead && active() && !failed()) bindings.set(channels);
     } catch {
-      if (read === rosterRead && sdk.active()) {
+      if (read === rosterRead && active()) {
         bindings.set(null);
         category.set("All");
         bindingRevision.set(bindingRevision() + 1);
@@ -94,66 +97,95 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     }
   }
 
-  async function refresh() {
+  async function refresh(preferredId?: string, reloadId?: string, preferredNavigation?: number, mutationRead = false) {
+    if (!active() || (mutationPending() && !mutationRead)) return null;
     const read = ++rosterRead;
     loading.set(true); failed.set(false);
     void refreshBindings(read);
     try {
       const roster = await sdk.invoke("agents.list") as Roster;
       if (!Array.isArray(roster.agents)) throw new Error("Invalid Agent roster");
-      if (read === rosterRead && sdk.active()) {
+      if (read === rosterRead && active()) {
         agents.set(roster.agents);
         defaultAgent.set(roster.agents.find((item) => item.is_default)?.id ?? null);
         const current = selected();
-        if (current) {
-          const updated = roster.agents.find((item) => item.id === current.id);
-          if (updated) selected.set(updated);
-          else { selected.set(null); compactDetail.set(false); detail.set(null); page.set("overview"); }
-        } else if (wide() && roster.agents.length) {
-          selected.set(roster.agents[0]);
-          void open(roster.agents[0]);
+        const preferred = preferredNavigation === navigationRevision ? preferredId : undefined;
+        const target = roster.agents.find((item) => item.id === (preferred ?? current?.id));
+        if (target) {
+          if (target.id !== current?.id || target.id === reloadId) void open(target, target.id !== current?.id);
+          else selected.set(target);
+        } else {
+          void open(null, false);
+          compactDetail.set(false);
+          const first = wide() ? directoryRows(roster.agents)[0] : null;
+          if (first) void open(first);
         }
+        if (!roster.agents.length) defaultMenu.set(false);
+        return roster.agents;
       }
     } catch {
-      if (read !== rosterRead || !sdk.active()) return;
+      if (read !== rosterRead || !active()) return;
       agents.set(null); defaultAgent.set(null); selected.set(null); compactDetail.set(false);
       detailRead++; detail.set(null); detailFailed.set(false); bindings.set(null); category.set("All"); page.set("overview"); defaultMenu.set(false); linkError.set(null); failed.set(true);
-    } finally { if (read === rosterRead && sdk.active()) loading.set(false); }
+    } finally { if (read === rosterRead && active()) loading.set(false); }
+    return null;
   }
 
-  async function setDefault(agentId: string) {
-    if (defaultBusy()) return;
-    const read = rosterRead;
-    defaultBusy.set(true); managementError.set(null);
-    try {
-      const result = await sdk.invoke("agents.set_default", { id: agentId }) as { success?: boolean };
-      if (result.success !== true || read !== rosterRead || !sdk.active()) throw new Error("Default update unconfirmed");
-      await refresh();
-      if (sdk.active() && defaultAgent() !== agentId) managementError.set("Default update unconfirmed. Refresh the directory before retrying.");
-    } catch { if (read === rosterRead && sdk.active()) managementError.set("Default update unconfirmed. Refresh the directory before retrying."); }
-    finally { if (sdk.active()) defaultBusy.set(false); }
-  }
-
-  function acceptRoster(roster: AgentSummary[], preferredId?: string) {
-    if (!sdk.active()) return;
+  async function mutate(request: AgentMutation): Promise<boolean> {
+    if (mutationPending() || !active()) return false;
+    mutationPending.set(true);
+    managementError.set(null);
+    defaultMenu.set(false);
+    // Retire every read admitted before this write. Only post-ack reads may publish.
     ++rosterRead;
     loading.set(false);
-    failed.set(false);
-    agents.set(roster);
-    defaultAgent.set(roster.find((item) => item.is_default)?.id ?? null);
-    const next = roster.find((item) => item.id === (preferredId ?? selected()?.id)) ?? roster[0] ?? null;
-    void open(next);
-    if (!next) compactDetail.set(false);
-    void refreshBindings(rosterRead);
+    const navigation = navigationRevision;
+    const { action, id, name, archetype } = request;
+    const operation = {
+      create: { method: "agents.create", params: { id, name: name || null, archetype } },
+      rename: { method: "agents.update", params: { id, patch: { name } } },
+      delete: { method: "agents.delete", params: { id } },
+      default: { method: "agents.set_default", params: { id } },
+    }[action];
+    try {
+      const result = await sdk.invoke(operation.method, operation.params) as { success?: boolean; id?: string };
+      if (!active()) return false;
+      if (result.success !== true || (action === "create" && result.id !== id)) throw new Error("Agent change unconfirmed");
+      const preferred = action === "create" && navigation === navigationRevision ? id : undefined;
+      const rows = await refresh(preferred, action === "rename" ? id : undefined, navigation, true);
+      if (!active()) return false;
+      const verified = rows?.find((item) => item.id === id);
+      if (!rows || (action === "delete" ? Boolean(verified) : !verified)
+        || (action === "rename" && verified?.name !== name)
+        || (action === "default" && !verified?.is_default)) throw new Error("Agent change not in verified roster");
+      return true;
+    } catch (cause) {
+      if (active()) managementError.set(cause instanceof RpcError && cause.code === -32000
+        ? "Agent management requires administrator permission."
+        : action === "default" ? "Default update unconfirmed. Refresh the directory before retrying."
+        : "Could not confirm the Agent change. Refresh the directory before retrying.");
+      return false;
+    } finally { if (active()) mutationPending.set(false); }
   }
+
+  effect(() => {
+    const rows = agents();
+    const current = selected();
+    const first = rows ? directoryRows(rows)[0] : undefined;
+    if (wide() && !loading() && !mutationPending() && first && !rows?.some((item) => item.id === current?.id)) {
+      untracked(() => { void open(first); });
+    }
+  });
 
   void refresh();
 
-  return <View class={`${PANEL_PAGE_BODY} flex-row`}>
+  return <View class={PANEL_PAGE_BODY}>
+    <If when={managementError()}><Text class="text-destructive">{managementError()}</Text></If>
+    <View class="flex-1 min-h-0 flex-row">
     <If when={wide() || !compactDetail()}><PaneFrame role="navigation" label={label("智能体目录", "Agent directory")} class={`flex flex-col gap-2 p-3 ${wide() ? "w-72" : "w-full flex-1"}`}>
     <Text class="text-lg font-semibold">{label("智能体", "Agents")}</Text>
-    <Button onPress={refresh} disabled={loading()} accessibilityLabel={label("刷新智能体", "Refresh agents")}><Text>{label("刷新", "Refresh")}</Text></Button>
-    <AgentManage sdk={sdk} action="create" onChanged={(roster, id) => acceptRoster(roster, id)} />
+    <Button onPress={() => void refresh()} disabled={loading() || mutationPending()} accessibilityLabel={label("刷新智能体", "Refresh agents")}><Text>{label("刷新", "Refresh")}</Text></Button>
+    <AgentManage action="create" pending={mutationPending} mutate={mutate} />
     <If when={agents() !== null && bindings() !== null}>
       <View class="flex-row flex-wrap gap-2">{CATEGORIES.map((kind) => <Button selected={category() === kind} accessibilityState={{ selected: category() === kind }} class="selected:bg-sidebar-accent" onPress={() => category.set(kind)}><Text>{kind}</Text></Button>)}</View>
     </If>
@@ -161,7 +193,7 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     <If when={loading() && agents() === null}><Text class="text-muted-foreground">Loading agents…</Text></If>
     <If when={agents()}>{(rows) => <List each={directoryRows(rows())} keyExtractor={(agent) => agent.id}
       empty={<Text class="text-muted-foreground">{rows().length ? "No agents in this category" : "No agents"}</Text>} class="flex-1">
-      {(agent) => <NavigationRow label={`Open agent ${agent().name || agent().id}`} selected={selected()?.id === agent().id} onPress={() => { if (selected()?.id === agent().id) compactDetail.set(true); else void open(agent()); }} class="justify-start border-b border-border">
+      {(agent) => <NavigationRow label={`Open agent ${agent().name || agent().id}`} selected={selected()?.id === agent().id} onPress={() => { navigationRevision++; if (selected()?.id === agent().id) compactDetail.set(true); else void open(agent()); }} class="justify-start border-b border-border">
         <View class="flex-1 gap-1 py-2">
           <Text class="font-semibold text-foreground">{[agent().emoji, agent().name || agent().id].filter(Boolean).join(" ")}</Text>
           <If when={bindings()?.get(agent().id)?.length}><Text class="text-muted-foreground">{bindings()?.get(agent().id)?.join(" · ")}</Text></If>
@@ -172,20 +204,19 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       </NavigationRow>}
     </List>}</If>
     <If when={agents()}>{(roster) => <View class="mt-auto border-t border-border pt-3"><Text class="text-sm text-muted-foreground">{label("默认智能体", "Default agent")}</Text>
-      <Button disabled={loading() || defaultBusy()} accessibilityLabel={label("更改默认智能体", "Change default agent")} onPress={() => defaultMenu.set(!defaultMenu())}>
+      <Button disabled={loading() || mutationPending() || roster().length === 0} accessibilityLabel={label("更改默认智能体", "Change default agent")} onPress={() => defaultMenu.set(!defaultMenu())}>
         <Text>{roster().find((item) => item.id === defaultAgent())?.name || defaultAgent() || label("选择", "Choose")}</Text>
       </Button>
-      <If when={managementError()}><Text class="text-destructive">{managementError()}</Text></If>
-      <If when={defaultMenu()}><Scroll class="h-40">{roster().map((item) => <Button disabled={loading() || defaultBusy() || defaultAgent() === item.id} accessibilityLabel={`Set ${item.name || item.id} as default`} onPress={() => { defaultMenu.set(false); void setDefault(item.id); }}><Text>{item.name || item.id}</Text></Button>)}</Scroll></If>
+      <If when={defaultMenu()}><Scroll class="h-40">{roster().map((item) => <Button disabled={loading() || mutationPending() || defaultAgent() === item.id} accessibilityLabel={`Set ${item.name || item.id} as default`} onPress={() => { defaultMenu.set(false); void mutate({ action: "default", id: item.id }); }}><Text>{item.name || item.id}</Text></Button>)}</Scroll></If>
     </View>}</If>
   </PaneFrame></If>
     <Each of={selected() ? [selected()!] : []} key={(agent) => agent.id}>{(agent) => <If when={wide() || compactDetail()}><PaneFrame role="detail" label={label("智能体详情", "Agent details")} testID="agent-detail-pane" class="flex-1 gap-3 p-4">
       <View class="flex-row items-center gap-3">
-        <If when={!wide()}><Button onPress={() => compactDetail.set(false)}><Text>{label("返回目录", "All agents")}</Text></Button></If>
+        <If when={!wide()}><Button onPress={() => { navigationRevision++; compactDetail.set(false); }}><Text>{label("返回目录", "All agents")}</Text></Button></If>
         <Text class="flex-1 text-lg font-semibold text-foreground">{detail()?.definition.name || agent().name || agent().id}</Text>
       </View>
-      <If when={!agent().is_default}><AgentManage sdk={sdk} agent={agent()} action="delete" onChanged={(roster) => acceptRoster(roster)} /></If>
-      <PanelTabs label={label("智能体详情", "Agent details")} select={(next) => page.set(next as DetailPage)} selected={page() === "settings" ? "overview" : page()} items={[
+      <If when={!agent().is_default}><AgentManage agent={agent()} action="delete" pending={mutationPending} mutate={mutate} /></If>
+      <PanelTabs label={label("智能体详情", "Agent details")} select={(next) => { navigationRevision++; page.set(next as DetailPage); }} selected={page() === "settings" ? "overview" : page()} items={[
         { key: "overview", label: label("概览", "Overview"), accessibilityLabel: label("智能体概览", "Agent overview") },
         { key: "files", label: label("文件", "Files"), accessibilityLabel: label("智能体工作区文件", "Agent workspace files") },
         { key: "skills", label: label("技能", "Skills"), accessibilityLabel: label("智能体技能", "Agent skills") },
@@ -199,7 +230,7 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
           <Button onPress={() => openDashboard(agent(), "trace")}><Text>{label("智能体追踪", "Agent trace")}</Text></Button>
         </View>
         <If when={linkError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-        <AgentManage sdk={sdk} agent={agent()} onChanged={(roster, id) => acceptRoster(roster, id)} />
+        <AgentManage agent={agent()} pending={mutationPending} mutate={mutate} />
         <If when={detailFailed()}><Text class="text-destructive">Agent details are unavailable.</Text><Button onPress={() => void open(agent())}><Text>Retry details</Text></Button></If>
         <If when={detail() === null && !detailFailed()}><Text class="text-muted-foreground">Loading agent details…</Text></If>
         <If when={detail()}>{(record) => <View class="gap-2">
@@ -216,5 +247,6 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       <If when={page() === "channels"}><Each of={[bindingRevision()]} key={(revision) => revision}>{() => <AgentLinks sdk={sdk} agentId={agent().id} page="channels" />}</Each></If>
       <If when={page() === "teams"}><AgentLinks sdk={sdk} agentId={agent().id} page="teams" /></If>
     </PaneFrame></If>}</Each>
+    </View>
   </View>;
 }
