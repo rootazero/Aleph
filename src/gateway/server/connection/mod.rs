@@ -234,6 +234,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "cluster.deregister",
     "general_config.get",
     "general_config.update",
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     "config.reload",
     "generation_config.get",
     "generation_config.update",
@@ -420,6 +422,19 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
 
 #[cfg(test)]
 #[test]
+fn v1_mounts_the_operator_capability_settings_methods() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    use aleph_protocol::capability_settings::{LIST_METHOD, SET_METHOD};
+
+    for method in [LIST_METHOD, SET_METHOD] {
+        assert!(v1_request_mounted(&JsonRpcRequest::notification(
+            method, None
+        )));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn v1_config_requests_are_scoped_to_panel_settings() {
     use crate::gateway::protocol::JsonRpcRequest;
     use serde_json::json;
@@ -540,6 +555,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "approval.expired",
     aleph_protocol::artifact::TOPIC,
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
+    crate::capability::group::TOPIC,
     "cron.job.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
