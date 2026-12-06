@@ -2,6 +2,7 @@
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
 // already connected.
 import { expect, open, type OpenOptions, test } from "nsh/test";
+import { createAgentSettingsState } from "./modules/AgentSettings";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 
 const ENDPOINT = "https://aleph.test";
@@ -5461,6 +5462,91 @@ test("Agent settings retry preserves unrelated roster reads and fences only chan
     await app.waitFor("label:Open agent Unrelated refreshed main");
     expect(app.shows("label:Open agent Release reviewer confirmed")).toBe(true);
   } finally { release({ agents: fixture.rows() }); await Promise.all([refresh, retry]); }
+});
+
+test("Agent detail retry clears the previous failure after a successful read", async () => {
+  let reads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      const id = (params as { id: string }).id;
+      if (id === "quality" && ++reads === 1) return new FixtureRefusal("temporary detail failure", -32090);
+      return { definition: { id, name: "Release reviewer" }, file_count: 0 };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Retry details");
+  await app.press("Retry details");
+  await app.waitFor("label:Agent name");
+  expect(app.shows("Retry details")).toBe(false);
+  expect(app.shows("Agent details are unavailable.")).toBe(false);
+});
+
+test("Agent settings ordinary delayed detail rebases baseline without replacing dirty fields", async () => {
+  const state = createAgentSettingsState({
+    sdk: { active: () => true, invoke: async () => null },
+    active: () => true,
+    definition: { id: "quality", name: "Release reviewer", identity: { emoji: "A", description: "Old description" }, model: { provider: "old", model: "old" }, allowed_users: ["old"] },
+    options: { catalog: async () => [], principals: async () => [] },
+    beginWrite: () => true, endWrite: () => {}, onConfirmed: () => {},
+  });
+  let release!: (value: ReturnType<typeof state.baseline>) => void;
+  const pending = new Promise<ReturnType<typeof state.baseline>>((resolve) => { release = resolve; });
+  const read = pending.then((definition) => state.acceptDefinition(definition, state.patch()));
+  state.name.set("Release reviewer draft");
+  state.emoji.set("Draft emoji");
+  state.selectedModel.set(null);
+  state.users.set([]);
+  release({ id: "quality", name: "Fresh name", identity: { emoji: "Fresh emoji", description: "Fresh description" }, model: { provider: "new", model: "new" }, allowed_users: ["new"] });
+  await read;
+  expect(state.name()).toBe("Release reviewer draft");
+  expect(state.emoji()).toBe("Draft emoji");
+  expect(state.description()).toBe("Fresh description");
+  expect(state.users()).toEqual([]);
+  expect(state.modelChecked(null)).toBe(true);
+  expect(state.baseline().name).toBe("Fresh name");
+  // Confirmed writes retain full replacement semantics, including omissions.
+  state.acceptDefinition({ id: "quality" });
+  expect(state.name()).toBe("");
+  expect(state.users()).toEqual([]);
+  expect(state.modelChecked(null)).toBe(true);
+});
+
+for (const staleDenial of [false, true]) test(`Agent directory ${staleDenial ? "honors authorization denial" : "preserves settings"} when a pre-write roster read fails`, async () => {
+  let hold = false;
+  let releaseList!: (value: unknown) => void;
+  let releaseWrite!: () => void;
+  const list = new Promise((resolve) => { releaseList = resolve; });
+  const write = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  let name = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => hold ? list : { agents: fixture.rows() },
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name }, file_count: 0 }),
+    "agents.update": async (params) => { await write; name = (params as { patch: { name: string } }).patch.name; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " confirmed");
+  hold = true;
+  const refresh = app.press("label:Refresh agents");
+  let save: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    save = app.press("Save Agent settings");
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    releaseList(new FixtureRefusal("roster failed", staleDenial ? -32000 : -32090));
+    await refresh;
+    if (staleDenial) await app.waitFor("Agent directory is unavailable.");
+    else expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+    releaseWrite(); await save;
+    if (!staleDenial) {
+      await app.waitFor("Agent settings saved.");
+      expect(app.value("label:Agent name")).toBe("Release reviewer confirmed");
+      // A newer independent failed read retains the established clearing contract.
+      await app.press("label:Refresh agents");
+      await app.waitFor("Agent directory is unavailable.");
+    }
+  } finally { releaseList(null); releaseWrite(); await Promise.all([refresh, save]); }
 });
 
 test("Agent settings clears model and users from the complete Core definition", async () => {
