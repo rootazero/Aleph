@@ -61,6 +61,7 @@ export type Prefs = {
   appearance: Appearance;
   diffViewMode: DiffViewMode;
   workspaceWidth: number | null;
+  typingSpeed: number;
   keybindings: Record<string, Binding>;
   stored: string;
   repair: "corrupt" | "unknown_version" | null;

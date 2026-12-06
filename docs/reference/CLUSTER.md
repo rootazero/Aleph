@@ -184,8 +184,7 @@ aleph-server node \
 > 名字唯一命中,于是这几行**一条都删不掉**,operator 只能去改数据库。既有舰队若已被污染,
 > 登记会**报错并要求先按 id 删重复**,而不是再加一行。
 
-Panel 入口:设置 → **服务与集群 → Aleph 集群 → + Enroll**。Panel 拿到 `node_id` 后
-展示的是**要在目标机器上跑的那条命令**,不是 token。
+Panel 入口为设置 → 服务与集群 → 集群节点 → 登记节点。输入工作节点可访问的 `ws://` 或 `wss://` 中心地址后，Panel 用登记 ID 对应的节点名称生成 POSIX Shell 或 PowerShell 命令。客户端会在中心地址后附加 `/ws`。浏览器与本地 Desktop IPC 连接需要手动填写中心地址。 / In Panel, open Settings → Network & Cluster → Cluster nodes → Enroll node. Enter the `ws://` or `wss://` center address reachable from the worker. Panel uses the node name associated with the returned registration ID to generate a POSIX shell or PowerShell command. The node client appends `/ws` to the address. Enter the center address manually when Panel connects through Web or local Desktop IPC.
 
 ### 注销 — `cluster.deregister`,且**注销是粘的**
 

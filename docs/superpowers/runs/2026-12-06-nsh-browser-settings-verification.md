@@ -1,5 +1,7 @@
 # NSH Browser settings verification / NSH 浏览器设置验收
 
+本页保留 Linux 验收记录。独立的 macOS 构建和基线见另一份记录。 / This page preserves the Linux verification record. The independent macOS run used a separate build and baseline. [macOS 验收 / macOS verification](2026-12-06-nsh-browser-settings-verification-macos.md)
+
 ## Scope / 范围
 
 The UI comparison uses the Tauri Panel at `4cc118298` to identify the settings and interactions to restore. The execution comparison uses the pre-change NSH Web package at `41a93bd5931708ff209d44cde9665f10564db8e7` and the restored NSH package. The [design](../specs/2026-12-06-nsh-browser-settings-restoration-design.md#gap-analysis--差距分析) maps the Tauri settings, Noop settings groups and NSH Gallery inputs to the shared Aleph Settings shell.

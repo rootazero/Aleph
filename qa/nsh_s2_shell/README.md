@@ -63,6 +63,10 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
+## Execution, Workspaces, and Network / 执行、工作区与网络
+
+Use `settings_native.py` on a signed-in macOS desktop for all three settings routes over Desktop IPC. Use `run.py --web-only --preview-bookmarks --execution-settings` for the Web execution save and readback. The `tls_query_handoff.py --workspace-settings` and `--network-settings` cases exercise authenticated Web at 390 and 1100 px. / 在已登录的 macOS 桌面运行 `settings_native.py`，通过 Desktop IPC 验证三个设置页。使用 `run.py --web-only --preview-bookmarks --execution-settings` 验证 Web 执行设置保存和回读。通过 `tls_query_handoff.py --workspace-settings` 和 `--network-settings` 验证 390 和 1100 px 下的已认证 Web 页面。 [复跑命令与测量 / Replay and measurements](../../docs/superpowers/runs/2026-12-06-nsh-panel-execution-workspace-network-verification.md)
+
 ## Channels and Discord Web settings / 频道与 Discord Web 设置
 
 Run both routes at 1100 px and 390 px against a local `aleph-server`, published NSH Web assets, and Chrome. The temporary Gateway uses its own TLS certificate, config and vault. Webhook exercises creation, secret and configuration readback after reload, pairing display, and deletion with confirmation. Discord exercises refusal of an invalid token and a server lookup on an instance that has not started.

@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "capabilities": {
+    "clipboard": true,
     "picker": true,
     "webview": { "hosts": [], "runtimeOrigin": true },
     "host": [
@@ -15,6 +16,8 @@
       "aleph.viewer.begin", "aleph.viewer.request", "aleph.viewer.stream",
       "aleph.viewer.authenticated", "aleph.viewer.stop",
       "aleph.downloadArtifact",
+      "aleph.saveMemoryExport",
+      "aleph.saveCanvasExport",
       "aleph.voice.availability", "aleph.voice.capture", "aleph.voice.finish", "aleph.voice.cancel",
       "aleph.voice.vadReply", "aleph.voice.play", "aleph.voice.stop"
     ],

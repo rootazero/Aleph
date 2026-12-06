@@ -5,6 +5,7 @@ import type { DashboardSection, PanelRoute, PanelSdk } from "../shell/sdk";
 import { AgentTrace } from "./AgentTrace";
 import { Extensions } from "./Extensions";
 import { DashboardMetrics } from "./DashboardMetrics";
+import { MemoryExport } from "./MemoryExport";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
@@ -93,6 +94,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
               <If when={latency() !== null}><Text class="text-muted-foreground">Gateway round trip · {latency()} ms</Text></If>
             </View>
             <DashboardMetrics sdk={sdk} />
+            <MemoryExport sdk={sdk} />
             <View class="flex-row flex-wrap gap-2">
               <Button onPress={() => openSection("runtimes")}><Text>Open runtimes</Text></Button>
               <Button onPress={() => openSection("jobs")}><Text>Open scheduled jobs</Text></Button>

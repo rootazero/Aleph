@@ -108,6 +108,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "system.info",
     "memory.stats",
+    aleph_protocol::capability_settings::LIST_METHOD,
+    aleph_protocol::capability_settings::SET_METHOD,
     "memory_config.summary",
     "memory_config.get",
     "memory_config.update",
@@ -229,8 +231,6 @@ pub(super) const V1_METHODS: &[&str] = &[
     "extensions.uninstall",
     "browser_config.get",
     "browser_config.update",
-    aleph_protocol::capability_settings::LIST_METHOD,
-    aleph_protocol::capability_settings::SET_METHOD,
     "environments.list",
     "cluster.enroll",
     "cluster.deregister",
@@ -286,7 +286,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "acp.create",
     "acp.update",
     "acp.delete",
+    "acp.set_enabled",
     "acp.test",
+    "acp.presets_meta",
     "acp.sessions.list",
     "acp.sessions.cancel",
     "acp.sessions.shutdown",
@@ -501,6 +503,29 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
 
 #[cfg(test)]
 #[test]
+fn v1_acp_settings_mount_admin_read_and_idempotent_write() {
+    use crate::gateway::lane::Lane;
+    use crate::gateway::method_admin::method_requires_admin;
+    use crate::gateway::protocol::JsonRpcRequest;
+    use aleph_protocol::capability_settings::{LIST_METHOD, SET_METHOD};
+    use serde_json::json;
+
+    for method in ["acp.presets_meta", LIST_METHOD] {
+        let request = JsonRpcRequest::with_id(method, None, json!(1));
+        assert!(v1_request_mounted(&request), "{method}");
+        assert!(method_requires_admin(method), "{method}");
+        assert_eq!(Lane::for_method(method), Lane::Query, "{method}");
+    }
+    for method in ["acp.set_enabled", SET_METHOD] {
+        let request = JsonRpcRequest::with_id(method, None, json!(2));
+        assert!(v1_request_mounted(&request), "{method}");
+        assert!(method_requires_admin(method), "{method}");
+        assert!(Lane::for_method(method).needs_idempotency(), "{method}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
     use crate::gateway::protocol::JsonRpcRequest;
     use serde_json::json;
@@ -567,6 +592,9 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::canvas::TOPIC,
     aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC,
     "acp.sessions.changed",
+    "workspace.changed",
+    "node.connected",
+    "node.disconnected",
     "memory.reembed.progress",
     "memory.reembed.completed",
     "connection.warning",

@@ -55,6 +55,10 @@ impl ManagerFixture {
         }
     }
 
+    pub(crate) fn block_config_writes(&self) {
+        std::fs::create_dir(self.handle.provider.config_path.with_extension("json.tmp")).unwrap();
+    }
+
     /// Admit an already connected session without launching a provider binary.
     pub(crate) fn connect(&self, id: &str, timeout: Duration) -> BindingFixture {
         self.connect_with_access(id, timeout, &PluginAccess::global())
@@ -242,6 +246,26 @@ async fn persisted_definition_can_be_added_and_replaced_while_cold() {
         .unwrap();
     assert!(!persisted.servers["new"].auto_start);
     assert!(manager.handle.get_binding("new").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn persisted_replacement_failure_keeps_old_definition() {
+    let config = server_config("configured");
+    let manager = ManagerFixture::new([]);
+    manager.handle.add_server(config.clone()).await.unwrap();
+    let old_binding = manager.connect("configured", Duration::from_secs(1));
+    let path = &manager.handle.provider.config_path;
+    std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+
+    assert!(manager
+        .handle
+        .add_server(config.with_auto_start(false))
+        .await
+        .is_err());
+    let binding = manager.handle.provider.binding("configured").unwrap();
+    assert_eq!(binding.key(), old_binding.binding.key());
+    assert!(manager.handle.list_server_configs().await.unwrap()[0].auto_start);
+    assert!(McpPersistentConfig::load(path).await.unwrap().servers["configured"].auto_start);
 }
 
 #[tokio::test]

@@ -19,23 +19,26 @@ import { Teams } from "../modules/Teams";
 import { Terminal } from "../modules/Terminal";
 import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
-import { CommandPalette } from "./CommandPalette";
-import { bindCommands, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands } from "./commands";
+import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
+import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
+import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
-import { PANEL_CONTENT, PanelWorkspace, tabLabel, windowTopColors } from "./panelLook";
+import { PanelWorkspace, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
+import { PaneFrame } from "./PanelChrome";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
-import type { LayoutSave, PanelTab, PanelView, Slot } from "./view";
+import { localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
@@ -76,6 +79,17 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
     ? { timeout: VOICE_CAPTURE_HOST_TIMEOUT_MS } : undefined));
 
 export function Shell() {
+  type FilterLocation = "module" | "settings" | "navigation";
+  const mountedFilters = new Map<FilterLocation, () => boolean>();
+  const registerFilter = (location: FilterLocation): FilterFocusRegistration => (focus) => {
+    mountedFilters.set(location, focus);
+    return () => {
+      if (mountedFilters.get(location) === focus) mountedFilters.delete(location);
+    };
+  };
+  const moduleFilter = registerFilter("module");
+  const settingsFilter = registerFilter("settings");
+  const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
   const generation = signal(0);
   let alertModel = new AlertModel();
@@ -85,14 +99,16 @@ export function Shell() {
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
   const gatewayLanguage = signal<string | null>(null);
-  let languageRevision = 0;
   const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
+  const general = createGatewayGeneral(chinese, (language) => gatewayLanguage.set(language));
+  cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
+  const typingSpeedDraft = signal<number | null>(null);
+  const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
-  const paletteOpen = signal(false);
   const readerMode = signal(false);
   const chatSidebarOpen = signal(true);
   // Commands the mounted module registered (already prefixed with its key).
@@ -108,16 +124,17 @@ export function Shell() {
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
+  let workspaceEditor = createWorkspaceEditor();
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
     reembed.clear();
-    gatewayLanguage.set(null);
     intents.clear();
     observationPositions.clear();
     sendUnknown.set(false);
+    workspaceEditor = createWorkspaceEditor();
     identity = null;
   };
   // The snapshot and storage key the current view was made from.
@@ -257,15 +274,6 @@ export function Shell() {
     if (projected && projected.stored !== stored) saveLayout(key, projected.stored);
   };
 
-  function loadLanguage() {
-    const revision = ++languageRevision;
-    void rpc("general_config.get", {}).then((result) => {
-      if (languageRevision !== revision) return;
-      const language = (result as { language?: unknown } | null)?.language;
-      gatewayLanguage.set(typeof language === "string" ? language : null);
-    }, () => {});
-  }
-
   const applyConnection = (state: unknown) => {
     const next = readConnection(state) ?? { ...INITIAL, state: "unavailable" } as const;
     const changed = connectionChanged(connection(), next);
@@ -273,14 +281,14 @@ export function Shell() {
       if (changed) {
         pendingSend?.(true);
         if (identity) reembed.interrupt();
-        if (!identity || (next.endpoint && next.endpoint !== identity.endpoint)) clearContinuity();
+        const sameTarget = identity !== null
+          && (!next.endpoint || next.endpoint === identity.endpoint)
+          && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
+        if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
-          if (next.subject !== identity?.subject || next.endpoint !== identity?.endpoint) clearContinuity();
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
-        languageRevision += 1;
-        gatewayLanguage.set(null);
         layoutSave.set("idle");
         alertModel = new AlertModel();
         alerts.set([]);
@@ -290,16 +298,17 @@ export function Shell() {
         webRoute.set(null);
         view.set(null);
         notice.set(null);
-        settingsSection.set(null);
+        const section = settingsSection();
+        if (!sameTarget || (section !== "network" && section !== "workspaces")) settingsSection.set(null);
       }
       connection.set(next);
+      if (changed) general.connect(settingsSdk());
     });
     for (const listener of [...listeners]) listener(next);
-    if (changed && next.state === "connected") {
-      void load(generation());
-      loadLanguage();
-    }
+    if (changed && next.state === "connected") void load(generation());
   };
+
+  const settingsSdk = () => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null;
 
   const edit = (change: (stored: string) => string | null | undefined) => {
     const current = view();
@@ -441,6 +450,11 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const resetAppearance = () => {
+    const current = prefs();
+    if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
+  };
+
   const themePicker = {
     mode: () => prefs()?.appearance.mode ?? "system" as const,
     material: () => prefs()?.appearance.material,
@@ -459,6 +473,14 @@ export function Shell() {
     const current = prefs();
     if (!current || current.workspaceWidth === width) return;
     keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
+  };
+  const changeTypingSpeed = (speed: number) => {
+    const current = prefs();
+    if (current && current.typingSpeed !== speed) {
+      const stored = PanelModel.setTypingSpeed(current.stored, speed);
+      if (stored) keepPrefs(stored);
+    }
+    typingSpeedDraft.set(null);
   };
 
   // A stored form that needed repair is written back, but the Panel shows
@@ -509,28 +531,52 @@ export function Shell() {
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
     if (phoneOverlay() === overlay) return;
+    const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
-    if (platform.os === "web" && host.available()) {
+    if (!moreOverSettings && platform.os === "web" && host.available()) {
       navigateWeb(overlay ? { overlay } : { section: null }, replace);
     }
   }
 
-  const changeBinding = (id: string, binding: Binding | null) => {
+  let moreTrigger: ViewRef | undefined;
+  function closeMore() {
+    showPhoneOverlay(null);
+    requestAnimationFrame(() => {
+      if (phoneOverlay() === null) moreTrigger?.focus();
+    });
+  }
+
+  const changeBinding = (id: string, binding: Binding | null): BindingProblem | null => {
     const current = prefs();
-    if (!current) return;
+    if (!current) return "invalid";
+    if (binding && binding !== "cleared") {
+      const problem = validateBinding(id, binding.key, keys());
+      if (problem) return problem;
+    }
     const stored = PanelModel.setBinding(current.stored, id, binding);
-    if (stored) keepPrefs(stored);
+    if (!stored) return "invalid";
+    keepPrefs(stored);
+    return null;
   };
 
-  const commands = computed<Command[]>(() => [
+  const focusFilter = () => {
+    if (readerMode() || phoneOverlay() !== null) return;
+    if (settingsOpen()) {
+      mountedFilters.get("settings")?.();
+      return;
+    }
+    if (!mountedFilters.get("module")?.()) mountedFilters.get("navigation")?.();
+  };
+  const reconnect = () => {
+    if (host.available()) void host.call("aleph.connect", null);
+  };
+  const commands = computed<CommandSpec[]>(() => [
     ...shellCommands(
       {
-        palette: () => paletteOpen.update((open) => !open),
+        focusFilter,
         settings: toggleSettings,
         toggleScheme: () => void changeAppearance("mode", colorScheme() === "dark" ? "light" : "dark"),
-        reconnect: () => {
-          if (host.available()) void host.call("aleph.connect", null);
-        },
+        reconnect,
         openSlot: (index) => {
           const live = (view()?.slots ?? []).filter((slot) => slot.state === "live");
           const slot = live[index];
@@ -538,9 +584,10 @@ export function Shell() {
         },
       },
       platform.os === "web",
+      chinese(),
     ),
     ...menuCommands(view(), openModule),
-    ...moduleCommands().map((command) => ({ ...command, group: "module" as const })),
+    ...moduleCommands(),
   ]);
   // Keys resolve over the live commands and the module commands seen
   // earlier, once, so Settings and the bound keys agree on every conflict.
@@ -555,12 +602,10 @@ export function Shell() {
     return current ? resolveKeys(keyedCommands(), current.stored) : [];
   });
   const labelOf = (id: string) => keyedCommands().find((command) => command.id === id)?.label ?? id;
-  const keyOf = (id: string) => {
-    const entry = keys().find((candidate) => candidate.id === id);
-    return entry?.key && !entry.problem && !keyFailures().has(id) ? entry.key : null;
-  };
-  // Rebind whenever the commands or the user's keys change.
+  const activeRecorder = signal<string | null>(null);
+  // A recording session owns the app keymap, including its Save and Cancel controls.
   effect(() => {
+    if (activeRecorder()) return;
     const bound = bindCommands(commands(), keys());
     keyFailures.set(bound.failures);
     return () => bound.unbind();
@@ -684,8 +729,7 @@ export function Shell() {
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
-    const tab = active && tabOf(active);
-    return tab && active !== CHAT ? tabLabel(tab.key, tab.label, chinese()) : undefined;
+    return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
   };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
@@ -705,7 +749,8 @@ export function Shell() {
           class="flex-1 flex-row bg-background"
         >
           <If when={showWorkbenchSidebar()}>
-            <ChatSidebar view={view} chinese={chinese} navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
+            <ChatSidebar view={view} chinese={chinese} density={() => current().density}
+              navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
@@ -713,9 +758,10 @@ export function Shell() {
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
                 <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                  density={() => current().density} chinese={chinese} onOpen={openModule} />
+                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
               }>
-                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection} />
+                <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
+                  density={() => current().density} registerFilterFocus={settingsFilter} />
               </If>
             </ChatSidebar>
           </If>
@@ -728,14 +774,17 @@ export function Shell() {
               density={() => current().density}
               chinese={chinese}
               onOpen={openModule}
+              registerFilterFocus={navigationFilter}
               onSettings={toggleSettings}
               theme={themePicker}
               onMore={() => showPhoneOverlay("more")}
+              moreOpen={() => phoneOverlay() === "more"}
+              moreTriggerRef={(ref) => { moreTrigger = ref; }}
               pendingApprovals={phoneApprovalCount}
               onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
-          <View class={PANEL_CONTENT}>
+          <PaneFrame role="main" testID="panel-main-pane">
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -752,6 +801,7 @@ export function Shell() {
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
+                          typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -766,16 +816,17 @@ export function Shell() {
                 section={() => item().section}
                 chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
+                registerFilterFocus={settingsFilter}
                 openSection={selectSettingsSection}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
-                onResetAppearance={() => {
-                  const current = prefs();
-                  if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
-                }}
+                resetAppearance={resetAppearance}
                 onDiffViewMode={changeDiffViewMode}
+                typingSpeed={typingSpeed}
+                previewTypingSpeed={typingSpeedDraft.set}
+                onTypingSpeed={changeTypingSpeed}
                 view={view}
                 onMove={(key, forward) => edit((stored) => PanelModel.moveTab(stored, key, forward))}
                 onHidden={(key, hidden) => edit((stored) => PanelModel.setHidden(stored, key, hidden))}
@@ -789,14 +840,15 @@ export function Shell() {
                 }
                 labelOf={labelOf}
                 onBinding={changeBinding}
-                gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
+                activeRecorder={activeRecorder} onRecord={activeRecorder.set}
+                gatewaySdk={settingsSdk}
+                gatewayConnection={connection}
+                workspaceEditor={workspaceEditor}
+                gatewayGeneral={general}
+                onReconnect={reconnect}
                 reembed={reembed}
                 layoutSave={layoutSave}
                 onRetryLayout={retryLayout}
-                onGatewayLanguage={(language) => {
-                  languageRevision += 1;
-                  gatewayLanguage.set(language);
-                }}
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
@@ -808,10 +860,12 @@ export function Shell() {
               />}
               </Each>
             </If>
-          </View>
+          </PaneFrame>
           <If when={phoneOverlay() === "more" && !readerMode()}>
-            <MoreDrawer view={view} chinese={chinese} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
-              pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
+            <MoreDrawer view={view} chinese={chinese} density={() => current().density} navigate={openModule}
+              settingsOpen={settingsOpen} openSettings={() => { if (settingsOpen()) closeMore(); else setSettingsOpen(true); }}
+              openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount}
+              alertCount={() => alerts().length} close={closeMore} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
@@ -823,9 +877,6 @@ export function Shell() {
                   close={() => showPhoneOverlay(null)} />}
               </Each>
             )}
-          </If>
-          <If when={paletteOpen()}>
-            <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />
           </If>
         </View>
       )}
@@ -843,10 +894,12 @@ function ModuleSlot(props: {
   diffViewMode: () => Prefs["diffViewMode"];
   workspaceWidth: () => number | null;
   changeWorkspaceWidth: (width: number | null) => void;
+  typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  registerFilterFocus: FilterFocusRegistration;
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
@@ -862,15 +915,16 @@ function ModuleSlot(props: {
     </View>;
   }
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
-    ? <PanelWorkspace title={() => tabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
+    ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
     : content;
   switch (slot.key) {
     case OVERVIEW:
       return workspace(<Overview sdk={sdk} route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
-      return workspace(<Sessions sdk={sdk} chinese={props.chinese} />);
+      return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
-      return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
+      return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
+        diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();

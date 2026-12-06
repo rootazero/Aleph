@@ -49,6 +49,7 @@ class FixtureRefusal {
 function gateway(answers: Answers = {}) {
   const methods: Answers = {
     health: () => ({ status: "healthy" }),
+    "general_config.get": () => ({ language: null }),
     "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 }),
     "teams.list": () => ({ teams: [] }),
     "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }], default_id: "main" }),
@@ -1008,6 +1009,18 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   const footerFrame = app.layout(trigger);
   expect(sidebarFrame).toBeDefined();
   expect(footerFrame).toBeDefined();
+  const main = "id:panel-main-pane";
+  const mainFrame = app.layout(main);
+  expect(mainFrame).toBeDefined();
+  expect(app.accessibility(main)?.role).toBe("region");
+  await app.press(trigger);
+  await app.waitFor("label:More: Chat");
+  expect(app.accessibility("label:More: Chat")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:More: Chat", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("label:More: Chat");
+  await app.keyboard.press("escape");
   for (const [tab, screen] of [
     ["Overview", "Gateway: healthy"],
     ["Notes", "Browser access is unavailable for this connection."],
@@ -1020,6 +1033,7 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
     await app.waitFor(screen);
     expect(app.count(sidebar)).toBe(1);
     expect(app.layout(sidebar)).toEqual(sidebarFrame);
+    expect(app.layout(main)).toEqual(mainFrame);
     expect(app.layout(trigger)).toEqual(footerFrame);
     expect(app.shows(`label:More: ${tab}`)).toBe(false);
   }
@@ -1064,8 +1078,71 @@ test("settings opens the overview and mounts only the selected form", async () =
   expect(rpcCalls(app, "generation_providers.list_presets")).toBe(0);
   await app.press("label:Settings page: General");
   await app.waitFor("Reload configuration");
-  expect(rpcCalls(app, "general_config.get")).toBe(2);
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
   expect(app.shows("label:Settings overview")).toBe(false);
+  await app.press("Refresh general settings");
+  await app.waitUntil(() => rpcCalls(app, "general_config.get") === 2);
+});
+
+test("General applies the Gateway language before opening Settings and confirms partial reload", async () => {
+  let language: string | null = "zh-CN";
+  let denied = false;
+  const app = await openPanel({ locale: "en-US", host: { handlers: gateway({
+    "general_config.get": () => denied ? new FixtureRefusal("Permission denied") : { language },
+    "general_config.update": (params) => {
+      language = (params as { language: string | null }).language;
+      return { success: true };
+    },
+    "config.reload": () => ({ ok: false, reloaded: ["general"], failed: [{ subsystem: "providers" }] }),
+  }) } });
+  await app.waitFor("label:外观与设置");
+  expect(rpcCalls(app, "general_config.get")).toBe(1);
+  await app.press("label:外观与设置");
+  await app.press("label:设置页：常规");
+  await app.press("label:系统语言");
+  await app.waitFor("Language saved");
+  await app.waitFor("System language ✓");
+  await app.press("Reload configuration");
+  await app.waitFor("Subsystems that failed to reload providers");
+  expect(rpcCalls(app, "general_config.get")).toBe(3);
+  denied = true;
+  await app.press("Refresh general settings");
+  await app.waitFor("Permission denied");
+  expect(app.shows("System language ✓")).toBe(false);
+  expect(app.enabled("Refresh general settings")).toBe(true);
+});
+
+test("General ignores a delayed startup language from a replaced connection", async () => {
+  let finishOldRead!: () => void;
+  const held = new Promise<void>((resolve) => { finishOldRead = resolve; });
+  let reads = 0;
+  const newSubject = "new-subject";
+  const handlers = {
+    ...gateway({ "general_config.get": async () => {
+      if (++reads !== 1) return { language: "zh" };
+      await held;
+      return { language: "en" };
+    } }),
+    "aleph.connection": () => ({ ...CONNECTED, state: "disconnected", subject: null }),
+  };
+  const app = await openPanel({ locale: "en-US", storage: {
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [`aleph.panel.layout.v1:${ENDPOINT}:${newSubject}`]: OVERVIEW_LAYOUT,
+  }, host: { handlers } });
+  const first = app.host.send("aleph.connection", CONNECTED);
+  let reconnect: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => reads === 1);
+    reconnect = app.host.send("aleph.connection", { ...CONNECTED, subject: newSubject });
+    await app.waitFor("label:外观与设置");
+    expect(reads).toBe(2);
+  } finally {
+    finishOldRead();
+    await Promise.all([first, reconnect]);
+  }
+  await app.press("label:外观与设置");
+  await app.press("label:设置页：常规");
+  await app.waitFor("简体中文 ✓");
 });
 
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
@@ -1204,7 +1281,7 @@ test("settings appearance keeps Glass and material independent", async () => {
   await web.press("label:Material aurora");
   await web.waitFor("Light ✓");
   expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
-  await web.waitFor("Appearance preview");
+  await web.waitFor("Live preview");
   await web.press("label:Chat diff layout unified");
   await web.press("Reset appearance");
   await web.waitFor("System ✓");
@@ -1288,7 +1365,9 @@ test("Settings confirms Gateway reply delivery and clears the value on denied re
   await app.press("Complete reply");
   await app.waitFor("Reply delivery saved.");
   await app.waitFor("Current mode: Complete reply");
-  expect(rpcParams(app, "behavior_config.update")).toEqual([{ output_mode: "instant" }]);
+  const updates = rpcParams(app, "behavior_config.update") as { output_mode: string; idempotency_key: string }[];
+  expect(updates.map((update) => update.output_mode)).toEqual(["instant"]);
+  expect(updates[0].idempotency_key.length > 0).toBe(true);
   expect(rpcCalls(app, "behavior_config.get")).toBe(2);
   denied = true;
   await app.press("Refresh reply delivery");
@@ -1630,13 +1709,64 @@ test("Settings sends only the changed execution limit and shows the Core restart
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Execution");
-  await app.press("Configure execution limits");
   await app.waitFor("label:Timeout in seconds");
+  await app.waitFor("1 min 30 sec");
   await app.type("label:Timeout in seconds", "5");
   await app.press("Save execution limits");
   await app.waitFor("Execution limits saved. The Gateway requires a restart.");
   expect(rpcParams(app, "execution_config.update")).toEqual([{ default_timeout_secs: 905 }]);
   expect(rpcCalls(app, "execution_config.get")).toBe(2);
+});
+
+test("Settings execution validates both ranges and can retry failed readback", async () => {
+  let limits = { default_timeout_secs: 90, max_iterations: 40 };
+  let failRead = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "execution_config.get": () => failRead ? null : limits,
+    "execution_config.update": (params) => {
+      limits = { ...limits, ...(params as Partial<typeof limits>) };
+      return { success: true, reload_impact: { kind: "hot" } };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Execution");
+  const timeout = "label:Timeout in seconds";
+  const iterations = "label:Maximum iterations";
+  await app.waitFor(timeout);
+  const enter = async (field: string, value: string) => {
+    await app.clear(field);
+    await app.type(field, value);
+  };
+  await app.press("Save execution limits");
+  for (const [field, values, original, error] of [
+    [timeout, ["59", "604801", "90.5"], "90", "Enter a whole number from 60 to 604800 seconds."],
+    [iterations, ["4", "10001"], "40", "Enter a whole number from 5 to 10000."],
+  ] as const) {
+    for (const value of values) {
+      await enter(field, value);
+      await app.press("Save execution limits");
+      await app.waitFor(error);
+    }
+    await enter(field, original);
+  }
+  expect(rpcCalls(app, "execution_config.update")).toBe(0);
+  await enter(timeout, "60");
+  await enter(iterations, "5");
+  await app.press("Save execution limits");
+  await app.waitFor("Execution limits saved.");
+  await enter(timeout, "604800");
+  await enter(iterations, "10000");
+  failRead = true;
+  await app.press("Save execution limits");
+  await app.waitFor("The Gateway acknowledged the change. Reload to confirm the execution limits.");
+  expect(rpcParams(app, "execution_config.update")).toEqual([
+    { default_timeout_secs: 60, max_iterations: 5 },
+    { default_timeout_secs: 604800, max_iterations: 10000 },
+  ]);
+  failRead = false;
+  await app.press("Reload execution limits");
+  await app.waitFor("7 days");
+  expect(rpcCalls(app, "execution_config.update")).toBe(2);
 });
 
 test("Session history uses scoped summaries, pages, and submitted filters", async () => {
@@ -1828,11 +1958,86 @@ test("Gateway ACP shows test refusal without changing the saved harness", async 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: ACP");
-  await app.press("label:Open ACP harness fixture-acp");
-  await app.press("Test saved harness");
+  await app.waitFor("Fixture ACP");
+  await app.press("Check Availability");
   await app.waitFor("Fixture ACP test refused");
   expect(rpcParams(app, "acp.test")).toHaveLength(1);
-  expect(app.shows("Fixture ACP · Available")).toBe(true);
+  expect(app.shows("fixture-acp · Available")).toBe(true);
+});
+
+test("Gateway ACP narrow directory keeps live adapters while a restart is pending", async () => {
+  const enabled = {
+    id: "acp:native", kind: "acp", category: "ACP", label: "ACP", origin: "Aleph", aliases: [],
+    configured_enabled: false, effective_enabled: true, runtime_state: "restart_required", editable: true, revision: "1",
+  };
+  const harness = { id: "fixture-acp", display_name: "Fixture ACP", executable: "fixture-acp", available: true,
+    enabled: true, config: { executable: "fixture-acp", args: [], timeout_seconds: 30, enabled: true } };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "capabilities.settings.list": () => ({ items: [enabled] }),
+      "acp.presets_meta": () => [{ id: "fixture-preset", display_name: "Fixture preset", executable: "preset", default_mode: "native_acp" }],
+      "acp.list": () => [harness],
+      "acp.get": () => harness,
+      "acp.set_enabled": (params) => {
+        const { enabled } = params as { enabled: boolean };
+        harness.enabled = enabled;
+        harness.config.enabled = enabled;
+        return { success: true };
+      },
+    }),
+    "aleph.initialRoute": () => ({ settings: "acp" }),
+  } } });
+  await app.waitFor("ACP is still running. Restart the Gateway to disable it.");
+  await app.waitFor("Fixture preset");
+  await app.waitFor("Fixture ACP");
+  expect(app.shows("Check Availability")).toBe(false);
+  await app.press("label:Fixture ACP · Enabled");
+  await app.waitFor("Check Availability");
+  await app.press("label:Enable harness");
+  await app.waitUntil(() => rpcCalls(app, "acp.list") === 2);
+  await app.press("Back to list");
+  await app.waitFor("Fixture preset");
+  const [{ idempotency_key, ...params }] = rpcParams(app, "acp.set_enabled");
+  expect(params).toEqual({ id: harness.id, enabled: false });
+  expect(typeof idempotency_key).toBe("string");
+  expect(rpcCalls(app, "config.get")).toBe(0);
+});
+
+test("Gateway ACP edits canonical preset values and blocks a changed draft", async () => {
+  const config = { display_name: "Fixture ACP", args: [], default_mode: "oneshot", enabled: true,
+    trust_level: "disabled", cwd: "/work/fixture ", env: { " KEY ": " value " } };
+  const row = { id: "fixture-acp", display_name: "Fixture ACP", preset: "fixture-acp", available: true, enabled: true };
+  let canonical = { ...row, config };
+  const app = await openPanel({ host: { handlers: gateway({
+    "config.get": () => ({ enabled: true }),
+    "acp.list": () => [{ ...row, config: { ...config, trust_level: "full", args: ["--preset"] } }],
+    "acp.get": () => canonical,
+    "acp.update": (params) => {
+      canonical = { ...row, config: (params as { config: typeof config }).config };
+      return canonical;
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: ACP");
+  await app.waitFor("Save ACP harness");
+  await app.type("label:Display name", " edited");
+  await app.press("Save ACP harness");
+  await app.waitFor("Harness saved.");
+  const [save] = rpcParams(app, "acp.update");
+  expect((save.config as typeof config).trust_level).toBe("disabled");
+  expect((save.config as typeof config).args).toEqual([]);
+  expect((save.config as typeof config).cwd).toBe(config.cwd);
+  expect((save.config as typeof config).env).toEqual(config.env);
+  expect((save.config as Record<string, unknown>).executable).toBe(undefined);
+
+  await app.type("label:Display name", " local draft");
+  canonical = { ...canonical, config: { ...canonical.config, display_name: "Changed elsewhere" } };
+  await app.host.send("aleph.event", { topic: "config.changed", data: { section: "acp" } });
+  await app.waitFor("This harness changed in Gateway. Review the current configuration before saving.");
+  expect(rpcCalls(app, "acp.update")).toBe(1);
+  await app.press("Discard draft and load current configuration");
+  await app.waitFor("Save ACP harness");
+  expect(app.shows("This harness changed in Gateway. Review the current configuration before saving.")).toBe(false);
 });
 
 const browserSettings = {
@@ -1850,27 +2055,24 @@ async function openBrowserSettings(answers: Answers) {
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Browser");
-  await app.waitFor("label:Navigation timeout (seconds)");
+  await app.waitFor("label:Navigation timeout");
   return app;
 }
 
 test("Gateway Browser reads on entry and opens the shared runtime workspace", async () => {
-  let inventoryReads = 0;
   const app = await openBrowserSettings({
-    "runtimes.list": () => ++inventoryReads === 1 ? new FixtureRefusal("Fixture inventory unavailable") : ({ runtimes: [
+    "runtimes.list": () => ({ runtimes: [
       { name: "fnm", status: "missing", supported_on_current_os: false },
       { name: "node", status: "ready", supported_on_current_os: true },
       { name: "playwright-cli", status: "ready", supported_on_current_os: true },
     ] }),
   });
-  await app.waitFor("text:Runtime status unavailable. Fixture inventory unavailable");
+  await app.waitFor("text:Browser runtimes unsupported on this Gateway: fnm");
   expect(rpcCalls(app, "browser_config.get")).toBe(1);
   expect(rpcCalls(app, "runtimes.list")).toBe(1);
-  await app.press("Refresh browser settings");
-  await app.waitFor("text:Browser runtimes unsupported on this OS: fnm");
-  await app.press("Manage runtimes");
-  await app.waitFor("label:Navigation timeout (seconds)", { state: "gone" });
-  await app.waitUntil(() => rpcCalls(app, "runtimes.list") === 3);
+  await app.press("Open Runtimes");
+  await app.waitFor("label:Navigation timeout", { state: "gone" });
+  await app.waitUntil(() => rpcCalls(app, "runtimes.list") === 2);
 });
 
 test("Gateway Browser validates and saves independent field drafts", async () => {
@@ -1881,43 +2083,39 @@ test("Gateway Browser validates and saves independent field drafts", async () =>
   const app = await openBrowserSettings({
     "browser_config.get": () => ({ ...browserSettings, action_timeout_secs: 4 }),
     "browser_config.update": (raw) => {
-      const params = raw as Record<string, unknown>;
-      if (params.default_driver === "cdp") {
+      const { patch } = raw as { patch: Record<string, unknown> };
+      if (patch.default_driver === "cdp") {
         startDriver();
         return driverReceipt;
       }
-      if (params.devtools_profile === "user") return new FixtureRefusal("Fixture profile refused");
+      if (patch.devtools_profile === "user") return new FixtureRefusal("Fixture profile refused");
       return { success: true, reload_impact: { kind: "live" } };
     },
   });
-  const timeout = "label:Navigation timeout (seconds)";
-  await app.type(timeout, "");
-  await app.keyboard.press("mod+a");
-  await app.keyboard.press("backspace");
+  const timeout = "label:Navigation timeout";
+  await app.clear(timeout);
   await app.type(timeout, "0");
   await app.submit(timeout);
-  await app.waitFor("Enter a positive whole number of seconds.");
+  await app.waitFor("Enter a whole number of seconds between 5 and 300.");
   expect(rpcCalls(app, "browser_config.update")).toBe(0);
-  const pressDriver = app.press("label:CDP browser");
+  const pressDriver = app.press("label:Aleph CDP (obscura)");
   try {
     await driverStarted;
-    const action = "label:Action timeout (seconds)";
+    const action = "label:Action timeout";
     await app.type(action, "3");
     await app.submit(action);
     await app.waitFor("Saved.");
     await app.press("label:Your Chrome");
-    await app.waitFor("Fixture profile refused");
-    expect(app.accessibility("label:Your Chrome")?.checked).toBe("true");
-    await app.press("label:Managed Chrome");
-    await app.waitFor("Fixture profile refused", { state: "gone" });
-    expect(app.accessibility("label:Managed Chrome")?.checked).toBe("true");
+    await app.waitFor("Save refused. Fixture profile refused");
+    expect(app.accessibility("label:Your Chrome")?.checked).toBe("false");
+    expect(app.accessibility("label:Isolated Instance")?.checked).toBe("true");
   } finally {
     acceptDriver({ success: true, reload_impact: { kind: "restart" }, provider: { error: "Fixture runtime application unconfirmed" } });
     await pressDriver;
   }
-  await app.waitFor("Saved. Runtime application is unconfirmed. Fixture runtime application unconfirmed");
+  await app.waitFor("Saved. Browser provider: Fixture runtime application unconfirmed");
   const writes = rpcParams(app, "browser_config.update");
-  expect(writes.map(({ idempotency_key, ...value }) => value)).toEqual([
+  expect(writes.map(({ patch }) => patch)).toEqual([
     { default_driver: "cdp" }, { action_timeout_secs: 43 }, { devtools_profile: "user" },
   ]);
   expect(writes.every(({ idempotency_key }) => typeof idempotency_key === "string" && idempotency_key.length > 0)).toBe(true);
@@ -1933,29 +2131,32 @@ test("Gateway Browser reads before retrying an unconfirmed write with the origin
       : { ...browserSettings, action_timeout_secs: currentTimeout },
     "browser_config.update": () => ++attempts === 1 ? null : { success: true, reload_impact: { kind: "live" } },
   });
-  const timeout = "label:Action timeout (seconds)";
-  await app.type(timeout, "2");
+  const timeout = "label:Action timeout";
+  await app.clear(timeout);
+  await app.type(timeout, "32");
   await app.submit(timeout);
-  await app.waitFor("Save result unknown. Refresh before trying again.");
+  await app.waitFor("The Gateway still reports a different value.");
   expect(rpcCalls(app, "browser_config.update")).toBe(1);
-  await app.press("Refresh browser settings");
-  await app.waitFor("Save result unknown. Retry the same change.");
+  expect(rpcCalls(app, "browser_config.get")).toBe(2);
   currentTimeout = 32;
   await app.press("Retry save");
-  await app.waitFor("Save result unknown. Refresh before trying again.");
-  await app.waitFor("Post-retry fixture read failed");
+  await app.waitFor("The save outcome is unknown.");
   expect(app.shows("text:Saved.")).toBe(false);
-  await app.press("Refresh browser settings");
-  await app.waitFor("Save result unknown. Retry the same change.");
-  await app.press("Retry save");
-  await app.waitFor("Saved.");
+  await app.press("Check again");
+  await app.waitFor("Readback confirmed the change was saved.");
   expect(app.value(timeout)).toBe("32");
   const writes = rpcParams(app, "browser_config.update");
-  expect(writes).toHaveLength(3);
-  expect(writes[0]?.action_timeout_secs).toBe(152);
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.patch).toEqual({ action_timeout_secs: 32 });
   expect(writes[1]).toEqual(writes[0]);
-  expect(writes[2]).toEqual(writes[0]);
-  expect(rpcCalls(app, "browser_config.get")).toBe(5);
+  expect(rpcCalls(app, "browser_config.get")).toBe(4);
+});
+
+test("Gateway Browser reports live driver runtime availability", async () => {
+  const app = await openBrowserSettings({});
+  await app.waitFor("text:Browser runtimes unavailable: fnm, node, playwright-cli");
+  expect(rpcParams(app, "runtimes.list")).toHaveLength(1);
+  expect(app.shows("Browser runtimes are ready.")).toBe(false);
 });
 
 test("Channels routes and catalog show the right platform", async () => {
@@ -2037,9 +2238,9 @@ test("Channels lifecycle shows its actual result", async () => {
       return { status: "disabled" };
     },
     "capabilities.settings.set": (params) => {
-      const { idempotency_key, ...change } = params as Record<string, unknown>;
+      const { idempotency_key, ...edit } = params as Record<string, unknown>;
       expect(typeof idempotency_key).toBe("string");
-      expect(change).toEqual({ id: availability.id, enabled: true, revision: "fixture-1" });
+      expect(edit).toEqual({ id: availability.id, enabled: true, revision: "fixture-1" });
       Object.assign(availability, { configured_enabled: true, effective_enabled: true, runtime_state: "available", revision: "fixture-2" });
       config.fixture = { enabled: true };
       rows[0].status = "stopped";
@@ -2182,6 +2383,270 @@ test("Gateway channels surface a refused pairing rejection", async () => {
   expect(app.shows("sender-1")).toBe(true);
 });
 
+test("Skills renders catalog, readiness, and sources in English and Chinese", async () => {
+  const ready = { id: "ready-fixture", name: "Ready fixture", description: "Ready", source_label: "Official", scope: "system", disabled: false, eligible: true };
+  const setup = { ...ready, id: "setup-fixture", name: "Setup fixture", source_label: "Aleph", missing: { os: ["linux"] } };
+  const disabled = { ...ready, id: "disabled-fixture", name: "Disabled fixture", source_label: "Workspace", disabled: true, missing: { env: ["FIXTURE_KEY"] } };
+  let language = "en";
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [disabled, setup, ready] }),
+    "capabilities.settings.list": () => ({ items: [] }),
+    "general_config.get": () => ({ language }),
+    "general_config.update": (params) => { language = (params as { language: string }).language; return {}; },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.waitFor("All (3)");
+  await app.waitFor("Ready (1)");
+  await app.waitFor("Needs Setup (1)");
+  await app.waitFor("Disabled (1)");
+  expect(app.texts().indexOf("Official")).toBeLessThan(app.texts().indexOf("Workspace"));
+  await app.press("Ready (1)");
+  expect(app.shows("Ready fixture")).toBe(true);
+  expect(app.shows("Setup fixture")).toBe(false);
+  expect(app.shows("Disabled fixture")).toBe(false);
+  await app.press("label:Settings page: General");
+  await app.press("label:Chinese");
+  await app.press("label:设置页：技能");
+  await app.waitFor("全部 (3)");
+  await app.waitFor("待设置 (1)");
+});
+
+test("Skills manages requirements and credentials using Core receipts", async () => {
+  let skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill", source_label: "Official",
+    source: { type: "bundled" }, scope: "tool", disabled: false, eligible: false,
+    homepage: "javascript:alert(1)", primary_env: "FIXTURE_API_KEY", api_key_set: false,
+    missing: { bins: ["fixture"], env: ["FIXTURE_API_KEY"], config: ["fixture.config"], os: ["linux"] },
+    install_options: [{ id: "fixture-bin", label: "Fixture dependency", bins: ["fixture"] }],
+  };
+  const local = { ...skill, id: "local-fixture", name: "Local fixture", source_label: "Aleph", source: { type: "global" } };
+  const key = "synthetic-key-not-a-secret";
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [skill, local] }),
+    "skills.update": (params) => {
+      expect(params).toMatchObject({ skill_id: skill.id, api_key: key });
+      skill = { ...skill, api_key_set: true };
+      return { skill };
+    },
+    "skills.install_dep": () => ({ result: { success: false, message: "Fixture dependency refused" } }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("label:Open skill fixture-skill");
+  for (const requirement of ["Missing commands: fixture", "Missing environment variables: FIXTURE_API_KEY",
+    "Missing configuration: fixture.config", "Supported operating systems: linux"]) await app.waitFor(requirement);
+  expect(app.shows("Remove skill")).toBe(false);
+  expect(app.shows("Open homepage")).toBe(false);
+  await app.press("Install dependency: Fixture dependency");
+  await app.waitFor("Fixture dependency refused");
+  await app.type("label:Skill API key", key);
+  await app.press("Back to skills");
+  await app.press("label:Open skill fixture-skill");
+  expect(rpcCalls(app, "skills.update")).toBe(0);
+  await app.type("label:Skill API key", key);
+  await app.press("Save API key");
+  await app.waitFor("Key saved in Vault.");
+  expect(app.shows(key)).toBe(false);
+  expect(rpcCalls(app, "skills.update")).toBe(1);
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  await app.press("Back to skills");
+  await app.press("label:Open skill local-fixture");
+  await app.press("Remove skill");
+  await app.press("Cancel skill removal");
+  expect(rpcCalls(app, "skills.remove")).toBe(0);
+  expect(app.shows("Confirm skill removal")).toBe(false);
+});
+
+test("Skills opens passively before loading Capability settings", async () => {
+  let catalog = "dormant";
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [], catalog }),
+    "skills.refresh": () => { catalog = "ready"; return { skills: [{ id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph", scope: "system", disabled: false, eligible: true }] }; },
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(0);
+  await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "skills.refresh")).toBe(0);
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(0);
+  await app.press("label:Refresh skill status");
+  await app.waitFor("Fixture skill");
+  expect(rpcCalls(app, "capabilities.settings.list")).toBe(1);
+});
+
+test("Skills activates with the observed Capability revision", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph",
+    scope: "system", disabled: false, eligible: true,
+  };
+  const item = {
+    id: "skill:fixture-skill", kind: "skill", category: "skills", label: "Fixture activation",
+    origin: "Aleph", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "fixture-revision",
+  };
+  let current = { ...item };
+  let writes = 0;
+  const base = gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "capabilities.settings.list": () => ({ items: [{ ...current }] }),
+    "skills.update": () => { throw new Error("modern activation must not use skills.update"); },
+  });
+  const app = await openPanel({ host: { handlers: {
+    ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "capabilities.settings.set") return base["aleph.rpc"](call);
+      writes += 1;
+      if (writes === 2) {
+        current = { ...current, configured_enabled: true, effective_enabled: true, runtime_state: "enabled", revision: "fixture-current" };
+        return { error: { code: -32602, message: "Conflict", data: { kind: "revision_conflict" } } };
+      }
+      current = { ...current, configured_enabled: false, effective_enabled: false, revision: "fixture-next" };
+      return { result: { item: current, outcome: "applied" } };
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("label:Open skill fixture-skill");
+  await app.waitFor("Disable skill");
+  await app.press("Disable skill");
+  await app.waitFor("Enable skill");
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { id: "skill:fixture-skill", enabled: false, revision: "fixture-revision" },
+  ]);
+  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "skills.update")).toBe(0);
+  await app.press("Enable skill");
+  await app.waitFor("This setting changed. Review its current value and try again.");
+  await app.waitFor("Disable skill");
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { id: "skill:fixture-skill", enabled: false, revision: "fixture-revision" },
+    { id: "skill:fixture-skill", enabled: true, revision: "fixture-next" },
+  ]);
+  expect(rpcCalls(app, "skills.update")).toBe(0);
+
+  const missing = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "capabilities.settings.list": () => ({ items: [] }),
+  }) } });
+  await missing.press("label:Settings");
+  await missing.press("label:Settings page: Skills");
+  await missing.press("label:Open skill fixture-skill");
+  await missing.waitFor("This skill has no editable activation setting.");
+  expect(missing.shows("Disable skill")).toBe(false);
+  expect(rpcCalls(missing, "skills.update")).toBe(0);
+
+  const legacy = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "skills.update": (params) => ({ skill: { ...skill, disabled: !(params as { enabled: boolean }).enabled } }),
+  }) } });
+  await legacy.press("label:Settings");
+  await legacy.press("label:Settings page: Skills");
+  await legacy.press("label:Open skill fixture-skill");
+  await legacy.waitFor("Disable skill");
+  await legacy.press("Disable skill");
+  await legacy.waitFor("Enable skill");
+  expect(rpcParams(legacy, "skills.update").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { skill_id: "fixture-skill", enabled: false },
+  ]);
+
+  const setUnsupportedBase = gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+    "skills.update": () => { throw new Error("write-side method absence must not use legacy activation"); },
+  });
+  const setUnsupported = await openPanel({ host: { handlers: {
+    ...setUnsupportedBase,
+    "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "capabilities.settings.set"
+      ? { error: { code: -32601, message: "method unavailable" } }
+      : setUnsupportedBase["aleph.rpc"](call),
+  } } });
+  await setUnsupported.press("label:Settings");
+  await setUnsupported.press("label:Settings page: Skills");
+  await setUnsupported.press("label:Open skill fixture-skill");
+  await setUnsupported.waitFor("Disable skill");
+  await setUnsupported.press("Disable skill");
+  await setUnsupported.waitFor("method unavailable");
+  expect(rpcCalls(setUnsupported, "skills.update")).toBe(0);
+  expect(setUnsupported.shows("Enable skill")).toBe(false);
+
+  for (const receipt of [
+    { item: null, outcome: "applied" },
+    { item: { ...item, configured_enabled: false, revision: "fixture-next" }, outcome: "invalid" },
+    { item: { ...item, configured_enabled: undefined, revision: "fixture-next" }, outcome: "applied" },
+  ]) {
+    let lists = 0;
+    const malformedBase = gateway({
+      "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
+      "capabilities.settings.list": () => { lists += 1; return { items: [item] }; },
+      "skills.update": () => { throw new Error("malformed modern receipts must not use legacy activation"); },
+    });
+    const malformed = await openPanel({ host: { handlers: {
+      ...malformedBase,
+      "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "capabilities.settings.set"
+        ? { result: receipt }
+        : malformedBase["aleph.rpc"](call),
+    } } });
+    await malformed.press("label:Settings");
+    await malformed.press("label:Settings page: Skills");
+    await malformed.press("label:Open skill fixture-skill");
+    await malformed.press("Disable skill");
+    await malformed.waitFor("Gateway returned an unreadable capability receipt.");
+    await malformed.waitUntil(() => lists === 2);
+    expect(rpcCalls(malformed, "skills.update")).toBe(0);
+    expect(malformed.shows("Disabled")).toBe(false);
+  }
+});
+
+test("Skills reconciles changes on the current connection", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Fixture", source_label: "Aleph",
+    scope: "system", disabled: false, eligible: true,
+  };
+  let finishWrite!: (value: unknown) => void;
+  const writing = new Promise((resolve) => { finishWrite = resolve; });
+  let finishRead!: (value: unknown) => void;
+  const reading = new Promise((resolve) => { finishRead = resolve; });
+  let statuses = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => {
+      statuses += 1;
+      if (statuses === 2) return reading;
+      return { skills: [{ ...skill, scope: statuses > 2 ? "tool" : "system" }], catalog: "ready" };
+    },
+    "skills.update": (params) => {
+      const change = params as { scope: string };
+      if (change.scope === "standalone") return writing;
+      return { skill: { ...skill, scope: change.scope } };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Skills");
+  await app.press("label:Open skill fixture-skill");
+  await app.waitFor("Disable skill");
+  const change = app.press("label:Set skill scope standalone");
+  await app.waitUntil(() => rpcCalls(app, "skills.update") === 1);
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
+  finishWrite({ skill: { ...skill, scope: "standalone" } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  expect(app.shows("Scope: standalone")).toBe(true);
+  finishRead({ skills: [{ ...skill, scope: "tool" }], catalog: "ready" });
+  await app.waitFor("Scope: tool");
+  await app.waitFor("Loading skill status…", { state: "gone" });
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  await app.press("label:Set skill scope system");
+  await app.waitFor("Scope: system");
+  expect(rpcCalls(app, "skills.status")).toBe(2);
+  expect(rpcCalls(app, "skills.update")).toBe(2);
+
+});
+
 test("Gateway skills confirm each administrator change from the current status", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
@@ -2204,7 +2669,7 @@ test("Gateway skills confirm each administrator change from the current status",
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
-  await app.press("Open skill settings");
+  await app.press("label:Refresh skill status");
   await app.press("label:Open skill fixture-skill");
   await app.press("Disable skill");
   await app.waitFor("Enable skill");
@@ -2219,7 +2684,7 @@ test("Gateway skills confirm each administrator change from the current status",
   const keys = writes.map((write) => write.idempotency_key);
   expect(keys.every((key) => typeof key === "string" && key.length > 0)).toBe(true);
   expect(new Set(keys).size).toBe(2);
-  expect(rpcParams(app, "skills.refresh")).toHaveLength(3);
+  expect(rpcParams(app, "skills.refresh")).toHaveLength(1);
   await app.press("text:Install dependency: Fixture binary");
   await app.waitFor("Skill dependency installed and status refreshed.");
   expect(rpcParams(app, "skills.status")).toHaveLength(1);
@@ -2247,15 +2712,18 @@ test("Gateway plugins keep inventory after install and uninstall refusals", asyn
   await app.press("label:Settings");
   await app.press("label:Settings page: Plugins");
   await app.waitFor("fixture-plugin 1.0.0");
+  await app.press("Install Plugin");
   await app.press("Search marketplaces");
   await app.press("label:Install plugin fixture-plugin from fixture");
   await app.press("Confirm plugin change");
   await app.waitFor("Fixture installation refused");
+  await app.press("Cancel");
   expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
-  await app.press("Remove");
+  await app.press("label:Remove plugin fixture-plugin");
   await app.press("Confirm plugin change");
   await app.waitFor("Fixture uninstall refused");
   expect(app.shows("fixture-plugin 1.0.0")).toBe(true);
+  await app.press("Install Plugin");
   await app.type("label:Plugin install source", "https://plugins.invalid/direct.git");
   await app.press("Install from source");
   await app.press("Confirm plugin change");
@@ -2263,23 +2731,246 @@ test("Gateway plugins keep inventory after install and uninstall refusals", asyn
   expect(app.shows("direct-plugin 1.0.0")).toBe(true);
 });
 
+const settingsPlugin = {
+  name: "manifest-id", selector: "g:manifest-id", scope_kind: "global", version: "1.0.0",
+  enabled: true, origin: "marketplace", status: "ready",
+};
+const settingsOffer = {
+  marketplace: "second-market", name: "catalog-name", version: "1.0.0",
+  description: "Fixture offer", installable: true,
+};
+
+async function openPluginSettings(answers: Answers, rpc?: ReturnType<typeof gateway>["aleph.rpc"]) {
+  const handlers = gateway(answers);
+  const app = await openPanel({ host: { handlers: { ...handlers, ...(rpc && { "aleph.rpc": rpc }) } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Plugins");
+  return app;
+}
+
+test("Plugin Settings opens the catalog on demand and cancels without writing", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [] }),
+    "plugin.marketplace.browse": () => ({ plugins: [settingsOffer], problems: [] }),
+  });
+  expect(app.shows("Install from source")).toBe(false);
+  expect(rpcCalls(app, "plugin.marketplace.browse")).toBe(0);
+  await app.press("Install Plugin");
+  await app.waitFor("catalog-name 1.0.0");
+  await app.type("label:Plugin install source", "catalog-name");
+  await app.press("Cancel");
+  expect(app.shows("Install from source")).toBe(false);
+  expect(rpcCalls(app, "plugin.install")).toBe(0);
+  await app.press("Install Plugin");
+  await app.waitFor("catalog-name 1.0.0");
+  expect(rpcCalls(app, "plugin.marketplace.browse")).toBe(1);
+});
+
+test("Plugin Settings uses the Gateway language for marketplace actions", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "general_config.get": () => ({ language: "zh-CN" }),
+      "plugins.list": () => ({ plugins: [] }),
+      "plugin.marketplace.list": () => ({ marketplaces: [] }),
+      "plugin.marketplace.browse": () => ({ plugins: [settingsOffer], problems: [] }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "plugins" }),
+  } } });
+  await app.press("安装插件");
+  await app.press("label:从 second-market 安装插件 catalog-name");
+  expect(app.shows("从 second-market 安装 catalog-name？")).toBe(true);
+  await app.press("取消");
+  await app.press("取消");
+  expect(rpcCalls(app, "plugin.marketplace.install")).toBe(0);
+});
+
+test("Plugin Settings retains the install source until Core confirms the exact row", async () => {
+  let reads = 0;
+  const app = await openPluginSettings({
+    "plugins.list": () => ++reads === 1 ? { plugins: [settingsPlugin] } : new FixtureRefusal("Fixture inventory unreadable"),
+    "plugin.marketplace.browse": () => ({ plugins: [], problems: [] }),
+    "plugin.install": () => ({ ok: true, plugin: { selector: settingsPlugin.selector } }),
+  });
+  await app.waitFor("manifest-id 1.0.0");
+  await app.press("Install Plugin");
+  await app.type("label:Plugin install source", "catalog-name");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Core confirmed the install request. The installed instance is not yet visible. Refresh to check its state.");
+  expect(app.shows("Plugin installed.")).toBe(false);
+  expect(app.shows("Install from source")).toBe(true);
+  expect(rpcCalls(app, "plugin.install")).toBe(1);
+});
+
+test("Plugin Settings renders protected marketplaces without a removal action", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [{
+      name: "official", type: "git", source: "fixture://official", removable: false,
+      unremovable_reason: "Fixture protected marketplace",
+    }] }),
+  });
+  await app.waitFor("Fixture protected marketplace");
+  expect(app.shows("Remove marketplace")).toBe(false);
+});
+
+test("Plugin Settings inventories settle independently", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [settingsPlugin] }),
+    "plugin.marketplace.list": () => new FixtureRefusal("Fixture market read failed"),
+  });
+  await app.waitFor("Fixture market read failed");
+  expect(app.shows("manifest-id 1.0.0")).toBe(true);
+});
+
+test("Plugin Settings offer installs reconcile the exact receipt", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [project] }),
+    "plugin.marketplace.list": () => ({ marketplaces: [] }),
+    "plugin.marketplace.browse": () => ({ plugins: [{ ...settingsOffer, marketplace: "first-market" }, settingsOffer], problems: [] }),
+    "plugin.marketplace.install": (params) => {
+      expect(params).toMatchObject({ name: "catalog-name", marketplace: "second-market" });
+      return { ok: true, selector: settingsPlugin.selector };
+    },
+  });
+  await app.press("Install Plugin");
+  await app.press("Search marketplaces");
+  await app.press("label:Install plugin catalog-name from second-market");
+  await app.press("Confirm plugin change");
+  await app.waitFor("Core confirmed the install request. The installed instance is not yet visible. Refresh to check its state.");
+  expect(app.shows("Plugin installed.")).toBe(false);
+  expect(rpcCalls(app, "plugin.marketplace.install")).toBe(1);
+});
+
+test("Plugin Settings registration survives sync and a temporarily incomplete list", async () => {
+  let marketReads = 0;
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => ++marketReads === 2 ? new FixtureRefusal("Fixture refresh failed") : { marketplaces: [] },
+    "plugin.marketplace.add": () => ({ ok: true, name: "canonical-market", source: "fixture://market" }),
+    "plugin.marketplace.update": (params) => {
+      expect(params).toMatchObject({ name: "canonical-market" });
+      return new FixtureRefusal("Fixture sync failed");
+    },
+  });
+  await app.type("label:Marketplace source", "fixture://market");
+  await app.press("Add marketplace");
+  await app.waitFor("Marketplace added. Initial sync failed: Fixture sync failed");
+  expect(app.shows("canonical-market")).toBe(true);
+  expect(rpcCalls(app, "plugin.marketplace.update")).toBe(1);
+  await app.press("Refresh plugins");
+  expect(marketReads).toBe(3);
+  expect(app.shows("canonical-market")).toBe(true);
+});
+
+test("Plugin Settings unknown writes require the affected inventory", async () => {
+  let installs = 0;
+  const handlers = gateway({
+    "plugins.list": () => ({ plugins: [] }),
+    "plugin.marketplace.list": () => installs ? new FixtureRefusal("Unrelated market outage") : { marketplaces: [] },
+  });
+  const app = await openPluginSettings({}, (call) => {
+    if (call.method !== "plugin.install") return handlers["aleph.rpc"](call);
+    installs++;
+    return Promise.resolve({ error: { code: -32090, message: "Fixture receipt lost" } });
+  });
+  await app.press("Install Plugin");
+  await app.type("label:Plugin install source", "catalog-name");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  await app.waitFor("The outcome is unknown. Refresh plugins before repeating the change.");
+  expect(installs).toBe(1);
+  await app.press("id:plugin-install-dialog >> Refresh plugins");
+  await app.waitFor("The outcome is unknown. Refresh plugins before repeating the change.");
+  await app.press("Install from source");
+  await app.press("Confirm plugin change");
+  expect(installs).toBe(2);
+});
+
+test("Plugin Settings capability uses exact selectors and Core revisions", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project", status_detail: "Fixture runtime diagnostic" };
+  const globalItem = {
+    id: `plugin:${settingsPlugin.selector}`, kind: "plugin", category: "plugins", label: "Fixture global plugin",
+    origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: false, blocked_reason: "Fixture protected capability", revision: "global-1",
+  };
+  const item = { ...globalItem, id: `plugin:${project.selector}`, label: "Fixture project plugin", editable: true, blocked_reason: undefined, revision: "project-1" };
+  const current = { ...item, configured_enabled: false, effective_enabled: false, revision: "project-2" };
+  let writes = 0;
+  const host = gateway({
+    "plugins.list": () => ({ plugins: [settingsPlugin, project] }),
+    "capabilities.settings.list": () => ({ items: [globalItem, writes ? current : item] }),
+  });
+  const app = await openPluginSettings({}, async (call) => {
+    if (call.method !== "capabilities.settings.set") return host["aleph.rpc"](call);
+    writes++;
+    return writes === 1
+      ? { error: { code: -32602, message: "Conflict", data: { kind: "revision_conflict" } } }
+      : { result: { item: { ...item, revision: "project-3" }, outcome: "applied" } };
+  });
+  await app.waitFor("Fixture protected capability");
+  expect(app.shows("Runtime · Fixture runtime diagnostic")).toBe(true);
+  await app.press("label:Fixture project plugin");
+  await app.waitFor("This setting changed. Review its current value and try again.");
+  await app.press("label:Fixture project plugin");
+  await app.waitFor("Saved.");
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { id: item.id, enabled: false, revision: "project-1" },
+    { id: item.id, enabled: true, revision: "project-2" },
+  ]);
+  expect(rpcCalls(app, "plugins.list")).toBe(3);
+});
+
+test("Plugin Settings capability read failure is shared and never enables legacy writes", async () => {
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [settingsPlugin, { ...settingsPlugin, name: "another", selector: "g:another" }] }),
+    "capabilities.settings.list": () => new FixtureRefusal("Fixture capability outage"),
+  });
+  await app.waitFor("Fixture capability outage");
+  expect(app.texts().filter((text) => text === "Fixture capability outage").length).toBe(1);
+  expect(app.shows("Disable")).toBe(false);
+  expect(rpcCalls(app, "plugins.disable")).toBe(0);
+});
+
+test("Plugin Settings uses legacy activation only when Capability is absent", async () => {
+  let enabled = true;
+  const app = await openPluginSettings({
+    "plugins.list": () => ({ plugins: [{ ...settingsPlugin, enabled }] }),
+    "plugins.disable": (params) => {
+      expect(params).toMatchObject({ selector: settingsPlugin.selector });
+      enabled = false;
+      return { ok: true };
+    },
+  });
+  await app.waitFor("Disable");
+  await app.press("Disable");
+  await app.waitFor("Plugin state saved.");
+  expect(app.shows("Enable")).toBe(true);
+  expect(rpcCalls(app, "plugins.disable")).toBe(1);
+  expect(rpcCalls(app, "capabilities.settings.set")).toBe(0);
+});
+
 test("Gateway Skills keeps inventory after install and removal refusals", async () => {
   const skill = {
     id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
-    source_label: "Fixture", scope: "system", disabled: false, eligible: true,
+    source_label: "Fixture", source: { type: "global" }, scope: "system", disabled: false, eligible: true,
   };
   const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }], catalog: "ready" }),
     "skills.refresh": () => ({ skills: [{ ...skill }] }),
     "skills.install": () => new FixtureRefusal("Fixture install refused"),
     "skills.remove": () => new FixtureRefusal("Fixture removal refused"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
-  await app.press("Open skill settings");
   await app.waitFor("Fixture skill");
+  await app.press("Add Skill");
   await app.type("label:Skill source URL or path", "https://skills.invalid/repository.git");
   await app.press("Install skills");
   await app.waitFor("Fixture install refused");
+  await app.press("Cancel");
   expect(app.shows("Fixture skill")).toBe(true);
   await app.press("label:Open skill fixture-skill");
   await app.press("Remove skill");
@@ -2303,55 +2994,69 @@ test("Gateway Skills refreshes the provider and rereads a scoped invalidation", 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Skills");
-  await app.press("Open skill settings");
+  await app.press("label:Refresh skill status");
   await app.waitFor("Fixture skill");
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "other" } });
-  expect(rpcCalls(app, "skills.status")).toBe(0);
+  expect(rpcCalls(app, "skills.status")).toBe(1);
   await app.host.send("aleph.event", { topic: "tools.changed", data: { scope: "skills" } });
   await app.waitFor("The Skills provider is unavailable. Check the selected provider revision and try refreshing.");
   expect(app.shows("Fixture skill")).toBe(false);
   expect(rpcCalls(app, "skills.refresh")).toBe(1);
-  expect(rpcCalls(app, "skills.status")).toBe(1);
+  expect(rpcCalls(app, "skills.status")).toBe(2);
 });
 
-test("Gateway memory persists enablement and keeps configured and effective state distinct", async () => {
-  let configured = false;
+function memorySettingsFixture() {
+  return {
+    enabled: true,
+    compression: { turn_threshold: 20, background_interval_seconds: 3600 },
+    rrf_k: 60, bm25_bonus_weight: 0.15,
+    retrieval_scoring: { recency_enabled: true, recency_half_life_days: 90, recency_weight: 0.3,
+      reinforcement_enabled: true, reinforcement_weight: 0.3, mmr_enabled: false, mmr_lambda: 0.7 },
+    memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
+    dreaming: { enabled: true, window_start_local: "02:00", window_end_local: "05:00", max_duration_seconds: 600 },
+    reflection: { enabled: false, min_turns: 5, min_user_chars: 200, cooldown_minutes: 30,
+      open_loop_tracking: true, open_loop_inject_prompt: true },
+    curated: { open_loops_max_age_days: 14, open_loops_char_limit: 2000, memory_char_limit: 2200,
+      user_char_limit: 1375, legacy_warn_threshold: 0.95 },
+    embedding: { providers: [{ name: "preserve-me" }] },
+  };
+}
+
+test("Gateway memory uses one activation contract and shows capability group blocking", async () => {
+  const memory = { ...memorySettingsFixture(), enabled: false };
+  const item = { id: "memory:memory", kind: "memory", category: "memory", label: "Memory and Nebula",
+    origin: "Aleph", aliases: [], configured_enabled: false, effective_enabled: false,
+    runtime_state: "disabled", editable: true, revision: "memory-1" };
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.get": () => ({ enabled: configured, compression: { turn_threshold: 20, background_interval_seconds: 3600 },
-      memory_decay: { half_life_days: 90, min_strength: 0.1, protected_types: [] } }),
+    "memory_config.get": () => memory,
     "memory_config.summary": () => ({ enabled: false }),
-    "memory_config.update": (params) => {
-      configured = (params as { enabled: boolean }).enabled;
-      return { success: true };
-    },
+    "capabilities.settings.list": () => ({ items: [item] }),
+    "capabilities.settings.set": () => ({ item: { ...item, configured_enabled: true,
+      blocked_reason: "The memory capability group is disabled", revision: "memory-2" }, outcome: "applied" }),
   }) } });
   await app.press("label:Settings");
   const overviewReads = rpcCalls(app, "memory_config.summary");
   await app.press("label:Settings page: Memory");
-  await app.press("Open Gateway memory settings");
-  await app.waitFor("Memory is configured off.");
-  await app.press("Turn memory on");
-  await app.waitFor("Memory configuration saved. Its capability group keeps memory disabled.");
-  expect(app.shows("Memory is configured on.")).toBe(true);
-  expect(app.shows("Effective memory configuration is off.")).toBe(true);
-  expect(rpcParams(app, "memory_config.update")).toEqual([{ enabled: true }]);
-  expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(2);
+  await app.waitFor("sqlite-vec");
+  await app.press("Memory and Nebula");
+  await app.waitFor("Aleph · disabled · Currently disabled · The memory capability group is disabled");
+  const writes = rpcParams(app, "capabilities.settings.set");
+  expect(writes).toHaveLength(1);
+  const { idempotency_key, ...edit } = writes[0];
+  expect(idempotency_key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(edit).toEqual({ id: "memory:memory", enabled: true, revision: "memory-1" });
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  expect(rpcCalls(app, "memory_config.get")).toBe(1);
+  expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(0);
 });
 
 test("Gateway memory saves current compression and decay settings without replacing other memory fields", async () => {
-  const memory = {
-    enabled: true,
-    compression: { turn_threshold: 20, background_interval_seconds: 3600 },
-    memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
-    dreaming: { enabled: false, window_start_local: "02:00", window_end_local: "05:00", max_duration_seconds: 300 },
-    retrieval_scoring: { recency_enabled: true, mmr_lambda: 0.7 },
-    embedding: { providers: [{ name: "preserve-me" }] },
-  };
+  const memory = memorySettingsFixture();
+  memory.dreaming.enabled = false;
   const updates: unknown[] = [];
+
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.get": () => ({ ...memory, compression: { ...memory.compression },
-      memory_decay: { ...memory.memory_decay }, embedding: { ...memory.embedding } }),
-    "memory_config.summary": () => ({ enabled: true }),
+    "memory_config.get": () => JSON.parse(JSON.stringify(memory)),
     "memory_config.update": (params) => {
       updates.push(params);
       const patch = params as {
@@ -2367,23 +3072,22 @@ test("Gateway memory saves current compression and decay settings without replac
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Memory");
-  await app.press("Open Gateway memory settings");
   await app.waitFor("Compression turn threshold");
   await app.clear("label:Compression turn threshold");
   await app.type("label:Compression turn threshold", "25");
   await app.clear("label:Memory decay half-life (days)");
   await app.type("label:Memory decay half-life (days)", "60");
-  await app.clear("label:Protected memory categories");
-  await app.type("label:Protected memory categories", "project, preference, project");
-  await app.press("label:Enable Dreaming");
-  await app.clear("label:Dreaming start (HH:MM)");
-  await app.type("label:Dreaming start (HH:MM)", "03:30");
-  await app.press("label:Score recent memories");
+  await app.clear("label:Protected fact types (comma-separated)");
+  await app.type("label:Protected fact types (comma-separated)", "project, preference, project");
+  await app.press("label:Enable dreaming");
+  await app.clear("label:Dream window start (HH:MM)");
+  await app.type("label:Dream window start (HH:MM)", "03:30");
+  await app.press("label:Boost recent memories");
   await app.press("Save memory settings");
   await app.waitFor("Memory settings saved.");
   expect(updates).toEqual([{
-    compression: { turn_threshold: 25, background_interval_seconds: 3600 },
-    memory_decay: { half_life_days: 60, min_strength: 0.1, protected_types: ["project", "preference"] },
+    compression: { turn_threshold: 25 },
+    memory_decay: { half_life_days: 60, protected_types: ["project", "preference"] },
     dreaming: { enabled: true, window_start_local: "03:30" },
     retrieval_scoring: { recency_enabled: false },
   }]);
@@ -2393,30 +3097,193 @@ test("Gateway memory saves current compression and decay settings without replac
   expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
 });
 
-test("Gateway memory diagnostics report scoped results independently of administrator settings", async () => {
+test("Gateway memory validates edited values and saves a sparse patch at Core precision", async () => {
+  const memory = memorySettingsFixture();
+  memory.retrieval_scoring.recency_weight = 1.5;
   const app = await openPanel({ host: { handlers: gateway({
-    "memory_config.get": () => new FixtureRefusal("Administrator required"),
-    "memory.retrieve_with_trace": () => ({
-      trace: { stages: [{ name: "keyword", duration_ms: 3, input_count: 8, output_count: 1 }] },
-      results: [{ id: "fact-1" }],
-    }),
-    "dreaming.list_insights": (params) => ({
-      daily: [], synthesis: [], runs: [],
-      namespaces: (params as { agent_id?: string }).agent_id ? [] : [{ namespace: "project:example" }],
-    }),
-    "memory.list_corrections": () => ({ corrections: [{ id: "c1", content: "Use the project name", status: "pending" }] }),
+    "memory_config.get": () => JSON.parse(JSON.stringify(memory)),
+    "memory_config.update": (params) => {
+      const patch = params as { compression: { turn_threshold: number }; retrieval_scoring: { mmr_lambda: number } };
+      memory.compression.turn_threshold = patch.compression.turn_threshold;
+      memory.retrieval_scoring.mmr_lambda = Math.fround(patch.retrieval_scoring.mmr_lambda);
+      return { success: true };
+    },
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Memory");
-  await app.type("label:Memory trace query", "example");
-  await app.press("Run retrieval trace");
-  await app.waitFor("keyword · 8 → 1 · 3 ms");
-  await app.press("Load Dream insights");
-  await app.press("text:project:example");
-  expect(rpcParams(app, "dreaming.list_insights")).toEqual([{ limit: 20 }, { limit: 20, agent_id: "project:example" }]);
-  await app.press("Load corrections");
-  await app.waitFor("pending · Use the project name");
-  expect(rpcCalls(app, "memory_config.get")).toBe(0);
+  await app.waitFor("Compression turn threshold");
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "020");
+  await app.press("Save memory settings");
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "-1");
+  await app.press("Save memory settings");
+  await app.waitFor("Compression turn threshold: enter a whole number from 0 to 4294967295.");
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "0");
+  await app.clear("label:MMR diversity weight");
+  await app.type("label:MMR diversity weight", "0.35");
+  await app.press("Save memory settings");
+  await app.waitFor("Memory settings saved.");
+  expect(rpcParams(app, "memory_config.update")).toEqual([
+    { compression: { turn_threshold: 0 }, retrieval_scoring: { mmr_lambda: Math.fround(0.35) } },
+  ]);
+  expect(app.value("label:Recency weight")).toBe("1.5");
+  expect(app.value("label:MMR diversity weight")).toBe("0.35");
+  expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
+  expect(rpcCalls(app, "memory_config.get")).toBe(2);
+});
+
+test("Gateway memory retries readback without repeating an acknowledged write", async () => {
+  const memory = memorySettingsFixture();
+  let reads = 0;
+  let finishWrite!: (receipt: { success: boolean }) => void;
+  const write = new Promise<{ success: boolean }>((resolve) => { finishWrite = resolve; });
+  const base = gateway({ "memory_config.get": () => {
+    reads += 1;
+    return reads === 2 ? new FixtureRefusal("Readback unavailable") : JSON.parse(JSON.stringify(memory));
+  } });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      if (call.method !== "memory_config.update") return base["aleph.rpc"](call);
+      return { result: await write };
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.waitFor("Compression turn threshold");
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "25");
+  const saving = app.press("Save memory settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "memory_config.update") === 1);
+    await app.press("Save memory settings").catch((error: Error) => expect(error.message.includes("disabled")).toBe(true));
+    expect(rpcCalls(app, "memory_config.update")).toBe(1);
+  } finally {
+    finishWrite({ success: true });
+    await saving;
+  }
+  await app.waitFor("The Gateway accepted the save, but its values could not be read back.");
+  expect(app.value("label:Compression turn threshold")).toBe("25");
+  memory.compression.background_interval_seconds = 1800;
+  await app.press("Retry saved settings readback");
+  await app.waitFor("Saved values changed on the Gateway. Review your edits and save again.");
+  expect(app.value("label:Compression turn threshold")).toBe("25");
+  expect(app.value("label:Compression interval in seconds")).toBe("1800");
+  expect(rpcCalls(app, "memory_config.update")).toBe(1);
+});
+
+test("Gateway memory refreshes after lost events and coalesces changes during a read", async () => {
+  const memory = memorySettingsFixture();
+  let finishRead: ((result: { result: typeof memory }) => void) | undefined;
+  let delayRead = false;
+  const base = gateway({ "memory_config.get": () => JSON.parse(JSON.stringify(memory)) });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "memory_config.get" || !delayRead) return base["aleph.rpc"](call);
+      delayRead = false;
+      return new Promise<{ result: typeof memory }>((resolve) => { finishRead = resolve; });
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.waitFor("Compression turn threshold");
+  delayRead = true;
+  const stale = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 2 } });
+  try {
+    await app.waitUntil(() => finishRead !== undefined);
+    await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+    await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+    expect(rpcCalls(app, "memory_config.get")).toBe(2);
+  } finally {
+    const earlier = JSON.parse(JSON.stringify(memory));
+    memory.compression.turn_threshold = 47;
+    finishRead?.({ result: earlier });
+    await stale;
+  }
+  await app.waitUntil(() => app.value("label:Compression turn threshold") === "47");
+  expect(rpcCalls(app, "memory_config.get")).toBe(3);
+
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "48");
+  memory.compression.turn_threshold = 49;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  expect(app.value("label:Compression turn threshold")).toBe("48");
+  expect(rpcCalls(app, "memory_config.get")).toBe(3);
+});
+
+test("Gateway memory diagnostics stay available to members and keep their own scoped results", async () => {
+  const memberCorpus = "main__u-qa-member";
+  const slowCorpus = "another-visible-corpus";
+  const dreamReport = (corpus: string) => ({
+    agent_id: corpus,
+    daily: [{ date: "2026-12-01", content: "Daily memory digest" }],
+    synthesis: corpus === memberCorpus ? [{ path: "memory/weekly.md", title: "Scoped weekly synthesis", tags: [] }] : [],
+    runs: corpus === memberCorpus ? [{ id: "legacy-run", namespace: corpus, pipeline_type: "weekly", duration_ms: 17 }] : [],
+    namespaces: [{ namespace: memberCorpus, runs: 1 }, { namespace: slowCorpus, runs: 1 }],
+  });
+  let finishSlowDream: (() => void) | undefined;
+  const base = gateway({
+    "memory_config.get": () => new FixtureRefusal("Administrator required"),
+    "memory.retrieve_with_trace": () => ({
+      trace: { stages: [{ name: "keyword", duration_ms: 3, input_count: 8, output_count: 1 }] },
+      results: [{ id: "fact-1", content: "Scoped retrieval evidence", score: 0.6 }],
+    }),
+    "dreaming.list_insights": (params) => dreamReport((params as { agent_id: string }).agent_id),
+    "memory.list_corrections": (params) => ({ corrections: [
+      { id: "c1", content: "Use the project name", severity: "high", status: "pending", suggested_rule: "Keep project names" },
+      ...((params as { include_distilled: boolean }).include_distilled
+        ? [{ id: "c2", content: "Already distilled evidence", severity: "low", status: "distilled" }] : []),
+    ] }),
+  });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "dreaming.list_insights" || (call.params as { agent_id: string }).agent_id !== slowCorpus) {
+        return base["aleph.rpc"](call);
+      }
+      return new Promise<{ result: ReturnType<typeof dreamReport> }>((resolve) => {
+        finishSlowDream = () => resolve({ result: dreamReport(slowCorpus) });
+      });
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.waitFor("Memory settings require administrator permission.");
+  expect(rpcCalls(app, "dreaming.list_insights")).toBe(0);
+  expect(rpcCalls(app, "memory.list_corrections")).toBe(0);
+  await app.press("label:Retrieval Debug");
+  await app.type("label:Memory retrieval query", "  example  ");
+  await app.press("label:Run retrieval trace");
+  await app.waitFor("Scoped retrieval evidence");
+  expect(rpcParams(app, "memory.retrieve_with_trace")).toEqual([{ query: "example", limit: 10 }]);
+  await app.press("label:Dream Insights");
+  await app.waitFor("Scoped weekly synthesis");
+  expect(rpcParams(app, "dreaming.list_insights").map((params) => (params as { agent_id: string }).agent_id)).toEqual(["main", memberCorpus]);
+  await app.press("label:Corrections");
+  await app.waitFor("Already distilled evidence");
+  await app.press("label:Include distilled corrections");
+  await app.waitFor("Already distilled evidence", { state: "gone" });
+  await app.waitFor("Use the project name");
+  expect(rpcParams(app, "memory.list_corrections")).toEqual([
+    { limit: 25, include_distilled: true }, { limit: 25, include_distilled: false },
+  ]);
+  expect(app.shows("Scoped retrieval evidence")).toBe(true);
+  expect(app.shows("Scoped weekly synthesis")).toBe(true);
+  expect(app.shows("Daily memory digest")).toBe(true);
+  const switching = app.press(`label:${slowCorpus}`);
+  try {
+    await app.waitUntil(() => finishSlowDream !== undefined);
+    await app.press(`label:${memberCorpus}`);
+    await app.waitFor("Scoped weekly synthesis");
+  } finally {
+    finishSlowDream?.();
+    await switching;
+  }
+  expect(app.shows("Scoped weekly synthesis")).toBe(true);
+  expect(rpcCalls(app, "memory_config.update")).toBe(0);
 });
 
 test("a hidden module releases its subscriptions", async () => {
@@ -2459,6 +3326,36 @@ test("settings open while disconnected", async () => {
   await app.waitFor("Connect to Aleph to arrange the menu.");
 });
 
+test("Settings changes and restores the typing speed while disconnected", async () => {
+  const handlers = {
+    ...gateway(),
+    "aleph.connection": () => ({ state: "disconnected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false }),
+  };
+  const app = await openPanel({ host: { handlers }, storage: {
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { accent: "ocean" } }),
+  } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Behavior");
+  await app.waitFor("100 characters/s");
+  await app.drag("label:Typing speed", { x: -1000 });
+  await app.waitFor("50 characters/s");
+  await app.drag("label:Typing speed", { x: 1000 });
+  await app.waitFor("400 characters/s");
+  await app.waitUntil(() => JSON.parse(app.storage()[PREFS_KEY]).typingSpeed === 400);
+  const stored = app.storage()[PREFS_KEY];
+  expect(JSON.parse(stored).appearance.accent).toBe("ocean");
+  expect(rpcCalls(app, "behavior_config.update")).toBe(0);
+
+  const restarted = await openPanel({ host: { handlers }, storage: {
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: stored,
+  } });
+  await restarted.press("label:Settings");
+  await restarted.press("label:Settings page: Behavior");
+  await restarted.waitFor("400 characters/s");
+});
+
 test("appearance survives a restart", async () => {
   const stored = JSON.stringify({ version: 1, appearance: { mode: "dark", accent: "rose" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
@@ -2468,6 +3365,38 @@ test("appearance survives a restart", async () => {
   await app.waitFor("Rose ✓");
   await app.waitFor("Dark ✓");
   expect(app.shows("Mauve ✓")).toBe(false);
+});
+
+test("appearance exposes a live preview and resets the six appearance axes together", async () => {
+  const initial = { version: 1, appearance: {
+    mode: "dark", material: "liquid", accent: "rose", fontScale: "large", roundness: "round",
+    density: "spacious", pixelCompanion: "off",
+  }, typingSpeed: 400, diffViewMode: "split", keybindings: { "shell.quickOpen": "cleared" } };
+  const options = { host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
+  const app = await openPanel(options);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("id:swatch-liquid");
+  await app.waitFor("id:swatch-rose");
+  await app.type("label:Sample input", "Hello");
+  await app.press("label:Sample primary action");
+  await app.waitFor("Sample saved");
+  await app.press("label:Reset appearance");
+  await app.waitFor("Mauve ✓");
+  const stored = (await app.storage())[PREFS_KEY];
+  const result = JSON.parse(stored);
+  expect(result.appearance).toEqual({
+    mode: "system", accent: "mauve", fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
+  });
+  expect(result.typingSpeed).toBe(400);
+  expect(result.diffViewMode).toBe("split");
+  expect(result.keybindings).toEqual(initial.keybindings);
+  const restarted = await openPanel({ ...options, storage: { ...options.storage, [PREFS_KEY]: stored } });
+  await restarted.press("label:Settings");
+  await restarted.press("label:Settings page: Appearance");
+  await restarted.waitFor("Mauve ✓");
+  await restarted.waitFor("Hide ✓");
+  await restarted.waitFor("Split ✓");
 });
 
 test("corrupt prefs are repaired on open", async () => {
@@ -2521,6 +3450,219 @@ test("Desktop loopback reconnects without the Remote TokenWall", async () => {
   await app.press("Reconnect");
   expect(connections).toEqual([null]);
 });
+
+test("Network settings reconnect through the host bridge", async () => {
+  const connections: unknown[] = [];
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.connect": (params: unknown) => { connections.push(params); },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network & Cluster");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Gateway connection: disconnected");
+  expect(app.shows("label:Refresh nodes")).toBe(false);
+  await app.press("Reconnect to Aleph");
+  expect(connections).toEqual([null]);
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway connection: connected");
+});
+
+test("Network settings show live nodes and enrollment on a narrow viewport", async () => {
+  const canonical = "GPU '研发'";
+  let node = { id: "node-1", name: canonical, status: "offline", last_seen_at: null as number | null };
+  let enrolled = false;
+  let denied = false;
+  const app = await openPanel({ width: 1280, host: { handlers: gateway({
+    "environments.list": () => denied ? new FixtureRefusal("Fleet access denied") : { environments: enrolled ? [node] : [] },
+    "cluster.enroll": () => { enrolled = true; return { node_id: node.id, reused: true }; },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network & Cluster");
+  await app.setViewport(390, 844);
+  await app.waitFor("No cluster nodes");
+  expect(rpcCalls(app, "environments.list")).toBe(1);
+  await app.type("label:Node name", "gpu alias");
+  await app.press("label:Enroll node");
+  await app.waitFor("Never connected");
+  expect(app.enabled("label:Copy join command")).toBe(false);
+  await app.type("label:Cluster center address", "wss://worker.example.test/cluster");
+  await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU '\\''研发'\\'''" );
+  await app.press("label:Command format powershell");
+  await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU ''研发'''" );
+  node = { ...node, status: "online", last_seen_at: Math.floor(Date.now() / 1000) };
+  await app.host.send("aleph.event", { topic: "node.connected", data: {} });
+  await app.waitFor(`${canonical} · online`);
+  denied = true;
+  await app.host.send("aleph.event", { topic: "node.disconnected", data: {} });
+  await app.waitFor("Fleet access denied");
+  expect(app.shows("label:Enroll node")).toBe(false);
+  expect(app.shows(`label:Deregister ${canonical}`)).toBe(false);
+  expect(app.shows("label:Copy join command")).toBe(false);
+});
+
+test("Workspace settings safely reconcile live changes to an open draft", async () => {
+  const timestamp = "2026-12-06T00:00:00Z";
+  let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
+    profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+  const writes: unknown[] = [];
+  const app = await openPanel({ width: 1280, host: { handlers: gateway({
+    "workspace.list": () => ({ workspaces: workspace.is_archived ? [] : [workspace] }),
+    "workspace.get": () => ({ workspace }),
+    "workspace.update": (params) => {
+      writes.push(params);
+      workspace = { ...workspace, name: (params as { name: string }).name };
+      return { workspace };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Workspaces");
+  await app.press("label:Open workspace design");
+  await app.type("label:Workspace name", " draft");
+  const changed = () => app.host.send("aleph.event", { topic: "workspace.changed", data: { workspace_id: "design" } });
+  workspace = { ...workspace, description: "Remote description" };
+  await changed();
+  expect(app.value("label:Workspace name")).toBe("Design draft");
+  expect(app.value("label:Workspace description")).toBe("Remote description");
+  await app.setViewport(390, 844);
+  expect(app.value("label:Workspace name")).toBe("Design draft");
+  expect(app.shows("label:Open workspace design")).toBe(false);
+  workspace = { ...workspace, name: "Remote name" };
+  await changed();
+  await app.waitFor("Current value: Remote name");
+  expect(app.enabled("label:Save workspace")).toBe(false);
+  await app.press("label:Keep draft for Workspace name");
+  await app.press("label:Save workspace");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ id: "design", name: "Design draft" });
+  expect(Object.keys(writes[0] as Record<string, unknown>)).not.toContain("description");
+  await app.type("label:Workspace name", " unsaved");
+  workspace = { ...workspace, is_archived: true };
+  await changed();
+  await app.waitFor("label:Restore workspace");
+  expect(app.value("label:Workspace name")).toBe("Design draft unsaved");
+  expect(app.shows("label:Save workspace")).toBe(false);
+});
+
+test("Workspace settings keep a draft when another change wins post-save readback", async () => {
+  const timestamp = "2026-12-06T00:00:00Z";
+  let workspace = { id: "design", name: " Design ", description: "Original", icon: null,
+    profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+  const writes: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "workspace.list": () => ({ workspaces: workspace.is_archived ? [] : [workspace] }),
+    "workspace.get": () => ({ workspace }),
+    "workspace.update": (params) => {
+      writes.push(params);
+      workspace = { ...workspace, name: "Remote name", description: "Remote description", is_archived: true };
+      return {};
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Workspaces");
+  await app.press("label:Open workspace design");
+  await app.type("label:Workspace description", " draft");
+  await app.press("label:Save workspace");
+  await app.waitFor("label:Restore workspace");
+  expect(writes[0]).toMatchObject({ id: "design", description: "Original draft" });
+  expect(Object.keys(writes[0] as Record<string, unknown>)).not.toContain("name");
+  expect(app.value("label:Workspace description")).toBe("Original draft");
+  expect(app.value("label:Workspace name")).toBe("Remote name");
+  expect(app.shows("label:Save workspace")).toBe(false);
+});
+
+for (const outcome of ["committed", "uncommitted", "new identity"] as const) {
+  test(`Workspace settings recover a lost write receipt: ${outcome}`, async () => {
+    const timestamp = "2026-12-06T00:00:00Z";
+    let workspace = { id: "design", name: "Design", description: "Original", icon: null,
+      profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+    let finish!: (result: unknown) => void;
+    let start!: () => void;
+    const receipt = new Promise(resolve => { finish = resolve; });
+    const dispatched = new Promise<void>(resolve => { start = resolve; });
+    const app = await openPanel({ host: { handlers: gateway({
+      "workspace.list": () => ({ workspaces: workspace.is_archived ? [] : [workspace] }),
+      "workspace.get": () => ({ workspace }),
+      "workspace.update": () => { start(); return receipt; },
+    }) } });
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Workspaces");
+    await app.press("label:Open workspace design");
+    await app.type("label:Workspace description", " draft");
+    const submit = app.press("label:Save workspace");
+    try {
+      await dispatched;
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+      if (outcome === "committed") workspace = { ...workspace, description: "Original draft", is_archived: true };
+      await app.host.send("aleph.connection", outcome === "new identity" ? { ...CONNECTED, subject: "another-member" } : CONNECTED);
+    } finally {
+      finish({});
+      await submit;
+    }
+    if (outcome === "new identity") {
+      await app.press("label:Settings");
+      await app.press("label:Settings page: Workspaces");
+      await app.waitFor("label:Open workspace design");
+      expect(app.shows("label:Workspace description")).toBe(false);
+    } else {
+      await app.waitFor("Workspace reloaded after an interrupted change.");
+      expect(app.value("label:Workspace description")).toBe("Original draft");
+      expect(rpcCalls(app, "workspace.get")).toBe(2);
+      if (outcome === "committed") await app.waitFor("label:Restore workspace");
+      else expect(app.enabled("label:Save workspace")).toBe(true);
+      expect(rpcCalls(app, "workspace.update")).toBe(1);
+    }
+  });
+}
+
+for (const occupied of [true, false]) {
+  test(`Workspace settings retain an interrupted create draft: ${occupied ? "occupied ID" : "available ID"}`, async () => {
+    const timestamp = "2026-12-06T00:00:00Z";
+    const existing = { id: "design", name: "Another client's workspace", description: "External", icon: null,
+      profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+    let finish!: (result: unknown) => void;
+    let start!: () => void;
+    const receipt = new Promise(resolve => { finish = resolve; });
+    const dispatched = new Promise<void>(resolve => { start = resolve; });
+    let reconnecting = false;
+    const handlers = gateway({
+      "workspace.list": () => ({ workspaces: occupied && reconnecting ? [existing] : [] }),
+      "workspace.get": () => ({ workspace: existing }),
+      "workspace.create": () => { start(); return receipt; },
+    });
+    const app = await openPanel({ host: { handlers: { ...handlers,
+      "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "workspace.get" && !occupied
+        ? { error: { code: -32009, message: "Workspace not found" } } : handlers["aleph.rpc"](call),
+    } } });
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Workspaces");
+    await app.press("label:New workspace");
+    await app.type("label:Workspace ID", "design");
+    await app.type("label:Workspace name", "My draft");
+    const submit = app.press("label:Save workspace");
+    try {
+      await dispatched;
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+      reconnecting = true;
+      await app.host.send("aleph.connection", CONNECTED);
+    } finally {
+      finish({});
+      await submit;
+    }
+    await app.waitFor(occupied ? "This workspace ID is already in use. Choose another ID to save this draft."
+      : "No saved workspace was found for the interrupted create. You can save the draft.");
+    expect(app.value("label:Workspace ID")).toBe("design");
+    expect(app.value("label:Workspace name")).toBe("My draft");
+    expect(rpcCalls(app, "workspace.get")).toBe(1);
+    expect(rpcCalls(app, "workspace.create")).toBe(1);
+    expect(app.enabled("label:Save workspace")).toBe(!occupied);
+    if (occupied) {
+      await app.type("label:Workspace ID", "-retry");
+      expect(app.enabled("label:Save workspace")).toBe(true);
+    }
+  });
+}
 
 test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
@@ -2638,6 +3780,33 @@ test("Phone More opens secondary modules and closes after navigation", async () 
   await app.press("label:More: Projects");
   await app.waitFor("No visible projects.");
   expect(app.shows("text:More modules")).toBe(false);
+});
+
+test("compact More uses localized rows and returns keyboard focus", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, locale: "zh-CN",
+    host: { handlers: gateway() } });
+  await app.waitFor("label:更多");
+  await app.press("label:更多");
+  await app.waitFor("label:更多：提醒");
+  expect(app.shows("label:关闭更多")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:更多：提醒", { state: "gone" });
+  await app.keyboard.press("enter");
+  await app.waitFor("label:更多：提醒");
+  await app.press("label:关闭更多");
+  expect(app.shows("label:更多：提醒")).toBe(false);
+
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("label:返回设置");
+  const routeCalls = () => app.host.calls().filter(({ name }) => name === "aleph.navigate").length;
+  const before = routeCalls();
+  await app.press("label:更多");
+  await app.waitFor("label:更多：设置");
+  expect(app.accessibility("label:更多：设置")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:更多：设置", { state: "gone" });
+  expect(app.shows("label:返回设置")).toBe(true);
+  expect(routeCalls()).toBe(before);
 });
 
 test("Web Settings bookmarks render only their matching shared section", async () => {
@@ -2776,6 +3945,117 @@ test("Web built-in commands show metadata and save a revision-bound switch", asy
   await app.host.send("aleph.route.changed", { settings: "mcp" });
   await app.waitFor("MCP fixture");
   expect(app.shows("Scheduled jobs")).toBe(false);
+});
+
+test("MCP settings join the saved definition and availability and preserve exact arguments", async () => {
+  const server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["two words", ""], env: { API_TOKEN: "" }, enabled: false, usage: { calls: 3, idle_days: 1 } };
+  const capability = {
+    id: "mcp:fixture", kind: "mcp", category: "MCP", label: "Fixture capability", origin: "Local",
+    aliases: [], configured_enabled: true, effective_enabled: true, runtime_state: "available",
+    editable: true, revision: "mcp-1",
+  };
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "mcp_config.list": () => ({ servers: [server] }),
+      "mcp_config.get": () => ({ server }),
+      "mcp_config.update": () => ({ server }),
+      "capabilities.settings.list": () => ({ items: [capability] }),
+      "capabilities.settings.set": () => ({ item: { ...capability, configured_enabled: false }, outcome: "applied" }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.waitFor("3 calls · 1 idle day");
+  await app.press("label:Available to agents: Fixture capability");
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { id: "mcp:fixture", enabled: false, revision: "mcp-1" },
+  ]);
+  await app.press("label:Open MCP server fixture");
+  await app.waitFor("Edit Fixture MCP");
+  await app.press("Remove MCP server");
+  await app.waitFor("Remove Fixture MCP?");
+  await app.press("Cancel removal");
+  await app.press("Save MCP server");
+  await app.waitUntil(() => rpcCalls(app, "mcp_config.update") === 1);
+  expect(rpcParams(app, "mcp_config.update").map(({ idempotency_key, ...params }) => params)).toEqual([{
+    id: "fixture", config: { command: "fixture", args: ["two words", ""], env: { API_TOKEN: "" }, enabled: false },
+  }]);
+  expect(rpcCalls(app, "mcp_config.delete")).toBe(0);
+});
+
+test("MCP settings retain each successful source when the other read fails", async () => {
+  const server = { id: "fixture", name: "Fixture MCP", command: "fixture", enabled: false, usage: { calls: 0 } };
+  const item = {
+    id: "mcp:fixture", kind: "mcp", category: "MCP", label: "Fixture capability", origin: "Local",
+    aliases: [], configured_enabled: true, effective_enabled: true, runtime_state: "available",
+    editable: true, revision: "mcp-1",
+  };
+  let definitionsFail = true;
+  let capabilitiesFail = false;
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "general_config.get": () => ({ language: "zh-CN" }),
+      "mcp_config.list": () => definitionsFail ? new FixtureRefusal("Fixture definition read failed") : { servers: [server] },
+      "mcp_config.get": () => ({ server }),
+      "capabilities.settings.list": () => capabilitiesFail ? new FixtureRefusal("Fixture Capability read failed") : { items: [item] },
+      "capabilities.settings.set": () => ({ item: { ...item, configured_enabled: false }, outcome: "applied" }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.waitFor("Fixture definition read failed");
+  await app.waitFor("其他 MCP 服务");
+  await app.press("label:Fixture capability");
+  expect(rpcCalls(app, "capabilities.settings.set")).toBe(1);
+
+  definitionsFail = false;
+  capabilitiesFail = true;
+  await app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await app.waitFor("Fixture Capability read failed");
+  await app.waitFor("0 次调用");
+  expect(app.shows("其他 MCP 服务")).toBe(false);
+  await app.press("label:打开 MCP 服务 fixture");
+  await app.waitFor("编辑 Fixture MCP");
+});
+
+test("MCP settings keep rejected edits and reconcile an uncertain save", async () => {
+  let server = { id: "fixture", name: "Fixture MCP", command: "fixture", args: ["a b", ""], enabled: false };
+  let completeStaleRead: (value: { servers: Array<typeof server> }) => void = () => {};
+  const staleRead = new Promise<{ servers: Array<typeof server> }>(resolve => { completeStaleRead = resolve; });
+  let reads = 0;
+  let writes = 0;
+  const base = gateway({
+    "mcp_config.list": () => ++reads === 2 ? staleRead : { servers: [server] },
+    "mcp_config.get": () => ({ server }),
+  });
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => {
+      if (call.method !== "mcp_config.update") return base["aleph.rpc"](call);
+      if (++writes === 1) return { error: { code: -32602, message: "Fixture rejected the definition" } };
+      server = { ...server, name: "Committed fixture", command: "committed-fixture" };
+      return { error: { code: -32603, message: "The write needs reconciliation", data: { reason: "mcp_config_outcome_unknown" } } };
+    },
+    "aleph.initialRoute": () => ({ settings: "mcp" }),
+  } } });
+  await app.waitFor("Usage unavailable");
+  await app.press("label:Open MCP server fixture");
+  await app.press("Save MCP server");
+  await app.waitFor("Fixture rejected the definition");
+  expect(app.shows("Edit Fixture MCP")).toBe(true);
+  await app.press("Save MCP server");
+  await app.waitFor("The MCP change may have reached the Gateway. Refresh to check the saved state.");
+  const staleEvent = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitUntil(() => rpcCalls(app, "mcp_config.list") === 2);
+  const newestEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
+  await newestEvent;
+  completeStaleRead({ servers: [{ ...server, name: "Stale fixture" }] });
+  await staleEvent;
+  await app.waitFor("Committed fixture");
+  expect(app.shows("Stale fixture")).toBe(false);
+  expect(app.shows("Edit Fixture MCP")).toBe(false);
+  const writesReceived = rpcParams(app, "mcp_config.update");
+  const expected = { id: "fixture", config: { command: "fixture", args: ["a b", ""], env: {}, enabled: false } };
+  expect(writesReceived.map(({ idempotency_key, ...params }) => params)).toEqual([expected, expected]);
+  expect(new Set(writesReceived.map(({ idempotency_key }) => idempotency_key)).size).toBe(2);
 });
 
 test("Desktop capability settings refresh a conflict and ignore a late older list", async () => {
@@ -3335,6 +4615,38 @@ test("Creating a project waits for Core and refreshes the returned project", asy
   expect(rpcCalls(app, "projects.get")).toBe(1);
 });
 
+test("Agent directory filters authorized channel bindings and keeps the roster on denial", async () => {
+  let allowed = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Main Agent" }, { id: "quality", name: "Release reviewer", emoji: "🔍" },
+    ] }),
+    "agents.bindings": () => allowed
+      ? { bindings: { quality: ["release-channel"], external: ["hidden-channel"] } }
+      : new FixtureRefusal("This method requires administrator permission."),
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("release-channel");
+  expect(app.shows("hidden-channel")).toBe(false);
+  expect(app.shows("🔍 Release reviewer")).toBe(true);
+  await app.press("Channel");
+  expect(app.shows("label:Open agent Main Agent")).toBe(false);
+  expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+  await app.press("Standalone");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  allowed = false;
+  await app.press("label:Refresh agents");
+  await app.waitFor("label:Open agent Release reviewer");
+  expect(app.shows("Standalone")).toBe(false);
+  expect(app.shows("release-channel")).toBe(false);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
@@ -3417,7 +4729,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("label:Agent channels");
   await app.waitFor("release-channel");
   expect(app.texts()).not.toContain("another-channel");
-  expect(rpcParams(app, "agents.bindings")).toEqual([{}]);
+  expect(rpcParams(app, "agents.bindings")).toEqual([{}, {}]);
   await app.press("label:Agent teams");
   await app.waitFor("Release team");
   expect(app.texts()).toContain("active · Leader review · 2 members");
@@ -3518,6 +4830,172 @@ test("Agent settings update only edited fields and confirm them through Core", a
   await app.press("Done");
   await app.waitFor("Reviews releases");
   expect(app.texts()).toContain("Model · legacy-model");
+});
+
+test("Teams plan shows dependency layers and opens their task details", async () => {
+  const tasks = [
+    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
+    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.list_task_runs": () => ({ runs: [] }),
+    "teams.list_task_comments": () => ({ comments: [] }),
+    "teams.list_task_events": () => ({ events: [] }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Layer 1");
+  await app.waitFor("Layer 2");
+  await app.waitFor("Review release → Publish release");
+  expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
+  await app.press("label:Open plan task Publish release");
+  await app.waitFor("No runs.");
+  expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "publish" }]);
+  await app.press("Back to plan");
+  await app.waitFor("Review release → Publish release");
+});
+
+test("Teams replay marks journals and refreshes the selected activity only for its team", async () => {
+  let summary = "Initial audit";
+  let reads = 0;
+  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
+  const journal = () => ({ task_id: "task-1", agent_id: "main", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 80 });
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.task.journal.list": () => { reads++; return { journals: [journal()] }; },
+    "teams.task.trace": () => ({
+      task: tasks[0], journal: journal(),
+      runs: [{ id: "run-1", agent_id: "main", status: "completed", summary: "Run finished", started_at: 3 }],
+      comments: [{ id: "comment-1", author: "panel", body: "First comment", created_at: 1 }],
+      events: [{ id: "event-1", agent_id: "main", event_type: "task_completed", timestamp: "1970-01-01T00:00:02Z" }],
+      artifacts: [{ id: "artifact-1", agent_id: "main", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
+    }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Replay");
+  await app.waitFor("Journal recorded");
+  expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
+  await app.press("label:Replay task Ship notes");
+  await app.waitFor("Initial audit");
+  await app.waitFor("Published artifact");
+  const rows = app.texts();
+  expect(rows.indexOf("First comment") < rows.indexOf("Run finished")).toBe(true);
+  expect(rows.indexOf("Run finished") < rows.indexOf("Published artifact")).toBe(true);
+  const before = reads;
+  summary = "Updated audit";
+  await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
+  expect(reads).toBe(before);
+  await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
+  await app.waitFor("Updated audit");
+  expect(reads).toBe(before + 1);
+  expect(rpcParams(app, "teams.task.trace")).toEqual([{ task_id: "task-1" }, { task_id: "task-1" }]);
+});
+
+test("Teams plan discards late team reads and clears denied content before retry", async () => {
+  let finish!: (value: unknown) => void;
+  let held = true;
+  let denied = false;
+  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Private plan", status: "pending", dependencies: [], created_at: 1, owner: null }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }, { id: "team-2", name: "Other" }] }),
+    "teams.list_tasks": (params) => {
+      const { team_id, observation } = params as { team_id: string; observation?: unknown };
+      if (observation) return { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } };
+      if (team_id === "team-1" && held) return new Promise((resolve) => { finish = resolve; });
+      return { tasks: team_id === "team-1" ? tasks : [] };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => denied && call.method === "teams.list_tasks" && !(call.params as { observation?: unknown }).observation
+    ? { error: { code: -32009, message: "Unavailable" } } : rpc(call);
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  const opening = app.press("Plan DAG");
+  try {
+    await app.waitUntil(() => finish !== undefined);
+    await app.waitFor("Loading plan…");
+    const directory = app.press("All teams");
+    await app.waitFor("label:Open team Other");
+    const other = app.press("label:Open team Other");
+    await app.waitFor("Plan DAG");
+    const otherPlan = app.press("Plan DAG");
+    await app.waitFor("No tasks");
+    held = false;
+    finish({ tasks });
+    await Promise.all([directory, other, otherPlan]);
+  } finally {
+    held = false;
+    finish?.({ tasks });
+    await opening;
+  }
+  await app.press("Refresh plan");
+  await app.waitFor("No tasks");
+  expect(app.shows("Private plan")).toBe(false);
+  await app.press("All teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Private plan");
+  denied = true;
+  await app.press("Refresh plan");
+  await app.waitFor("This team is no longer available.");
+  expect(app.shows("Private plan")).toBe(false);
+  denied = false;
+  await app.press("Refresh teams");
+  await app.press("label:Open team Release");
+  await app.press("Plan DAG");
+  await app.waitFor("Private plan");
+});
+
+for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
+  let declarations: unknown[] = [TEAMS_TAB];
+  let finish!: (value: unknown) => void;
+  let hold = false;
+  const tasks = [{ id: "private", team_id: "team-1", subject: "Private audit", status: "completed", dependencies: [], created_at: 1, owner: null }];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot(declarations),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.task.journal.list": () => ({ journals: [] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } }
+      : hold ? new Promise((resolve) => { finish = resolve; }) : { tasks },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press(view);
+  await app.waitFor("Private audit");
+  hold = true;
+  const refreshing = app.press(view === "Replay" ? "Refresh replay" : "Refresh plan");
+  try {
+    await app.waitUntil(() => finish !== undefined);
+    await app.waitFor(view === "Replay" ? "Loading replay…" : "Loading plan…");
+    declarations = [];
+    const changed = app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
+    await app.waitFor("label:Open Teams", { state: "gone" });
+    finish({ tasks });
+    await changed;
+  } finally {
+    finish?.({ tasks });
+    await refreshing;
+  }
+  expect(app.shows("Private audit")).toBe(false);
+  declarations = [TEAMS_TAB];
+  hold = false;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press(view);
+  await app.waitFor("Private audit");
 });
 
 test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {
@@ -3925,6 +5403,90 @@ test("Vault searches raw records on submit and resets the page to the filtered c
   expect(app.shows("reference/reuses-final-record")).toBe(false);
 });
 
+test("Dashboard exports the authorized memory snapshot and reports a truncated result", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "memory.listFacts": () => ({ facts: [{ id: "first", content: "First note" }], total: 1001 }) }),
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+  } } });
+  await app.press("Export memory facts");
+  await app.waitFor("Exported 1 of 1001 available memory facts.");
+  expect(rpcParams(app, "memory.listFacts")).toEqual([{ agent_id: "main", limit: 1000, offset: 0 }]);
+  const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport");
+  const { exported_at, ...content } = JSON.parse((save?.data as { content: string }).content);
+  expect(typeof exported_at).toBe("string");
+  expect(content).toEqual({
+    export_type: "memory_facts", total_facts: 1, available_facts: 1001, truncated: true,
+    facts: [{ id: "first", content: "First note" }],
+  });
+});
+
+test("Memory tools use the selected Agent and dispose a previous partition report", async () => {
+  let resolveTrace: ((result: unknown) => void) | undefined;
+  const partition = (params: unknown) => (params as { agent_id: string }).agent_id;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Primary partition", is_default: true },
+      { id: "research", name: "Research partition" },
+    ] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.curated.list": (params) => ({ entries: [{ text: `${partition(params)} entry`, chars: 12 }],
+      usage_chars: 12, usage_pct: 6, limit: 200, legacy: false }),
+    "memory.trace": () => ({ target: "", write_decisions: [] }),
+    "memory.list_corrections": (params) => ({ corrections: [
+      { id: "c1", content: `${partition(params)} feedback`, status: "pending" },
+    ] }),
+    "memory.retrieve_with_trace": () => new Promise((resolve) => { resolveTrace = resolve; }),
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.waitFor("Primary partition");
+  await app.press("Primary partition");
+  await app.press("Research partition");
+  await app.press("Curated memory");
+  await app.waitFor("research entry");
+  await app.press("label:Close curated memory");
+  await app.press("Show write decisions");
+  expect(rpcParams(app, "memory.trace")).toEqual([
+    { agent_id: "research", target: "", kind: "write_decision", max_results: 20 },
+  ]);
+  await app.press("Hide write decisions");
+  await app.press("Memory diagnostics");
+  expect(app.shows("Dream Insights")).toBe(false);
+  await app.press("label:Corrections");
+  await app.waitFor("research feedback");
+  expect(rpcParams(app, "memory.list_corrections")).toEqual([
+    { agent_id: "research", limit: 25, include_distilled: true },
+  ]);
+  await app.press("label:Retrieval Debug");
+  await app.type("label:Memory retrieval query", "alpha");
+  const tracing = app.press("Run retrieval trace");
+  try {
+    await app.waitUntil(() => resolveTrace !== undefined);
+    await app.waitFor("Running the retrieval trace…");
+    const choosing = app.press("Research partition");
+    await app.waitFor("Primary partition");
+    const switched = app.press("Primary partition");
+    await app.waitFor("Memory diagnostics");
+    resolveTrace?.({ results: [], trace: { stages: [{ name: "old partition", duration_ms: 1, input_count: 0, output_count: 0 }] } });
+    await Promise.all([choosing, switched]);
+  } finally {
+    resolveTrace?.({ results: [], trace: { stages: [] } });
+    await tracing;
+  }
+  await app.press("Memory diagnostics");
+  await app.press("label:Retrieval Debug");
+  expect(app.shows("old partition")).toBe(false);
+  expect(app.shows("research feedback")).toBe(false);
+  expect(rpcParams(app, "memory.retrieve_with_trace")).toEqual([
+    { agent_id: "research", query: "alpha", limit: 10 },
+  ]);
+  await app.press("label:Corrections");
+  await app.waitFor("main feedback");
+});
+
 test("Memory opens the scoped write ledger on demand and clears it before another read", async () => {
   let denied = false;
   const base = gateway({
@@ -4283,6 +5845,95 @@ test("fresh desktop workbench restores its draft after opening session history",
     .toEqual([[undefined, "Keep my desktop draft"]]);
 });
 
+test("inline filter keeps Chat scoped and preserves the selected conversation", async () => {
+  const newer = "agent:main:main:shared-new";
+  const older = "agent:main:main:shared-old";
+  const fallback = "agent:main:main:topic-fallback";
+  const other = "agent:other:main:shared-foreign-agent";
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: newer, agent_id: "main", topic: "Shared title", updated_at: 5 },
+      { key: other, agent_id: "other", topic: "Shared foreign title", updated_at: 4 },
+      { key: older, agent_id: "main", topic: "Shared title", updated_at: 3 },
+      { key: fallback, agent_id: "main", updated_at: 2 },
+      { key: "agent:main:main:chinese", agent_id: "main", topic: "校准中文", updated_at: 1 },
+    ], count: 5 }),
+    "chat.history": (params) => ({
+      session_key: (params as { session_key: string }).session_key, messages: [], active_run: null,
+    }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  const filter = "label:Search conversations";
+  await app.waitFor("label:Agent for new conversations: Main Agent");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  const reads = rpcCalls(app, "sessions.list");
+  await app.type(filter, "校准");
+  await app.compose(filter, "zhongwen");
+  await app.keyboard.press("escape");
+  expect(app.value(filter)).toBe("校准");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.keyboard.press("enter");
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.compose(filter, "");
+  await app.type(filter, "中文");
+  expect(app.shows("label:Open chat 校准中文")).toBe(true);
+  await app.clear(filter);
+  await app.type(filter, " SHARED ");
+  await app.waitFor(`label:Open chat ${fallback}`, { state: "gone" });
+  expect(app.shows("label:Open chat Shared foreign title")).toBe(false);
+  expect(app.texts().filter((text) => text === "Shared title")).toHaveLength(2);
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.submit(filter);
+  await app.waitUntil(() => rpcParams(app, "chat.history").some((params) => params.session_key === newer));
+  expect(rpcParams(app, "chat.history").some((params) => params.session_key === older)).toBe(false);
+  expect(rpcCalls(app, "sessions.list")).toBe(reads);
+
+  await app.clear(filter);
+  await app.type(filter, "topic-fallback");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  expect(app.shows("label:Open chat Shared title")).toBe(false);
+  await app.clear(filter);
+  await app.type(filter, "does not exist");
+  await app.waitFor("No matching conversations");
+  await app.keyboard.press("escape");
+  await app.waitFor(`label:Open chat ${fallback}`);
+  expect(app.shows("label:Open chat Shared title")).toBe(true);
+  expect(rpcParams(app, "chat.history").some((params) => params.session_key === fallback)).toBe(false);
+});
+
+test("inline filter matches bilingual Settings groups and clears on Escape", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.press("label:Settings");
+  const input = "label:Search settings";
+  await app.type(input, "基础");
+  await app.waitFor("label:Settings page: Appearance");
+  expect(app.shows("label:Settings page: General")).toBe(true);
+  expect(app.shows("label:Settings page: Security")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Settings page: Security");
+  await app.type(input, "appearance");
+  await app.waitFor("label:Settings page: General", { state: "gone" });
+  expect(app.shows("label:Settings page: Appearance")).toBe(true);
+  await app.clear(input);
+  await app.type(input, "does not exist");
+  await app.waitFor("No matching settings");
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Settings page: General");
+});
+
+test("inline filter matches tabs without changing the active route", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  const filter = "label:Search tabs";
+  await app.waitFor("Gateway: healthy");
+  await app.type(filter, "对话");
+  expect(app.shows("label:Open Chat")).toBe(true);
+  expect(app.shows("label:Open Overview")).toBe(false);
+  expect(app.shows("Gateway: healthy")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("label:Open Overview");
+});
+
 test("desktop team previews only enrich teams from the authorized directory", async () => {
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }, { id: "team-2", name: "Support team" }] }),
@@ -4309,6 +5960,29 @@ test("desktop team previews only enrich teams from the authorized directory", as
   expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
   await app.press("label:Close team tasks");
   expect(app.shows("label:Open task Verify release")).toBe(false);
+});
+
+test("team mentions match authorized member names and complete by keyboard", async () => {
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.get": () => ({ team: { id: "team-1" }, members: [{ agent_id: "quality" }] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Main Agent" }, { id: "quality", name: "Release reviewer" },
+      { id: "external", name: "Unrelated reviewer" },
+    ] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  const input = "label:Message team";
+  await app.type(input, "Please @review");
+  await app.waitFor("label:Mention Release reviewer (@quality)");
+  expect(app.shows("label:Mention Unrelated reviewer (@external)")).toBe(false);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.value(input)).toBe("Please @quality ");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
 });
 
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
@@ -5366,6 +7040,36 @@ test("an older page failure is retryable without losing the visible transcript",
   ]);
 });
 
+test("a successful reply keeps revealing before terminal history replaces its live row", async () => {
+  const reply = `Reply start ${"visible text ".repeat(48)}Reply end`;
+  let ended = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({
+      session_key: "s-1", active_run: null,
+      messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+        ...(ended ? [{ role: "assistant", content: reply, run_id: "r-1", timestamp: "t1" }] : []),
+      ],
+    }),
+  });
+  const app = await openChat(handlers, { clock: {}, reducedMotion: false });
+  await app.type("label:Message", "start a long reply");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", chunk(reply, 1));
+  await app.wait(200);
+  expect(app.shows("text:" + reply)).toBe(false);
+  const reads = rpcParams(app, "chat.history").length;
+  ended = true;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "r-1", seq: 2 } });
+  await app.wait(200);
+  expect(rpcParams(app, "chat.history").length).toBe(reads);
+  expect(app.shows("text:" + reply)).toBe(false);
+  await app.wait(6500);
+  await app.waitFor("Thought blocks");
+  expect(rpcParams(app, "chat.history").length).toBe(reads + 1);
+});
+
 test("terminal history gets one follow-up when the committed stamp arrives late", async () => {
   let readsAfterTerminal = 0;
   let ended = false;
@@ -6365,15 +8069,27 @@ test("a send whose answer was lost is reported unknown, not retried", async () =
 });
 
 
-test("mod+k opens the palette and opens a menu entry", async () => {
+test("palette replacement focuses the visible pane", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Search tabs");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
-  await app.type("label:Command search", "sess");
-  await app.keyboard.press("enter");
+  await app.keyboard.press("s");
+  expect(app.value("label:Search tabs")).toBe("s");
+  expect(app.shows("label:Command search")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.press("label:Open Sessions");
   await app.waitFor("Release notes");
-  await app.waitFor("label:Command search", { state: "gone" });
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("r");
+  expect(app.value("label:Search conversations")).toBe("r");
+  expect(app.value("label:Search tabs")).toBe("");
+  await app.press("label:Settings");
+  await app.waitFor("label:Search settings");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("a");
+  expect(app.value("label:Search settings")).toBe("a");
+  expect(app.shows("label:Search conversations")).toBe(false);
 });
 
 test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
@@ -6381,29 +8097,86 @@ test("a Chinese shortcuts bookmark edits and reads back a device binding", async
     ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
     "aleph.initialRoute": () => ({ settings: "shortcuts" }),
   } } });
-  await app.waitFor("label:设置 Settings 的快捷键");
-  await app.type("label:设置 Settings 的快捷键", "mod+j");
-  await app.submit("label:设置 Settings 的快捷键");
+  await app.waitFor("label:Settings 的快捷键");
+  await app.type("label:Settings 的快捷键", "mod+j");
+  await app.submit("label:Settings 的快捷键");
   await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
   await app.press("label:清除 Settings 的快捷键");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
 });
 
-test("a rebound shortcut fires", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+test("palette replacement leaves compact composer focused without a filter", async () => {
+  const { handlers } = chatGateway();
+  const app = await openPanel({ storage: {}, host: { handlers }, width: 390 });
+  const message = "label:Message";
+  await app.waitFor(message);
+  await app.type(message, "a");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("b");
+  expect(app.value(message)).toBe("ab");
+});
+
+test("saved focus-filter shortcuts keep their identifier", async () => {
+  const keys = (binding: { key: string } | "cleared") => ({
+    [LAYOUT_KEY]: OVERVIEW_LAYOUT,
+    [PREFS_KEY]: JSON.stringify({ version: 1, keybindings: {
+      "shell.palette": binding, "open:aleph:sessions": { key: "mod+shift+j" },
+    } }),
+  });
+  const custom = await openPanel({ host: { handlers: gateway() }, storage: keys({ key: "mod+j" }) });
+  await custom.waitFor("Gateway: healthy");
+  await custom.keyboard.press("mod+k");
+  await custom.keyboard.press("a");
+  expect(custom.value("label:Search tabs")).toBe("");
+  await custom.keyboard.press("mod+j");
+  await custom.keyboard.press("j");
+  expect(custom.value("label:Search tabs")).toBe("j");
+  await custom.keyboard.press("escape");
+  await custom.keyboard.press("mod+shift+j");
+  await custom.waitFor("Release notes");
+  const cleared = await openPanel({ host: { handlers: gateway() }, storage: keys("cleared") });
+  await cleared.waitFor("Gateway: healthy");
+  await cleared.keyboard.press("mod+k");
+  await cleared.keyboard.press("k");
+  expect(cleared.value("label:Search tabs")).toBe("");
+});
+
+test("recording owns the keyboard until cancelled or saved", async () => {
+  const app = await openPanel({ platform: "linux", host: { handlers: gateway() },
+    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Shortcuts");
-  await app.type("label:Shortcut for Command palette", "mod+j");
-  await app.submit("label:Shortcut for Command palette");
-  await app.waitFor("⌘J");
+  const filter = "label:Search settings";
+  const record = "label:Record shortcut for Focus filter";
+  const save = "label:Save shortcut for Focus filter";
+  await app.press(record);
+  await app.keyboard.press("mod+k");
+  await app.waitFor(save);
+  expect(app.value(filter)).toBe("");
+  await app.keyboard.press("escape");
+  expect(app.shows(save)).toBe(false);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.palette"]).toBeUndefined();
+  await app.press(record);
+  await app.keyboard.press("mod+j");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("mod+k");
+  expect(app.value(filter)).toBe("");
+  await app.press("label:Cancel shortcut recording for Focus filter");
+  await app.keyboard.press("mod+k");
+  await app.keyboard.press("s");
+  expect(app.value(filter)).toBe("s");
+  await app.keyboard.press("escape");
+  await app.press(record);
+  await app.keyboard.press("mod+j");
+  await app.press(save);
+  await app.waitFor("Ctrl+J");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.palette"]).toEqual({ key: "mod+j" });
   await app.press("label:Settings");
-  await app.keyboard.press("mod+k");
-  expect(app.shows("label:Command search")).toBe(false);
   await app.keyboard.press("mod+j");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("t");
+  expect(app.value("label:Search tabs")).toBe("t");
 });
 
 test("a reserved override disables only itself", async () => {
@@ -6415,41 +8188,111 @@ test("a reserved override disables only itself", async () => {
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Reserved by the system")));
   await app.press("label:Settings");
   await app.keyboard.press("mod+k");
-  await app.waitFor("label:Command search");
+  await app.keyboard.press("t");
+  expect(app.value("label:Search tabs")).toBe("t");
 });
 
 test("conflicting shortcuts are shown", async () => {
-  const app = await openPanel({ host: { handlers: gateway() } });
+  const app = await openPanel({ platform: "linux", host: { handlers: gateway() },
+    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify({ version: 1 }) } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Shortcuts");
-  await app.type("label:Shortcut for Settings", "mod+k");
+  await app.press("label:Record shortcut for Settings");
+  await app.keyboard.press("mod+k");
+  await app.press("label:Save shortcut for Settings");
+  await app.waitFor("Conflicts with Focus filter");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings?.["shell.settings"]).toBeUndefined();
+  await app.press("label:Cancel shortcut recording for Settings");
+  await app.type("label:Shortcut for Settings", "mod+j");
   await app.submit("label:Shortcut for Settings");
-  await app.waitUntil(() => app.texts().some((text) => text.startsWith("Conflicts with")));
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
+  await app.press("label:Reset shortcut for Settings");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBeUndefined();
+});
+
+const browserSettingsFixture = {
+  default_driver: "cdp", devtools_profile: "user", headless: true, nav_timeout_secs: 30,
+  action_timeout_secs: 15, block_private: true, block_secrets_in_url: true,
+  block_secrets_in_input: true, redact_secrets_in_content: true,
+  allowed_domains: ["previous.test"], blocked_domains: [], headless_shadowed_by: [],
+};
+
+test("Browser settings load automatically and retry a refused field without replacing other fields", async () => {
+  let refuse = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => browserSettingsFixture,
+    "browser_config.update": () => refuse ? new FixtureRefusal("Fixture policy refusal")
+      : { success: true, reload_impact: { kind: "restart" } },
+    "runtimes.list": () => ({ runtimes: [{ name: "obscura", status: "ready", supported_on_current_os: false }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("Default browser mode");
+  await app.waitFor("text:Browser runtimes unsupported on this Gateway: obscura");
+  await app.clear("label:Navigation timeout");
+  await app.type("label:Navigation timeout", "4");
+  await app.submit("label:Navigation timeout");
+  await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  expect(rpcParams(app, "browser_config.update")).toEqual([]);
+  await app.clear("label:Navigation timeout");
+  await app.type("label:Navigation timeout", "43");
+  await app.submit("label:Navigation timeout");
+  await app.waitFor("Retry save");
+  const [refused] = rpcParams(app, "browser_config.update");
+  expect(refused.patch).toEqual({ nav_timeout_secs: 43 });
+  expect(typeof refused.idempotency_key).toBe("string");
+  refuse = false;
+  await app.press("Retry save");
+  await app.waitFor("Saved. Restart required.");
+  const writes = rpcParams(app, "browser_config.update");
+  expect(writes.map(({ patch }) => patch)).toEqual([{ nav_timeout_secs: 43 }, { nav_timeout_secs: 43 }]);
+  expect(writes[1].idempotency_key).not.toBe(refused.idempotency_key);
+});
+
+test("Browser settings read back an ambiguous result without replay and save a cleared list", async () => {
+  let settings = browserSettingsFixture;
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => settings,
+    "browser_config.update": (params) => {
+      const { patch } = params as { patch: Partial<typeof settings> };
+      settings = { ...settings, ...patch };
+      return patch.allowed_domains?.length ? null : { success: true };
+    },
+    "runtimes.list": () => ({ runtimes: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("label:Allowed domains");
+  await app.clear("label:Allowed domains");
+  await app.type("label:Allowed domains", " one.test \n\ntwo.test\n");
+  await app.keyboard.press("tab");
+  await app.waitFor("Readback confirmed the change was saved.");
+  expect(rpcParams(app, "browser_config.get")).toHaveLength(2);
+  expect(rpcParams(app, "browser_config.update").map(({ patch }) => patch)).toEqual([{ allowed_domains: ["one.test", "two.test"] }]);
+  await app.clear("label:Allowed domains");
+  await app.type("label:Allowed domains", " ");
+  await app.keyboard.press("tab");
+  await app.waitFor("Saved.");
+  expect(rpcParams(app, "browser_config.update")[1].patch).toEqual({ allowed_domains: [] });
 });
 
 test("typing in chat does not trigger shortcuts", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
   await app.type("label:Message", "k,1");
-  expect(app.shows("label:Command search")).toBe(false);
+  expect(app.value("label:Message")).toBe("k,1");
   expect(app.shows("Earlier answer")).toBe(true);
 });
 
-test("chat stop is in the palette only while chat is mounted", async () => {
+test("find conversation keeps its desktop shortcut", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
-  await app.keyboard.press("mod+k");
-  await app.type("label:Command search", "stop");
-  await app.waitFor("Stop reply");
-  await app.keyboard.press("escape");
-  await app.waitFor("label:Command search", { state: "gone" });
-  await app.press("label:Chat tools and pages");
-  await app.press("label:More: Overview");
-  await app.waitFor("Gateway: healthy");
-  await app.keyboard.press("mod+k");
-  await app.type("label:Command search", "stop");
-  await app.waitFor("No matching command");
+  await app.keyboard.press("mod+shift+k");
+  const search = "label:Search conversations";
+  await app.waitFor(search);
+  await app.keyboard.press("r");
+  expect(app.value(search)).toBe("r");
 });
 
 test("a module command can be rebound in Settings, which unmounts the module", async () => {

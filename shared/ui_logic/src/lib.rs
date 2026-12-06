@@ -4,6 +4,7 @@ pub mod canvas_geometry;
 pub mod canvas_ops;
 pub mod canvas_prompt;
 pub mod canvas_reconcile;
+pub mod canvas_sketch;
 pub mod connection;
 pub mod markdown_stream;
 pub mod nebula;

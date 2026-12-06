@@ -23,6 +23,8 @@ pub const PREFS_STORAGE_KEY: &str = "aleph.panel.prefs.v1";
 /// The only preference format this build reads.
 pub const PREFS_VERSION: u32 = 1;
 
+const DEFAULT_TYPING_SPEED: u16 = 100;
+
 /// A user's choice for one command's key.
 ///
 /// Serialised as `{"key": "mod+k"}` or `"cleared"`. A command with no entry
@@ -43,8 +45,13 @@ pub struct PanelPrefs {
     pub keybindings: BTreeMap<String, Binding>,
     #[serde(rename = "diffViewMode", deserialize_with = "restore_diff_mode")]
     pub diff_view_mode: DiffViewMode,
-    #[serde(rename = "workspaceWidth", deserialize_with = "restore_workspace_width")]
+    #[serde(
+        rename = "workspaceWidth",
+        deserialize_with = "restore_workspace_width"
+    )]
     pub workspace_width: Option<u32>,
+    #[serde(rename = "typingSpeed", deserialize_with = "restore_typing_speed")]
+    pub typing_speed: u16,
 }
 
 /// A stored width can survive a change in the available window size.
@@ -60,6 +67,16 @@ fn restore_workspace_width<'de, D: serde::Deserializer<'de>>(
         .as_u64()
         .and_then(|number| u32::try_from(number).ok())
         .and_then(valid_workspace_width))
+}
+
+fn restore_typing_speed<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value)
+        .ok()
+        .filter(|speed| valid_typing_speed(*speed))
+        .unwrap_or(DEFAULT_TYPING_SPEED))
 }
 
 fn restore_diff_mode<'de, D: serde::Deserializer<'de>>(
@@ -80,6 +97,7 @@ impl Default for PanelPrefs {
             keybindings: BTreeMap::new(),
             diff_view_mode: DiffViewMode::default(),
             workspace_width: None,
+            typing_speed: DEFAULT_TYPING_SPEED,
         }
     }
 }
@@ -144,6 +162,14 @@ pub fn restore(stored: Option<&str>) -> RestoredPrefs {
     }
 }
 
+/// Restore the appearance axes while keeping the companion’s visibility.
+pub fn reset_appearance(prefs: &mut PanelPrefs) {
+    prefs.appearance = Appearance {
+        pixel_companion: prefs.appearance.pixel_companion,
+        ..Appearance::default()
+    };
+}
+
 /// Set one appearance axis from its serialised name and value, e.g.
 /// `("accent", "ocean")`. Returns false and changes nothing when the axis or
 /// value is unknown.
@@ -166,6 +192,18 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
         _ => None,
     };
     applied.is_some()
+}
+
+fn valid_typing_speed(speed: u16) -> bool {
+    (50..=400).contains(&speed) && speed.is_multiple_of(10)
+}
+
+pub fn set_typing_speed(prefs: &mut PanelPrefs, speed: u16) -> bool {
+    if !valid_typing_speed(speed) {
+        return false;
+    }
+    prefs.typing_speed = speed;
+    true
 }
 
 /// Set or remove a user binding. `None` restores the command's default.
@@ -199,7 +237,8 @@ mod tests {
             let restored = restore(Some(&stored));
             assert_eq!(restored.repair, None);
             assert_eq!(restored.prefs.workspace_width, expected);
-            let encoded: serde_json::Value = serde_json::from_str(&restored.prefs.to_json()).unwrap();
+            let encoded: serde_json::Value =
+                serde_json::from_str(&restored.prefs.to_json()).unwrap();
             assert_eq!(encoded["appearance"]["mode"], "dark");
             assert_eq!(encoded["keybindings"]["chat.new"], "cleared");
         }
@@ -214,7 +253,10 @@ mod tests {
         assert_eq!(restored.workspace_width, Some(420));
         let mut reset = restored;
         reset.workspace_width = None;
-        assert_eq!(restore(Some(&reset.to_json())).prefs.appearance.mode, ThemeMode::Dark);
+        assert_eq!(
+            restore(Some(&reset.to_json())).prefs.appearance.mode,
+            ThemeMode::Dark
+        );
         assert_eq!(restore(Some(&reset.to_json())).prefs.workspace_width, None);
     }
 
@@ -303,6 +345,26 @@ mod tests {
         set_binding(&mut prefs, "shell.palette", Some(Binding::Cleared));
         set_binding(&mut prefs, "shell.palette", None);
         assert!(prefs.keybindings.is_empty());
+    }
+
+    #[test]
+    fn typing_speed_defaults_and_repairs_only_its_field() {
+        for (speed, expected) in [
+            ("", 100),
+            (r#", "typingSpeed": "slow""#, 100),
+            (r#", "typingSpeed": 49"#, 100),
+            (r#", "typingSpeed": 55"#, 100),
+            (r#", "typingSpeed": 401"#, 100),
+            (r#", "typingSpeed": 50"#, 50),
+            (r#", "typingSpeed": 100"#, 100),
+            (r#", "typingSpeed": 400"#, 400),
+        ] {
+            let stored = format!(r#"{{"version":1,"appearance":{{"accent":"ocean"}}{speed}}}"#);
+            let restored = restore(Some(&stored));
+            let saved: serde_json::Value = serde_json::from_str(&restored.prefs.to_json()).unwrap();
+            assert_eq!(saved["appearance"]["accent"], "ocean");
+            assert_eq!(saved["typingSpeed"], expected, "{stored}");
+        }
     }
 
     #[test]

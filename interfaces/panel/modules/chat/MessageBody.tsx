@@ -1,4 +1,4 @@
-import { Canvas, cleanup, effect, openUrl, Scroll, signal, Text, token, View } from "nsh";
+import { Canvas, cleanup, effect, openUrl, Scroll, signal, Text, token, untracked, View } from "nsh";
 import { createLiveTextReveal, type RevealPhase } from "./liveTextReveal";
 import { TextView, type TextViewCustomNode } from "nsh/base";
 
@@ -55,14 +55,21 @@ export function MessageBody(props: {
   text: string;
   streaming: boolean;
   reveal: RevealPhase;
+  typingSpeed: () => number;
+  onRevealPending: (pending: boolean) => void;
   layout: (source: string) => Diagram;
 }) {
-  const reveal = createLiveTextReveal();
+  const reveal = createLiveTextReveal(props.typingSpeed);
   const visible = signal({ text: props.text, pending: false });
   let pendingFrame: number | undefined;
+  let pending = false;
   const draw = () => {
     const view = reveal.frame(performance.now());
     visible.set(view);
+    if (view.pending !== pending) {
+      pending = view.pending;
+      untracked(() => props.onRevealPending(pending));
+    }
     if (view.pending && pendingFrame === undefined) {
       pendingFrame = requestAnimationFrame(() => {
         pendingFrame = undefined;
@@ -76,6 +83,7 @@ export function MessageBody(props: {
   });
   cleanup(() => {
     if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame);
+    if (pending) props.onRevealPending(false);
   });
   const streaming = () => props.streaming || visible().pending;
   const renderDiagram = (node: TextViewCustomNode) => {
