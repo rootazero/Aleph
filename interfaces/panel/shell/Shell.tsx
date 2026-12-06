@@ -919,7 +919,7 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} route={props.route} />);
+      return workspace(<Overview sdk={sdk} route={props.route} chinese={props.chinese} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
@@ -938,7 +938,7 @@ function ModuleSlot(props: {
     case "aleph:teams":
       return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
     case "aleph:projects":
-      return workspace(<Projects sdk={sdk} />);
+      return workspace(<Projects sdk={sdk} chinese={props.chinese} />);
     case "aleph:terminal":
       return workspace(<Terminal sdk={sdk} />);
     case "aleph:voice":
