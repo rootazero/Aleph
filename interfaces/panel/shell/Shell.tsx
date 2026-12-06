@@ -129,6 +129,8 @@ export function Shell() {
   // The composer of a Chat mount that went away, kept for the next mount of the
   // same live connection (generation) and session only.
   const chatComposers = new Map<string, ChatComposerState>();
+  const composerSettlement = signal(0);
+  const chatSendFiles = new Map<string, Set<number>>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
@@ -137,6 +139,7 @@ export function Shell() {
     intents.clear();
     observationPositions.clear();
     chatComposers.clear();
+    chatSendFiles.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
     identity = null;
@@ -288,7 +291,7 @@ export function Shell() {
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
-        if (sameTarget) chatComposers.clear();
+        if (sameTarget) { chatComposers.clear(); chatSendFiles.clear(); }
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
@@ -402,14 +405,20 @@ export function Shell() {
       return true;
     },
     chatComposer(sessionKey) {
+      composerSettlement();
       if (connection().state !== "connected") return null;
       return chatComposers.get(`${generation()}#${sessionKey ?? ""}`) ?? null;
     },
     rememberChatComposer(sessionKey, state) {
       if (connection().state !== "connected") return;
       const key = `${generation()}#${sessionKey ?? ""}`;
-      if (state) chatComposers.set(key, state);
-      else chatComposers.delete(key);
+      if (state) {
+        const previous = chatComposers.get(key);
+        const submitting = chatSendFiles.get(key);
+        const files = submitting ? state.files.filter((file) => !submitting.has((file as { id: number }).id)) : state.files;
+        const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
+        chatComposers.set(key, { ...state, files, revision });
+      } else chatComposers.delete(key);
     },
     settleChatAttachments(sessionKey, files, restore) {
       const key = `${generation()}#${sessionKey ?? ""}`;
@@ -426,6 +435,41 @@ export function Shell() {
       if (!identity || connection().state !== "connected") return;
       if (position) observationPositions.set(module, position);
       else observationPositions.delete(module);
+    },
+    acquireChatSend(sessionKey, submitted) {
+      const finishSend = this.beginChatSend();
+      if (!finishSend) return null;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
+      const ids = new Set(submitted.files.map((file) => file.id));
+      chatSendFiles.set(key, ids);
+      const revision = composer.revision ?? 0;
+      chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      let clearRevision: number | null = null;
+      let done = false;
+      return {
+        clearSubmittedText() {
+          if (done) return;
+          const current = chatComposers.get(key);
+          if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
+            clearRevision = revision + 1;
+            chatComposers.set(key, { ...current, text: "", revision: clearRevision });
+          }
+        },
+        finish(outcome) {
+          if (done) return;
+          done = true;
+          chatSendFiles.delete(key);
+          const current = chatComposers.get(key);
+          if (current && outcome === "refused") {
+            const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
+            const restoreText = clearRevision !== null && current.revision === clearRevision;
+            chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
+            composerSettlement.update((value) => value + 1);
+          }
+          finishSend(outcome === "unknown");
+        },
+      };
     },
     beginChatSend() {
       if (connection().state !== "connected" || pendingSend) return null;

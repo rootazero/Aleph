@@ -31,12 +31,14 @@ export function encodeBase64(bytes: Uint8Array) {
   return btoa(chunks.join(""));
 }
 
+// IDs survive composer remounts, including files held by an in-flight send.
+let nextId = 0;
+
 export function createDraftAttachments(active: () => boolean) {
   const files = signal<DraftFile[]>([]);
   const picking = signal(false);
   const error = signal<string | null>(null);
   let generation = 0;
-  let nextId = 0;
   let disposed = false;
   const isCurrent = () => !disposed && active();
   const remainingBytes = (entries: DraftFile[]) => MAX_ATTACHMENT_BYTES -
