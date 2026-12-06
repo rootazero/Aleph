@@ -288,6 +288,7 @@ export function Shell() {
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
+        if (sameTarget) chatComposers.clear();
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
@@ -358,8 +359,8 @@ export function Shell() {
         if (key === CHAT && typeof intent.filter_agent_id === "string") {
           intents.set(CHAT, { ...intents.get(CHAT), ...intent });
         } else if (key === OVERVIEW && current.layout.active === OVERVIEW) {
-          // The mounted Overview already follows the route; an intent it cannot
-          // consume now would land on its next mount instead.
+          // A section intent is consumable only when Overview is actually visible.
+          if (settingsOpen() || !mounted().some((item) => item.slot.key === OVERVIEW)) intents.set(key, intent);
         } else intents.set(key, intent);
       }
       view.set(next);
@@ -369,10 +370,10 @@ export function Shell() {
     },
     navigateSection(section, from) {
       if (platform.os !== "web" || !host.available()) {
-        // An in-place Overview action already holds its section, so it queues no
-        // landing intent; every other caller needs one for the Overview it opens.
+        // Queue and deliver the section before closing Settings unmounts the Overview.
         if (section === null || from === OVERVIEW) access.navigate(OVERVIEW);
         else access.navigate(OVERVIEW, { section });
+        settingsSection.set(null);
         return;
       }
       navigateWeb({ section });
@@ -409,6 +410,14 @@ export function Shell() {
       const key = `${generation()}#${sessionKey ?? ""}`;
       if (state) chatComposers.set(key, state);
       else chatComposers.delete(key);
+    },
+    settleChatAttachments(sessionKey, files, restore) {
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      const current = chatComposers.get(key);
+      if (!current) return;
+      const fileIds = new Set(files.map((file) => String(file.id)));
+      const remaining = current.files.filter((file) => !fileIds.has(String((file as { id: number }).id)));
+      chatComposers.set(key, { ...current, files: restore ? [...current.files] : remaining });
     },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;

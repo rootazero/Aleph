@@ -45,6 +45,7 @@ function fixture({ delayAbort = false } = {}) {
     rememberChat: () => false,
     chatComposer: () => null,
     rememberChatComposer: () => {},
+    settleChatAttachments: () => {},
     observationPosition: () => null,
     rememberObservation: () => {},
     beginChatSend: () => () => {},
