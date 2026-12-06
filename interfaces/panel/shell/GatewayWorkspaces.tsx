@@ -1,204 +1,330 @@
-import { cleanup, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
+import { NavigationRow, PaneFrame } from "./PanelChrome";
+import type { Density } from "./prefs";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
+import { SettingsButton, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
 
 type Row = { id: string; name: string; description: string | null; created_at: string; is_archived: boolean };
 type Detail = Row & { icon: string | null; profile: string; last_active_at: string };
-type Draft = { id: string; name: string; description: string; icon: string };
+const fields = ["name", "description", "icon"] as const;
+type Field = typeof fields[number];
+type Draft = Record<Field, string> & { id: string };
 
-function draftOf(detail: Detail | null): Draft {
-  return {
-    id: detail?.id ?? "",
-    name: detail?.name ?? "",
-    description: detail?.description ?? "",
-    icon: detail?.icon ?? "",
-  };
-}
+const draftOf = (detail: Detail | null): Draft => ({
+  id: detail?.id ?? "",
+  name: detail?.name ?? "",
+  description: detail?.description ?? "",
+  icon: detail?.icon ?? "",
+});
+const fieldLabels = {
+  name: ["Workspace name", "工作区名称"],
+  description: ["Workspace description", "工作区描述"],
+  icon: ["Workspace icon", "工作区图标"],
+} as const;
 
-export function GatewayWorkspaces({ sdk }: { sdk: PanelSdk }) {
+export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean; density: () => Density }) {
+  const { sdk } = props;
   const rows = signal<Row[] | null>(null);
   const includeArchived = signal(false);
-  const editor = signal<Draft | null>(null);
+  const draft = signal<Draft | null>(null);
+  const base = signal<Draft | null>(null);
   const detail = signal<Detail | null>(null);
+  const width = signal(0);
+  const wide = () => horizontalSizeClass() !== "compact" && width() >= 610;
   const busy = signal(false);
   const error = signal<string | null>(null);
   const confirmArchive = signal(false);
   const needsRefresh = signal(false);
+  const detailReadFailed = signal(false);
   let disposed = false;
-  cleanup(() => { disposed = true; });
+  let refreshPending = false;
+  let detailPending = false;
+  let recoveryPending = false;
+  let openingId: string | null = null;
+  let uncertainCreate: string | null = null;
+
+  const tr = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const live = () => !disposed && sdk.active();
+  const formatTime = (value: string) => new Date(value).toLocaleString(tr("en-US", "zh-CN"));
+  const conflict = (field: Field) => {
+    const current = detail();
+    const original = base();
+    const local = draft();
+    if (!current || !original || !local) return false;
+    const remote = draftOf(current)[field];
+    return remote !== original[field] && local[field] !== remote;
+  };
+  const blocked = () => needsRefresh() || detailReadFailed();
 
   async function readRoster() {
-    const params = PanelModel.workspaceListParams(includeArchived()) as Record<string, unknown>;
+    const archived = includeArchived();
+    const params = PanelModel.workspaceListParams(archived) as Record<string, unknown>;
     const roster = PanelModel.workspaceRows(await sdk.invoke("workspace.list", params)) as Row[] | null;
-    if (!roster) throw new Error("Gateway returned an unreadable workspace list.");
-    if (!disposed) rows.set(roster);
+    if (!roster) throw new Error(tr("Gateway returned an unreadable workspace list.", "网关返回了无法读取的工作区列表。"));
+    if (live() && archived === includeArchived()) rows.set(roster);
   }
 
-  async function readDetail(id: string) {
+  async function readDetail(id: string, preserveDraft = false) {
     const params = PanelModel.workspaceRef(id) as Record<string, unknown>;
-    const result = PanelModel.workspaceDetail(await sdk.invoke("workspace.get", params)) as Detail | null;
-    if (!result || result.id !== id) throw new Error("Gateway returned an unreadable workspace.");
-    if (!disposed) {
-      detail.set(result);
-      editor.set(draftOf(result));
+    try {
+      const result = PanelModel.workspaceDetail(await sdk.invoke("workspace.get", params)) as Detail | null;
+      if (!result || result.id !== id) throw new Error(tr("Gateway returned an unreadable workspace.", "网关返回了无法读取的工作区。"));
+      if (!live()) return;
+      const remote = draftOf(result);
+      const local = preserveDraft ? draft() : null;
+      const original = preserveDraft ? base() : null;
+      const nextDraft = { ...remote };
+      const nextBase = { ...remote };
+      if (local?.id === id && original?.id === id) {
+        for (const field of fields) {
+          if (local[field] === original[field] || local[field] === remote[field]) continue;
+          nextDraft[field] = local[field];
+          nextBase[field] = original[field];
+        }
+      }
+      batch(() => {
+        if (result.is_archived) confirmArchive.set(false);
+        detail.set(result);
+        draft.set(nextDraft);
+        base.set(nextBase);
+        detailReadFailed.set(false);
+      });
+    } catch (failure) {
+      if (live() && detail()?.id === id) detailReadFailed.set(true);
+      throw failure;
     }
   }
 
   async function run(operation: () => Promise<void>) {
-    if (busy() || disposed) return;
+    if (busy() || !live()) return;
     busy.set(true);
     error.set(null);
     try {
       await operation();
     } catch (failure) {
-      if (!disposed) error.set(failure instanceof Error ? failure.message : String(failure));
+      if (live()) error.set(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      if (!disposed) busy.set(false);
+      if (live()) {
+        busy.set(false);
+        flushRefresh();
+      }
     }
   }
 
-  function resetEditor() {
-    confirmArchive.set(false);
-    detail.set(null);
-    editor.set(null);
+  function flushRefresh() {
+    if (!refreshPending || busy() || !live()) return;
+    const id = detailPending ? detail()?.id : undefined;
+    const recovery = recoveryPending;
+    refreshPending = detailPending = recoveryPending = false;
+    void run(async () => {
+      const results = await Promise.allSettled(id ? [readRoster(), readDetail(id, true)] : [readRoster()]);
+      const failure = results.find(result => result.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+      if (!live() || !recovery) return;
+      if (uncertainCreate && rows()?.some(row => row.id === uncertainCreate)) await readDetail(uncertainCreate);
+      if (live()) {
+        uncertainCreate = null;
+        needsRefresh.set(false);
+      }
+    });
   }
 
-  function refresh() {
-    void run(async () => {
-      await readRoster();
-      if (disposed) return;
-      if (needsRefresh()) resetEditor();
-      needsRefresh.set(false);
+  function refresh(currentDetail = true, recovery = false) {
+    refreshPending = true;
+    detailPending ||= currentDetail;
+    recoveryPending ||= recovery;
+    flushRefresh();
+  }
+
+  const offWorkspace = sdk.on("workspace.changed", ({ topic, data }) => {
+    if (topic !== "workspace.changed") return;
+    const id = (data as { workspace_id?: unknown } | null)?.workspace_id;
+    refresh(typeof id !== "string" || id === detail()?.id || id === openingId);
+  });
+  const offStale = sdk.on("connection.stale", () => refresh());
+  cleanup(() => { disposed = true; offWorkspace(); offStale(); });
+
+  function resetEditor() {
+    batch(() => {
+      confirmArchive.set(false);
+      detail.set(null);
+      base.set(null);
+      draft.set(null);
+      detailReadFailed.set(false);
     });
   }
 
   function open(id: string) {
     void run(async () => {
       resetEditor();
-      await readDetail(id);
+      openingId = id;
+      try {
+        await readDetail(id);
+      } finally {
+        openingId = null;
+      }
     });
   }
 
   function update(field: keyof Draft, value: string) {
-    const current = editor();
-    if (current) editor.set({ ...current, [field]: value });
+    const current = draft();
+    if (current) draft.set({ ...current, [field]: value });
+  }
+
+  function resolve(field: Field, keepDraft: boolean) {
+    const original = base();
+    const current = detail();
+    if (!original || !current || busy()) return;
+    const value = draftOf(current)[field];
+    batch(() => {
+      base.set({ ...original, [field]: value });
+      if (!keepDraft) update(field, value);
+    });
   }
 
   async function write(method: string, params: unknown) {
+    if (!params || typeof params !== "object") throw new Error(tr("Could not prepare workspace settings.", "无法构造工作区设置。"));
     try {
-      if (!params || typeof params !== "object") throw new Error("Could not prepare workspace settings.");
       await sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() });
     } catch (failure) {
-      if (!disposed && (!(failure instanceof RpcError) || failure.code === HOST_UNAVAILABLE)) {
+      if (live() && (!(failure instanceof RpcError) || failure.code === HOST_UNAVAILABLE)) {
         needsRefresh.set(true);
-        throw new Error("Workspace change may have reached the Gateway. Refresh to check the saved state.");
+        throw new Error(tr("Workspace change may have reached the Gateway. Refresh to check the saved state.", "工作区改动可能已到达网关，请刷新检查保存结果。"));
       }
       throw failure;
     }
-    // Once Core acknowledges a change, any failed readback requires refresh.
-    if (!disposed) needsRefresh.set(true);
+    if (live()) needsRefresh.set(true);
+  }
+
+  async function confirmWrite(id: string, preserveDraft = false) {
+    if (!live()) return;
+    await readRoster();
+    if (!live()) return;
+    await readDetail(id, preserveDraft);
+    if (live()) needsRefresh.set(false);
   }
 
   function save() {
-    const draft = editor();
+    const local = draft();
     const current = detail();
-    if (!draft || !draft.id.trim() || current?.is_archived || needsRefresh()) return;
-    const after = { ...draft, id: draft.id.trim(), name: draft.name.trim() || draft.id.trim() };
-    const original = draftOf(current);
-    const changed = (field: "name" | "description" | "icon") => after[field] === original[field] ? null : after[field];
-    if (current && ![changed("name"), changed("description"), changed("icon")].some((value) => value !== null)) return;
+    if (!local || !local.id.trim() || current?.is_archived || blocked() || fields.some(conflict)) return;
+    const id = local.id.trim();
+    const after = { ...local, name: local.name.trim() || id };
+    const before = draftOf(current);
+    const changed = (field: Field) => after[field] === before[field] ? null : after[field];
+    if (current && !fields.some(field => changed(field) !== null)) return;
     void run(async () => {
       if (current) {
-        await write("workspace.update", PanelModel.workspaceUpdateParams(current.id, changed("name"), changed("description"), changed("icon")));
+        await write("workspace.update", PanelModel.workspaceUpdateParams(id, changed("name"), changed("description"), changed("icon")));
       } else {
-        await write("workspace.create", PanelModel.workspaceCreateParams(after.id, after.name, after.description || null, after.icon || null));
+        try {
+          await write("workspace.create", PanelModel.workspaceCreateParams(id, after.name, after.description || null, after.icon || null));
+        } finally {
+          if (needsRefresh()) uncertainCreate = id;
+        }
       }
-      if (disposed) return;
-      await readRoster();
-      if (disposed) return;
-      await readDetail(after.id);
-      if (!disposed) needsRefresh.set(false);
+      await confirmWrite(id);
+      if (live()) uncertainCreate = null;
     });
   }
 
   function changeArchiveState(current: Detail) {
-    if (needsRefresh() || (!current.is_archived && !confirmArchive())) return;
+    if (blocked() || (!current.is_archived && !confirmArchive())) return;
     void run(async () => {
       await write(current.is_archived ? "workspace.unarchive" : "workspace.archive", PanelModel.workspaceRef(current.id));
-      if (disposed) return;
-      resetEditor();
-      await readRoster();
-      if (disposed) return;
-      await readDetail(current.id);
-      if (!disposed) needsRefresh.set(false);
+      if (live()) confirmArchive.set(false);
+      await confirmWrite(current.id, true);
     });
   }
 
-  refresh();
-  return (
-    <View class="gap-3">
-      <Text class="text-lg text-foreground">Workspaces</Text>
-      <View class="flex-row flex-wrap gap-2">
-        <Button disabled={busy()} onPress={refresh}><Text>Refresh workspaces</Text></Button>
-        <Button disabled={busy() || needsRefresh()} onPress={() => {
-          includeArchived.set(!includeArchived()); rows.set(null); refresh();
-        }}><Text>{includeArchived() ? "Hide archived workspaces" : "Show archived workspaces"}</Text></Button>
-        <Button disabled={busy() || needsRefresh() || rows() === null} onPress={() => { resetEditor(); editor.set(draftOf(null)); }}>
-          <Text>New workspace</Text>
-        </Button>
-      </View>
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={busy()}><Text class="text-muted-foreground">Loading workspaces…</Text></If>
-      <If when={rows()?.length === 0 && !busy()}><Text class="text-muted-foreground">No workspaces.</Text></If>
-      <Each of={rows() ?? []} key={(row) => row.id}>
-        {(row) => (
-          <Button disabled={busy() || needsRefresh()} accessibilityLabel={`Open workspace ${row().id}`} onPress={() => open(row().id)}>
-            <View class="gap-1">
-              <Text>{row().name} ({row().id}){row().is_archived ? " · Archived" : ""}</Text>
-              <If when={row().description}>{(description) => <Text>{description()}</Text>}</If>
-              <Text class="text-muted-foreground">Created {new Date(row().created_at).toLocaleString()}</Text>
-            </View>
-          </Button>
-        )}
-      </Each>
-      <If when={editor()}>
-        {(draft) => (
-          <View class="gap-2">
-            <Text class="text-foreground">{detail() ? `Workspace ${detail()?.id}` : "Create workspace"}</Text>
-            <If when={!detail()}>
-              <Input accessibilityLabel="Workspace ID" value={draft().id} disabled={busy()} onChange={({ value }) => update("id", value)} />
-            </If>
-            <Input accessibilityLabel="Workspace name" value={draft().name} disabled={busy() || needsRefresh() || detail()?.is_archived === true} onChange={({ value }) => update("name", value)} />
-            <Input accessibilityLabel="Workspace description" value={draft().description} disabled={busy() || needsRefresh() || detail()?.is_archived === true} onChange={({ value }) => update("description", value)} />
-            <Input accessibilityLabel="Workspace icon" value={draft().icon} disabled={busy() || needsRefresh() || detail()?.is_archived === true} onChange={({ value }) => update("icon", value)} />
-            <If when={detail()}>{(row) => <>
-              <Text>{row().is_archived ? "Archived" : "Active"} · Profile {row().profile}</Text>
-              <Text class="text-muted-foreground">Last active {new Date(row().last_active_at).toLocaleString()}</Text>
-            </>}</If>
-            <View class="flex-row flex-wrap gap-2">
-              <If when={!detail()?.is_archived}>
-                <Button disabled={busy() || needsRefresh() || !draft().id.trim()} onPress={save}><Text>Save workspace</Text></Button>
-              </If>
-              <If when={detail()}>{(row) => row().is_archived
-                ? <Button disabled={busy() || needsRefresh()} onPress={() => changeArchiveState(row())}><Text>Restore workspace</Text></Button>
-                : <Button disabled={busy() || needsRefresh()} onPress={() => confirmArchive.set(true)}><Text>Archive workspace</Text></Button>
-              }</If>
-              <Button disabled={busy()} onPress={resetEditor}><Text>Close editor</Text></Button>
-            </View>
-            <If when={confirmArchive() ? detail() : null}>{(row) => (
-              <View class="gap-2">
-                <Text>Archive {row().name}?</Text>
-                <View class="flex-row flex-wrap gap-2">
-                  <Button disabled={busy() || needsRefresh()} onPress={() => changeArchiveState(row())}><Text>Confirm archive</Text></Button>
-                  <Button disabled={busy()} onPress={() => confirmArchive.set(false)}><Text>Cancel archive</Text></Button>
+  refresh(false);
+  return <View class="gap-3" onLayout={({ bounds }) => width.set(bounds.size.width)}>
+    <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+    <View class={`${wide() ? "flex-row" : ""} items-start gap-3`}>
+      <If when={wide() || !draft()}>
+        <PaneFrame role="page" label={tr("Workspace roster", "工作区列表")} testID="workspace-roster"
+          class={wide() ? "w-64 flex-none" : "w-full"}>
+          <SettingsGroup title={tr("Workspace roster", "工作区列表")}>
+            <SettingsRow>
+              <SettingsButton label={tr("Refresh workspaces", "刷新工作区")} onPress={() => refresh(true, true)} disabled={busy()} />
+              <SettingsButton label={includeArchived() ? tr("Hide archived workspaces", "隐藏已归档工作区") : tr("Show archived workspaces", "显示已归档工作区")}
+                disabled={busy() || needsRefresh()} onPress={() => { includeArchived.set(!includeArchived()); rows.set(null); refresh(false); }} />
+              <SettingsButton label={tr("New workspace", "新建工作区")} tone="primary" disabled={busy() || blocked() || rows() === null}
+                onPress={() => { resetEditor(); draft.set(draftOf(null)); }} />
+            </SettingsRow>
+            <If when={busy() && rows() === null}><Text class="text-muted-foreground">{tr("Loading workspaces…", "正在加载工作区…")}</Text></If>
+            <If when={rows()?.length === 0 && !busy()}><Text class="text-muted-foreground">{tr("No workspaces.", "暂无工作区。")}</Text></If>
+            <Each of={rows() ?? []} key={(row) => row.id}>
+              {(row) => <NavigationRow label={tr(`Open workspace ${row().id}`, `打开工作区 ${row().id}`)}
+                density={props.density()} selected={detail()?.id === row().id} disabled={busy() || needsRefresh()}
+                onPress={() => { if (detail()?.id !== row().id) open(row().id); }}>
+                <View class="min-w-0 flex-1 gap-1">
+                  <Text class="text-foreground">{row().name} ({row().id}){row().is_archived ? tr(" · Archived", " · 已归档") : ""}</Text>
+                  <If when={row().description}>{(description) => <Text class="text-muted-foreground">{description()}</Text>}</If>
+                  <Text class="text-muted-foreground">{tr("Created", "创建于")} {formatTime(row().created_at)}</Text>
                 </View>
-              </View>
-            )}</If>
-          </View>
-        )}
+              </NavigationRow>}
+            </Each>
+          </SettingsGroup>
+        </PaneFrame>
       </If>
+      <If when={draft()}>{(local) =>
+        <PaneFrame role="page" testID="workspace-detail" label={tr("Workspace details", "工作区详情")} class={wide() ? "flex-1" : "w-full"}>
+          <SettingsGroup title={detail() ? tr(`Workspace ${local().id}`, `工作区 ${local().id}`) : tr("Create workspace", "创建工作区")}>
+            <If when={!wide()}>
+              <SettingsButton label={tr("Back to workspaces", "返回工作区列表")} class="self-start" onPress={resetEditor} disabled={busy() || needsRefresh()} />
+              <If when={blocked()}><SettingsButton label={tr("Refresh workspaces", "刷新工作区")} class="self-start" onPress={() => refresh(true, true)} disabled={busy()} /></If>
+            </If>
+            <If when={!detail()}>
+              <Text>{tr("Workspace ID", "工作区 ID")}</Text>
+              <SettingsInput accessibilityLabel={tr("Workspace ID", "工作区 ID")} value={local().id} disabled={busy() || blocked()}
+                placeholder="e.g. design-team" onChange={({ value }) => update("id", value)} />
+            </If>
+            <Each of={fields} key={(field) => field}>{(field) => {
+              const label = () => tr(fieldLabels[field()][0], fieldLabels[field()][1]);
+              return <View class="gap-1">
+                <Text>{label()}</Text>
+                <SettingsInput accessibilityLabel={label()} value={local()[field()]}
+                  disabled={busy() || blocked() || detail()?.is_archived === true} onChange={({ value }) => update(field(), value)} />
+                <If when={conflict(field())}>
+                  <Text class="text-muted-foreground">{tr("Current value:", "当前值：")} {draftOf(detail())[field()] || tr("Empty", "空")}</Text>
+                  <SettingsRow>
+                    <SettingsButton label={tr(`Use current value for ${label()}`, `采用当前值：${label()}`)} disabled={busy() || blocked()} onPress={() => resolve(field(), false)} />
+                    <SettingsButton label={tr(`Keep draft for ${label()}`, `确认覆盖：${label()}`)} disabled={busy() || blocked()} onPress={() => resolve(field(), true)} />
+                  </SettingsRow>
+                </If>
+              </View>;
+            }}</Each>
+            <If when={detail()}>{(row) => <>
+              <Text>{row().is_archived ? tr("Archived", "已归档") : tr("Active", "使用中")} · {tr("Profile", "配置档案")} {row().profile}</Text>
+              <Text class="text-muted-foreground">{tr("Created", "创建于")} {formatTime(row().created_at)}</Text>
+              <Text class="text-muted-foreground">{tr("Last active", "最近活动")} {formatTime(row().last_active_at)}</Text>
+            </>}</If>
+            <SettingsRow>
+              <If when={!detail()?.is_archived}>
+                <SettingsButton label={tr("Save workspace", "保存工作区")} tone="primary" onPress={save}
+                  disabled={busy() || blocked() || !local().id.trim() || fields.some(conflict)} />
+              </If>
+              <If when={detail()?.is_archived ? detail() : null}>{(row) =>
+                <SettingsButton label={tr("Restore workspace", "恢复工作区")} disabled={busy() || blocked()} onPress={() => changeArchiveState(row())} />
+              }</If>
+              <If when={detail() && !detail()?.is_archived}>
+                <SettingsButton label={tr("Archive workspace", "归档工作区")} tone="danger" disabled={busy() || blocked()} onPress={() => confirmArchive.set(true)} />
+              </If>
+              <If when={wide()}><SettingsButton label={tr("Close editor", "关闭编辑器")} disabled={busy() || needsRefresh()} onPress={resetEditor} /></If>
+            </SettingsRow>
+            <If when={confirmArchive() ? detail() : null}>{(row) => <View class="gap-2">
+              <Text>{tr(`Archive ${row().name}?`, `归档 ${row().name}？`)}</Text>
+              <SettingsRow>
+                <SettingsButton label={tr("Confirm archive", "确认归档")} tone="danger" disabled={busy() || blocked()} onPress={() => changeArchiveState(row())} />
+                <SettingsButton label={tr("Cancel archive", "取消归档")} disabled={busy()} onPress={() => confirmArchive.set(false)} />
+              </SettingsRow>
+            </View>}</If>
+          </SettingsGroup>
+        </PaneFrame>
+      }</If>
     </View>
-  );
+  </View>;
 }

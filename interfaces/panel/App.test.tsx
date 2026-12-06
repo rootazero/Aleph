@@ -3073,6 +3073,49 @@ test("Network settings reconnect through the host bridge", async () => {
   expect(connections).toEqual([null]);
 });
 
+test("Workspace settings safely reconcile live changes to an open draft", async () => {
+  const timestamp = "2026-12-06T00:00:00Z";
+  let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
+    profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+  const writes: unknown[] = [];
+  const app = await openPanel({ width: 1280, host: { handlers: gateway({
+    "workspace.list": () => ({ workspaces: workspace.is_archived ? [] : [workspace] }),
+    "workspace.get": () => ({ workspace }),
+    "workspace.update": (params) => {
+      writes.push(params);
+      workspace = { ...workspace, name: (params as { name: string }).name };
+      return { workspace };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Workspaces");
+  await app.press("label:Open workspace design");
+  await app.type("label:Workspace name", " draft");
+  const changed = () => app.host.send("aleph.event", { topic: "workspace.changed", data: { workspace_id: "design" } });
+  workspace = { ...workspace, description: "Remote description" };
+  await changed();
+  expect(app.value("label:Workspace name")).toBe("Design draft");
+  expect(app.value("label:Workspace description")).toBe("Remote description");
+  await app.setViewport(390, 844);
+  expect(app.value("label:Workspace name")).toBe("Design draft");
+  expect(app.shows("label:Open workspace design")).toBe(false);
+  workspace = { ...workspace, name: "Remote name" };
+  await changed();
+  await app.waitFor("Current value: Remote name");
+  expect(app.enabled("label:Save workspace")).toBe(false);
+  await app.press("label:Keep draft for Workspace name");
+  await app.press("label:Save workspace");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ id: "design", name: "Design draft" });
+  expect(Object.keys(writes[0] as Record<string, unknown>)).not.toContain("description");
+  await app.type("label:Workspace name", " unsaved");
+  workspace = { ...workspace, is_archived: true };
+  await changed();
+  await app.waitFor("label:Restore workspace");
+  expect(app.value("label:Workspace name")).toBe("Design draft unsaved");
+  expect(app.shows("label:Save workspace")).toBe(false);
+});
+
 test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];
   const app = await openPanel({ host: { handlers: {
