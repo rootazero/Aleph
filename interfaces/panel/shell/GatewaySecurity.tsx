@@ -78,7 +78,9 @@ function configOf(draft: Draft): SecurityConfig {
   return config;
 }
 
-export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
+export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean }) {
+  const sdk = props.sdk;
+  const chinese = () => props.chinese?.() ?? false;
   const draft = signal<Draft | null>(null);
   const loaded = signal<SecurityConfig | null>(null);
   const pending = signal(false);
@@ -86,19 +88,33 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
   const confirm = signal(false);
   const status = signal("");
   let mounted = true;
+  let securityWrite: { payload: string; key: string } | null = null;
   cleanup(() => { mounted = false; });
   const active = () => mounted && sdk.active();
   const blocked = () => pending() || needsRefresh();
   const current = () => draft()!;
+  const t = (english: string, chineseText: string) => chinese() ? chineseText : english;
+  const dirty = () => !!draft() && !!loaded()
+    && JSON.stringify(draft()) !== JSON.stringify(draftOf(loaded()!));
   const change = (patch: Partial<Draft>) => {
-    if (draft() && !blocked()) draft.set({ ...current(), ...patch });
+    if (draft() && !blocked()) {
+      confirm.set(false);
+      draft.set({ ...current(), ...patch });
+    }
+  };
+  const reset = () => {
+    const saved = loaded();
+    if (!saved || blocked()) return;
+    confirm.set(false);
+    draft.set(draftOf(saved));
+    status.set(t("Draft reset to the last Gateway snapshot.", "已重置为最近一次 Gateway 快照。"));
   };
   const accessChanged = () => loaded()?.network_access !== draft()?.network
     || loaded()?.ssrf_enabled !== draft()?.protectOutbound
     || loaded()?.ssrf_allow_private_network !== draft()?.allowPrivate;
 
   async function perform(save = false) {
-    if (!active() || pending() || (save && (!draft() || needsRefresh()))) return;
+    if (!active() || pending() || (save && (!draft() || needsRefresh() || !dirty()))) return;
     status.set("");
     confirm.set(false);
     pending.set(true);
@@ -108,9 +124,13 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
       let restart = false;
       if (save) {
         const config = configOf(current());
+        const payload = JSON.stringify(config);
+        if (securityWrite?.payload !== payload) {
+          securityWrite = { payload, key: newIdempotencyKey() };
+        }
         writeStarted = true;
         const reply = await sdk.invoke("security_config.update", {
-          ...config, idempotency_key: newIdempotencyKey(),
+          ...config, idempotency_key: securityWrite.key,
         }) as { needs_restart: boolean };
         saved = true;
         restart = reply.needs_restart;
@@ -121,12 +141,18 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
       loaded.set(readback);
       draft.set(next);
       needsRefresh.set(false);
-      if (save) status.set(restart ? "Security settings saved. Restart the Gateway to apply all changes." : "Security settings saved.");
+      securityWrite = null;
+      if (save) status.set(restart
+        ? t("Security settings saved. Restart the Gateway to apply all changes.", "安全设置已保存。重启 Gateway 后全部更改生效。")
+        : t("Security settings saved.", "安全设置已保存。"));
     } catch (failure) {
       if (!active()) return;
       if (saved || (writeStarted && failure instanceof RpcError && failure.code === HOST_UNAVAILABLE)) {
         needsRefresh.set(true);
-        status.set("Refresh security settings to check the result before saving again.");
+        status.set(t(
+          "Refresh security settings to check the result before saving again.",
+          "请刷新安全设置并核对结果，然后才能再次保存。",
+        ));
       } else {
         status.set((failure as Error).message);
       }
@@ -137,16 +163,17 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
 
   void perform();
   return <View class="gap-4">
-    <Text role="header">Security</Text>
-    <Button disabled={pending()} onPress={() => void perform()}><Text>Refresh security settings</Text></Button>
+    <Text role="header">{t("Security", "安全")}</Text>
+    <Button disabled={pending()} onPress={() => void perform()}><Text>{t("Refresh security settings", "刷新安全设置")}</Text></Button>
     <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
     <If when={draft() !== null}>{() => <View class="gap-4">
-      <Text role="header">Gateway access</Text>
-      <Text>Gateway binds to {current().network === "localhost" ? "loopback only" : "all networks"}.</Text>
+      <Text role="header">{t("Gateway access", "Gateway 访问")}</Text>
+      <Text>{t("Gateway binds to", "Gateway 绑定到")} {current().network === "localhost"
+        ? t("loopback only", "仅回环地址") : t("all networks", "所有网络")}.</Text>
       <Button disabled={blocked()} onPress={() => change({ network: current().network === "localhost" ? "allnetworks" : "localhost" })}>
         <Text>{current().network === "localhost" ? "Use all networks" : "Use loopback only"}</Text>
       </Button>
-      <Text role="header">Outbound request protection</Text>
+      <Text role="header">{t("Outbound request protection", "出站请求保护")}</Text>
       <Button disabled={blocked()} onPress={() => change({ protectOutbound: !current().protectOutbound })}>
         <Text>{current().protectOutbound ? "Disable outbound protection" : "Enable outbound protection"}</Text>
       </Button>
@@ -167,11 +194,14 @@ export function GatewaySecurity({ sdk }: { sdk: PanelSdk }) {
         <Input accessibilityLabel={entry()[1]} value={current().advanced[entry()[0]]} disabled={blocked()} multiline
           onChange={({ value }) => change({ advanced: { ...current().advanced, [entry()[0]]: value } })} />
       </View>}</Each>
-      <Text>Built-in search PII settings are under Search settings.</Text>
-      <Button disabled={blocked() || confirm()} onPress={() => {
+      <Text>{t("Built-in search PII settings are under Search settings.", "内置搜索 PII 设置位于搜索设置中。")}</Text>
+      <Button disabled={blocked() || !dirty()} onPress={reset}>
+        <Text>{t("Reset security draft", "重置安全设置草稿")}</Text>
+      </Button>
+      <Button disabled={blocked() || confirm() || !dirty()} onPress={() => {
         if (accessChanged()) confirm.set(true);
         else void perform(true);
-      }}><Text>Save security settings</Text></Button>
+      }}><Text>{t("Save security settings", "保存安全设置")}</Text></Button>
       <If when={confirm()}>{() => <View class="gap-2">
         <Text>Apply the changes to Gateway access or outbound protection?</Text>
         <Button onPress={() => confirm.set(false)}><Text>Cancel access changes</Text></Button>

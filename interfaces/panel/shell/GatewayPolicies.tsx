@@ -26,9 +26,21 @@ type Grant = {
 };
 type Patch = Partial<Pick<Policies, "exec_tier" | "mode" | "default" | "overrides">>;
 
-export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
+function normalizedOverrides(permission: Permission | null, draft: Record<string, Permission>) {
+  return Object.fromEntries(Object.entries(draft).filter(([, value]) => value !== permission));
+}
+
+function canonical(value: unknown) {
+  return JSON.stringify(value, Object.keys(value as Record<string, unknown>).sort());
+}
+
+export function GatewayPolicies(props: { sdk: PanelSdk; chinese?: () => boolean }) {
+  const sdk = props.sdk;
+  const chinese = () => props.chinese?.() ?? false;
   const policies = signal<Policies | null>(null);
   const groups = signal<Group[]>([]);
+  const savedDefault = signal<Permission | null>(null);
+  const savedOverrides = signal<Record<string, Permission>>({});
   const defaultPermission = signal<Permission | null>(null);
   const overrides = signal<Record<string, Permission>>({});
   const pending = signal(false);
@@ -40,15 +52,43 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
   const grantsStatus = signal("");
   const status = signal("");
   let mounted = true;
+  let permissionWrite: { payload: string; key: string } | null = null;
   cleanup(() => { mounted = false; });
   const active = () => mounted && sdk.active();
   const editable = () => policies()?.default !== undefined && !pending() && !needsRefresh();
+  const t = (english: string, chineseText: string) => chinese() ? chineseText : english;
+  const dirty = () => defaultPermission() !== savedDefault()
+    || canonical(normalizedOverrides(defaultPermission(), overrides()))
+      !== canonical(normalizedOverrides(savedDefault(), savedOverrides()));
 
   function show(reply: Policies) {
     policies.set(reply);
+    savedDefault.set(reply.default ?? null);
+    savedOverrides.set(reply.overrides ?? {});
     defaultPermission.set(reply.default ?? null);
     overrides.set(reply.overrides ?? {});
     needsRefresh.set(false);
+  }
+
+  function reset() {
+    defaultPermission.set(savedDefault());
+    overrides.set(savedOverrides());
+    status.set(t("Draft reset to the last Gateway snapshot.", "已重置为最近一次 Gateway 快照。"));
+  }
+
+  function setGroup(group: Group) {
+    const permission = defaultPermission();
+    if (!permission) return;
+    const allAllowed = group.tools.every(tool => (overrides()[tool.name] ?? permission) === "allow");
+    const next = { ...overrides() };
+    for (const tool of group.tools) next[tool.name] = allAllowed ? "deny" : "allow";
+    overrides.set(next);
+  }
+
+  function savePermissions() {
+    const permission = defaultPermission();
+    if (!permission || !dirty()) return;
+    void perform({ default: permission, overrides: normalizedOverrides(permission, overrides()) });
   }
 
   async function refreshGrants() {
@@ -104,13 +144,18 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
     status.set("");
     try {
       if (patch) {
+        const payload = JSON.stringify(patch);
+        if (permissionWrite?.payload !== payload) {
+          permissionWrite = { payload, key: newIdempotencyKey() };
+        }
         const reply = await sdk.invoke("config.update_tool_permissions", {
-          ...patch, idempotency_key: newIdempotencyKey(),
+          ...patch, idempotency_key: permissionWrite.key,
         }) as Policies;
         if (active()) {
           if (patch.exec_tier || patch.mode) policies.set(reply);
           else show(reply);
-          status.set("Policies saved.");
+          permissionWrite = null;
+          status.set(t("Policies saved.", "策略已保存。"));
         }
       } else {
         const reply = await sdk.invoke("config.get_tool_permissions") as Policies;
@@ -121,13 +166,17 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
         if (active()) {
           groups.set(schema.groups);
           show(reply);
+          permissionWrite = null;
         }
       }
     } catch (failure) {
       if (!active()) return;
       if (patch && failure instanceof RpcError && failure.code === HOST_UNAVAILABLE) {
         needsRefresh.set(true);
-        status.set("The outcome is unknown. Refresh policies before making another change.");
+        status.set(t(
+          "The outcome is unknown. Refresh policies before making another change.",
+          "操作结果未知。请先刷新策略，再进行其他修改。",
+        ));
       } else {
         status.set((failure as Error).message);
       }
@@ -152,7 +201,7 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
   void refreshGrants();
   return (
     <View class="gap-4">
-      <Text role="header">Policies</Text>
+      <Text role="header">{t("Policies", "策略")}</Text>
       <View class="gap-2">
         <Text role="header">Standing execution grants</Text>
         <Button disabled={grantsPending()} onPress={() => void refreshGrants()}><Text>Refresh standing grants</Text></Button>
@@ -178,14 +227,14 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
           </Button>
         </View>}</If>
       </View>
-      <Button disabled={pending()} onPress={() => void perform()}><Text>Refresh policies</Text></Button>
+      <Button disabled={pending()} onPress={() => void perform()}><Text>{t("Refresh policies", "刷新策略")}</Text></Button>
       <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
       <If when={policies() !== null}>
         {() => <View class="gap-4">
           <Text>Execution tier: {policies()?.exec_tier}</Text>
           <Text>Usage mode: {policies()?.mode}</Text>
           <If when={policies()?.default === undefined}>
-            <Text>Only administrators can change policies.</Text>
+            <Text>{t("Only administrators can change policies.", "仅管理员可以修改策略。")}</Text>
           </If>
           <If when={policies()?.default !== undefined}>
             {() => <View class="gap-4">
@@ -208,13 +257,19 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
               <Each of={policies()?.modes ?? []}>{mode => <Button
                 disabled={!editable() || mode().id === policies()?.mode}
                 onPress={() => void perform({ mode: mode().id })}><Text>Mode {mode().id}</Text></Button>}</Each>
-              <Text>Default tool permission: {defaultPermission()}</Text>
+              <Text>{t("Default tool permission", "默认工具权限")}: {defaultPermission()}</Text>
               <Each of={[...permissionChoices]}>{choice => <Button disabled={!editable()}
                 onPress={() => defaultPermission.set(choice())}><Text>Default {choice()}</Text></Button>}</Each>
               <Each of={groups()}>{group => <View class="gap-2">
                 <Text>{group().name}</Text>
+                <Button disabled={!editable()} accessibilityLabel={`${group().name} ${t("group permission", "组权限")}`}
+                  onPress={() => setGroup(group())}>
+                  <Text>{group().tools.every(tool => (overrides()[tool.name] ?? defaultPermission()) === "allow")
+                    ? t("Set group to deny", "全组设为拒绝") : t("Set group to allow", "全组设为允许")}</Text>
+                </Button>
                 <Each of={group().tools}>{tool => <View class="gap-2">
-                  <Text>{tool().name}: {overrides()[tool().name] ?? "inherit"}</Text>
+                  <Text>{tool().name}: {overrides()[tool().name]
+                    ?? `${t("inherit", "继承")} (${defaultPermission()})`}</Text>
                   <Text>{tool().description}</Text>
                   <Button disabled={!editable()} onPress={() => setOverride(tool().name, null)}>
                     <Text>{tool().name} inherit</Text>
@@ -223,10 +278,12 @@ export function GatewayPolicies({ sdk }: { sdk: PanelSdk }) {
                     onPress={() => setOverride(tool().name, choice())}><Text>{tool().name} {choice()}</Text></Button>}</Each>
                 </View>}</Each>
               </View>}</Each>
-              <Button disabled={!editable()} onPress={() => {
-                const permission = defaultPermission();
-                if (permission) void perform({ default: permission, overrides: overrides() });
-              }}><Text>Save tool permissions</Text></Button>
+              <Button disabled={!editable() || !dirty()} onPress={reset}>
+                <Text>{t("Reset tool permission draft", "重置工具权限草稿")}</Text>
+              </Button>
+              <Button disabled={!editable() || !dirty()} onPress={savePermissions}>
+                <Text>{t("Save tool permissions", "保存工具权限")}</Text>
+              </Button>
             </View>}
           </If>
         </View>}

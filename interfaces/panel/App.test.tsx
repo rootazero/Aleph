@@ -1191,6 +1191,144 @@ test("settings policies refreshes standing grants after confirmed revocation", a
   expect(rpcCalls(app, "exec.grants.list")).toBe(2);
 });
 
+test("settings policies preserve dynamic overrides and normalize inheritance", async () => {
+  let current = {
+    exec_tier: "standard", tiers: [{ id: "standard" }], mode: "default", modes: [{ id: "default" }],
+    default: "ask", overrides: { "dynamic__future": "allow", bash: "ask" } as Record<string, string>,
+  };
+  let failFirst = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "config.get_tool_permissions": () => current,
+    "agents.tools_schema": () => ({ groups: [{ name: "Filesystem", tools: [
+      { name: "bash", description: "Run commands" }, { name: "read", description: "Read files" },
+    ] }] }),
+    "config.update_tool_permissions": (params) => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("temporary policy failure");
+      }
+      const patch = params as { default: "ask"; overrides: Record<string, string> };
+      current = { ...current, default: patch.default, overrides: patch.overrides };
+      return current;
+    },
+    "exec.grants.list": () => ({ grants: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  await app.waitFor("Default tool permission: ask");
+  expect(app.enabled("Save tool permissions")).toBe(false);
+
+  await app.press("read deny");
+  await app.press("read ask");
+  expect(app.enabled("Save tool permissions")).toBe(false);
+  await app.press("bash deny");
+  expect(app.enabled("Save tool permissions")).toBe(true);
+  await app.press("Reset tool permission draft");
+  expect(app.enabled("Save tool permissions")).toBe(false);
+  await app.press("label:Filesystem group permission");
+  await app.press("Save tool permissions");
+  await app.waitUntil(() => rpcCalls(app, "config.update_tool_permissions") === 1);
+  await app.waitFor("temporary policy failure");
+  await app.waitUntil(() => app.enabled("Save tool permissions"));
+  await app.press("Save tool permissions");
+  await app.waitFor("Policies saved.");
+  const writes = rpcParams(app, "config.update_tool_permissions");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.idempotency_key).toBe(writes[1]?.idempotency_key);
+  expect(writes.map(({ idempotency_key, ...params }) => params)).toEqual([{
+    default: "ask",
+    overrides: { "dynamic__future": "allow", bash: "allow", read: "allow" },
+  }, {
+    default: "ask",
+    overrides: { "dynamic__future": "allow", bash: "allow", read: "allow" },
+  }]);
+  await app.press("label:Filesystem group permission");
+  await app.press("Save tool permissions");
+  await app.waitUntil(() => rpcCalls(app, "config.update_tool_permissions") === 3);
+  const last = rpcParams(app, "config.update_tool_permissions").at(-1)!;
+  expect(last.default).toBe("ask");
+  expect(last.overrides).toEqual({ "dynamic__future": "allow", bash: "deny", read: "deny" });
+});
+
+test("settings security saves one snapshot and resets a dirty draft", async () => {
+  let current = {
+    network_access: "localhost", ssrf_enabled: true, ssrf_allow_private_network: false,
+    ssrf_max_redirects: 3, ssrf_allowed_hosts: [], ssrf_blocked_hosts: [],
+    shell_security: {}, custom_pii_rules: [], secrets_protection: {}, sandbox_rate_limit: {},
+  };
+  let restarts = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "security_config.get": () => current,
+    "security_config.update": (params) => {
+      const { idempotency_key, ...config } = params as Record<string, unknown>;
+      current = { ...current, ...config } as typeof current;
+      return { needs_restart: restarts++ === 0 };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("Refresh security settings");
+  expect(app.enabled("Save security settings")).toBe(false);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "7");
+  await app.press("Reset security draft");
+  expect(app.enabled("Save security settings")).toBe(false);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "7");
+  await app.press("Save security settings");
+  await app.waitFor("Security settings saved. Restart the Gateway to apply all changes.");
+  const writes = rpcParams(app, "security_config.update");
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.ssrf_max_redirects).toBe(7);
+  expect(writes[0]?.shell_security).toEqual({});
+  expect(writes[0]?.sandbox_rate_limit).toEqual({});
+});
+
+test("settings security preserves Core validation failures and keys edited retries separately", async () => {
+  let current = {
+    network_access: "localhost", ssrf_enabled: true, ssrf_allow_private_network: false,
+    ssrf_max_redirects: 3, ssrf_allowed_hosts: [], ssrf_blocked_hosts: [],
+    shell_security: {}, custom_pii_rules: [], secrets_protection: {}, sandbox_rate_limit: {},
+  };
+  let failFirst = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "security_config.get": () => current,
+    "security_config.update": (params) => {
+      const rules = (params as { custom_pii_rules?: { pattern?: string }[] }).custom_pii_rules;
+      if (rules?.some(rule => rule.pattern === "(")) {
+        throw new Error("Invalid security config: unsafe custom PII regex");
+      }
+      if (failFirst) {
+        failFirst = false;
+        throw new Error("temporary security failure");
+      }
+      const { idempotency_key, ...config } = params as Record<string, unknown>;
+      current = { ...current, ...config } as typeof current;
+      return { needs_restart: false };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("Refresh security settings");
+  await app.clear("label:Custom PII rules");
+  await app.type("label:Custom PII rules", JSON.stringify([{ pattern: "(" }]));
+  await app.press("Save security settings");
+  await app.waitFor("Invalid security config: unsafe custom PII regex");
+  expect(rpcCalls(app, "security_config.update")).toBe(1);
+
+  await app.clear("label:Custom PII rules");
+  await app.type("label:Custom PII rules", JSON.stringify([{ pattern: "TICKET-[0-9]+" }]));
+  await app.press("Save security settings");
+  await app.waitFor("temporary security failure");
+  await app.waitUntil(() => app.enabled("Save security settings"));
+  await app.press("Save security settings");
+  await app.waitFor("Security settings saved.");
+  const writes = rpcParams(app, "security_config.update");
+  expect(writes).toHaveLength(3);
+  expect(writes[0]?.idempotency_key).not.toBe(writes[1]?.idempotency_key);
+  expect(writes[1]?.idempotency_key).toBe(writes[2]?.idempotency_key);
+});
+
 test("desktop Settings routes within its own sidebar", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");
@@ -2956,9 +3094,9 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
   let pending = [
-    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
-    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
-    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] } },
+    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] }, remaining_ms: 60000 },
+    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
+    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
   ];
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
@@ -2977,7 +3115,9 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ overlay: "alerts" });
   await app.press("Allow once");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([{ id: "approval-one", decision: "allow-once" }]);
+  const decision = rpcParams(app, "exec.approval.resolve")[0];
+  expect(decision).toMatchObject({ id: "approval-one", decision: "allow-once" });
+  expect(typeof decision?.idempotency_key).toBe("string");
   expect(app.shows("First fixture action")).toBe(false);
   expect(app.shows("Second fixture action")).toBe(true);
   await app.host.send("aleph.route.changed", { overlay: "more" });
@@ -6277,24 +6417,68 @@ test("chunks delivered before the send reply adopt only its run", async () => {
 
 test("Chat resolves only a current approval using Core’s offered decisions", async () => {
   const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
-    reason: "Fixture reason", allowed_decisions: ["deny"] } },
-  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] } }];
+    reason: "Fixture reason", agent_id: "fixture-agent", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
+  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] }, remaining_ms: 60000 }];
   const { handlers } = chatGateway({
     "exec.approvals.pending": () => ({ pending: [...pending] }),
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
   });
   const app = await openChat(handlers);
   await app.waitFor("Fixture action");
+  expect(app.shows("Agent: fixture-agent")).toBe(true);
   expect(app.texts()).not.toContain("Foreign action");
   expect(app.texts()).not.toContain("Allow once");
   await app.press("Deny");
   await app.type("label:Reason for denial", "Fixture objection");
   await app.press("Confirm denial");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([
-    { id: "approval-1", decision: "deny", reason: "Fixture objection" },
-  ]);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions).toHaveLength(1);
+  expect(decisions[0]).toMatchObject({
+    id: "approval-1", decision: "deny", reason: "Fixture objection",
+  });
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
   expect(app.texts()).not.toContain("Fixture action");
   expect(rpcCalls(app, "exec.approvals.pending")).toBe(2);
+});
+
+test("Chat does not submit an expired execution approval", async () => {
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [{ record: {
+      id: "expired", session_key: "s-1", command: "Expired fixture action", allowed_decisions: ["deny"],
+    }, remaining_ms: 0 }] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("This approval has expired. Refresh before deciding.");
+  expect(app.enabled("Deny")).toBe(false);
+  expect(rpcCalls(app, "exec.approval.resolve")).toBe(0);
+});
+
+test("Chat honors permanent approvals and reuses the retry key", async () => {
+  const pending = [{ record: {
+    id: "permanent", session_key: "s-1", command: "Permanent fixture action",
+    expires_at_ms: 0, allowed_decisions: ["allow-once"],
+  }, remaining_ms: 0 }];
+  let attempts = 0;
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [...pending] }),
+    "exec.approval.resolve": () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("temporary approval failure");
+      pending.shift();
+      return { ok: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("No deadline.");
+  expect(app.enabled("Allow once")).toBe(true);
+  await app.press("Allow once");
+  await app.waitFor("Could not confirm execution approvals.");
+  await app.waitUntil(() => app.enabled("Allow once"));
+  await app.press("Allow once");
+  await app.waitUntil(() => rpcCalls(app, "exec.approval.resolve") === 2);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions[0]?.idempotency_key).toBe(decisions[1]?.idempotency_key);
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
 });
 
 test("Chat saves and clears reasoning from the authorized conversation snapshot", async () => {

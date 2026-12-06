@@ -169,10 +169,10 @@ export function Settings(props: {
           {() => sdk && <GatewaySearch sdk={sdk} />}
         </If>
         <If when={sdk && shows("policies")}>
-          {() => sdk && <GatewayPolicies sdk={sdk} />}
+          {() => sdk && <GatewayPolicies sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("security")}>
-          {() => sdk && <GatewaySecurity sdk={sdk} />}
+          {() => sdk && <GatewaySecurity sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && showsChannels()}>
           {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}
