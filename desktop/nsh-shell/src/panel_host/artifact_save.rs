@@ -8,6 +8,7 @@ use aleph_protocol::artifact::{
     READ_CHUNK_METHOD,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
+use aleph_protocol::workspace_tray::{TrayChunk, METHOD as TRAY_METHOD};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
@@ -148,10 +149,11 @@ async fn read_chunk(
     let result = match source {
         ArtifactSource::Conversation => client.call(READ_CHUNK_METHOD, Some(params)).await,
         ArtifactSource::Tray => {
-            client.call(
-                aleph_protocol::workspace_tray::METHOD,
+            client.call::<_, TrayChunk>(TRAY_METHOD,
                 Some(json!({ "op": "read", "id": params.id, "offset": params.offset })),
-            ).await
+            ).await.map(|chunk| ReadChunkResult {
+                filename: chunk.filename, size: chunk.size, offset: chunk.offset, data: chunk.data.concat(),
+            })
         }
         ArtifactSource::Archive => {
             client

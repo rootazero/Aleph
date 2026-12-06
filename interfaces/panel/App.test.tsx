@@ -5056,7 +5056,7 @@ test("Chat pins a session artifact and attaches the retained bytes from its tray
       switch ((params as { op: string }).op) {
         case "pin_artifact": return { item };
         case "list": return { items: [item] };
-        case "read": return { filename: item.filename, size: item.size, offset: 0, data: "YWJj" };
+        case "read": return { filename: item.filename, size: item.size, offset: 0, data: ["YWJj"] };
         default: throw new Error("Unexpected tray operation");
       }
     },

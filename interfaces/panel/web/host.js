@@ -291,14 +291,16 @@ export async function createHost(player, env = globalThis) {
           session_id: data.session_key, section: "attachment_chunk", attachment_id: data.id, offset,
         } });
       const expected = Math.min(chunkSize, data.size - offset);
+      const encoded = data.source === "tray" && Array.isArray(result?.data) && result.data.every((part) => typeof part === "string")
+        ? result.data.join("") : result?.data;
       if (!current() || result?.size !== data.size || result.offset !== offset ||
           typeof result.filename !== "string" || !result.filename || /[\\/:\x00-\x1f]/.test(result.filename) ||
           (filename !== undefined && filename !== result.filename) ||
-          typeof result.data !== "string" || result.data.length !== Math.ceil(expected / 3) * 4) {
+          typeof encoded !== "string" || encoded.length !== Math.ceil(expected / 3) * 4) {
         throw new Error("Invalid file download chunk");
       }
       filename = result.filename;
-      const bytes = Uint8Array.from(env.atob(result.data), (char) => char.charCodeAt(0));
+      const bytes = Uint8Array.from(env.atob(encoded), (char) => char.charCodeAt(0));
       if (bytes.byteLength !== expected) throw new Error("Invalid file download length");
       chunks.push(bytes);
       offset += expected;
