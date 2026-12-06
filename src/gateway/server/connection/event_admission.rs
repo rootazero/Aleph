@@ -227,6 +227,7 @@ async fn admit_with_presentation(
             };
         if admits
             && (deleted_ownership.is_some()
+                || matches!(topic, "presence.joined" | "presence.left")
                 || presenting_tool
                 || topic == THOUGHT_TRANSLATION_TOPIC
                 || matches!(
@@ -413,6 +414,32 @@ impl V1EventFeed {
         if !v1_event_admitted(&wire, ctx.session_store.is_some()) {
             return None;
         }
+        // Presence producers carry connection IDs for legacy subscribers. V1
+        // exposes only the event kind and producer timestamp to operators.
+        let presence = (wire.contains("\"presence.joined\"") || wire.contains("\"presence.left\""))
+            .then(|| serde_json::from_str::<Value>(&wire).ok())
+            .flatten()
+            .filter(|frame| {
+                matches!(
+                    super::extract_topic_and_data(frame).0,
+                    "presence.joined" | "presence.left"
+                )
+            });
+        let wire = if let Some(frame) = presence {
+            let (topic, _) = super::extract_topic_and_data(&frame);
+            let mut data = serde_json::json!({});
+            if let Some(timestamp) = frame.pointer("/params/timestamp") {
+                data["timestamp"] = timestamp.clone();
+            }
+            let params = serde_json::json!({"topic": topic, "data": data});
+            serde_json::to_string(&aleph_protocol::JsonRpcRequest::notification(
+                aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+                Some(params),
+            ))
+            .expect("presence notification is serializable")
+        } else {
+            wire
+        };
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.
@@ -751,6 +778,56 @@ mod tests {
         let event = alice.admit(&fixture.ctx, Ok(frame.clone())).await;
         assert!(matches!(event, Some(V1Event::Send(wire)) if wire == frame));
         assert!(bob.admit(&fixture.ctx, Ok(frame)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn v1_presence_is_operator_only_and_omits_connection_identity() {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::system_hello::Feature;
+
+        let fixture = fixture(false);
+        {
+            let mut connections = fixture.ctx.connections.write().await;
+            let mut operator = member("operator");
+            operator.caller_role = "operator".into();
+            operator.permissions = crate::gateway::event_scope::scope_for_role("operator");
+            connections.insert("operator".into(), operator);
+        }
+        let subscribe = |id: &str| {
+            V1EventFeed::subscribe(
+                &fixture.ctx,
+                id.into(),
+                Some(format!("device-{id}")),
+                64 * 1024,
+                &[Feature::LiveEvents],
+            )
+        };
+        let mut operator = subscribe("operator");
+        let mut member = subscribe("alice");
+        for topic in ["presence.joined", "presence.left"] {
+            fixture
+                .ctx
+                .event_bus
+                .publish_json(&crate::gateway::event_bus::TopicEvent::new(
+                    topic,
+                    json!({"conn_id": "another-connection", "secret": "never-on-v1"}),
+                ))
+                .unwrap();
+            let operator_frame = operator.receiver.recv().await.unwrap();
+            let member_frame = member.receiver.recv().await.unwrap();
+            let Some(V1Event::Send(wire)) = operator.admit(&fixture.ctx, Ok(operator_frame)).await
+            else {
+                panic!("operator must receive {topic}");
+            };
+            let sent: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(sent["method"], "event");
+            assert_eq!(sent["params"]["topic"], topic);
+            assert!(sent["params"]["data"]["timestamp"].as_u64().is_some());
+            assert!(sent["params"].get("timestamp").is_none());
+            assert!(!wire.contains("another-connection"));
+            assert!(!wire.contains("never-on-v1"));
+            assert!(member.admit(&fixture.ctx, Ok(member_frame)).await.is_none());
+        }
     }
 
     #[tokio::test]

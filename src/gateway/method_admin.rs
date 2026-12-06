@@ -502,6 +502,7 @@ const MEMBER_CARVE_OUTS: &[&str] = &[
 /// on the other side of the file. The two tables naming the same method is a
 /// contradiction, and `no_admin_method_is_also_a_carve_out` fails on it.
 const ADMIN_METHODS: &[&str] = &[
+    "activity.stats",
     "voice.restart",
     "memory.compress",
     "memory.reembed",
@@ -583,6 +584,11 @@ mod tests {
                 "{m} is already covered by an ADMIN_PREFIX — drop the redundant entry"
             );
         }
+    }
+
+    #[test]
+    fn instance_activity_stats_requires_operator() {
+        assert!(method_requires_admin("activity.stats"));
     }
 
     /// The four server-global maintenance verbs, pinned by name.
