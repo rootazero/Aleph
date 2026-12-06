@@ -940,7 +940,7 @@ function ModuleSlot(props: {
     case "aleph:projects":
       return workspace(<Projects sdk={sdk} chinese={props.chinese} />);
     case "aleph:terminal":
-      return workspace(<Terminal sdk={sdk} />);
+      return workspace(<Terminal sdk={sdk} chinese={props.chinese} />);
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

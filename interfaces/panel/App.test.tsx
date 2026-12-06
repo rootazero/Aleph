@@ -4416,6 +4416,21 @@ test("Projects and its workspace controls follow the Gateway language", async ()
   await app.waitFor("label:打开文件 README.md");
 });
 
+test("Terminal controls follow the Gateway language", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "terminal" }, label: "Terminal", entry: "shell/terminal" } };
+  const app = await openPanel({ locale: "zh-CN", width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "pty.list": () => ({ sessions: [] }),
+  }) } });
+  await app.press("label:打开终端");
+  await app.waitFor("新建终端");
+  await app.waitFor("没有终端会话");
+  expect(rpcCalls(app, "pty.list")).toBe(1);
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+});
+
 test("Opening an empty project conversation reads and sends with the claimed room", async () => {
   const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
