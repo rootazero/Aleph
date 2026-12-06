@@ -357,14 +357,10 @@ impl AlephTool for WorkflowStepReviewTool {
                 // be approved on the reviewer's say-so. Same closed vocabulary
                 // and same bounce shape as `task_review` — one anchor language
                 // system-wide. Rejection is never gated (it is conservative).
-                if let Some(g) = &grounding {
-                    if !crate::builtin_tools::team::task_review::grounding_kind_valid(&g.kind) {
-                        return Err(AlephError::tool(format!(
-                            "workflow_step_review: grounding.kind '{}' invalid — must be one \
-                             of exit_code | numeric | line_count",
-                            g.kind
-                        )));
-                    }
+                if let Some(evidence) = &grounding {
+                    evidence.validate().map_err(|error| {
+                        AlephError::tool(format!("workflow_step_review: {error}"))
+                    })?;
                 }
                 let meta = task_snapshot
                     .as_ref()
@@ -405,23 +401,10 @@ impl AlephTool for WorkflowStepReviewTool {
                         .add_task_comment(&task_id, &self.actor(), c)
                         .await;
                 }
-                if let Some(g) = &grounding {
-                    // Same durable, migration-free evidence trail `task_review`
-                    // writes, so an auditor can later check the approval
-                    // touched reality.
-                    let line = format!(
-                        "[grounding] kind={} source={} value={}{}",
-                        g.kind,
-                        g.source,
-                        g.value,
-                        g.note
-                            .as_deref()
-                            .map(|n| format!(" note={n}"))
-                            .unwrap_or_default()
-                    );
+                if let Some(evidence) = &grounding {
                     let _ = self
                         .coord_store
-                        .add_task_comment(&task_id, &self.actor(), &line)
+                        .add_task_comment(&task_id, &self.actor(), &evidence.audit_comment())
                         .await;
                 }
                 Ok(WorkflowStepReviewOutput {

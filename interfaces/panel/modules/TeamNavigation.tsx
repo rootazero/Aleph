@@ -1,0 +1,67 @@
+import { Scroll, signal, Text, View } from "nsh";
+import { Input } from "nsh/base";
+import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
+import { PANEL_FIELD } from "../shell/panelLook";
+
+export type TeamSummary = { id: string; name: string; status?: string; leader_id?: string; description?: string };
+
+const TEAM_PAGES = [
+  ["overview", "Overview", "概览"],
+  ["kanban", "Kanban", "看板"],
+  ["plan", "Plan", "计划"],
+  ["replay", "Replay", "回放"],
+  ["workers", "ACP Workers", "ACP 执行器"],
+] as const;
+
+export type TeamPage = typeof TEAM_PAGES[number][0];
+
+export function teamPageTitle(page: TeamPage, chinese: boolean) {
+  const [, english, chineseName] = TEAM_PAGES.find(([key]) => key === page)!;
+  return chinese ? chineseName : english;
+}
+
+export function TeamNavigation(props: {
+  teams: TeamSummary[] | null;
+  team: TeamSummary | null;
+  page: TeamPage;
+  chinese: () => boolean;
+  wide: boolean;
+  scoped: boolean;
+  onPage: (page: TeamPage) => void;
+  onTeam: (team: TeamSummary) => void;
+}) {
+  const query = signal("");
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const pages = () => props.scoped ? TEAM_PAGES.filter(([key]) => key !== "workers") : TEAM_PAGES;
+  const matches = () => {
+    const term = query().trim().toLowerCase();
+    return (props.teams ?? []).filter((team) => !term || team.name.toLowerCase().includes(term));
+  };
+
+  return <PaneFrame role="navigation" testID="team-navigation" label={t("Team pages", "团队页面")}
+    class={props.wide ? "w-48 gap-2 p-2" : "flex-1 gap-2 p-3"}>
+    <View class="shrink-0 gap-0.5">
+      <Each of={pages()} key={([page]) => page}>{(entry) => <NavigationRow
+        label={teamPageTitle(entry()[0], props.chinese())} selected={props.page === entry()[0]}
+        onPress={() => props.onPage(entry()[0])} />}</Each>
+    </View>
+    <If when={!props.scoped}>
+      <View class="min-h-0 flex-1 gap-2 border-t border-sidebar-border pt-2">
+        <Input class={PANEL_FIELD} value={query()} accessibilityLabel={t("Search teams", "搜索团队")}
+          placeholder={t("Search teams", "搜索团队")} onChange={({ value }) => query.set(value)} />
+        <Scroll class="min-h-0 flex-1" scrollbar>
+          <View class="gap-0.5">
+            <Each of={matches()} key={(team) => team.id}>{(team) => <NavigationRow
+              label={t(`Select team ${team().name}`, `选择团队 ${team().name}`)} selected={props.team?.id === team().id}
+              onPress={() => props.onTeam(team())}>
+              <Text class="truncate text-sm text-sidebar-foreground">{team().name}</Text>
+            </NavigationRow>}</Each>
+            <If when={props.teams && !matches().length}><Text class="p-2 text-sm text-muted-foreground">
+              {query().trim() ? t("No matching teams", "没有匹配的团队") : t("No teams", "暂无团队")}
+            </Text></If>
+          </View>
+        </Scroll>
+      </View>
+    </If>
+  </PaneFrame>;
+}
