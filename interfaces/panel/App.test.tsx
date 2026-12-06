@@ -5147,6 +5147,10 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
     { agent_id: "org", node_id: "reference/shared" },
     { agent_id: "other__u-owner", node_id: "reference/shared" },
   ]);
+  await app.waitFor("Recently viewed");
+  await app.press("Shared org");
+  await app.waitFor("Org shared body");
+  expect(rpcParams(app, "graph.node_detail").at(-1)).toEqual({ agent_id: "org", node_id: "reference/shared" });
   await app.press("Back to notes");
   await app.waitFor("Shared legacy");
   expect(rpcCalls(app, "graph.search")).toBe(1);
@@ -5212,6 +5216,94 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
     { agent_id: "main", offset: 30, limit: 30 },
     { agent_id: "other", offset: 0, limit: 30 },
   ]);
+});
+
+test("Vault batch delete retains only retryable failures", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["memory.delete"] } };
+  let records = ["First record", "Second record"].map((content, index) => ({
+    id: `record-${index}`, agent_id: "main__u-owner", content,
+  }));
+  const attempts: string[] = [];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent" }] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.search": () => ({ memories: records, total: records.length }),
+  });
+  const read = handlers["aleph.rpc"];
+  const app = await open("./App.tsx", { host: { handlers: { ...handlers,
+    "aleph.rpc": (call: { method: string; params: { id: string } }) => {
+      if (call.method !== "memory.delete") return read(call);
+      const { id } = call.params;
+      attempts.push(id);
+      if (attempts.length === 2) return { error: { code: -32603, message: "Storage unavailable" } };
+      records = records.filter((record) => record.id !== id);
+      return { result: { ok: true } };
+    },
+  } } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.press("Select items");
+  await app.press("label:Select First record");
+  await app.press("label:Select Second record");
+  await app.press("Delete selected");
+  expect(attempts).toEqual([]);
+  await app.press("Confirm batch delete");
+  await app.waitFor("1 deleted · 1 failed");
+  await app.waitFor("Second record · Storage unavailable");
+  await app.press("Retry failed deletes");
+  await app.press("Confirm batch delete");
+  await app.waitFor("0 records");
+  expect(attempts).toEqual(["record-0", "record-1", "record-1"]);
+});
+
+test("Vault batch delete keeps the settlement when returning from Galaxy", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["memory.delete"] } };
+  let settle!: () => void;
+  const pending = new Promise<void>((resolve) => { settle = resolve; });
+  let records = ["First record", "Second record"].map((content, index) => ({
+    id: `record-${index}`, agent_id: "main__u-owner", content,
+  }));
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.search": () => ({ memories: records, total: records.length }),
+    "memory.delete": async (params) => {
+      await pending;
+      records = records.filter((record) => record.id !== (params as { id: string }).id);
+      return { ok: true };
+    },
+  });
+  const app = await openPanel({ platform: "web", host: { handlers } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.press("Select items");
+  await app.press("label:Select First record");
+  await app.press("label:Select Second record");
+  await app.press("Delete selected");
+  const confirm = app.press("Confirm batch delete");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "memory.delete") === 1);
+    await app.press("Galaxy");
+  } finally {
+    settle();
+    await confirm;
+  }
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.waitFor("1 deleted · 1 failed");
+  await app.waitFor("First record · Deleted");
+  await app.waitFor("Second record · Deletion paused. Request was not sent.");
+  expect(rpcCalls(app, "memory.delete")).toBe(1);
+  await app.press("Retry failed deletes");
+  await app.press("Confirm batch delete");
+  await app.waitFor("0 records");
+  expect(rpcParams(app, "memory.delete").map((params) => (params as { id: string }).id))
+    .toEqual(["record-0", "record-1"]);
 });
 
 test("Vault searches raw records on submit and resets the page to the filtered count", async () => {

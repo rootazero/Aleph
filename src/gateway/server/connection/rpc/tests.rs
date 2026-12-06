@@ -926,6 +926,51 @@ async fn v1_mounts_questionnaire_reads_and_guarded_writes() {
 }
 
 #[tokio::test]
+async fn panel_raw_delete_requires_bound_visible_owner() {
+    use crate::memory::store::{
+        markdown::MarkdownSessionStore,
+        raw_memory::{RawMemory, RawMemorySource, RawMemoryStore},
+    };
+
+    let method = "memory.delete";
+    assert!(super::super::v1_mounted(method));
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(MarkdownSessionStore::new(directory.path()).await.unwrap());
+    let mut record = RawMemory::new("example".into(), RawMemorySource::Transcript);
+    record.agent_id = "main__u-alice".into();
+    store.insert_raw_memory(&record).await.unwrap();
+
+    // The raw handler is mounted without a derived Memory runtime.
+    let mut handlers = HandlerRegistry::new();
+    handlers.register(method, {
+        let store = store.clone();
+        move |request| {
+            let store = store.clone();
+            Box::pin(async move { crate::gateway::handlers::memory::handle_delete(request, store).await })
+        }
+    });
+    let executor = executor(handlers, Arc::new(RateLimiter::new(RateLimitConfig::default())));
+    let owner = peer("u-alice");
+    let bound_owner = bound_tests::bind(&owner).await;
+    let foreign = bound_tests::bind(&peer("u-bob")).await;
+    let request = |id| JsonRpcRequest::with_id(method, Some(json!({"id": record.id})), json!(id));
+
+    let guest = peer("guest");
+    guest.connections.write().await.get_mut("guest").unwrap().caller_role = "guest".into();
+    assert!(invoke(&executor, &guest, request(1)).await.get("error").is_some());
+    let hidden = invoke(&executor, &foreign, request(2)).await;
+    assert!(hidden.get("error").is_some());
+    assert_eq!(store.raw_owner(&record.id).await.unwrap().as_deref(), Some("main__u-alice"));
+    assert_eq!(invoke(&executor, &bound_owner, request(3)).await["result"]["ok"], true);
+    assert_eq!(store.raw_owner(&record.id).await.unwrap(), None);
+    assert_eq!(invoke(&executor, &foreign, request(4)).await["error"], hidden["error"]);
+
+    // The existing authenticated CLI endpoint can still delete its own data.
+    store.insert_raw_memory(&record).await.unwrap();
+    assert_eq!(invoke(&executor, &owner, request(5)).await["result"]["ok"], true);
+}
+
+#[tokio::test]
 async fn checked_graph_writes_require_a_bound_caller_and_key() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

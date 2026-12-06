@@ -332,6 +332,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_SEARCH_METHOD,
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
+    "memory.delete",
     "chat.history",
     "canvas.list",
     "canvas.get",

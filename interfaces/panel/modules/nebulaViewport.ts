@@ -1,50 +1,66 @@
 import type { CanvasRenderingContext2D } from "nsh";
 
 export type Point = [number, number];
+export type Point3 = [number, number, number];
+export type ProjectedPoint = { x: number; y: number; depth: number };
 export type Edge = { from: number; to: number; kind: string | null; surprising?: boolean };
-export type Scene = { points: Point[]; edges: Edge[]; communities?: (number | null)[]; bridges?: boolean[] };
+export type Scene = { points: Point3[]; edges: Edge[]; communities?: (number | null)[]; bridges?: boolean[] };
 export type Viewport = { scale: number; x: number; y: number };
+export type Camera = Viewport & { yaw: number; pitch: number };
 export type DragState = { x: number; y: number; startX: number; startY: number; moved: boolean };
 
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 8;
 const DRAG_THRESHOLD = 5;
 
-export function fitViewport(points: Point[], width: number, height: number, zoom = 1): Viewport {
-  if (points.length === 0 || width <= 0 || height <= 0) return { scale: zoom, x: width / 2, y: height / 2 };
+export function fitViewport(points: ProjectedPoint[], width: number, height: number): Viewport {
+  if (points.length === 0 || width <= 0 || height <= 0) return { scale: 1, x: width / 2, y: height / 2 };
   let left = Infinity;
   let right = -Infinity;
   let top = Infinity;
   let bottom = -Infinity;
-  for (const [x, y] of points) {
+  for (const { x, y } of points) {
     left = Math.min(left, x);
     right = Math.max(right, x);
     top = Math.min(top, y);
     bottom = Math.max(bottom, y);
   }
-  const scale = zoom * Math.min(
+  const scale = Math.min(MAX_SCALE,
     Math.max(1, width - 48) / Math.max(1, right - left),
     Math.max(1, height - 48) / Math.max(1, bottom - top),
   );
   return { scale, x: width / 2 - ((left + right) / 2) * scale, y: height / 2 - ((top + bottom) / 2) * scale };
 }
 
-export function project(points: Point[], width: number, height: number, zoom: number | Viewport): Point[] {
-  const viewport = typeof zoom === "number" ? fitViewport(points, width, height, zoom) : zoom;
-  return points.map(([x, y]) => [viewport.x + x * viewport.scale, viewport.y + y * viewport.scale]);
+export function projectScene(points: Point3[], camera: Camera): ProjectedPoint[] {
+  const cy = Math.cos(camera.yaw);
+  const sy = Math.sin(camera.yaw);
+  const cp = Math.cos(camera.pitch);
+  const sp = Math.sin(camera.pitch);
+  return points.map(([x, y, z]) => {
+    const orbitX = x * cy + z * sy;
+    const orbitZ = z * cy - x * sy;
+    return {
+      x: camera.x + orbitX * camera.scale,
+      y: camera.y + (y * cp - orbitZ * sp) * camera.scale,
+      depth: y * sp + orbitZ * cp,
+    };
+  });
 }
 
-export function inverseProject(point: Point, viewport: Viewport): Point {
-  return [(point[0] - viewport.x) / viewport.scale, (point[1] - viewport.y) / viewport.scale];
+export function fitCamera(points: Point3[], width: number, height: number, yaw = 0, pitch = 0): Camera {
+  const rotated = projectScene(points, { x: 0, y: 0, scale: 1, yaw, pitch });
+  return { ...fitViewport(rotated, width, height), yaw, pitch };
 }
 
-export function zoomAt(viewport: Viewport, anchor: Point, factor: number): Viewport {
-  const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, viewport.scale * factor));
+export function zoomAt<T extends Viewport>(viewport: T, anchor: Point, factor: number): T {
+  const floor = Math.min(MIN_SCALE, viewport.scale);
+  const scale = Math.max(floor, Math.min(MAX_SCALE, viewport.scale * factor));
   const ratio = scale / viewport.scale;
-  return { scale, x: anchor[0] - (anchor[0] - viewport.x) * ratio, y: anchor[1] - (anchor[1] - viewport.y) * ratio };
+  return { ...viewport, scale, x: anchor[0] - (anchor[0] - viewport.x) * ratio, y: anchor[1] - (anchor[1] - viewport.y) * ratio };
 }
 
-export function panBy(viewport: Viewport, dx: number, dy: number): Viewport {
+export function panBy<T extends Viewport>(viewport: T, dx: number, dy: number): T {
   return { ...viewport, x: viewport.x + dx, y: viewport.y + dy };
 }
 
@@ -61,17 +77,26 @@ export function endDrag(drag: DragState, x: number, y: number): { dragged: boole
   return { dragged: drag.moved || Math.hypot(x - drag.startX, y - drag.startY) >= DRAG_THRESHOLD, point: [x, y] };
 }
 
-export function isVisible(point: Point, width: number, height: number, margin = 18): boolean {
-  return point[0] >= -margin && point[0] <= width + margin && point[1] >= -margin && point[1] <= height + margin;
+export function suppressPick(drag: DragState): DragState {
+  return { ...drag, moved: true };
 }
 
-export function pickedNode(points: Point[], x: number, y: number, width = Infinity, height = Infinity): number {
+export function isVisible(point: ProjectedPoint, width: number, height: number, margin = 12): boolean {
+  return point.x >= -margin && point.x <= width + margin && point.y >= -margin && point.y <= height + margin;
+}
+
+export function pickedNode(points: ProjectedPoint[], x: number, y: number, width = Infinity, height = Infinity, selected = -1): number {
   let closest = -1;
   let distance = 100;
-  for (const [index, [nodeX, nodeY]] of points.entries()) {
-    if (!isVisible([nodeX, nodeY], width, height)) continue;
-    const candidate = (nodeX - x) ** 2 + (nodeY - y) ** 2;
-    if (candidate < distance) {
+  let depth = -Infinity;
+  for (const [index, point] of points.entries()) {
+    if (!isVisible(point, width, height)) continue;
+    const candidate = (point.x - x) ** 2 + (point.y - y) ** 2;
+    const radius = index === selected ? 6 : 3;
+    if (candidate <= radius ** 2 && point.depth >= depth) {
+      depth = point.depth;
+      closest = index;
+    } else if (depth === -Infinity && candidate < distance) {
       closest = index;
       distance = candidate;
     }
@@ -79,9 +104,9 @@ export function pickedNode(points: Point[], x: number, y: number, width = Infini
   return closest;
 }
 
-export function pickOnRelease(drag: DragState, points: Point[], x: number, y: number, width = Infinity, height = Infinity): number {
+export function pickOnRelease(drag: DragState, points: ProjectedPoint[], x: number, y: number, width = Infinity, height = Infinity, selected = -1): number {
   const result = endDrag(drag, x, y);
-  return result.dragged ? -1 : pickedNode(points, result.point[0], result.point[1], width, height);
+  return result.dragged ? -1 : pickedNode(points, result.point[0], result.point[1], width, height, selected);
 }
 
 function isIncident({ from, to }: Edge, selected: number): boolean {
@@ -90,29 +115,39 @@ function isIncident({ from, to }: Edge, selected: number): boolean {
 
 export function drawSlots(edges: Edge[], selected: number, budget: number): Edge[] {
   if (budget <= 0) return [];
-  const emphasized = edges.filter((edge) => isIncident(edge, selected)).slice(0, budget);
-  const background = edges.filter((edge) => !isIncident(edge, selected)).slice(0, budget - emphasized.length);
-  return [...background, ...emphasized];
+  if (selected < 0) return edges.slice(0, budget);
+  const emphasized: Edge[] = [];
+  const background: Edge[] = [];
+  for (const edge of edges) {
+    if (isIncident(edge, selected)) {
+      emphasized.push(edge);
+      if (emphasized.length === budget) return emphasized;
+    } else if (background.length + emphasized.length < budget) {
+      background.push(edge);
+    }
+  }
+  background.length = Math.min(background.length, budget - emphasized.length);
+  return background.concat(emphasized);
 }
 
 type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "stroke">;
 
-export function clipEdge(points: Point[], edge: Edge, width: number, height: number, margin = 12): [Point, Point] | null {
+export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, height: number, margin = 12): [Point, Point] | null {
   const start = points[edge.from];
   const end = points[edge.to];
   if (!start || !end || width <= 0 || height <= 0) return null;
-  const dx = end[0] - start[0];
-  const dy = end[1] - start[1];
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
   let low = 0;
   let high = 1;
-  const tests: [number, number][] = [[-dx, start[0] - margin], [dx, width - margin - start[0]], [-dy, start[1] - margin], [dy, height - margin - start[1]]];
+  const tests: [number, number][] = [[-dx, start.x - margin], [dx, width - margin - start.x], [-dy, start.y - margin], [dy, height - margin - start.y]];
   for (const [p, q] of tests) {
     if (p === 0) { if (q < 0) return null; continue; }
     const t = q / p;
     if (p < 0) low = Math.max(low, t); else high = Math.min(high, t);
     if (low > high) return null;
   }
-  return [[start[0] + low * dx, start[1] + low * dy], [start[0] + high * dx, start[1] + high * dy]];
+  return [[start.x + low * dx, start.y + low * dy], [start.x + high * dx, start.y + high * dy]];
 }
 
 export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false): void {
@@ -140,15 +175,4 @@ export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string
   pen.lineTo(tipX, tipY);
   pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
   pen.stroke();
-}
-
-export function drawEdge(pen: EdgePen, points: Point[], edge: Edge, selected: number): void {
-  const start = points[edge.from];
-  const end = points[edge.to];
-  if (start && end) drawSegment(pen, start, end, edge.kind, isIncident(edge, selected));
-}
-
-export function drawClippedEdge(pen: EdgePen, points: Point[], edge: Edge, selected: number, width: number, height: number): void {
-  const clipped = clipEdge(points, edge, width, height);
-  if (clipped) drawSegment(pen, clipped[0], clipped[1], edge.kind, isIncident(edge, selected));
 }

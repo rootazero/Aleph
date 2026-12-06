@@ -1430,6 +1430,7 @@ impl HandlerRegistry {
                 panel_capabilities::project_memory_nebula(
                     result,
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
+                    self.has_method("memory.delete"),
                 );
             }
             if crate::gateway::caller_identity::current_caller_role().as_deref() == Some("operator")

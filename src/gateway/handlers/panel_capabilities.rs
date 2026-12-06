@@ -59,12 +59,17 @@ fn with_builtin_shell_tab(
     snapshot
 }
 
-pub(crate) fn project_memory_nebula(result: &mut serde_json::Value, mutation_mounted: bool) {
+pub(crate) fn project_memory_nebula(
+    result: &mut serde_json::Value,
+    mutation_mounted: bool,
+    raw_delete_mounted: bool,
+) {
     project_declaration(result, |snapshot| {
-        let permissions: &[&str] = if mutation_mounted {
-            &[GRAPH_MUTATE_NOTE_METHOD]
-        } else {
-            &[]
+        let permissions: &[&str] = match (mutation_mounted, raw_delete_mounted) {
+            (true, true) => &[GRAPH_MUTATE_NOTE_METHOD, "memory.delete"],
+            (true, false) => &[GRAPH_MUTATE_NOTE_METHOD],
+            (false, true) => &["memory.delete"],
+            (false, false) => &[],
         };
         with_builtin_shell_tab(
             snapshot,
@@ -394,12 +399,31 @@ mod tests {
         let mut contextual = json!({
             "revision": 19, "declarations": [], "project_context": selection,
         });
-        super::project_memory_nebula(&mut contextual, false);
+        super::project_memory_nebula(&mut contextual, false, false);
         assert_eq!(contextual["project_context"], selection);
         assert_eq!(
             contextual["declarations"],
             serde_json::to_value([declaration]).unwrap()
         );
+        assert!(declaration.descriptor.permissions.is_empty());
+
+        for (method, expected) in [
+            ("memory.delete", vec!["memory.delete"]),
+            (
+                aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
+                vec![aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD, "memory.delete"],
+            ),
+        ] {
+            registry.register(method, |request| async move {
+                JsonRpcResponse::success(request.id, json!({}))
+            });
+            let snapshot: PanelUiCapabilitySnapshot =
+                serde_json::from_value(registry.handle(&request).await.result.unwrap()).unwrap();
+            let memory = snapshot.declarations.iter()
+                .find(|declaration| declaration.descriptor.key.qualified() == "aleph:memory-nebula")
+                .expect("the Memory tab remains available");
+            assert_eq!(memory.descriptor.permissions, expected);
+        }
     }
 
     #[tokio::test]
