@@ -34,10 +34,10 @@ export type ObservationPosition = { target: string; cursor: string };
  * connection and session, so a workspace round trip (Chat -> Agents -> Chat)
  * does not lose an unsent draft or its attachments.
  */
-export type ChatComposerState = { text: string; files: unknown[]; revision?: number };
+export type ChatComposerState = { text: string; files: unknown[]; revision?: number; transferred?: boolean; transferFiles?: (files: unknown[]) => void };
 export type ChatSendLease = {
   clearSubmittedText(): void;
-  finish(outcome: "accepted" | "refused" | "unknown"): void;
+  finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;
 };
 type ChatSendAcknowledgement = { run_id: string; session_key: string };
 
@@ -92,7 +92,6 @@ export type ShellAccess = {
   intent(key: string): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
   /** The composer kept for `sessionKey` on this live connection, if any. */
-  moveChatComposer(from: string | null, to: string): void;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   observationPosition(module: string): ObservationPosition | null;
@@ -494,13 +493,14 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
       const legacyFinish = lease ? null : shell.beginChatSend();
       if (!lease && !legacyFinish) throw new Error("A send is already pending");
       let outcome: "accepted" | "refused" | "unknown" = "unknown";
+      let acknowledgedKey: string | undefined;
       try {
         if (!ownsChat()) throw new Error("disposed");
         const result = (await shell.rpc("chat.send", params)) as ChatSendAcknowledgement | null;
-        if (!current()) throw new Error("disposed");
         if (typeof result?.session_key !== "string" || !result.session_key ||
             typeof result.run_id !== "string" || !result.run_id) throw new Error("Invalid chat.send acknowledgement");
-        if (lease && !params.session_key) shell.moveChatComposer(null, result.session_key);
+        if (lease) { outcome = "accepted"; acknowledgedKey = result.session_key; }
+        if (!current()) throw new Error("disposed");
         outcome = "accepted";
         return result;
       } catch (failure) {
@@ -508,7 +508,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
         if (!current()) throw new Error("disposed");
         throw failure;
       } finally {
-        if (lease) lease.finish(outcome);
+        if (lease) lease.finish(outcome, acknowledgedKey);
         else legacyFinish?.(outcome === "unknown");
       }
     },

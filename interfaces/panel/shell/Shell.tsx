@@ -424,13 +424,6 @@ export function Shell() {
         chatComposers.set(key, { ...state, files, revision });
       } else chatComposers.delete(key);
     },
-    moveChatComposer(from, to) {
-      const source = `${generation()}#${from ?? ""}`;
-      const target = `${generation()}#${to}`;
-      const current = chatComposers.get(source);
-      chatComposers.delete(source);
-      if (current) chatComposers.set(target, current);
-    },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;
     },
@@ -442,7 +435,9 @@ export function Shell() {
     acquireChatSend(sessionKey, submitted) {
       const finishSend = this.beginChatSend();
       if (!finishSend) return null;
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const sendGeneration = generation();
+      const key = `${sendGeneration}#${sessionKey ?? ""}`;
+      const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
       chatSendFiles.set(key, ids);
@@ -452,18 +447,45 @@ export function Shell() {
       let done = false;
       return {
         clearSubmittedText() {
-          if (done) return;
+          if (done || !isLive()) return;
           const current = chatComposers.get(key);
           if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
             clearRevision = revision + 1;
             chatComposers.set(key, { ...current, text: "", revision: clearRevision });
           }
         },
-        finish(outcome) {
+        finish(outcome, acknowledgedKey) {
           if (done) return;
           done = true;
+          if (!isLive()) return;
           chatSendFiles.delete(key);
           const current = chatComposers.get(key);
+          if (current && outcome === "accepted" && sessionKey === null && acknowledgedKey) {
+            const target = `${sendGeneration}#${acknowledgedKey}`;
+            const previous = chatComposers.get(target);
+            const sourceText = current.text;
+            const targetText = previous?.text ?? "";
+            const text = !sourceText.trim() ? targetText : !targetText.trim() || sourceText === targetText
+              ? sourceText : `${sourceText}\n${targetText}`;
+            const files = [...current.files, ...(previous?.files ?? []).filter((file) =>
+              !current.files.some((item) => (item as { id: number }).id === (file as { id: number }).id))];
+            const transferFiles = (picked: unknown[]) => {
+              if (!isLive()) return;
+              const latest = chatComposers.get(target);
+              if (!latest) return;
+              const added = picked.filter((file) => !latest.files.some((item) =>
+                (item as { id: number }).id === (file as { id: number }).id));
+              if (!added.length) return;
+              chatComposers.set(target, { ...latest, files: [...latest.files, ...added] });
+              composerSettlements.get(target)?.update((value) => value + 1);
+            };
+            batch(() => {
+              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
+              chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
+              composerSettlements.get(key)?.update((value) => value + 1);
+              composerSettlements.get(target)?.update((value) => value + 1);
+            });
+          }
           if (current && outcome === "refused") {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;

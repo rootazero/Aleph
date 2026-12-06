@@ -6776,7 +6776,7 @@ test("Chat restores a definite refusal received while unmounted", async () => {
   expect(app.shows("A send may have reached Aleph. Check Sessions before sending again.")).toBe(false);
 });
 
-test("an abandoned send shows a notice on remount without adopting its late key", async () => {
+test("an acknowledged send after unmount does not adopt its late key", async () => {
   let acknowledge!: () => void;
   const held = new Promise<void>((resolve) => { acknowledge = resolve; });
   const { handlers } = chatGateway({ "chat.send": async () => {
@@ -6796,8 +6796,7 @@ test("an abandoned send shows a notice on remount without adopting its late key"
     await submitted;
   }
   await app.press("label:Settings");
-  await app.waitFor("A send may have reached Aleph. Check Sessions before sending again.");
-  await app.press("label:Dismiss send notice");
+  await app.waitFor("Where shall we start?");
   expect(app.texts()).not.toContain("A send may have reached Aleph. Check Sessions before sending again.");
   expect(rpcParams(app, "chat.history").length).toBe(0);
   expect(rpcParams(app, "chat.send").length).toBe(1);
@@ -8383,4 +8382,164 @@ test("a module command can be rebound in Settings, which unmounts the module", a
   await app.press("Send");
   await app.keyboard.press("mod+j");
   await app.waitUntil(() => rpcParams(app, "chat.abort").length === 1);
+});
+
+for (const remountBeforeAck of [false, true]) test(`Chat transfers the first-send draft acknowledged after Chat unmounts (${remountBeforeAck ? "remounted" : "hidden"})`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted text");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "newer draft");
+    await app.press("label:Settings");
+    if (remountBeforeAck) {
+      await app.press("label:Settings");
+      await app.type("label:Message", " plus remounted edit");
+      app.onPick(() => [{ name: "remounted.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("remounted.txt");
+    }
+  } finally {
+    release();
+    await submitted;
+  }
+  if (!remountBeforeAck) await app.press("label:Settings");
+  await app.press("label:Open chat Release notes");
+  const assigned = app.value("label:Message");
+  await app.press("label:Start new conversation");
+  const unassigned = app.value("label:Message");
+  expect([assigned, unassigned]).toEqual([remountBeforeAck ? "newer draft plus remounted edit" : "newer draft", ""]);
+  expect(app.shows("remounted.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("remounted.txt")).toBe(remountBeforeAck);
+});
+
+
+for (const remountBeforeAck of [false, true]) test(`Chat transfers the Canvas-first draft acknowledged after Chat unmounts (${remountBeforeAck ? "remounted" : "hidden"})`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let revision = 0;
+  const canvas = { id: "cv-pending", title: "Pending canvas", revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": () => ({ revision: ++revision }),
+    "chat.send": async () => { await held; return { session_key: "s-1", run_id: "r-1", streaming: true }; },
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "ordinary draft");
+  app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.press("Open Canvas library");
+  await app.press("label:Open canvas Pending canvas");
+  await app.press("Add image frame");
+  await app.type("label:Image prompt", "A blue square");
+  const generated = app.press("Generate image");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("Back to canvases");
+    await app.press("Close Canvas library");
+    await app.clear("label:Message");
+    await app.type("label:Message", "edited while pending");
+    await app.press("label:Settings");
+    if (remountBeforeAck) {
+      await app.press("label:Settings");
+      await app.type("label:Message", " plus remounted edit");
+      app.onPick(() => [{ name: "remounted.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("remounted.txt");
+    }
+  } finally {
+    release();
+    await generated;
+  }
+  if (!remountBeforeAck) await app.press("label:Settings");
+  await app.press("label:Open chat Release notes");
+  const assigned = [app.value("label:Message"), app.shows("ordinary.txt")];
+  await app.press("label:Start new conversation");
+  const unassigned = [app.value("label:Message"), app.shows("ordinary.txt")];
+  expect([assigned, unassigned]).toEqual([[remountBeforeAck ? "edited while pending plus remounted edit" : "edited while pending", true], ["", false]]);
+  expect(app.shows("remounted.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("remounted.txt")).toBe(remountBeforeAck);
+});
+
+
+for (const targetText of ["", "independent target draft"]) test(`Chat acknowledged owner merges into an already mounted target (${targetText ? "collision" : "empty"})`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "source draft");
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    app.onPick(() => [{ name: "source.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("source.txt");
+    await app.press("label:Open chat Release notes");
+    if (targetText) await app.type("label:Message", targetText);
+    app.onPick(() => [{ name: "target.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("target.txt");
+  } finally { release(); await submitted; }
+  await app.waitUntil(() => app.value("label:Message") === (targetText ? `source draft\n${targetText}` : "source draft"));
+  expect(app.shows("source.txt")).toBe(true);
+  expect(app.shows("target.txt")).toBe(true);
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("source.txt")).toBe(false);
+  expect(app.shows("target.txt")).toBe(false);
+});
+
+for (const refused of [false, true]) test(`Chat old generation ${refused ? "refusal" : "acknowledgement"} cannot settle a reconnected composer`, async () => {
+  let release!: () => void;
+  let responded = false;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    responded = true;
+    return refused ? new FixtureRefusal("Old generation refusal") : { session_key: "s-1", run_id: "old-run", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "old send");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "old draft");
+    await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await app.host.send("aleph.connection", CONNECTED);
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "new generation draft");
+    app.onPick(() => [{ name: "new.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("new.txt");
+  } finally { release(); await submitted; }
+  await app.waitUntil(() => responded);
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  expect(app.value("label:Message")).toBe("new generation draft");
+  expect(app.shows("new.txt")).toBe(true);
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("new.txt")).toBe(false);
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("new generation draft");
+  expect(app.shows("new.txt")).toBe(true);
 });
