@@ -81,7 +81,7 @@ pub(crate) mod tests {
         ("acp.set_enabled", Class::Admin),
         ("acp.test", Class::Admin),
         ("acp.update", Class::Admin),
-        ("activity.stats", Class::Open),
+        ("activity.stats", Class::Admin),
         ("agent.cancel", Class::Open),
         ("agent.list", Class::Open),
         ("agent.resume", Class::Open),

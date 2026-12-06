@@ -751,6 +751,9 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
 
         t if t.starts_with("node.") => SessionIdentity::Global,
 
+        // Presence has no per-user owner; joining and leaving reveal instance activity.
+        "presence.joined" | "presence.left" => SessionIdentity::OperatorOnly,
+
         // ⚠️ SPELLED OUT, NOT RE-REVIEWED (r11 T02). Each of these reached
         // every connection through the default arm before this arm existed;
         // this arm keeps exactly that delivery so the census above can tell
@@ -759,8 +762,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // changed file paths and `config.reloaded` agent ids) is an open
         // product question.
         "system.tick"
-        | "presence.joined"
-        | "presence.left"
         | "tools.changed"
         | "config.reloaded"
         | "config.error"
