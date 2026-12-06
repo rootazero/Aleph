@@ -1828,7 +1828,6 @@ test("Gateway Browser reports live driver runtime availability", async () => {
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Browser");
-  await app.press("Load browser settings");
   await app.waitFor("text:Browser runtimes unavailable: fnm, node, playwright-cli");
   expect(rpcParams(app, "runtimes.list")).toHaveLength(1);
   expect(app.shows("Browser runtimes are ready.")).toBe(false);
@@ -6100,6 +6099,70 @@ test("conflicting shortcuts are shown", async () => {
   await app.type("label:Shortcut for Settings", "mod+k");
   await app.submit("label:Shortcut for Settings");
   await app.waitUntil(() => app.texts().some((text) => text.startsWith("Conflicts with")));
+});
+
+const browserSettingsFixture = {
+  default_driver: "cdp", devtools_profile: "user", headless: true, nav_timeout_secs: 30,
+  action_timeout_secs: 15, block_private: true, block_secrets_in_url: true,
+  block_secrets_in_input: true, redact_secrets_in_content: true,
+  allowed_domains: ["previous.test"], blocked_domains: [], headless_shadowed_by: [],
+};
+
+test("Browser settings load automatically and retry a refused field without replacing other fields", async () => {
+  let refuse = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => browserSettingsFixture,
+    "browser_config.update": () => refuse ? new FixtureRefusal("Fixture policy refusal")
+      : { success: true, reload_impact: { kind: "restart" } },
+    "runtimes.list": () => ({ runtimes: [{ name: "obscura", status: "ready", supported_on_current_os: false }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("Default browser mode");
+  await app.waitFor("text:Browser runtimes unsupported on this Gateway: obscura");
+  await app.clear("label:Navigation timeout");
+  await app.type("label:Navigation timeout", "4");
+  await app.submit("label:Navigation timeout");
+  await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  expect(rpcParams(app, "browser_config.update")).toEqual([]);
+  await app.clear("label:Navigation timeout");
+  await app.type("label:Navigation timeout", "43");
+  await app.submit("label:Navigation timeout");
+  await app.waitFor("Retry save");
+  expect(rpcParams(app, "browser_config.update")).toEqual([{ patch: { nav_timeout_secs: 43 } }]);
+  refuse = false;
+  await app.press("Retry save");
+  await app.waitFor("Saved. Restart required.");
+  expect(rpcParams(app, "browser_config.update")).toEqual([
+    { patch: { nav_timeout_secs: 43 } }, { patch: { nav_timeout_secs: 43 } },
+  ]);
+});
+
+test("Browser settings read back an ambiguous result without replay and save a cleared list", async () => {
+  let settings = browserSettingsFixture;
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => settings,
+    "browser_config.update": (params) => {
+      const { patch } = params as { patch: Partial<typeof settings> };
+      settings = { ...settings, ...patch };
+      return patch.allowed_domains?.length ? null : { success: true };
+    },
+    "runtimes.list": () => ({ runtimes: [] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("label:Allowed domains");
+  await app.clear("label:Allowed domains");
+  await app.type("label:Allowed domains", " one.test \n\ntwo.test\n");
+  await app.keyboard.press("tab");
+  await app.waitFor("Readback confirmed the change was saved.");
+  expect(rpcParams(app, "browser_config.get")).toHaveLength(2);
+  expect(rpcParams(app, "browser_config.update")).toEqual([{ patch: { allowed_domains: ["one.test", "two.test"] } }]);
+  await app.clear("label:Allowed domains");
+  await app.type("label:Allowed domains", " ");
+  await app.keyboard.press("tab");
+  await app.waitFor("Saved.");
+  expect(rpcParams(app, "browser_config.update")[1]).toEqual({ patch: { allowed_domains: [] } });
 });
 
 test("typing in chat does not trigger shortcuts", async () => {

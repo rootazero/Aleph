@@ -29,8 +29,9 @@ CONFIRM = 'Confirm plugin change'
 
 
 @contextmanager
-def observe_ipc(path, target, methods, replies_seen):
-    """Forward unchanged Desktop frames while counting Panel RPC methods."""
+def observe_ipc(path, target, methods, replies_seen, *,
+                prefixes=('plugin.', 'plugins.', 'capabilities.settings.'), calls=None):
+    """Forward unchanged Desktop frames and observe selected Panel RPCs."""
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(path))
     listener.listen()
@@ -49,9 +50,11 @@ def observe_ipc(path, target, methods, replies_seen):
                             payload = stream.read(int.from_bytes(header, 'big'))
                             response = json.loads(payload)
                             if 'id' in response:
-                                method = pending.pop(response['id'], None)
-                                if method is not None:
-                                    replies_seen.append(method)
+                                observed = pending.pop(response['id'], None)
+                                if observed is not None:
+                                    observed['reply'] = response
+                                    observed['reply_time'] = time.perf_counter()
+                                    replies_seen.append(observed['method'])
                             client.sendall(header + payload)
                 except OSError:
                     pass
@@ -64,10 +67,14 @@ def observe_ipc(path, target, methods, replies_seen):
                         payload = stream.read(int.from_bytes(header, 'big'))
                         request = json.loads(payload)
                         method = request.get('method', '')
-                        if method.startswith(('plugin.', 'plugins.', 'capabilities.settings.')):
+                        if method.startswith(prefixes):
                             methods.append(method)
+                            observed = {'method': method, 'params': request.get('params'),
+                                        'sent_time': time.perf_counter()}
+                            if calls is not None:
+                                calls.append(observed)
                             if 'id' in request:
-                                pending[request['id']] = method
+                                pending[request['id']] = observed
                         core.sendall(header + payload)
             except OSError:
                 pass
