@@ -972,6 +972,13 @@ impl PanelModel {
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
     }
 
+    /// Restore appearance defaults while retaining the other device preferences.
+    pub fn reset_appearance(stored: String) -> String {
+        let mut prefs = stored_prefs(&stored);
+        prefs.appearance = Default::default();
+        prefs.to_json()
+    }
+
     /// Set the local Chat diff layout. An unknown layout leaves storage untouched.
     pub fn set_diff_view_mode(stored: String, mode: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
