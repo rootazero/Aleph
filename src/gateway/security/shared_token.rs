@@ -68,6 +68,15 @@ pub struct SharedTokenManager {
     vault: RwLock<SecretVault>,
 }
 
+pub(crate) struct SecretBatchReceipt(Vec<SecretBatchChange>);
+
+struct SecretBatchChange {
+    name: String,
+    previous: Option<EncryptedEntry>,
+    installed_nonce: [u8; 12],
+    installed_salt: [u8; 32],
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SharedTokenError {
     #[error("Storage error: {0}")]
@@ -289,6 +298,65 @@ impl SharedTokenManager {
         }
         let mut vault = self.vault.write().unwrap_or_else(|e| e.into_inner());
         let entries = self.encrypt_secret_batch(&vault, secrets)?;
+        vault
+            .replace_all(entries)
+            .map_err(|error| SharedTokenError::Storage(error.to_string()))
+    }
+
+    /// Commit an atomic batch and retain the exact entries needed to undo it.
+    pub(crate) fn store_secret_batch_with_receipt(
+        &self,
+        secrets: &[(String, String)],
+    ) -> Result<SecretBatchReceipt, SharedTokenError> {
+        if secrets.is_empty() {
+            return Ok(SecretBatchReceipt(Vec::new()));
+        }
+        let mut vault = self.vault.write().unwrap_or_else(|e| e.into_inner());
+        let entries = self.encrypt_secret_batch(
+            &vault,
+            secrets
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str())),
+        )?;
+        let changes = secrets
+            .iter()
+            .map(|(name, _)| SecretBatchChange {
+                name: name.clone(),
+                previous: vault.entries().get(name).cloned(),
+                installed_nonce: entries[name].nonce,
+                installed_salt: entries[name].salt,
+            })
+            .collect();
+        vault
+            .replace_all(entries)
+            .map_err(|error| SharedTokenError::Storage(error.to_string()))?;
+        Ok(SecretBatchReceipt(changes))
+    }
+
+    /// Restore touched entries only, provided no other writer replaced them.
+    pub(crate) fn rollback_secret_batch(
+        &self,
+        receipt: SecretBatchReceipt,
+    ) -> Result<(), SharedTokenError> {
+        if receipt.0.is_empty() {
+            return Ok(());
+        }
+        let mut vault = self.vault.write().unwrap_or_else(|e| e.into_inner());
+        let mut entries = vault.entries().clone();
+        for change in receipt.0 {
+            if !entries.get(&change.name).is_some_and(|entry| {
+                entry.nonce == change.installed_nonce && entry.salt == change.installed_salt
+            }) {
+                return Err(SharedTokenError::Storage(
+                    "Credential changed during rollback".into(),
+                ));
+            }
+            if let Some(previous) = change.previous {
+                entries.insert(change.name, previous);
+            } else {
+                entries.remove(&change.name);
+            }
+        }
         vault
             .replace_all(entries)
             .map_err(|error| SharedTokenError::Storage(error.to_string()))

@@ -1,22 +1,25 @@
 import { Canvas, cleanup, host, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { Button, Input } from "nsh/base";
-import { CanvasModel } from "aleph/panel";
+import { CanvasModel, PanelModel } from "aleph/panel";
 import { BrowserPanelButton } from "../../shell/BrowserPanelButton";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
+import { CanvasDecks, type CanvasDeck } from "./CanvasDecks";
+import { inkGeometry, playableDeckFrames, presentationClip, presentationViewport, type InkPoint } from "./canvasGeometry";
+import { canvasArrow, canvasExportBounds, canvasLabel, canvasOutline, canvasPaint, type PaintShape } from "./canvasPaint";
+import { canvasSvg, type Reveal } from "./canvasExport";
 
 export type CanvasAttachment = { name: string; mime_type: string; data: string };
 export type CanvasSendResult = "sent" | "refused" | "unknown";
 
-type Shape = {
-  id: string; type: string; x: number; y: number; w: number; h: number; z: string;
-  text?: string; title?: string; form?: string; d?: string; closed?: boolean; asset_id?: string;
-  natural_w?: number; natural_h?: number;
-  points?: [number, number, number][];
+type Shape = PaintShape & {
+  id: string; x: number; y: number; z: string;
+  asset_id?: string; natural_w?: number; natural_h?: number;
+  reveal?: Reveal;
   prompt?: string; reference_asset_ids?: string[]; status?: "draft" | "pending" | "done" | "failed";
 };
-type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[] } };
+type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[]; decks: CanvasDeck[] } };
 type AssetChunk = { mime_type: string; data: string; offset: number; next_offset: number; size: number };
 type UploadResult = { next_offset: number; asset_id: string | null };
 type AssetLimits = { chunk: number; uploadChunk: number; max: number; htmlMax: number; images: [string, string][] };
@@ -25,6 +28,7 @@ type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
 type AnnotationTarget = { image: Shape; marks: Shape[]; bounds: [number, number, number, number]; size: [number, number] };
 
 type Drag = { shape: Shape; x: number; y: number };
+const MAX_INK_POINTS = 10_000; // Matches Core's per-stroke validation limit.
 
 function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps["style"]> }) {
   const origin = signal<string | null>(null);
@@ -41,42 +45,42 @@ function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps[
   </If>;
 }
 
-function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean, image?: string) {
+function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean,
+  outline: (shape: Shape, clean: string, width: number) => Path2D, image?: string) {
   const { x, y, w, h } = shape;
-  cx.lineWidth = 1.5;
-  cx.strokeStyle = "#465164";
-  cx.fillStyle = shape.type === "note" ? "#fff0ae" : "#e4ebf6";
+  const paint = canvasPaint(shape);
+  const arrow = canvasArrow(shape);
+  cx.save();
+  cx.lineWidth = paint.width;
+  cx.strokeStyle = paint.color;
+  cx.fillStyle = paint.fill ?? paint.color;
   if (image) {
     cx.drawImage(image, x, y, w, h);
-  } else if (shape.type === "path" && shape.d) {
-    cx.save();
-    cx.translate(x, y);
-    const path = new Path2D(shape.d);
-    if (shape.closed) cx.fill(path);
-    cx.stroke(path);
-    cx.restore();
-  } else if (shape.type === "ink" && shape.points?.length) {
-    cx.beginPath();
-    const [[firstX, firstY], ...points] = shape.points;
-    cx.moveTo(x + firstX, y + firstY);
-    for (const [nextX, nextY] of points) cx.lineTo(x + nextX, y + nextY);
-    cx.stroke();
-  } else if (shape.type === "geo" && shape.form === "ellipse") {
-    cx.beginPath();
-    cx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
-    cx.fill();
-    cx.stroke();
-  } else if (shape.type !== "text") {
-    if (shape.type !== "frame") cx.fillRect(x, y, w, h);
-    cx.strokeRect(x, y, w, h);
+  } else {
+    const clean = canvasOutline(shape, arrow);
+    if (clean) {
+      cx.save();
+      cx.translate(x, y);
+      if (paint.fill) cx.fill(new Path2D(clean));
+      cx.setLineDash(paint.dash);
+      cx.stroke(outline(shape, clean, paint.width));
+      cx.setLineDash([]);
+      for (const mark of arrow?.heads ?? []) {
+        const path = new Path2D(mark.path);
+        if (mark.fill) cx.fill(path);
+        cx.stroke(path);
+      }
+      cx.restore();
+    }
   }
-  const label = shape.text ?? shape.title;
+  const label = canvasLabel(shape, arrow);
   if (label) {
-    cx.fillStyle = "#172235";
-    cx.font = "14px sans-serif";
+    cx.fillStyle = label.color;
+    cx.font = `${label.size}px sans-serif`;
     cx.textBaseline = "top";
-    for (const [index, line] of label.split("\n").slice(0, Math.max(1, Math.floor((h - 16) / 18))).entries()) {
-      cx.fillText(line, x + 8, y + 8 + index * 18);
+    cx.textAlign = label.center ? "center" : "left";
+    for (const [index, line] of label.lines.entries()) {
+      cx.fillText(line, x + label.x, y + label.y + index * 18);
     }
   }
   if (selected) {
@@ -84,6 +88,7 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
     cx.lineWidth = 2;
     cx.strokeRect(x - 3, y - 3, w + 6, h + 6);
   }
+  cx.restore();
 }
 
 export function CanvasEditor(props: {
@@ -94,6 +99,20 @@ export function CanvasEditor(props: {
   close(): void;
 }) {
   const model = new CanvasModel();
+  const exporting = signal(false);
+  const outlines = new Map<string, { key: string; path: Path2D }>();
+  function sketch(shape: Shape, clean: string, width: number) {
+    return shape.style?.stroke === "sketch" ? model.sketchPath(clean, shape.id, width) ?? clean : clean;
+  }
+  function getOutline(shape: Shape, clean: string, width: number) {
+    const key = `${shape.style?.stroke ?? ""}:${width}:${clean}`;
+    const cached = outlines.get(shape.id);
+    if (cached?.key === key) return cached.path;
+    const path = new Path2D(sketch(shape, clean, width));
+    if (outlines.size >= 1024) outlines.clear();
+    outlines.set(shape.id, { key, path });
+    return path;
+  }
   const document = signal<Document | null>(null);
   const assets = signal(new Map<string, string>());
   const failedAssets = signal(new Set<string>());
@@ -110,13 +129,33 @@ export function CanvasEditor(props: {
   const saving = signal(false);
   const editingText = signal<string | null>(null);
   const offset = signal({ x: 0, y: 0 });
+  const presentation = signal<{ deck: string; index: number } | null>(null);
+  const viewport = signal({ width: 400, height: 300 });
+  const slides = () => {
+    const ids = document()?.canvas.decks.find(deck => deck.id === presentation()?.deck)?.frame_ids ?? [];
+    return playableDeckFrames(ids, document()?.canvas.shapes ?? []);
+  };
+  const slideIndex = () => Math.min(presentation()?.index ?? 0, Math.max(0, slides().length - 1));
+  const slide = () => presentation() ? slides()[slideIndex()] : undefined;
+  const transform = () => {
+    const current = slide();
+    return current ? presentationViewport(current, viewport()) : { ...offset(), scale: 1 };
+  };
+  const drawing = signal(false);
+  let ink: InkPoint[] | null = null;
   let drag: Drag | null = null;
+  function cancelGesture() {
+    ink = null;
+    drag = null;
+    preview.set(null);
+  }
   let mounted = true;
   let frame = { width: 400, height: 300 };
   const active = () => mounted && props.sdk.active();
   const params = () => ({ canvas_id: props.canvasId });
   const publish = () => {
     document.set(model.document() as Document | null);
+    if (presentation() && !slides().length) presentation.set(null);
     void loadAssets();
   };
   const selected = () => document()?.canvas.shapes.find((shape) => shape.id === selection()) ?? null;
@@ -206,8 +245,7 @@ export function CanvasEditor(props: {
     refreshing = true;
     ready.set(false);
     notice.set(null);
-    preview.set(null);
-    drag = null;
+    cancelGesture();
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const reply = await props.sdk.invoke("canvas.get", params());
@@ -284,7 +322,7 @@ export function CanvasEditor(props: {
     commit({ op: "upsert_shape", shape });
   }
 
-  function add(kind: "geo" | "note" | "text" | "ai_image_frame") {
+  function add(kind: "geo" | "note" | "text" | "ai_image_frame" | "frame") {
     const z = model.nextZ();
     if (typeof z !== "string") return;
     const { x, y } = offset();
@@ -293,6 +331,7 @@ export function CanvasEditor(props: {
       y: Math.max(0, frame.height / 2 - y - 45), w: 150, h: 90, z,
     };
     if (kind === "geo") shape.form = "rect";
+    else if (kind === "frame") { shape.title = "Slide frame"; shape.w = 480; shape.h = 270; }
     else if (kind === "ai_image_frame") {
       shape.prompt = "";
       shape.status = "draft";
@@ -381,6 +420,53 @@ export function CanvasEditor(props: {
     return active() && assetId ? { id: assetId, data: parts.join("") } : null;
   }
 
+  async function exportSelection(format: "png" | "svg") {
+    const shape = selected();
+    if (!shape || !active() || !ready() || saving() || exporting()) return;
+    const revision = document()?.canvas.revision;
+    const current = () => active() && ready() && !saving() && document()?.canvas.revision === revision;
+    const items = shape.type === "frame" ? ordered().filter((item) => item.x < shape.x + shape.w &&
+      item.y < shape.y + shape.h && item.x + item.w > shape.x && item.y + item.h > shape.y) : [shape];
+    const bounds = canvasExportBounds(shape);
+    const image = (item: Shape) => item.type === "image" ? assets().get(`image:${item.asset_id}`) : undefined;
+    exporting.set(true);
+    notice.set(null);
+    try {
+      if (items.some((item) => item.type === "image" && !image(item))) throw new Error("Wait for the Canvas images to load.");
+      if (items.some((item) => item.type === "html")) throw new Error("Open HTML frames in the browser to export their content.");
+      let content: string;
+      if (format === "svg") {
+        content = canvasSvg(bounds, items, sketch, image);
+      } else {
+        const scale = Math.min(2, 4096 / Math.max(bounds.w, bounds.h));
+        const width = Math.max(1, Math.ceil(bounds.w * scale));
+        const height = Math.max(1, Math.ceil(bounds.h * scale));
+        const raster = new OffscreenCanvas(width, height);
+        const context = raster.getContext("2d");
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, width, height);
+        context.scale(scale, scale);
+        context.translate(-bounds.x, -bounds.y);
+        for (const item of items) drawShape(context, item, false, getOutline, image(item));
+        const png = await raster.convertToBlob({ type: "image/png", scale: 1 });
+        if (!png.size || png.size > 8 * 1024 * 1024) throw new Error("Canvas export is too large.");
+        content = encodeBase64(new Uint8Array(await png.arrayBuffer()));
+      }
+      if (!current()) return;
+      const native = PanelModel.nativeExportAvailable();
+      const saved = native ? await PanelModel.saveNativeCanvasExport(format, content)
+        : (await host.call<{ ok?: boolean }>("aleph.saveCanvasExport", { format, content }))?.ok;
+      if (current()) {
+        if (!saved && !native) throw new Error("Could not download the Canvas selection.");
+        if (saved) notice.set("Canvas selection exported.");
+      }
+    } catch (error) {
+      if (current()) notice.set(error instanceof Error ? error.message : "Could not export the Canvas selection.");
+    } finally {
+      if (active()) exporting.set(false);
+    }
+  }
+
   async function regenerateImage() {
     const target = annotationTarget();
     if (!target || !active() || !ready() || saving() || uploading() || generating() || !props.canSend()) return;
@@ -402,8 +488,8 @@ export function CanvasEditor(props: {
       const context = raster.getContext("2d");
       context.scale(width / w, height / h);
       context.translate(-x, -y);
-      drawShape(context, image, false, source);
-      for (const mark of marks) drawShape(context, mark, false);
+      drawShape(context, image, false, getOutline, source);
+      for (const mark of marks) drawShape(context, mark, false, getOutline);
       const png = await raster.convertToBlob({ type: "image/png", scale: 1 });
       if (!active()) return;
       const originalBytes = Math.floor(original[2].replace(/=+$/, "").length * 3 / 4);
@@ -475,35 +561,56 @@ export function CanvasEditor(props: {
   }
 
   function grant(event: GestureResponderEvent) {
-    if (!ready()) return;
+    if (!ready() || slide()) return;
     const { x, y } = offset();
     const localX = event.locationX - x;
     const localY = event.locationY - y;
+    editingText.set(null);
+    if (drawing()) {
+      ink = [[localX, localY, 0.5]];
+      selection.set(null);
+      return;
+    }
     const shape = ordered().reverse().find((shape) => localX >= shape.x && localX <= shape.x + shape.w
       && localY >= shape.y && localY <= shape.y + shape.h);
     selection.set(shape?.id ?? null);
-    editingText.set(null);
     drag = shape ? { shape, x: localX, y: localY } : null;
   }
 
   function move(event: GestureResponderEvent) {
-    if (!drag) return;
     const { x, y } = offset();
-    preview.set({ ...drag.shape, x: drag.shape.x + event.locationX - x - drag.x, y: drag.shape.y + event.locationY - y - drag.y });
+    const localX = event.locationX - x;
+    const localY = event.locationY - y;
+    if (ink) {
+      if (ink.length >= MAX_INK_POINTS) return;
+      const [lastX, lastY] = ink[ink.length - 1];
+      if (localX === lastX && localY === lastY) return;
+      ink.push([localX, localY, 0.5]);
+      const geometry = inkGeometry(ink);
+      if (geometry) preview.set({ id: "ink-preview", type: "ink", z: "a1", ...geometry });
+    } else if (drag) {
+      preview.set({ ...drag.shape, x: drag.shape.x + localX - drag.x, y: drag.shape.y + localY - drag.y });
+    }
   }
 
   function release() {
     const shape = preview();
-    if (shape && drag && (shape.x !== drag.shape.x || shape.y !== drag.shape.y)) upsert(shape);
-    drag = null;
-    preview.set(null);
+    const moving = drag;
+    const drawingInk = ink !== null;
+    cancelGesture();
+    if (!shape) return;
+    if (drawingInk) {
+      const z = model.nextZ();
+      if (typeof z === "string") upsert({ ...shape, id: newIdempotencyKey(), z });
+    } else if (moving && (shape.x !== moving.shape.x || shape.y !== moving.shape.y)) {
+      upsert(shape);
+    }
   }
 
   const stopUpdates = props.sdk.on("canvas.updated", ({ topic, data }) => {
     if (!active() || topic !== "canvas.updated") return;
     if (model.observe(props.canvasId, data, ready())) {
-      drag = null;
-      preview.set(null);
+      cancelGesture();
       editingText.set(null);
       publish();
     }
@@ -513,6 +620,7 @@ export function CanvasEditor(props: {
   void refresh();
   return (
     <View class="flex-1 min-w-0 min-h-0 gap-2 p-4">
+      <If when={!slide()}>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-lg font-semibold">{document()?.canvas.title ?? "Canvas"}</Text>
         <Button onPress={props.close}><Text>Back to canvases</Text></Button>
@@ -520,6 +628,11 @@ export function CanvasEditor(props: {
         <Button disabled={!ready()} onPress={() => add("geo")}><Text>Add rectangle</Text></Button>
         <Button disabled={!ready()} onPress={() => add("note")}><Text>Add note</Text></Button>
         <Button disabled={!ready()} onPress={() => add("text")}><Text>Add text</Text></Button>
+        <Button disabled={!ready()} onPress={() => add("frame")}><Text>Add slide frame</Text></Button>
+        <Button disabled={!ready()} selected={drawing()} onPress={() => {
+          cancelGesture();
+          drawing.set(!drawing());
+        }}><Text>{drawing() ? "Select shapes" : "Draw ink"}</Text></Button>
         <Button disabled={!ready()} onPress={() => add("ai_image_frame")}><Text>Add image frame</Text></Button>
         <Button disabled={!ready() || uploading()} onPress={() => void addImage()}><Text>{uploading() ? "Uploading image…" : "Add image"}</Text></Button>
         <Button disabled={!ready()} onPress={() => dispatch(model.undo())}><Text>Undo</Text></Button>
@@ -532,7 +645,21 @@ export function CanvasEditor(props: {
           editingText.set(null);
         }}><Text>Delete selected shape</Text></Button>
         <Button disabled={!ready() || selected()?.text === undefined} onPress={() => editingText.set(selected()?.text ?? null)}><Text>Edit shape text</Text></Button>
+        <If when={selected()?.type === "geo" || selected()?.type === "path" || selected()?.type === "note"}>
+          <Button disabled={!ready() || saving()} selected={selected()?.style?.stroke === "sketch"} onPress={() => {
+            const shape = selected();
+            if (!shape) return;
+            const stroke = shape.style?.stroke === "sketch" ? "solid" : "sketch";
+            upsert({ ...shape, style: { ...shape.style, stroke } });
+          }}><Text>Sketch outline</Text></Button>
+        </If>
+        <Button disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("png")}><Text>Export selection as PNG</Text></Button>
+        <Button disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("svg")}><Text>Export selection as SVG</Text></Button>
       </View>
+      <CanvasDecks decks={() => document()?.canvas.decks ?? []}
+        frames={() => ordered().filter(shape => shape.type === "frame")}
+        ready={() => ready() && !saving()} commit={op => commit(op)}
+        present={deck => { cancelGesture(); presentation.set({ deck, index: 0 }); }} />
       <If when={notice()}><Text>{notice()}</Text></If>
       <If when={platform.os !== "web" && ordered().some((shape) => shape.type === "html" && shape.asset_id)}>
         <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label="Open Canvas HTML in browser" />
@@ -582,26 +709,41 @@ export function CanvasEditor(props: {
           <Button onPress={() => editingText.set(null)}><Text>Cancel</Text></Button>
         </View>
       </If>
-      <View class="flex-1 min-h-0 overflow-hidden">
+      </If>
+      <If when={slide()}>{current => <View class="flex-row flex-wrap items-center gap-2">
+        <Text>Slide {slideIndex() + 1} of {slides().length} · {current().title || current().id}</Text>
+        <Button disabled={slideIndex() === 0} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() - 1 })}><Text>Previous slide</Text></Button>
+        <Button disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })}><Text>Next slide</Text></Button>
+        <Button onPress={() => presentation.set(null)}><Text>Exit presentation</Text></Button>
+      </View>}</If>
+      <View class="flex-1 min-h-0 overflow-hidden" onLayout={({ bounds }) => viewport.set(bounds.size)}>
       <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel="Canvas drawing"
-        onStartShouldSetResponder={() => ready()}
+        onStartShouldSetResponder={() => ready() && !slide()}
         onResponderGrant={grant}
         onResponderMove={move}
         onResponderRelease={release}
-        onResponderTerminate={() => { drag = null; preview.set(null); }}
-        onWheel={(event) => offset.set({ x: offset().x - event.delta.x, y: offset().y - event.delta.y })}
+        onResponderTerminate={cancelGesture}
+        onWheel={(event) => { if (!slide()) offset.set({ x: offset().x - event.delta.x, y: offset().y - event.delta.y }); }}
         draw={(cx, size) => {
           frame = size;
           cx.fillStyle = "#f5f7fb";
           cx.fillRect(0, 0, size.width, size.height);
-          const { x, y } = offset();
+          const { x, y, scale } = transform();
           cx.translate(x, y);
+          cx.scale(scale, scale);
+          const current = slide();
+          if (current) {
+            cx.beginPath();
+            cx.rect(current.x, current.y, current.w, current.h);
+            cx.clip();
+          }
           const moving = preview();
           const sources = assets();
           for (const shape of ordered()) {
-            drawShape(cx, moving?.id === shape.id ? moving : shape, selection() === shape.id,
+            drawShape(cx, moving?.id === shape.id ? moving : shape, selection() === shape.id, getOutline,
               shape.type === "image" && shape.asset_id ? sources.get(`image:${shape.asset_id}`) : undefined);
           }
+          if (ink && moving) drawShape(cx, moving, false, getOutline);
         }}
       />
       <Each of={platform.os === "web" ? ordered().filter((shape) => shape.type === "html" && shape.asset_id) : []}
@@ -612,11 +754,13 @@ export function CanvasEditor(props: {
             const moving = preview();
             return moving?.id === shape().id ? moving : shape();
           };
-          return <If when={assets().has(key())}>
+          const clip = () => presentationClip(slide(), geometry(), transform().scale);
+          return <If when={assets().has(key()) && clip() !== null}>
             <CanvasHtmlFrame html={assets().get(key()) ?? ""}
-              style={{ position: "absolute", left: offset().x + geometry().x, top: offset().y + geometry().y,
-                width: geometry().w, height: geometry().h,
-                pointerEvents: selection() === shape().id && !preview() ? "auto" : "none" }} />
+              style={{ position: "absolute", left: transform().x + geometry().x * transform().scale, top: transform().y + geometry().y * transform().scale,
+                width: geometry().w * transform().scale, height: geometry().h * transform().scale,
+                clipPath: clip() ?? "none",
+                pointerEvents: !slide() && selection() === shape().id && !preview() ? "auto" : "none" }} />
           </If>;
         }}
       </Each>

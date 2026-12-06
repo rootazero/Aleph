@@ -15,7 +15,7 @@ Rust Core 提供 `aleph config capabilities` 与共享 NSH 设置页使用的启
 | Gateway channels / Gateway 通道 | `channels.<instance>.enabled` | Feishu and generic Webhook reconcile through the registry. Other channel providers may need a restart to enable. / 飞书和通用 Webhook 由 registry 协调，其他通道启用时可能需要重启。 |
 | Capability groups / 能力组 | `capability_groups.<group>.enabled` | A member needs both its own switch and its group’s switch enabled. / 成员开关与所属组开关均启用时，成员才获准运行。 |
 | Plugins and Skills | `data/plugins.toml` uses `entries.<plugin-id>.enabled` or `instances.<scoped-key>.enabled`. `data/skills.toml` uses `entries.<skill-id>.enabled`. | The owner applies UI and CLI changes during the session. Restart the Gateway after editing either owner file directly. / UI 和 CLI 修改由 owner 在当前会话中应用。直接编辑这两个 owner 文件后需重启 Gateway。 |
-| MCP servers / MCP 服务 | `mcp.server_enabled.<server-id>` | Missing entries default to enabled. `auto_start` still governs eager startup. A disabled server rejects demand startup. / 缺省条目表示启用，`auto_start` 控制是否预先启动，已禁用服务拒绝按需启动。 |
+| MCP servers / MCP 服务 | `mcp.server_enabled.<server-id>` | Missing entries default to enabled. The Panel places the switch next to its saved definition by `mcp:<id>`. The definition’s `auto_start` controls eligibility for automatic discovery. A disabled server rejects demand startup. / 缺省条目表示启用。Panel 按 `mcp:<id>` 将开关与持久定义放在同一条目，定义里的 `auto_start` 控制是否参与自动发现。已禁用服务拒绝按需启动。 |
 | Built-in slash commands / 内置斜杠命令 | `commands.builtin_enabled.<catalog-id>` | Missing entries default to enabled. The `/help`, `/stop`, and `/abort` recovery commands retain their existing permissions. / 缺省条目表示启用，`/help`、`/stop` 和 `/abort` 保留原有权限。 |
 
 In the table, `data/` is relative to `ALEPH_HOME`. Edit the other fields in the main `config.toml` and apply them with `aleph config reload`. Follow the returned reload or restart status. Keep identifiers containing dots quoted when writing TOML table names, for example `[channels."web.1"]`.
@@ -37,6 +37,16 @@ ACP 适配器页使用 `acp:native` 切换全局设置。管理器已挂载时�
 The same scope and activation rules govern slash suggestions and dispatch. `/mcp:<server-id>` lists the visible tools offered by that server. An operator can choose a listed tool explicitly. `/cron` and `/loop` resolve through the built-in catalog. Use the row’s canonical ID for a TOML entry, for example `"builtin:cron_manage" = false` under `[commands.builtin_enabled]` for `/cron`.
 
 斜杠建议和分流应用同一套作用域与启停规则。`/mcp:<server-id>` 列出该服务可见的工具，操作员可以显式选择工具。`/cron` 与 `/loop` 经内置命令目录解析。TOML 使用条目的 canonical ID，例如在 `[commands.builtin_enabled]` 下用 `"builtin:cron_manage" = false` 禁用 `/cron`。
+
+### NSH channel settings / NSH 频道设置
+
+Open **Settings → Channels** in the shared Web or desktop Panel. The platform catalog links to each platform’s setup and instances. In an instance, the Capability control shows durable enablement and observed admission. Start and Stop operate on the runtime and report its observed state. An empty credential field keeps the stored value. The shared form shows a presence indicator and Core omits credential values from configuration reads.
+
+在 Web 或桌面共享 Panel 打开「设置 → 频道」。平台目录链接到各平台的配置和实例。实例的 Capability 控件显示持久的启用意图和实际准入。启动与停止操作运行时，并回读实际状态。凭据输入留空时保留已有值。共享表单显示凭据存在状态，Core 在配置读取中省略凭据内容。
+
+The Panel reads `config.get` with `{section: "channels", snowflake_ids: "string"}` and saves through `config.patch` with `{path: "channels", channel_id, patch}`. `channel_id` identifies one existing instance literally, including historical IDs containing a dot. Core owns the platform type, enablement and credential-presence fields. Discord channel allowlists preserve decimal IDs end to end. An empty list allows all Discord channels. Pairing and agent binding use their own Core operations. Changing an instance’s agent requires administrator authority.
+
+Panel 用 `{section: "channels", snowflake_ids: "string"}` 调用 `config.get`，用 `{path: "channels", channel_id, patch}` 调用 `config.patch`。`channel_id` 精确定位一个已有实例，也支持含点的旧 ID。平台类型、启用状态和凭据存在字段由 Core 管理。Discord 频道允许列表保留完整十进制 ID，空列表允许所有 Discord 频道。配对与代理绑定使用各自的 Core 操作。修改实例的代理需要管理员权限。
 
 ### Windows verification / Windows 验证
 

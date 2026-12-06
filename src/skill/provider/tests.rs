@@ -51,7 +51,8 @@ while True:
             document['ticket']['key'] = request['catalog']['key']
             entries.append({'metadata': document['manifest']['metadata'],
                             'ticket': document['ticket'], 'unique_source': True})
-        send({'catalog': {'key': request['catalog']['key'], 'complete': True,
+        send({'catalog': {'key': request['catalog']['key'],
+                          'complete': not (revision / 'incomplete').exists(),
                           'entries': entries, 'issues': []}})
     elif 'read' in request:
         if document['ticket'] == request['read']['ticket']:
@@ -167,7 +168,46 @@ async fn cold_probes_remain_dormant() {
         skills.catalog(&context(), SkillAccess::Passive).await,
         Err(SkillProviderError::Dormant)
     ));
+    let management = crate::skill::management::Management::scoped(&skills, context());
+    assert!(matches!(
+        management.observe_status(SkillAccess::ObserveRunning).await,
+        Err(crate::skill::management::ManagementError::Provider(
+            SkillProviderError::Dormant
+        ))
+    ));
     assert!(fixture.launches("healthy").is_empty());
+    let (_, initial_revision) = management
+        .observe_status(SkillAccess::Explicit)
+        .await
+        .unwrap();
+    assert_eq!(fixture.catalog_count("healthy"), 1);
+    skills.invalidate(SkillCatalogChange::All);
+    let (_, revision) = management
+        .observe_status(SkillAccess::ObserveRunning)
+        .await
+        .unwrap();
+    assert!(revision > initial_revision);
+    let (_, cached_revision) = management
+        .observe_status(SkillAccess::ObserveRunning)
+        .await
+        .unwrap();
+    assert_eq!(revision, cached_revision);
+    assert_eq!(fixture.catalog_count("healthy"), 2);
+    assert_eq!(fixture.launches("healthy").len(), 1);
+
+    skills.invalidate(SkillCatalogChange::All);
+    let invalidated = skills.status().catalog_revision;
+    fs::write(fixture.revision("healthy").join("incomplete"), b"").unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            management.observe_status(SkillAccess::ObserveRunning).await,
+            Err(crate::skill::management::ManagementError::Provider(
+                SkillProviderError::Incomplete
+            ))
+        ));
+    }
+    assert_eq!(skills.status().catalog_revision, invalidated);
+    assert_eq!(fixture.launches("healthy").len(), 1);
     skills.stop().await.unwrap();
 }
 

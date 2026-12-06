@@ -1,8 +1,9 @@
 import { Scroll, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_CONTENT, PANEL_CONTROL, PANEL_FIELD, PANEL_HEADING, PANEL_NAVIGATION } from "./panelLook";
 
-export const modelSettingsInput = "rounded-(--radius) border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-primary disabled:opacity-50";
-export const modelSettingsButton = "rounded-(--radius) border border-border bg-card px-3 py-1.5 hover:bg-secondary disabled:opacity-50";
+export const modelSettingsInput = `${PANEL_FIELD} disabled:opacity-40`;
+export const modelSettingsButton = PANEL_CONTROL;
 export const modelSettingsSave = "rounded-(--radius) bg-primary px-3 py-1.5 disabled:opacity-50";
 export const modelSettingsCheck = "flex-row items-center gap-2 py-1 disabled:opacity-50";
 export const modelSettingsIndicator = "size-4 shrink-0 rounded border border-border bg-background checked:border-primary checked:bg-primary";
@@ -37,9 +38,9 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
   return <View class={props.wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}>
     <If when={props.wide() || !props.detailOpen()}>
-      {() => <View class={props.wide() ? "min-h-0 min-w-0 border-r border-border" : "min-h-0 min-w-0"} style={paneStyle(5)}>
-        <View class="gap-1 border-b border-border px-6 pb-4 pt-6">
-          <Text class="text-2xl font-semibold text-foreground">{localized(title)}</Text>
+      {() => <View class={`min-h-0 min-w-0 ${props.wide() ? PANEL_NAVIGATION : "bg-sidebar"}`} style={paneStyle(5)}>
+        <View class="gap-1 border-b border-sidebar-border px-6 pb-4 pt-6">
+          <Text class={PANEL_HEADING}>{localized(title)}</Text>
           <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
         </View>
         <Scroll class="min-h-0 flex-1" scrollbar>
@@ -48,7 +49,7 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
       </View>}
     </If>
     <If when={props.wide() || props.detailOpen()}>
-      {() => <Scroll class="min-h-0 min-w-0" style={paneStyle(7)} scrollbar>
+      {() => <Scroll class={`min-h-0 ${PANEL_CONTENT}`} style={paneStyle(7)} scrollbar>
         <View class="gap-4 p-6">
           <If when={!props.wide()}>
             <Button class={`${modelSettingsButton} self-start`} accessibilityLabel={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack}>

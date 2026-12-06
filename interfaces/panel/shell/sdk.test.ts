@@ -1,12 +1,35 @@
 // The SDK's generation and dispose rules, against a stand-in shell.
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
+import { createGatewayPluginSettings } from "./gatewayPluginSettings";
 import { type CommandSpec, type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
 import { createReembedJob } from "./reembedJob";
 import { capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting, type CapabilitySetting } from "./capabilitySettings";
 
 const BINDING = "real-socket-1";
 const CONNECTED: ConnectionState = { state: "connected", endpoint: "https://aleph.test", subject: null, pairing: false, voice_binding: BINDING };
+
+test("Plugin Settings catalog discards older queries and invalidated connections", async () => {
+  const host = standIn();
+  const settings = createGatewayPluginSettings(createSdk("settings", 1, host.shell));
+  const older = settings.search("older");
+  const newer = settings.search("newer");
+  expect(settings.search("newer")).toBe(newer);
+  expect(host.calls.map((call) => call.envelope.params)).toEqual([{ query: "older" }, { query: "newer" }]);
+  const current = { plugins: [], problems: [{ marketplace: "current", reason: "Fixture" }] };
+  host.answer(current, 1);
+  expect(await newer).toBe(true);
+  host.answer({ plugins: [], problems: [] });
+  expect(await older).toBe(false);
+  expect(settings.catalog.data()).toEqual(current);
+  const invalidated = settings.search("invalidated");
+  host.reconnect();
+  host.answer({ plugins: [], problems: [] });
+  expect(await invalidated).toBe(false);
+  expect(settings.catalog.data()).toEqual(current);
+  expect(await settings.write({ kind: "install", source: "fixture" })).toEqual({ kind: "ignored" });
+  expect(host.calls.length).toBe(3);
+});
 
 function standIn() {
   let generation = 1;
@@ -80,7 +103,7 @@ function standIn() {
     push: (event: PanelEvent) => {
       for (const listener of [...events]) listener(event);
     },
-    answer: (value: unknown) => pending.shift()?.resolve({ result: value }),
+    answer: (value: unknown, index = 0) => pending.splice(index, 1)[0]?.resolve({ result: value }),
     rejectByHost: () => pending.shift()?.resolve({ error: { code: -32090, message: "Binding no longer live" } }),
     changeBinding(value: unknown, notify = true) {
       connection = readConnection({ ...connection, voice_binding: value })!;
@@ -141,6 +164,30 @@ test("capability settings preserve distinct source rows and use the observed rev
   expect(receipt.item).toEqual(saved);
   expect(capabilityReceiptMessage(receipt)).toContain("Restart");
   expect(capabilityRevisionConflict(new Error("revision_conflict"))).toBe(false);
+});
+
+test("capability settings reject incomplete, invalid, and mismatched receipts", async () => {
+  const fake = standIn();
+  const sdk = createSdk("aleph:settings", 1, fake.shell);
+  const item: CapabilitySetting = {
+    id: "skill:fixture", kind: "skill", category: "skills", label: "Fixture", origin: "local",
+    aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "enabled", editable: true, revision: "first",
+  };
+  const saved = { ...item, configured_enabled: false, revision: "second" };
+  const malformed = [
+    null,
+    { item: null, outcome: "applied" },
+    { item: saved, outcome: "invalid" },
+    { item: { ...saved, configured_enabled: undefined }, outcome: "applied" },
+    { item: { ...saved, revision: undefined }, outcome: "applied" },
+    { item: { ...saved, configured_enabled: true }, outcome: "applied" },
+  ];
+  for (const receipt of malformed) {
+    const writing = setCapabilitySetting(sdk, item, false);
+    fake.answer(receipt);
+    await expect(writing).rejects.toThrow("Gateway returned an unreadable capability receipt.");
+  }
 });
 
 test("invokeOnConnection completes after module disposal but stays fenced to its generation", async () => {

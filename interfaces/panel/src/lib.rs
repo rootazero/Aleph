@@ -21,11 +21,9 @@ use shared_ui_logic::panel::layout::{
 use shared_ui_logic::panel::projection::PanelProjection;
 use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
 use shared_ui_logic::prefs::appearance::{
-    theme_tokens, Accent, Appearance, Density, FontScale, Roundness, ThemeMode,
+    theme_tokens, Accent, Appearance, Density, FontScale, Material, Roundness, ThemeMode,
 };
-use shared_ui_logic::prefs::commands::{
-    rank, resolve_bindings, CommandKey, KeyProblem, KeySource, RankItem,
-};
+use shared_ui_logic::prefs::commands::{resolve_bindings, CommandKey, KeyProblem, KeySource};
 use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
@@ -510,12 +508,40 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-type ArtifactSaveFuture =
+type FileSaveFuture =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
 use aleph_protocol::artifact::ArtifactSource;
 
-type ArtifactSaver = fn(String, String, ArtifactSource) -> ArtifactSaveFuture;
+type ArtifactSaver = fn(String, String, ArtifactSource) -> FileSaveFuture;
+type PanelExportSaver = fn(PanelExport, Vec<u8>) -> FileSaveFuture;
 static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
+static PANEL_EXPORT_SAVER: std::sync::OnceLock<PanelExportSaver> = std::sync::OnceLock::new();
+const MAX_PANEL_EXPORT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+pub enum PanelExport {
+    Memory,
+    CanvasPng,
+    CanvasSvg,
+}
+
+impl PanelExport {
+    pub fn filename(self) -> &'static str {
+        match self {
+            Self::Memory => "aleph-memory.json",
+            Self::CanvasPng => "aleph-canvas.png",
+            Self::CanvasSvg => "aleph-canvas.svg",
+        }
+    }
+}
+
+async fn save_panel_export(kind: PanelExport, bytes: Vec<u8>) -> Result<bool, String> {
+    if bytes.len() > MAX_PANEL_EXPORT_BYTES {
+        return Err("Panel export is too large".into());
+    }
+    let saver = PANEL_EXPORT_SAVER.get().ok_or("Native file saving is unavailable")?;
+    saver(kind, bytes).await
+}
 
 async fn save_artifact(
     session_key: String,
@@ -531,6 +557,10 @@ async fn save_artifact(
 /// Install the desktop host operation for a user-selected artifact destination.
 pub fn install_artifact_saver(saver: ArtifactSaver) {
     let _ = ARTIFACT_SAVER.set(saver);
+}
+
+pub fn install_panel_export_saver(saver: PanelExportSaver) {
+    let _ = PANEL_EXPORT_SAVER.set(saver);
 }
 
 /// The Panel model the TSX shell reads: projection, layout and its edits.
@@ -609,8 +639,9 @@ impl PanelModel {
                     "options": field.options, "min": min, "max": max})
                     })
                     .collect();
-                json!({"id": channel.id, "name": channel.name,
-                "description": channel.description, "fields": fields})
+                json!({"id": channel.id, "name": channel.name, "description": channel.description,
+                    "brand_color": channel.brand_color, "icon_svg": channel.icon_svg,
+                    "docs_url": channel.docs_url, "fields": fields})
             })
             .collect();
         json!(platforms)
@@ -705,6 +736,29 @@ impl PanelModel {
 
     pub fn native_artifact_save_available() -> bool {
         ARTIFACT_SAVER.get().is_some()
+    }
+
+    pub fn native_export_available() -> bool {
+        PANEL_EXPORT_SAVER.get().is_some()
+    }
+
+    /// Returns false if the user cancels the native save dialog.
+    pub async fn save_native_memory_export(content: String) -> Result<bool, String> {
+        save_panel_export(PanelExport::Memory, content.into_bytes()).await
+    }
+
+    pub async fn save_native_canvas_export(format: String, content: String) -> Result<bool, String> {
+        use base64::Engine;
+        match format.as_str() {
+            "svg" => save_panel_export(PanelExport::CanvasSvg, content.into_bytes()).await,
+            "png" if content.len() <= 4 * MAX_PANEL_EXPORT_BYTES.div_ceil(3) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(content)
+                    .map_err(|_| "Invalid PNG encoding")?;
+                save_panel_export(PanelExport::CanvasPng, bytes).await
+            }
+            _ => Err("Invalid Canvas export".into()),
+        }
     }
 
     /// Returns false if the user cancels the native save dialog.
@@ -903,7 +957,7 @@ impl PanelModel {
     }
 
     /// Personal preferences read from storage:
-    /// `{ appearance, keybindings, diffViewMode, stored, repair, theme, fontFactor, density }`.
+    /// `{ appearance, keybindings, diffViewMode, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
     /// the default size, which follows the system setting).
@@ -922,6 +976,7 @@ impl PanelModel {
             "appearance": prefs.appearance,
             "keybindings": prefs.keybindings,
             "diffViewMode": prefs.diff_view_mode,
+            "typingSpeed": prefs.typing_speed,
             "stored": prefs.to_json(),
             "repair": repair,
             "theme": theme_tokens(&prefs.appearance),
@@ -962,11 +1017,46 @@ impl PanelModel {
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
     }
 
+    pub fn reset_appearance(stored: String) -> String {
+        let mut prefs = stored_prefs(&stored);
+        prefs::reset_appearance(&mut prefs);
+        prefs.to_json()
+    }
+
+    /// Representative colors from the same palettes used by the running Panel.
+    pub fn appearance_swatches() -> JsonValue {
+        let accent = Accent::ALL.map(|accent| (accent.id(), accent.swatch()));
+        let material = [
+            ("default", None),
+            ("luxe", Some(Material::Luxe)),
+            ("liquid", Some(Material::Liquid)),
+            ("aurora", Some(Material::Aurora)),
+        ]
+        .map(|(id, material)| {
+            let theme = theme_tokens(&Appearance {
+                material,
+                ..Appearance::default()
+            });
+            let schemes = &theme["cssVars"];
+            (id, json!([schemes["light"]["sidebar"], schemes["dark"]["sidebar"]]))
+        });
+        json!({
+            "accent": accent.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+            "material": material.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+        })
+    }
+
     /// Set the local Chat diff layout. An unknown layout leaves storage untouched.
     pub fn set_diff_view_mode(stored: String, mode: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
         prefs.diff_view_mode = shared_ui_logic::transcript::DiffViewMode::parse(&mode)?;
         Some(prefs.to_json())
+    }
+
+    /// Set the device's reveal speed in graphemes per second.
+    pub fn set_typing_speed(stored: String, speed: u16) -> Option<String> {
+        let mut prefs = stored_prefs(&stored);
+        prefs::set_typing_speed(&mut prefs, speed).then(|| prefs.to_json())
     }
 
     /// Set one command's key: `null` restores the default, `"cleared"`
@@ -1023,25 +1113,6 @@ impl PanelModel {
             })
             .collect();
         JsonValue::Array(rows)
-    }
-
-    /// Ids of the palette items matching `query`, best first.
-    /// `items` is `[{ id, label, keywords? }]`.
-    pub fn rank_commands(query: String, items: JsonValue) -> Vec<String> {
-        let listed = items.as_array().cloned().unwrap_or_default();
-        let rows: Vec<RankItem<'_>> = listed
-            .iter()
-            .map(|item| RankItem {
-                id: text_field(item, "id"),
-                label: text_field(item, "label"),
-                keywords: item
-                    .get("keywords")
-                    .and_then(JsonValue::as_array)
-                    .map(|words| words.iter().filter_map(JsonValue::as_str).collect())
-                    .unwrap_or_default(),
-            })
-            .collect();
-        rank(&query, &rows).into_iter().map(str::to_owned).collect()
     }
 }
 
@@ -1510,18 +1581,5 @@ mod tests {
         assert_eq!(rows[1]["problem"], json!({ "conflict": "shell.palette" }));
         assert_eq!(rows[2]["key"], JsonValue::Null);
         assert_eq!(rows[2]["problem"], "invalid");
-    }
-
-    #[test]
-    fn rank_commands_filters() {
-        let items = json!([
-            { "id": "open:chat", "label": "Open Chat" },
-            { "id": "shell.settings", "label": "Settings", "keywords": ["preferences"] },
-        ]);
-        assert_eq!(
-            PanelModel::rank_commands("pref".into(), items.clone()),
-            vec!["shell.settings".to_owned()]
-        );
-        assert_eq!(PanelModel::rank_commands(String::new(), items).len(), 2);
     }
 }

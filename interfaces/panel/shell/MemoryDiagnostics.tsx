@@ -306,8 +306,10 @@ function parseCorrections(raw: unknown): CorrectionsReport | null {
   return { corrections };
 }
 
-export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese: () => boolean }) {
-  const text = (english: string, chinese: string) => props.chinese() ? chinese : english;
+export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolean; agentId?: string }) {
+  const agentId = props.agentId;
+  const scope = agentId ? { agent_id: agentId } : {};
+  const text = (english: string, chinese: string) => props.chinese?.() ? chinese : english;
 
   const query = signal("");
   const includeDistilled = signal(true);
@@ -360,9 +362,7 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese: () => boolean
     const request = ++traceRequest;
     trace.set({ status: "loading", data: null, error: null });
     try {
-      // No `agent_id`: this panel has no agent picker, so Core resolves the
-      // visible partitions of its default agent.
-      const raw = await props.sdk.invoke("memory.retrieve_with_trace", { query: value, limit: TRACE_LIMIT });
+      const raw = await props.sdk.invoke("memory.retrieve_with_trace", { ...scope, query: value, limit: TRACE_LIMIT });
       if (!active() || request !== traceRequest) return;
       const report = parseTrace(raw);
       if (!report) {
@@ -433,8 +433,8 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese: () => boolean
     const request = ++correctionsRequest;
     corrections.set({ status: "loading", data: null, error: null });
     try {
-      // No `agent_id` here either — Core resolves the visible partitions.
       const raw = await props.sdk.invoke("memory.list_corrections", {
+        ...scope,
         limit: CORRECTIONS_LIMIT,
         include_distilled: includeDistilled(),
       });
@@ -746,44 +746,46 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese: () => boolean
           </View>
         </If>
       </View>
-      <View class="gap-2">
-        <View class="flex-row items-center gap-2">
-          <Text class="text-muted-foreground">{dreamOpen() ? "-" : "+"}</Text>
-          <Button class={modelSettingsButton} accessibilityLabel={text("Dream Insights", "梦境洞察")} expanded={dreamOpen()} onPress={toggleDream}>
-            <Text class="text-foreground">{text("Dream Insights", "梦境洞察")}</Text>
-          </Button>
-        </View>
-        <If when={dreamOpen()}>
-          <View class="gap-2">
-            <If when={corpora().length > 0}>
-              <Text class="text-foreground">{text("Corpora", "语料库")}</Text>
-              <View class="flex-row flex-wrap gap-2">
-                <Each of={corpora()} key={(entry) => entry.namespace}>
-                  {(entry) => (
-                    <View class="flex-row items-center gap-2">
-                      <Button class={`${modelSettingsButton} selected:border-primary`} accessibilityLabel={entry().namespace} selected={corpus() === entry().namespace}
-                        onPress={() => selectCorpus(entry().namespace)}>
-                        <Text class="text-foreground">{entry().namespace}</Text>
-                      </Button>
-                      <Text class="text-muted-foreground">{`${entry().runs} ${text("runs", "次运行")}`}</Text>
-                    </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-            <If when={dream().status === "loading"}>
-              <Text accessibilityLiveRegion="polite">{text("Loading dream insights…", "正在加载梦境洞察…")}</Text>
-            </If>
-            <If when={dream().status === "error"}>
-              <Text class="text-destructive" accessibilityLiveRegion="polite">{dream().error ?? ""}</Text>
-              <Button class={modelSettingsButton} onPress={() => void loadDream(corpus())}>
-                <Text class="text-foreground">{text("Retry dream insights", "重试加载梦境洞察")}</Text>
-              </Button>
-            </If>
-            <If when={dream().data}>{(report) => renderDream(report())}</If>
+      <If when={!agentId}>
+        <View class="gap-2">
+          <View class="flex-row items-center gap-2">
+            <Text class="text-muted-foreground">{dreamOpen() ? "-" : "+"}</Text>
+            <Button class={modelSettingsButton} accessibilityLabel={text("Dream Insights", "梦境洞察")} expanded={dreamOpen()} onPress={toggleDream}>
+              <Text class="text-foreground">{text("Dream Insights", "梦境洞察")}</Text>
+            </Button>
           </View>
-        </If>
-      </View>
+          <If when={dreamOpen()}>
+            <View class="gap-2">
+              <If when={corpora().length > 0}>
+                <Text class="text-foreground">{text("Corpora", "语料库")}</Text>
+                <View class="flex-row flex-wrap gap-2">
+                  <Each of={corpora()} key={(entry) => entry.namespace}>
+                    {(entry) => (
+                      <View class="flex-row items-center gap-2">
+                        <Button class={`${modelSettingsButton} selected:border-primary`} accessibilityLabel={entry().namespace} selected={corpus() === entry().namespace}
+                          onPress={() => selectCorpus(entry().namespace)}>
+                          <Text class="text-foreground">{entry().namespace}</Text>
+                        </Button>
+                        <Text class="text-muted-foreground">{`${entry().runs} ${text("runs", "次运行")}`}</Text>
+                      </View>
+                    )}
+                  </Each>
+                </View>
+              </If>
+              <If when={dream().status === "loading"}>
+                <Text accessibilityLiveRegion="polite">{text("Loading dream insights…", "正在加载梦境洞察…")}</Text>
+              </If>
+              <If when={dream().status === "error"}>
+                <Text class="text-destructive" accessibilityLiveRegion="polite">{dream().error ?? ""}</Text>
+                <Button class={modelSettingsButton} onPress={() => void loadDream(corpus())}>
+                  <Text class="text-foreground">{text("Retry dream insights", "重试加载梦境洞察")}</Text>
+                </Button>
+              </If>
+              <If when={dream().data}>{(report) => renderDream(report())}</If>
+            </View>
+          </If>
+        </View>
+      </If>
       <View class="gap-2">
         <View class="flex-row items-center gap-2">
           <Text class="text-muted-foreground">{correctionsOpen() ? "-" : "+"}</Text>

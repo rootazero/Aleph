@@ -18,10 +18,10 @@ use tokio::sync::RwLock;
 
 /// Browser config for the Panel UI.
 ///
-/// One type serves both directions: it is the `browser_config.get` response and
-/// the `browser_config.update` params. That is why every field a client may
-/// legitimately not know about is `Option` / `#[serde(default)]` — a client
-/// built against an older field set must still be able to save, and the server
+/// This remains the `browser_config.get` response and the legacy full-update
+/// params. Sparse updates use [`BrowserConfigPatch`]. Every legacy field a
+/// client may legitimately not know about is `Option` / `#[serde(default)]` —
+/// a client built against an older field set must still be able to save, and
 /// must be able to tell "the caller wants this off" from "the caller never
 /// heard of this switch".
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +80,62 @@ pub(crate) struct BrowserConfigResponse {
     /// [`Self::headless`]. Ignored on update — see [`headless_shadowed_by`].
     #[serde(default)]
     pub headless_shadowed_by: Vec<String>,
+}
+
+/// A sparse update whose omitted fields preserve the persisted configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrowserConfigPatch {
+    #[serde(default)]
+    default_driver: Option<String>,
+    #[serde(default)]
+    headless: Option<bool>,
+    #[serde(default)]
+    devtools_profile: Option<String>,
+    #[serde(default)]
+    block_private: Option<bool>,
+    #[serde(default)]
+    blocked_domains: Option<Vec<String>>,
+    #[serde(default)]
+    allowed_domains: Option<Vec<String>>,
+    #[serde(default)]
+    nav_timeout_secs: Option<u64>,
+    #[serde(default)]
+    action_timeout_secs: Option<u64>,
+    #[serde(default)]
+    block_secrets_in_url: Option<bool>,
+    #[serde(default)]
+    block_secrets_in_input: Option<bool>,
+    #[serde(default)]
+    redact_secrets_in_content: Option<bool>,
+}
+
+enum BrowserConfigUpdate {
+    Legacy(BrowserConfigResponse),
+    Patch(BrowserConfigPatch),
+}
+
+fn parse_update(params: serde_json::Value) -> Result<BrowserConfigUpdate, String> {
+    let Some(patch) = params.get("patch") else {
+        return serde_json::from_value(params)
+            .map(BrowserConfigUpdate::Legacy)
+            .map_err(|error| error.to_string());
+    };
+    if params.as_object().is_some_and(|object| object.len() != 1) {
+        return Err("patch cannot be mixed with legacy full-update fields".to_string());
+    }
+    let Some(fields) = patch.as_object() else {
+        return Err("patch must be a non-empty object".to_string());
+    };
+    if fields.is_empty() {
+        return Err("patch must contain at least one field".to_string());
+    }
+    if let Some(field) = fields.iter().find(|(_, value)| value.is_null()) {
+        return Err(format!("patch.{} must not be null", field.0));
+    }
+    BrowserConfigPatch::deserialize(patch)
+        .map(BrowserConfigUpdate::Patch)
+        .map_err(|error| error.to_string())
 }
 
 /// Project the persisted browser config into the shape this surface speaks.
@@ -225,6 +281,128 @@ const fn driver_reads_headless(driver: BrowserDriver) -> bool {
     }
 }
 
+fn devtools_driver(wire: &str) -> Result<BrowserDriver, String> {
+    match wire {
+        "user" => Ok(BrowserDriver::ExistingSession),
+        "managed" => Ok(BrowserDriver::Managed),
+        other => Err(format!(
+            "devtools_profile: unrecognised value {other:?}; accepted values are user, managed"
+        )),
+    }
+}
+
+fn set_default_driver(browser: &mut BrowserSystemConfig, driver: BrowserDriver) {
+    if let Some(profile) = browser.profiles.get_mut("default") {
+        profile.driver = driver;
+    } else {
+        browser.profiles.insert(
+            "default".to_string(),
+            ProfileConfig {
+                driver,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+fn set_devtools_driver(browser: &mut BrowserSystemConfig, driver: BrowserDriver) {
+    if let Some(profile) = browser.profiles.get_mut("user") {
+        profile.driver = driver;
+    } else {
+        browser.profiles.insert(
+            "user".to_string(),
+            ProfileConfig {
+                driver,
+                browser: crate::browser::profile::BrowserType::Chrome,
+                ..Default::default()
+            },
+        );
+    }
+}
+
+fn apply_browser_settings(
+    browser: &mut BrowserSystemConfig,
+    update: BrowserConfigUpdate,
+) -> Result<(), String> {
+    let (fields, legacy) = match update {
+        BrowserConfigUpdate::Legacy(update) => (
+            BrowserConfigPatch {
+                default_driver: update.default_driver,
+                devtools_profile: Some(update.devtools_profile),
+                headless: Some(update.headless),
+                nav_timeout_secs: Some(update.nav_timeout_secs),
+                action_timeout_secs: Some(update.action_timeout_secs),
+                block_private: Some(update.block_private),
+                blocked_domains: Some(update.blocked_domains),
+                allowed_domains: Some(update.allowed_domains),
+                block_secrets_in_url: update.block_secrets_in_url,
+                block_secrets_in_input: update.block_secrets_in_input,
+                redact_secrets_in_content: update.redact_secrets_in_content,
+            },
+            true,
+        ),
+        BrowserConfigUpdate::Patch(patch) => {
+            if patch
+                .nav_timeout_secs
+                .is_some_and(|v| !(5..=300).contains(&v))
+            {
+                return Err("patch.nav_timeout_secs must be between 5 and 300 seconds".into());
+            }
+            if patch
+                .action_timeout_secs
+                .is_some_and(|v| !(1..=60).contains(&v))
+            {
+                return Err("patch.action_timeout_secs must be between 1 and 60 seconds".into());
+            }
+            (patch, false)
+        }
+    };
+
+    // A legacy full write always materializes the default profile, using its
+    // existing driver when the client omits default_driver.
+    if legacy || fields.default_driver.is_some() {
+        let current = browser
+            .profiles
+            .get("default")
+            .map_or(BrowserDriver::default(), |profile| profile.driver);
+        set_default_driver(
+            browser,
+            driver_from_update(fields.default_driver.as_deref(), current)?,
+        );
+    }
+    if let Some(wire) = fields.devtools_profile {
+        set_devtools_driver(browser, devtools_driver(&wire)?);
+    }
+    if let Some(value) = fields.headless {
+        browser.playwright_cli.headless = value;
+    }
+    if let Some(value) = fields.nav_timeout_secs {
+        browser.playwright_cli.nav_timeout_secs = value;
+    }
+    if let Some(value) = fields.action_timeout_secs {
+        browser.playwright_cli.action_timeout_secs = value;
+    }
+    if let Some(value) = fields.block_private {
+        browser.policy.block_private = value;
+    }
+    if let Some(value) = fields.blocked_domains {
+        browser.policy.blocked_domains = value;
+    }
+    if let Some(value) = fields.allowed_domains {
+        browser.policy.allowed_domains = value;
+    }
+    if let Some(value) = fields.block_secrets_in_url {
+        browser.policy.block_secrets_in_url = value;
+    }
+    if let Some(value) = fields.block_secrets_in_input {
+        browser.policy.block_secrets_in_input = value;
+    }
+    if let Some(value) = fields.redact_secrets_in_content {
+        browser.policy.redact_secrets_in_content = value;
+    }
+    Ok(())
+}
+
 // =============================================================================
 // RPC Handlers
 // =============================================================================
@@ -258,7 +436,7 @@ pub async fn handle_update(
         }
     };
 
-    let update: BrowserConfigResponse = match serde_json::from_value(params) {
+    let update = match parse_update(params) {
         Ok(u) => u,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -281,85 +459,8 @@ pub async fn handle_update(
         // real `cfg.general.browser` is assigned from it only after
         // `validate()` passes.
         let mut browser = cfg.general.browser.clone();
-        let browser = &mut browser;
-
-        // Update default profile driver
-        let current_default = browser
-            .profiles
-            .get("default")
-            .map_or(BrowserDriver::default(), |p| p.driver);
-        let driver = match driver_from_update(update.default_driver.as_deref(), current_default) {
-            Ok(d) => d,
-            Err(msg) => {
-                return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg);
-            }
-        };
-
-        // Validate devtools_profile before any shared config is written.
-        // Only the two documented values are accepted: silently mapping anything
-        // else to Managed would swap the operator's Chrome session for an
-        // Aleph-managed instance on a typo.
-        let user_driver = match update.devtools_profile.as_str() {
-            "user" => BrowserDriver::ExistingSession,
-            "managed" => BrowserDriver::Managed,
-            other => {
-                return JsonRpcResponse::error(
-                    request.id,
-                    INVALID_PARAMS,
-                    format!(
-                        "devtools_profile: unrecognised value {other:?}; accepted values are user, managed"
-                    ),
-                );
-            }
-        };
-
-        // Update or create the "default" profile with the chosen driver
-        if let Some(profile) = browser.profiles.get_mut("default") {
-            profile.driver = driver;
-        } else {
-            browser.profiles.insert(
-                "default".to_string(),
-                ProfileConfig {
-                    driver,
-                    ..Default::default()
-                },
-            );
-        }
-
-        // Update "user" profile based on devtools_profile setting.
-        if let Some(profile) = browser.profiles.get_mut("user") {
-            profile.driver = user_driver;
-        } else {
-            browser.profiles.insert(
-                "user".to_string(),
-                ProfileConfig {
-                    driver: user_driver,
-                    browser: crate::browser::profile::BrowserType::Chrome,
-                    ..Default::default()
-                },
-            );
-        }
-
-        // Update playwright_cli fields
-        browser.playwright_cli.headless = update.headless;
-        browser.playwright_cli.nav_timeout_secs = update.nav_timeout_secs;
-        browser.playwright_cli.action_timeout_secs = update.action_timeout_secs;
-
-        // Update SSRF policy. The three secret-exfiltration switches are
-        // `Option` on the wire: absent means the caller does not carry them,
-        // and writing a default over that would turn a client's silence into an
-        // operator-invisible security downgrade.
-        browser.policy.block_private = update.block_private;
-        browser.policy.blocked_domains = update.blocked_domains.clone();
-        browser.policy.allowed_domains = update.allowed_domains.clone();
-        if let Some(v) = update.block_secrets_in_url {
-            browser.policy.block_secrets_in_url = v;
-        }
-        if let Some(v) = update.block_secrets_in_input {
-            browser.policy.block_secrets_in_input = v;
-        }
-        if let Some(v) = update.redact_secrets_in_content {
-            browser.policy.redact_secrets_in_content = v;
+        if let Err(msg) = apply_browser_settings(&mut browser, update) {
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg);
         }
 
         // K3 (§9): the same engine/driver contradiction load-time
@@ -381,12 +482,9 @@ pub async fn handle_update(
             return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg);
         }
 
-        // Validation passed — save to disk BEFORE modifying shared config.
-        // The previous section is kept so a failed save can put it back: the
-        // daemon must not serve a config that was never persisted.
-        let previous = cfg.general.browser.clone();
-        cfg.general.browser = browser.clone();
-
+        // Preflight against the unmodified live config, substituting only the
+        // candidate browser settings. An early refusal therefore needs no
+        // rollback and cannot leak the candidate into shared state.
         let desired = provider
             .as_ref()
             .map(|runtime| {
@@ -403,7 +501,9 @@ pub async fn handle_update(
             }
         };
 
-        // Save to disk — use precise path to avoid overwriting other general settings
+        // Save to disk before publishing the candidate to the running config.
+        // Keep the previous section so a failed save can restore shared state.
+        let previous = std::mem::replace(&mut cfg.general.browser, browser);
         if let Err(e) = cfg.save_incremental(&["general.browser"]) {
             cfg.general.browser = previous;
             return JsonRpcResponse::error(
@@ -475,7 +575,6 @@ pub async fn handle_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::browser::manager::ProfileManager;
     use crate::browser::profile::BrowserType;
     use crate::config::Config;
     use crate::utils::paths::AlephHomeEnvGuard;
@@ -489,8 +588,7 @@ mod tests {
         Arc::new(GatewayEventBus::new())
     }
 
-    /// Exactly the field set the Panel sends today, so a test can vary one
-    /// thing and still exercise the real request shape.
+    /// The legacy full request, including clients that predate credential protection.
     fn base_params() -> serde_json::Value {
         json!({
             "default_driver": "managed",
@@ -638,10 +736,9 @@ mod tests {
         assert_eq!(get(&config).await["block_secrets_in_input"], false);
     }
 
-    /// Honest downgrade: with no `ProfileManager` published, the SSRF change is
-    /// on disk only and the response must not call it live.
+    /// Without a provider runtime, the response can only confirm persistence.
     #[tokio::test]
-    async fn ssrf_policy_is_reported_restart_when_no_manager_is_published() {
+    async fn ssrf_policy_is_reported_restart_without_a_provider() {
         let home = tempfile::tempdir().expect("tempdir");
         let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
 
@@ -659,40 +756,38 @@ mod tests {
             .is_some_and(|h| !h.is_empty()));
     }
 
-    /// The positive arm, asserted by the *effect* rather than by the call: the
-    /// published manager has to serve the new policy afterwards. Drop the
-    /// `apply_policy_live` wiring and the manager keeps refusing loopback while
-    /// the response says the change took effect.
     #[tokio::test]
-    #[serial_test::serial(browser_live_manager)]
-    async fn a_published_manager_receives_the_policy_and_earns_the_live_verdict() {
+    async fn a_cold_provider_records_the_new_policy_and_reports_live() {
+        use crate::gateway::browser_provider::{BrowserProviderDesired, BrowserProviderRuntime};
+
         let home = tempfile::tempdir().expect("tempdir");
         let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
-
-        let manager = Arc::new(ProfileManager::new(BrowserSystemConfig::default()));
-        assert!(
-            manager
-                .check_url("http://127.0.0.1:9000/admin")
-                .await
-                .is_err(),
-            "precondition: the boot policy blocks private networks"
-        );
-        // The daemon's one boot hook that publishes the served manager.
-        manager.spawn_idle_reaper(3600);
-
         let config = make_config();
-        let mut params = base_params();
-        params["block_private"] = json!(false);
-        let v = update(&config, params).await.result.unwrap();
-
-        assert_eq!(v["reload_impact"]["by_field"]["ssrf_policy"], "live");
-        assert!(
-            manager
-                .check_url("http://127.0.0.1:9000/admin")
-                .await
-                .is_ok(),
-            "a 'live' verdict must mean the running manager serves the new policy"
+        let desired = BrowserProviderDesired::from_config(&Config::default());
+        let runtime = BrowserProviderRuntime::new(
+            home.path().join("aleph-server"),
+            home.path().join("browser-provider"),
+            desired,
         );
+        let request = JsonRpcRequest::with_id(
+            "browser_config.update",
+            Some(json!({"patch": {"block_private": false}})),
+            json!(1),
+        );
+        let response = handle_update(
+            request,
+            config.clone(),
+            make_event_bus(),
+            Some(runtime.clone()),
+        )
+        .await;
+        let result = response.result.expect("the policy update succeeded");
+        assert_eq!(result["reload_impact"]["by_field"]["ssrf_policy"], "live");
+        assert_eq!(result["provider"]["persisted"], true);
+        assert_eq!(result["provider"]["applied"], true);
+        let config = config.read().await;
+        assert!(!config.general.browser.policy.block_private);
+        assert!(!runtime.config_pending(&BrowserProviderDesired::from_config(&config)));
     }
 
     /// A `Managed` profile's own override wins over the global toggle, so the
@@ -984,5 +1079,186 @@ mod tests {
              started false and base_params() asks for true; a fall-through \
              that completed the save would have flipped it to true"
         );
+    }
+
+    #[tokio::test]
+    async fn patch_omissions_preserve_values_and_absent_profiles() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let config = make_config();
+        {
+            let mut cfg = config.write().await;
+            cfg.general.browser.profiles.clear();
+            cfg.general.browser.profiles.insert(
+                "work".into(),
+                ProfileConfig {
+                    driver: BrowserDriver::Cdp,
+                    headless: Some(false),
+                    ..Default::default()
+                },
+            );
+            cfg.general.browser.policy.block_private = false;
+            cfg.general.browser.playwright_cli.action_timeout_secs = 17;
+        }
+        let before = config.read().await.general.browser.clone();
+
+        let response = update(
+            &config,
+            json!({"patch": {"headless": false, "blocked_domains": ["example.com"]}}),
+        )
+        .await;
+        assert!(response.is_success(), "{response:?}");
+
+        let browser = &config.read().await.general.browser;
+        assert_eq!(
+            serde_json::to_value(&browser.profiles).unwrap(),
+            serde_json::to_value(&before.profiles).unwrap()
+        );
+        assert!(!browser.profiles.contains_key("default"));
+        assert!(!browser.profiles.contains_key("user"));
+        assert_eq!(browser.policy.block_private, before.policy.block_private);
+        assert_eq!(
+            browser.playwright_cli.action_timeout_secs,
+            before.playwright_cli.action_timeout_secs
+        );
+        assert!(!browser.playwright_cli.headless);
+        assert_eq!(browser.policy.blocked_domains, ["example.com"]);
+    }
+
+    #[tokio::test]
+    async fn patch_profile_selection_only_changes_the_selected_profile() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let config = make_config();
+        config.write().await.general.browser.profiles.clear();
+
+        let response = update(&config, json!({"patch": {"default_driver": "cdp"}})).await;
+        assert!(response.is_success(), "{response:?}");
+        {
+            let cfg = config.read().await;
+            let profiles = &cfg.general.browser.profiles;
+            assert_eq!(profiles.len(), 1);
+            assert_eq!(profiles["default"].driver, BrowserDriver::Cdp);
+            assert!(!profiles.contains_key("user"));
+        }
+
+        let response = update(&config, json!({"patch": {"devtools_profile": "managed"}})).await;
+        assert!(response.is_success(), "{response:?}");
+        let browser = &config.read().await.general.browser;
+        assert_eq!(browser.profiles.len(), 2);
+        assert_eq!(browser.profiles["default"].driver, BrowserDriver::Cdp);
+        assert_eq!(browser.profiles["user"].driver, BrowserDriver::Managed);
+    }
+
+    #[tokio::test]
+    async fn independent_patches_preserve_explicit_false_and_empty_arrays() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let config = make_config();
+        {
+            let mut cfg = config.write().await;
+            cfg.general.browser.policy.blocked_domains = vec!["blocked.example".into()];
+            cfg.general.browser.policy.allowed_domains = vec!["allowed.example".into()];
+        }
+        let (timeout, policy) = tokio::join!(
+            update(&config, json!({"patch": {"nav_timeout_secs": 43}})),
+            update(
+                &config,
+                json!({"patch": {"block_secrets_in_url": false, "blocked_domains": []}})
+            ),
+        );
+        assert!(timeout.is_success(), "{timeout:?}");
+        assert!(policy.is_success(), "{policy:?}");
+        let result = get(&config).await;
+        assert_eq!(result["nav_timeout_secs"], json!(43));
+        assert_eq!(result["block_secrets_in_url"], json!(false));
+        assert_eq!(result["blocked_domains"], json!([]));
+        assert_eq!(result["allowed_domains"], json!(["allowed.example"]));
+    }
+
+    #[tokio::test]
+    async fn malformed_patches_are_refused_without_mutating_config() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let config = make_config();
+        let before = serde_json::to_value(&config.read().await.general.browser).unwrap();
+        let cases = [
+            json!({"patch": {}}),
+            json!({"patch": {"unknown": true}}),
+            json!({"patch": null}),
+            json!({"patch": {"headless": null}}),
+            json!({"patch": {"headless": false}, "headless": true}),
+            json!({"patch": {"headless": false}, "devtools_profile": "user"}),
+        ];
+        for params in cases {
+            let response = update(&config, params.clone()).await;
+            assert_eq!(
+                response.error.as_ref().map(|error| error.code),
+                Some(INVALID_PARAMS),
+                "params must be refused: {params}"
+            );
+            assert_eq!(
+                serde_json::to_value(&config.read().await.general.browser).unwrap(),
+                before,
+                "refused params must not mutate config: {params}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_full_updates_keep_their_existing_timeout_semantics() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let config = make_config();
+        let mut params = base_params();
+        params["nav_timeout_secs"] = json!(0);
+        params["action_timeout_secs"] = json!(0);
+        let response = update(&config, params).await;
+        assert!(response.is_success(), "{response:?}");
+        assert_eq!(
+            config
+                .read()
+                .await
+                .general
+                .browser
+                .playwright_cli
+                .nav_timeout_secs,
+            0
+        );
+        assert_eq!(
+            config
+                .read()
+                .await
+                .general
+                .browser
+                .playwright_cli
+                .action_timeout_secs,
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_patch_timeouts_enforce_their_inclusive_bounds() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let config = make_config();
+        for (field, valid, invalid) in [
+            ("nav_timeout_secs", [5, 300], &[0, 4, 301][..]),
+            ("action_timeout_secs", [1, 60], &[0, 61][..]),
+        ] {
+            for value in valid {
+                let response = update(&config, json!({"patch": {field: value}})).await;
+                assert!(response.is_success(), "{field}={value}: {response:?}");
+            }
+            for value in invalid {
+                let before = serde_json::to_value(&config.read().await.general.browser).unwrap();
+                let response = update(&config, json!({"patch": {field: value}})).await;
+                assert_eq!(response.error.unwrap().code, INVALID_PARAMS);
+                assert_eq!(
+                    serde_json::to_value(&config.read().await.general.browser).unwrap(),
+                    before
+                );
+            }
+        }
     }
 }

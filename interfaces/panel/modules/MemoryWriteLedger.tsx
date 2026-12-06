@@ -13,7 +13,8 @@ function isDecision(row: unknown): row is Decision {
     && Number.isFinite(new Date(entry.created_at * 1000).getTime());
 }
 
-export function MemoryWriteLedger(props: { sdk: PanelSdk; close: () => void }) {
+export function MemoryWriteLedger(props: { sdk: PanelSdk; agentId: string; close: () => void }) {
+  const agentId = props.agentId;
   const ledger = signal<Ledger | null>(null);
   const failed = signal(false);
   let mounted = true;
@@ -22,7 +23,7 @@ export function MemoryWriteLedger(props: { sdk: PanelSdk; close: () => void }) {
   async function load() {
     try {
       const result = await props.sdk.invoke("memory.trace", {
-        agent_id: "main", target: "", kind: "write_decision", max_results: 20,
+        agent_id: agentId, target: "", kind: "write_decision", max_results: 20,
       }) as { target: string; write_decisions?: unknown; truncated?: boolean };
       if (!mounted || !props.sdk.active()) return;
       const rows = result?.write_decisions === undefined ? [] : result.write_decisions;
