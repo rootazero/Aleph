@@ -59,6 +59,9 @@ def main():
     parser.add_argument('width', type=int, choices=(390, 1100))
     parser.add_argument('--external-assets', action='store_true',
                         help='use the supplied NSH Web package in place of the embedded package')
+    parser.add_argument('--browser-baseline', action='store_true', help='exercise the old manual Browser form')
+    parser.add_argument('--browser-samples', type=int, default=0, choices=range(31), metavar='0..30',
+                        help='repeat the warm Browser route and timeout edit for timing')
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument('--dashboard-bookmarks', action='store_true')
     scenarios.add_argument('--phone-alerts', action='store_true')
@@ -105,14 +108,16 @@ def main():
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
-        if args.general_settings or args.reranking_settings or args.generation_settings:
+        if args.general_settings or args.browser_settings or args.reranking_settings or args.generation_settings:
             config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
         if args.acp_settings or args.bookmark_inventory:
             config.write_text(config.read_text().replace('[acp]\nenabled = false',
                                                          '[acp]\nenabled = true', 1))
+        if args.browser_settings or args.bookmark_inventory:
+            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1))
         if args.bookmark_inventory:
             # Each original URL starts a new document, then repeats the handshake on reload.
-            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1)
+            config.write_text(config.read_text()
                               + '\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
                               + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
         with (out / 'gateway.log').open('w') as log:
@@ -146,6 +151,8 @@ def main():
                     'generalSettings': args.general_settings,
                     'networkSettings': args.network_settings,
                     'browserSettings': args.browser_settings,
+                    'browserBaseline': args.browser_baseline,
+                    'browserSamples': args.browser_samples,
                     'workspaceSettings': args.workspace_settings,
                     'mcpSettings': args.mcp_settings,
                     'acpSettings': args.acp_settings,
