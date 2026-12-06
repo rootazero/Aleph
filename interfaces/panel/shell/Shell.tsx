@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -711,6 +711,9 @@ export function Shell() {
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const showWorkbenchSidebar = () => desktopWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
+  const memorySidebarContent = signal<{ render: () => JSX.Element } | null>(null);
+  const setMemorySidebar = (render: (() => JSX.Element) | null) => memorySidebarContent.set(render ? { render } : null);
+  const activeMemorySidebar = () => view()?.layout.active === "aleph:memory-nebula" ? memorySidebarContent() : null;
   const desktopChatControls = {
     chinese,
     showSidebar: chatSidebarOpen,
@@ -750,8 +753,10 @@ export function Shell() {
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
-                <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
+                <If when={activeMemorySidebar()} else={<SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
+                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />}>
+                  {(content) => content().render()}
+                </If>
               }>
                 <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
                   density={() => current().density} registerFilterFocus={settingsFilter} />
@@ -795,7 +800,9 @@ export function Shell() {
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
-                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
+                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
+                          setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
+                          openMemorySettings={() => selectSettingsSection("memory")} />;
                       }}
                     </Each>
                   </View>
@@ -885,6 +892,8 @@ function ModuleSlot(props: {
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
+  openMemorySettings: () => void;
   registerFilterFocus: FilterFocusRegistration;
 }) {
   const { slot, tab, sdk } = props;
@@ -928,7 +937,9 @@ function ModuleSlot(props: {
     case "aleph:capabilities":
       return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
-      return workspace(<MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />);
+      return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
+        registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setMemorySidebar}
+        openMemorySettings={props.openMemorySettings} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />;
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }
