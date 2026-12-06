@@ -1,11 +1,13 @@
 import { cleanup, host, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { PanelModel } from "aleph/panel";
+import { PANEL_CONTROL } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
 
-export function MemoryExport(props: { sdk: PanelSdk }) {
+export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean }) {
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const saving = signal(false);
   const status = signal("");
   let disposed = false;
@@ -44,17 +46,19 @@ export function MemoryExport(props: { sdk: PanelSdk }) {
         saved = true;
       }
       if (active() && saved) {
-        status.set(truncated ? `Exported ${count} of ${page.total} available memory facts.` : `Exported ${count} memory facts.`);
+        status.set(truncated ? t(`Exported ${count} of ${page.total} available memory facts.`, `已导出 ${page.total} 条事实中的 ${count} 条。`)
+          : t(`Exported ${count} memory facts.`, `已导出 ${count} 条记忆事实。`));
       }
     } catch {
-      if (active()) status.set("Unable to export memory facts.");
+      if (active()) status.set(t("Unable to export memory facts.", "无法导出记忆事实。"));
     } finally {
       if (active()) saving.set(false);
     }
   }
 
   return <View class="gap-1">
-    <Button disabled={saving()} onPress={() => void save()}><Text>{saving() ? "Preparing export…" : "Export memory facts"}</Text></Button>
+    <Button class={PANEL_CONTROL} disabled={saving()} onPress={() => void save()}><Text>{saving()
+      ? t("Preparing export…", "正在准备导出…") : t("Export memory facts", "导出记忆事实")}</Text></Button>
     <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
   </View>;
 }

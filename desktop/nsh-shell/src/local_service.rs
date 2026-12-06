@@ -11,8 +11,8 @@ pub(crate) enum ServerPhase {
     Failed(String),
 }
 
-/// Brings the local server up; blocks until it is ready or refused.
-pub(crate) type Launcher = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+/// Brings the local server up and reports whether the ready listener is owned.
+pub(crate) type Launcher = Box<dyn Fn() -> Result<bool, String> + Send + Sync>;
 
 /// Stops the owned child and reports whether there was one.
 pub(crate) type Stopper = Box<dyn Fn() -> Result<bool, String> + Send + Sync>;
@@ -44,7 +44,13 @@ impl LocalService {
     pub(crate) fn bundled(desktop_ipc: bool) -> Self {
         use aleph_desktop_host::local_server::{ensure_compatible_ready, BundledServer};
 
-        let owned = Arc::new(Mutex::new(None::<BundledServer>));
+        #[derive(Default)]
+        struct Bundled {
+            child: Option<BundledServer>,
+            owns_listener: bool,
+        }
+
+        let owned = Arc::new(Mutex::new(Bundled::default()));
         let child = owned.clone();
         let ownership = owned.clone();
         Self::new(
@@ -54,26 +60,50 @@ impl LocalService {
                     .build()
                     .map_err(|_| "could not initialize the local service runtime".to_owned())?
                     .block_on(async {
-                        ensure_compatible_ready(&mut child.lock().unwrap(), desktop_ipc).await?;
+                        let mut bundled = child.lock().unwrap();
+                        bundled.owns_listener = false;
+                        ensure_compatible_ready(&mut bundled.child, desktop_ipc).await?;
+                        let mut child_pid = match bundled.child.as_mut() {
+                            Some(server) => server.running_pid()?,
+                            None => None,
+                        };
                         #[cfg(any(unix, windows))]
                         if desktop_ipc {
-                            aleph_desktop_host::local_server::bundled_desktop_endpoint().await?;
+                            let (_, listener_pid) =
+                                aleph_desktop_host::local_server::bundled_desktop_identity()
+                                    .await?;
+                            if listener_pid != child_pid {
+                                child_pid = None;
+                            }
                         }
-                        Ok(())
+                        bundled.owns_listener = child_pid.is_some();
+                        Ok(bundled.owns_listener)
                     })
             }),
             Box::new(move || {
-                let mut owned = owned.lock().unwrap();
-                let Some(server) = owned.as_mut() else {
+                let mut bundled = owned.lock().unwrap();
+                let Some(server) = bundled.child.as_mut() else {
                     return Ok(false);
                 };
-                server.stop()?;
-                *owned = None;
-                Ok(true)
+                let running = server.running_pid()?.is_some();
+                if running {
+                    server.stop()?;
+                }
+                bundled.child = None;
+                bundled.owns_listener = false;
+                Ok(running)
             }),
         )
         // Readiness and shutdown hold the child lock; status calls must not block the UI.
-        .with_ownership(move || ownership.try_lock().is_ok_and(|child| child.is_some()))
+        .with_ownership(move || {
+            ownership.try_lock().is_ok_and(|mut bundled| {
+                bundled.owns_listener
+                    && bundled
+                        .child
+                        .as_mut()
+                        .is_some_and(|server| server.running_pid().is_ok_and(|pid| pid.is_some()))
+            })
+        })
     }
 
     pub(crate) fn with_ownership(
@@ -108,7 +138,9 @@ impl LocalService {
             self.phase.send_replace(ServerPhase::Starting);
             let result = (self.launcher)();
             self.publish_outcome(&result);
-            result?;
+            if !result? {
+                return Err("The ready Gateway is owned by another process".to_owned());
+            }
         }
         Ok(stopped)
     }
@@ -142,9 +174,9 @@ impl LocalService {
         }
     }
 
-    fn publish_outcome(&self, outcome: &Result<(), String>) {
+    fn publish_outcome(&self, outcome: &Result<bool, String>) {
         self.phase.send_replace(match outcome {
-            Ok(()) => ServerPhase::Ready,
+            Ok(_) => ServerPhase::Ready,
             Err(error) => ServerPhase::Failed(error.clone()),
         });
     }
@@ -179,7 +211,7 @@ mod tests {
     }
 
     /// A launcher that blocks until the test releases it, counting calls.
-    fn gated(result: Result<(), String>) -> (LocalService, mpsc::Sender<()>, Arc<AtomicUsize>) {
+    fn gated(result: Result<bool, String>) -> (LocalService, mpsc::Sender<()>, Arc<AtomicUsize>) {
         let (release, gate) = mpsc::channel::<()>();
         let gate = Mutex::new(gate);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -197,7 +229,7 @@ mod tests {
 
     #[test]
     fn phase_moves_starting_to_ready() {
-        let (service, release, _) = gated(Ok(()));
+        let (service, release, _) = gated(Ok(true));
         service.start();
         assert_eq!(service.phase(), ServerPhase::Starting);
         release.send(()).unwrap();
@@ -237,7 +269,7 @@ mod tests {
 
     #[test]
     fn concurrent_start_runs_launcher_once() {
-        let (service, release, calls) = gated(Ok(()));
+        let (service, release, calls) = gated(Ok(true));
         service.start();
         service.start();
         service.clone().start();
@@ -248,7 +280,7 @@ mod tests {
 
     #[test]
     fn reused_ready_listener_does_not_grant_stop() {
-        let (service, release, _) = gated(Ok(()));
+        let (service, release, _) = gated(Ok(false));
         service.start();
         release.send(()).unwrap();
         assert_eq!(settled(&service), ServerPhase::Ready);
@@ -264,6 +296,7 @@ mod tests {
                 gate.lock()
                     .unwrap()
                     .recv()
+                    .map(|()| true)
                     .map_err(|error| error.to_string())
             }),
             Box::new(|| Err("shutdown failed".into())),
@@ -284,7 +317,7 @@ mod tests {
         let stops = Arc::new(AtomicUsize::new(0));
         let counted = stops.clone();
         let service = LocalService::new(
-            Box::new(|| Ok(())),
+            Box::new(|| Ok(true)),
             Box::new(move || {
                 counted.fetch_add(1, Ordering::SeqCst);
                 Ok(true)

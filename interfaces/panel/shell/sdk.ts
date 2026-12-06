@@ -50,7 +50,11 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
-export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents" | "heartbeat" | "trace" | "tasks" | "extensions";
+export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"] as const;
+export type DashboardSection = (typeof DASHBOARD_SECTIONS)[number];
+export function readDashboardSection(value: unknown): DashboardSection | undefined {
+  return DASHBOARD_SECTIONS.find((section) => section === value);
+}
 export type PanelRoute =
   | { section: DashboardSection }
   | { community: string }

@@ -91,14 +91,14 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
       ? { error: { code: -32000, message: "Permission denied" } }
       : base["aleph.rpc"](call),
   } } });
-  await app.waitFor("Runtimes");
-  await app.press("Back to Overview");
+  await app.waitFor("Rescan runtimes");
+  await app.press("label:Open overview home");
   await app.waitFor("Gateway: healthy");
-  await app.press("Open Gateway logs");
+  await app.press("label:Open Gateway logs");
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").map((call) => call.data))
     .toEqual([{ section: "overview" }, { section: "logs" }]);
   await app.host.send("aleph.route.changed", { section: "runtimes" });
-  await app.waitFor("Runtimes");
+  await app.waitFor("Rescan runtimes");
   await app.host.send("aleph.route.changed", null);
   await app.waitFor("Gateway: healthy");
   await app.host.send("aleph.route.changed", { section: "overview" });
@@ -107,6 +107,72 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
   await app.waitFor("Gateway logs require administrator permission.");
   await app.host.send("aleph.route.changed", { section: "subagents" });
   await app.waitFor("No subagents in visible sessions.");
+});
+
+test("compact Dashboard index opens the menu and its overview bookmark opens home", async () => {
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway(), "aleph.initialRoute": () => ({ section: "dashboard" }),
+  } } });
+  await app.waitFor("Scheduled Tasks");
+  expect(rpcCalls(app, "health")).toBe(0);
+  await app.press("label:Open overview home");
+  await app.waitFor("Gateway: healthy");
+  await app.press("Back to Overview");
+  await app.waitFor("Scheduled Tasks");
+  expect(app.texts()).not.toContain("Gateway: healthy");
+  await app.host.send("aleph.route.changed", { section: "overview" });
+  await app.waitFor("Gateway: healthy");
+  await app.host.send("aleph.route.changed", { section: "dashboard" });
+  await app.waitFor("Scheduled Tasks");
+});
+
+test("Dashboard shows a real zero and only records admitted activity topics", async () => {
+  const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => ({ active_total: 0 }) }) } });
+  await app.waitFor("Active tasks");
+  await app.waitFor("0");
+  await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { content: "Private stream chunk" } });
+  await app.host.send("aleph.event", { topic: "presence.joined", data: { timestamp: 1755000000000 } });
+  await app.waitFor("A client connected");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "fixture-run" } });
+  await app.waitFor("Agent run completed");
+  expect(app.shows("Private stream chunk")).toBe(false);
+  await app.press("Clear activity");
+  await app.waitFor("No recent activity");
+  expect(rpcCalls(app, "chat.clear")).toBe(0);
+  await app.press("View all logs");
+  await app.waitFor("Gateway logs");
+  expect(rpcCalls(app, "activity.stats")).toBe(1);
+});
+
+test("Dashboard distinguishes forbidden activity reads from a task count", async () => {
+  const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => new FixtureRefusal("Permission denied") }) } });
+  await app.waitFor("Administrator access required");
+  expect(app.shows("0")).toBe(false);
+});
+
+test("Gateway restart uses confirmation and retains status through disconnect", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.localRestartStatus": () => ({ available: true, state: "idle" }),
+    "aleph.localRestart": () => ({ available: false, state: "restarting" }),
+  } } });
+  await app.waitFor("Restart Gateway");
+  await app.press("Restart Gateway");
+  await app.press("Cancel");
+  expect(app.host.calls().filter((call) => call.name === "aleph.localRestart").length).toBe(0);
+  await app.press("Restart Gateway");
+  await app.press("Confirm Gateway restart");
+  await app.waitFor("Restarting Gateway…");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  expect(app.shows("Restarting Gateway…")).toBe(true);
+  await app.host.send("aleph.localRestart.changed", { available: false, state: "failed", message: "Port no longer owned" });
+  await app.waitFor("Gateway restart failed.");
+  await app.waitFor("Port no longer owned");
+  expect(app.host.calls().filter((call) => call.name === "aleph.localRestart").length).toBe(1);
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("Gateway restart failed.")).toBe(true);
 });
 
 test("opens the overview with the gateway's health", async () => {
@@ -146,7 +212,7 @@ test("Gateway logs bookmark waits for pairing and clears old logs across identit
     finishOldLog();
     await refresh;
   }
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   expect(app.shows("First identity log")).toBe(false);
   expect(app.shows("Late first identity log")).toBe(false);
   expect(rpcCalls(app, "daemon.logs")).toBe(2);
@@ -216,10 +282,13 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
     "runtimes.list": () => ({ runtimes: [runtime] }),
     "runtimes.refresh": () => ({ runtimes: [{ ...runtime, status: "ready", version: "fixture-runtime-v2" }] }),
   }) } });
+  await app.waitFor("Scheduled Tasks");
+  await app.press("label:Open overview home");
   await app.waitFor("Version · fixture-version");
   await app.waitFor("5 facts · 2 memories");
   expect(app.shows("Gateway: healthy")).toBe(true);
-  await app.press("Open runtimes");
+  await app.press("Back to Overview");
+  await app.press("label:Open runtimes");
   await app.waitFor("fixture-runtime");
   await app.waitFor("Missing");
   await app.press("Rescan runtimes");
@@ -227,7 +296,7 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   expect(app.shows("Missing")).toBe(false);
   expect(rpcCalls(app, "runtimes.refresh")).toBe(1);
   await app.press("Back to Overview");
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("Scheduled Tasks");
 });
 
 test("Runtimes consumes install progress and reloads the resolved inventory", async () => {
@@ -240,7 +309,7 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open runtimes");
+  await app.press("label:Open runtimes");
   await app.waitFor("Install git");
   await app.press("Install git");
   await app.waitFor("Installing git…");
@@ -318,7 +387,7 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("Release notes · Disabled");
   await app.press("label:Open scheduled job Release notes");
   await app.waitFor("Schedule · Every 60 seconds");
@@ -328,6 +397,7 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("Alert target · Webhook");
   expect(app.shows("text:https://example.test/private")).toBe(false);
   await app.waitFor("Delivery · Not requested");
+  await app.waitFor("text:✓");
   await app.waitFor("23 ms");
   expect(rpcCalls(app, "cron.runs")).toBe(1);
   await app.press("Enable scheduled job");
@@ -365,7 +435,7 @@ test("Scheduled job notifications refresh the current job and defer reads while 
   }) } });
   const notify = () => app.host.send("aleph.event", { topic: "cron.job.changed", data: { job_id: job.id } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("Original reminder · Disabled");
   await app.press("label:Open scheduled job Original reminder");
   await app.waitFor("1200 ms");
@@ -412,7 +482,7 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("No scheduled jobs.");
   await app.press("New scheduled job");
   await app.type("label:Job name", "One time QA");
@@ -475,7 +545,7 @@ test("session wakeups create edit pause resume stop and open", async () => {
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("No session wakeups.");
   await app.waitUntil(() => sessionQueries.length === 1);
@@ -541,7 +611,7 @@ test("session wakeups resnapshot on commit and reconnect", async () => {
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("Release notes · active");
   const before = rpcCalls(app, "loop.list");
@@ -553,7 +623,7 @@ test("session wakeups resnapshot on commit and reconnect", async () => {
   await app.host.send("aleph.connection", { state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("Release notes · paused");
   expect(rpcCalls(app, "loop.list")).toBeGreaterThan(before + 1);
@@ -574,7 +644,7 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("Check nested work");
   // A session missing from `sessions.list` keeps its key as the group's name.
   expect(app.shows("text:agent:main:qa")).toBe(true);
@@ -602,6 +672,34 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   expect(rpcCalls(app, "subagent.tree")).toBe(3);
 });
 
+test("Dashboard subagent transcripts load only on selection and show the Core's authorization result", async () => {
+  const root = { node_id: "root", task: "Inspect primary session", root_session: "agent:main:qa",
+    child_session: "agent:main:subagent:qa", lifecycle: "completed", tool_count: 0,
+    started_at_ms: 1, elapsed_ms: 60, depth: 1, total_tokens: 80 };
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "subagent.tree": () => ({ nodes: [root] }),
+    "chat.history": (params) => {
+      expect(params).toEqual({ session_key: root.child_session, limit: 50 });
+      if (++reads > 1) return new FixtureRefusal("Forbidden");
+      return { session_key: root.child_session, messages: [{ role: "assistant", content: "Scoped child reply" }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open subagents");
+  await app.waitFor(root.task);
+  expect(reads).toBe(0);
+  await app.press("label:Show subagent details · Inspect primary session");
+  await app.waitFor("Scoped child reply");
+  await app.waitFor("80 tokens");
+  await app.press("label:Hide subagent details · Inspect primary session");
+  expect(app.shows("Scoped child reply")).toBe(false);
+  await app.press("label:Show subagent details · Inspect primary session");
+  await app.waitFor("This account cannot read the child transcript.");
+  expect(app.shows("Scoped child reply")).toBe(false);
+  expect(reads).toBe(2);
+});
+
 test("Dashboard subagents open Sessions with the subagents' conversation selected", async () => {
   const node = {
     node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
@@ -615,7 +713,7 @@ test("Dashboard subagents open Sessions with the subagents' conversation selecte
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor(node.task);
   await app.waitFor("Build notes");
   expect(app.shows("s-2")).toBe(false);
@@ -645,7 +743,7 @@ test("Dashboard subagents name a conversation renamed in Sessions by its new tit
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("label:Show Build notes in Sessions");
   await app.press("label:Show Build notes in Sessions");
   await app.press("label:Rename Build notes");
@@ -655,7 +753,7 @@ test("Dashboard subagents name a conversation renamed in Sessions by its new tit
   await app.waitFor("label:Open chat Ship notes");
   // Back on Overview, the subagents' group goes by the new title at once.
   await app.press("label:Open Overview");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("label:Show Ship notes in Sessions");
   expect(app.shows("Build notes")).toBe(false);
 });
@@ -674,7 +772,7 @@ test("Dashboard subagents follow a rename made in another window while open", as
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("label:Show Build notes in Sessions");
   const listReads = rpcCalls(app, "sessions.list");
 
@@ -754,7 +852,7 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
     }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.waitFor("1 / 4 slots in use");
   await app.waitFor("Shared · 3 / 8");
   await app.waitFor("Desktop reserve · 1 / 2");
@@ -783,7 +881,7 @@ const queuedSessions = (perSession: { session_key: string; depth: number }[], se
 test("Dashboard usage opens Sessions with the queued conversation selected once", async () => {
   const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-2", depth: 2 }]) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.press("label:Show s-2 in Sessions");
   await app.waitFor("label:Open chat Build notes");
   expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
@@ -799,7 +897,7 @@ test("Dashboard usage scrolls a long Sessions list to the queued conversation", 
   const many = Array.from({ length: 60 }, (_, index) => ({ key: `s-${index + 1}`, label: `Notes ${index + 1}`, message_count: 1 }));
   const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-55", depth: 1 }], many) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.press("label:Show s-55 in Sessions");
   await app.waitFor("label:Open chat Notes 55");
   const row = app.layout("label:Open chat Notes 55");
@@ -811,7 +909,7 @@ test("Dashboard usage scrolls a long Sessions list to the queued conversation", 
 test("Dashboard usage says when a queued conversation is not in Sessions", async () => {
   const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-gone", depth: 1 }]) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.press("label:Show s-gone in Sessions");
   await app.waitFor("That conversation is no longer in your sessions.");
   expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
@@ -829,8 +927,9 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.waitFor("agent-one");
+  await app.waitFor("Input · 382 (65%)");
   await app.press("Review");
   await app.waitFor("agent-two");
   expect(app.shows("agent-one")).toBe(false);
@@ -839,6 +938,37 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   await app.waitFor("No visible teams.");
   expect(app.shows("agent-two")).toBe(false);
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
+});
+
+test("the compact Overview home bookmark survives a Web reconnect", async () => {
+  let routeReads = 0;
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => { routeReads++; return { section: "overview" }; },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Reconnect Gateway");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "connecting" });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway: healthy");
+  await app.waitFor("Back to Overview");
+  expect(routeReads).toBe(2);
+});
+
+test("the Overview rail counts distinct failing trace runs and clears when opened", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  const ended = (run_id: string, outcome: string) => app.host.send("aleph.event", {
+    topic: "stream.agent_trace", data: { run_id, seq: 12, event: { kind: "session_completed", outcome } },
+  });
+  await ended("one", "failed");
+  await ended("one", "failed");
+  await ended("two", "hit_limit");
+  await ended("three", "completed");
+  await app.waitFor("text:2");
+  await app.press("label:Open Agent Trace");
+  await app.waitFor("Waiting for agent trace events…");
+  expect(app.shows("text:2")).toBe(false);
 });
 
 test("an ordinary Web entry preserves the saved active tab", async () => {
@@ -3429,7 +3559,7 @@ test("a host without text size says so", async () => {
 
 test("a compact window keeps a rail of initials", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, width: 390 });
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   await app.waitFor("label:Open Sessions");
   expect(app.texts()).not.toContain("Sessions");
   await app.press("label:Open Sessions");
@@ -3858,7 +3988,7 @@ test("Web Settings bookmarks render only their matching shared section", async (
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("label:Settings overview");
   await app.host.send("aleph.route.changed", null);
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   expect(app.shows("Appearance")).toBe(false);
 });
 
@@ -5780,7 +5910,7 @@ test("Nebula discovery is not carried across connection identities", async () =>
   declarations = [];
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
   await app.waitFor("label:Open Memory Nebula", { state: "gone" });
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   expect(rpcCalls(app, "graph.query")).toBe(1);
 });
 

@@ -94,7 +94,7 @@ type InstallResult = Partial<Disclosure> & {
   verify?: { ok?: boolean; detail?: string; error?: string };
 };
 
-export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
+export function Extensions(props: { sdk: PanelSdk }) {
   const installed = signal<Extension[]>([]);
   const provider = signal<ProviderStatus | null>(null);
   const installedError = signal<string | null>(null);
@@ -344,7 +344,6 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   return (
     <View class="flex-1 gap-3">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
         <Text class="text-lg font-semibold text-foreground">Extensions</Text>
         <Button disabled={extensionsPending() && providerBusy()} onPress={refresh}><Text>Refresh extensions</Text></Button>
       </View>

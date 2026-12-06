@@ -55,10 +55,16 @@ pub async fn ensure_compatible_ready(
 /// The bundled status command checks the discovery record's process identity.
 #[cfg(all(any(unix, windows), feature = "gateway-admission"))]
 pub async fn bundled_desktop_endpoint() -> Result<PathBuf, String> {
+    bundled_desktop_identity().await.map(|(path, _)| path)
+}
+
+#[cfg(all(any(unix, windows), feature = "gateway-admission"))]
+pub async fn bundled_desktop_identity() -> Result<(PathBuf, Option<u32>), String> {
     use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
 
     #[derive(serde::Deserialize)]
     struct Status {
+        pid: Option<u32>,
         desktop_ipc: Option<DesktopIpcEndpoint>,
     }
 
@@ -81,7 +87,7 @@ pub async fn bundled_desktop_endpoint() -> Result<PathBuf, String> {
     if endpoint.instance_id != admission::current_instance().await? {
         return Err("local Gateway and Desktop IPC instance do not match".into());
     }
-    Ok(endpoint.path)
+    Ok((endpoint.path, status.pid))
 }
 
 // Some(false) proves refusal; None is unknown and must not grant a launch.
@@ -155,6 +161,14 @@ impl BundledServer {
                 bin.display()
             )
         })
+    }
+
+    pub fn running_pid(&mut self) -> Result<Option<u32>, String> {
+        match self.0.try_wait() {
+            Ok(None) => Ok(Some(self.0.id())),
+            Ok(Some(_)) => Ok(None),
+            Err(error) => Err(format!("could not check bundled Aleph: {error}")),
+        }
     }
 
     /// Requests orderly shutdown and waits for the actual child to exit.

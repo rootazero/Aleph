@@ -4361,6 +4361,17 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 - **Agent 与 Teams / Agents and Teams.** Agent 目录使用授权渠道绑定显示分类。团队计划和回放复用 Core 的任务关系、日志和 trace，Chat 提及只从当前已授权团队成员补全。 / Agent categories use authorized channel bindings. Team Plan and Replay consume Core task dependencies, journals and traces. Chat completes mentions from the current authorized roster. [Agents](../../interfaces/panel/modules/Agents.tsx) · [TeamHistory](../../interfaces/panel/modules/TeamHistory.tsx) · [TeamConversation](../../interfaces/panel/modules/chat/TeamConversation.tsx)
 - **Memory 和 Canvas / Memory and Canvas.** Memory Vault 的 Agent 分区也应用于精选条目、写入记录和诊断。Dashboard 导出 Core 允许读取的记忆快照。Canvas 编辑器提供版组、演示、手绘样式与选区 PNG/SVG 导出。 / The Memory Vault’s Agent partition scopes curated entries, write decisions and diagnostics. Dashboard exports a Core-authorized memory snapshot. Canvas provides decks, presentation, sketch styling and selection export as PNG or SVG. [MemoryNebula](../../interfaces/panel/modules/MemoryNebula.tsx) · [MemoryExport](../../interfaces/panel/modules/MemoryExport.tsx) · [CanvasEditor](../../interfaces/panel/modules/chat/CanvasEditor.tsx) · [验收与复现 / Verification and reproduction](../superpowers/runs/2026-12-05-nsh-panel-ui-restoration-verification.md)
 
+### NSH 概览 / NSH Overview
+
+| 范围 / Area | 实现入口 / Entry point |
+| --- | --- |
+| 导航和书签 / Navigation and bookmarks | [Overview](../../interfaces/panel/modules/Overview.tsx) 共享桌面侧栏和窄窗菜单。[Web host](../../interfaces/panel/web/host.js) 将 `#/dashboard` 和 `#/dashboard/overview` 保留为独立入口，窄窗下分别打开菜单和首页。Shell 按 Core 公布的 `aleph:overview` Capability 挂载。 / The same Overview module renders the wide rail and compact menu. Separate bookmarks select the index and home, and Shell mounts the module through Core's `aleph:overview` capability. |
+| 首页 / Home | [DashboardMetrics](../../interfaces/panel/modules/DashboardMetrics.tsx) 并发读取 Gateway 健康、主机信息、`main` Agent 记忆及管理员活跃任务总数。[DashboardActivity](../../interfaces/panel/modules/DashboardActivity.tsx) 展示当前连接收到的最近 30 条允许事件。查看全部进入服务日志。 / Concurrent reads populate health, system, the main Agent's memory and the operator-only active-task total. The activity list keeps the last 30 admitted events from this connection. View all opens Server Logs. |
+| 子页 / Sections | Agent Trace、Subagents、Scheduled Tasks、Server Logs、Runtimes 和 Usage 共用 Panel 容器。[Subagents](../../interfaces/panel/modules/Subagents.tsx) 展开节点时通过 `chat.history` 读取获准的子会话。[Scheduled Jobs](../../interfaces/panel/modules/ScheduledJobs.tsx) 用 Cron 运行记录绘制状态时间线，计划任务页也包括 Session Wakeups 和 Heartbeat。[Usage](../../interfaces/panel/modules/UsageMetrics.tsx) 直接绘制 Core 返回的 Token 分类。 / The six sections share the Panel frame. Subagents reads authorized child transcripts through `chat.history` on expansion. Scheduled Jobs draws its timeline from Cron history, and the Tasks page also includes Session Wakeups and Heartbeat. Usage charts the reported Core token categories. |
+| 本机重启 / Local restart | [LocalRestart](../../desktop/nsh-shell/src/local_restart.rs) 管理 macOS/Linux 随包进程的重启准入与结果。共享 [Shell](../../interfaces/panel/shell/localRestart.tsx) 在 Overview 卸载或 Gateway 断开时继续显示状态。 / The native supervisor owns restart admission and outcome on macOS/Linux, and the shared Shell retains status while the connection is down. |
+
+[设计 / Design](../superpowers/specs/2026-12-06-nsh-overview-restoration-design.md) · [验收与实测 / Verification and measurements](../superpowers/runs/2026-12-06-nsh-overview-restoration-verification.md)
+
 ### NSH 共享设置 / Shared NSH Settings
 
 | 设置 / Page | 入口与状态归属 / Entry point and ownership |

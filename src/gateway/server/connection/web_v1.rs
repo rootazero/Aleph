@@ -256,8 +256,8 @@ pub(in crate::gateway::server) fn routes(
         for (path, destination) in [
             ("/chat", "/v1/panel/#/chat"),
             ("/chat/", "/v1/panel/#/chat"),
-            ("/dashboard", "/v1/panel/#/dashboard/overview"),
-            ("/dashboard/", "/v1/panel/#/dashboard/overview"),
+            ("/dashboard", "/v1/panel/#/dashboard"),
+            ("/dashboard/", "/v1/panel/#/dashboard"),
             ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
             ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
             ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
@@ -1134,11 +1134,12 @@ async fn serve(
     let ctx = ConnectionContext::from_shared(gateway, ChannelClass::Bot, ip, false);
     // Subscribed before the hello reply is written, so no frame published
     // after the client learns it may expect events is missed.
+    let device_id = expected.device_id.clone();
     let mut events = granted.contains(&Feature::LiveEvents).then(|| {
         V1EventFeed::subscribe(
             &ctx,
             conn_id.clone(),
-            expected.device_id.clone(),
+            device_id.clone(),
             MAX_MESSAGE as usize,
             &granted,
         )
@@ -1161,6 +1162,7 @@ async fn serve(
     };
     let traffic = async {
         send_response(socket, &hello).await?;
+        cleanup::join_v1_presence(&ctx, &conn_id, device_id, "web");
         let (mut sink, mut incoming) = (&mut *socket).split();
         // Leave room for the media reply behind unwritten control replies.
         let (writes, mut replies) = Writes::<Message>::queue(MAX_PENDING_VOICE_CONTROLS + 1);

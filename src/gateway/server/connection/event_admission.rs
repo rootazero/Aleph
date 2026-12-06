@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
     is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_event_admitted, visibility_payload, wall_admits,
+    ui_display_admits_connection, v1_frame_admitted, visibility_payload, wall_admits,
     ConnectionContext,
 };
 
@@ -411,22 +411,21 @@ impl V1EventFeed {
             EventVerdict::Send(wire) => (wire, false),
             EventVerdict::ToolPresentation(wire) => (wire, true),
         };
-        if !v1_event_admitted(&wire, ctx.session_store.is_some()) {
+        let frame = serde_json::from_str::<Value>(&wire).ok()?;
+        if !v1_frame_admitted(&frame, ctx.session_store.is_some()) {
             return None;
         }
         // Presence producers carry connection IDs for legacy subscribers. V1
         // exposes only the event kind and producer timestamp to operators.
-        let presence = (wire.contains("\"presence.joined\"") || wire.contains("\"presence.left\""))
-            .then(|| serde_json::from_str::<Value>(&wire).ok())
-            .flatten()
-            .filter(|frame| {
-                matches!(
-                    super::extract_topic_and_data(frame).0,
-                    "presence.joined" | "presence.left"
-                )
-            });
-        let wire = if let Some(frame) = presence {
-            let (topic, _) = super::extract_topic_and_data(&frame);
+        let (topic, payload) = super::extract_topic_and_data(&frame);
+        let wire = if matches!(topic, "presence.joined" | "presence.left") {
+            if payload
+                .and_then(|data| data.get("conn_id"))
+                .and_then(Value::as_str)
+                == Some(self.conn_id.as_str())
+            {
+                return None;
+            }
             let mut data = serde_json::json!({});
             if let Some(timestamp) = frame.pointer("/params/timestamp") {
                 data["timestamp"] = timestamp.clone();
@@ -478,7 +477,9 @@ mod tests {
     use crate::gateway::middleware::MiddlewareChain;
     use crate::gateway::rate_limiter::RateLimiter;
     use crate::gateway::router::SessionKey;
-    use crate::gateway::server::connection::{ConnectionContext, ConnectionState};
+    use crate::gateway::server::connection::{
+        v1_event_admitted, ConnectionContext, ConnectionState,
+    };
     use crate::gateway::server::GatewayServer;
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
     use crate::gateway::session_store::SessionStore;
@@ -612,7 +613,7 @@ mod tests {
         for store in [Some(fixture.store.clone()), None] {
             fixture.ctx.session_store = store;
             for frame in &frames {
-                assert!(super::v1_event_admitted(
+                assert!(v1_event_admitted(
                     &frame.to_string(),
                     fixture.ctx.session_store.is_some()
                 ));

@@ -632,51 +632,50 @@ fn visibility_payload<'a>(
 /// nothing it cannot name.
 ///
 /// [`admit_event`]: event_admission::admit_event
+#[cfg(test)]
 pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
     serde_json::from_str::<serde_json::Value>(wire)
         .ok()
-        .is_some_and(|frame| {
-            let (topic, data) = extract_topic_and_data(&frame);
-            if topic == "tools.changed" {
-                return data
-                    .and_then(|payload| payload.get("scope"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("skills");
+        .is_some_and(|frame| v1_frame_admitted(&frame, has_session_store))
+}
+
+fn v1_frame_admitted(frame: &serde_json::Value, has_session_store: bool) -> bool {
+    let (topic, data) = extract_topic_and_data(frame);
+    if topic == "tools.changed" {
+        return data
+            .and_then(|payload| payload.get("scope"))
+            .and_then(serde_json::Value::as_str)
+            == Some("skills");
+    }
+    if topic == "stream.agent_trace" {
+        return has_session_store
+            && matches!(
+                crate::gateway::event_visibility::session_identity_of(
+                    topic,
+                    visibility_payload(frame, data),
+                ),
+                crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
+                    if !id.is_empty()
+            );
+    }
+    V1_EVENT_TOPICS.contains(&topic)
+        || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(|(team_id, kind)| {
+            use aleph_protocol::team_topic::TeamTopicKind;
+            match kind {
+                TeamTopicKind::Message | TeamTopicKind::System | TeamTopicKind::Fanout => true,
+                TeamTopicKind::Task => matches!(
+                    &topic["team.".len() + team_id.len() + ".task.".len()..],
+                    "created"
+                        | "updated"
+                        | "completed"
+                        | "failed"
+                        | "cancelled"
+                        | "waiting_review"
+                        | "skipped"
+                        | "paused"
+                ),
+                TeamTopicKind::Activity => false,
             }
-            if topic == "stream.agent_trace" {
-                return has_session_store
-                    && matches!(
-                        crate::gateway::event_visibility::session_identity_of(
-                            topic,
-                            visibility_payload(&frame, data),
-                        ),
-                        crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
-                            if !id.is_empty()
-                    );
-            }
-            V1_EVENT_TOPICS.contains(&topic)
-                || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(
-                    |(team_id, kind)| {
-                        use aleph_protocol::team_topic::TeamTopicKind;
-                        match kind {
-                            TeamTopicKind::Message
-                            | TeamTopicKind::System
-                            | TeamTopicKind::Fanout => true,
-                            TeamTopicKind::Task => matches!(
-                                &topic["team.".len() + team_id.len() + ".task.".len()..],
-                                "created"
-                                    | "updated"
-                                    | "completed"
-                                    | "failed"
-                                    | "cancelled"
-                                    | "waiting_review"
-                                    | "skipped"
-                                    | "paused"
-                            ),
-                            TeamTopicKind::Activity => false,
-                        }
-                    },
-                )
         })
 }
 
