@@ -134,7 +134,7 @@ Add `--web-only --agent-files` to browse a synthetic persona file, or use `--age
 
 ## Task observation / 任务观察
 
-Add `--observation` to exercise the actual Teams board through Chromium. The fixture writes into the isolated Gateway databases, checks the displayed scoped task and its refresh, exhausts the observation window, and verifies the `resync_required` exchange and cursor-free snapshot at 390 px. / 加 `--observation` 在 Chromium 验证真实任务板、可见范围、游标过期后的重取快照及 390 px 视口。写入仅发生在隔离 Gateway 的夹具数据库。
+Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. The driver filters by task title and checks Core readback and persisted status after Start and Complete. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。
 
 ## Memory Nebula fixtures / 记忆星云夹具
 
