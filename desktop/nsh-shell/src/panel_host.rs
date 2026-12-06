@@ -504,6 +504,9 @@ impl Shared {
         state["durable_layout_storage"] = json!(true);
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
+            if link.client.as_ref().is_some_and(|client| client.hello_workspace_tray()) {
+                state["workspace_tray"] = json!(true);
+            }
         }
         if let Target::Remote(gateway) = &self.target {
             state["endpoint"] = json!(gateway);
@@ -858,7 +861,7 @@ fn hello() -> HelloParams {
             platform: std::env::consts::OS.into(),
             ui_runtime: "nsh".into(),
         },
-        features: vec![Feature::LiveEvents, Feature::ChatTranscript],
+        features: vec![Feature::LiveEvents, Feature::ChatTranscript, Feature::WorkspaceTray],
     }
 }
 

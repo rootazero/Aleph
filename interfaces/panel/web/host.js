@@ -99,7 +99,7 @@ export function helloPayload(id) {
     params: {
       protocol: { major: 1, minor: 0 },
       client: { name: "aleph-panel", version: "0.1.0", platform: "web", ui_runtime: "nsh" },
-      features: ["live_events", "chat_transcript"],
+      features: ["live_events", "chat_transcript", "workspace_tray"],
     },
   });
 }
@@ -279,25 +279,29 @@ export async function createHost(player, env = globalThis) {
   let pageHidden = false;
   const isVisible = () => !pageHidden && env.document?.visibilityState !== "hidden";
   const voice = createVoiceIo(player, env, () => state.state === "connected" && isVisible());
-  async function readArchiveAttachment(data, current) {
+  async function readDownloadChunks(data, current) {
     const chunkSize = 700 * 1024;
     const chunks = [];
     let filename;
     let offset = 0;
     do {
-      const { result } = await rpc({ method: "memory.sessions.preview", params: {
-        session_id: data.session_key, section: "attachment_chunk", attachment_id: data.id, offset,
-      } });
+      const { result } = await rpc(data.source === "tray"
+        ? { method: "artifacts.tray", params: { op: "read", id: data.id, offset } }
+        : { method: "memory.sessions.preview", params: {
+          session_id: data.session_key, section: "attachment_chunk", attachment_id: data.id, offset,
+        } });
       const expected = Math.min(chunkSize, data.size - offset);
+      const encoded = data.source === "tray" && Array.isArray(result?.data) && result.data.every((part) => typeof part === "string")
+        ? result.data.join("") : result?.data;
       if (!current() || result?.size !== data.size || result.offset !== offset ||
           typeof result.filename !== "string" || !result.filename || /[\\/:\x00-\x1f]/.test(result.filename) ||
           (filename !== undefined && filename !== result.filename) ||
-          typeof result.data !== "string" || result.data.length !== Math.ceil(expected / 3) * 4) {
-        throw new Error("Invalid archive download chunk");
+          typeof encoded !== "string" || encoded.length !== Math.ceil(expected / 3) * 4) {
+        throw new Error("Invalid file download chunk");
       }
       filename = result.filename;
-      const bytes = Uint8Array.from(env.atob(result.data), (char) => char.charCodeAt(0));
-      if (bytes.byteLength !== expected) throw new Error("Invalid archive download length");
+      const bytes = Uint8Array.from(env.atob(encoded), (char) => char.charCodeAt(0));
+      if (bytes.byteLength !== expected) throw new Error("Invalid file download length");
       chunks.push(bytes);
       offset += expected;
     } while (offset < data.size);
@@ -307,15 +311,15 @@ export async function createHost(player, env = globalThis) {
   async function downloadArtifact(data) {
     const boundSocket = socket;
     const current = () => state.state === "connected" && socket === boundSocket && isVisible();
-    if (!current() || !data || typeof data.session_key !== "string" || typeof data.id !== "string" ||
+    if (!current() || !data || (data.source !== "tray" && typeof data.session_key !== "string") || typeof data.id !== "string" ||
         !Number.isSafeInteger(data.size) || data.size < 0 || !env.document?.body) {
       return failure(HOST_UNAVAILABLE, "conversation download unavailable");
     }
     try {
       let blob, filename;
-      if (data.source === "archive") {
-        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "archive attachment is too large");
-        ({ blob, filename } = await readArchiveAttachment(data, current));
+      if (data.source === "archive" || data.source === "tray") {
+        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "file is too large");
+        ({ blob, filename } = await readDownloadChunks(data, current));
       } else {
         const response = await env.fetch("/v1/artifacts/download", {
           method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
@@ -370,7 +374,10 @@ export async function createHost(player, env = globalThis) {
 
   const publish = (next) => {
     state = { ...state, ...next };
-    if (state.state !== "connected") delete state.voice_binding;
+    if (state.state !== "connected") {
+      delete state.voice_binding;
+      delete state.workspace_tray;
+    }
     player.hostEvent("aleph.connection", state);
   };
 
@@ -474,7 +481,8 @@ export async function createHost(player, env = globalThis) {
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding });
+      const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding, ...workspaceTray });
       pump();
       return;
     }

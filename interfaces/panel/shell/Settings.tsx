@@ -135,6 +135,7 @@ export function Settings(props: {
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
   onAppearance: (axis: string, value: string) => void;
+  onResetAppearance: () => void;
   onDiffViewMode: (mode: DiffViewMode) => void;
   view: () => PanelView | null;
   onMove: (key: string, forward: boolean) => void;
@@ -285,6 +286,19 @@ export function Settings(props: {
               </View>
             )}
           </Each>
+          <View class={`rounded-(--radius) border border-border bg-card p-3 ${gap()}`}>
+            <Text class="font-semibold text-foreground">{props.chinese() ? "外观预览" : "Appearance preview"}</Text>
+            <View class={`flex-row flex-wrap ${gap()}`}>
+              <View class="rounded-(--radius) bg-primary px-3 py-2"><Text class="text-primary-foreground">{props.chinese() ? "主要操作" : "Primary action"}</Text></View>
+              <View class="rounded-(--radius) border border-border bg-muted px-3 py-2"><Text>{props.chinese() ? "次要操作" : "Secondary action"}</Text></View>
+              <View class="rounded-full bg-muted px-3 py-2"><Text class="text-primary">{props.chinese() ? "标签" : "Tag"}</Text></View>
+            </View>
+            <Input accessibilityLabel={props.chinese() ? "输入预览" : "Input preview"}
+              placeholder={props.chinese() ? "在此输入以预览" : "Type to preview"} />
+            <Button class="self-start" onPress={props.onResetAppearance}>
+              <Text>{props.chinese() ? "恢复默认外观" : "Reset appearance"}</Text>
+            </Button>
+          </View>
           <View class={gap()}>
             <Text class="text-muted-foreground">Chat diff layout</Text>
             <View class={`flex-row flex-wrap ${gap()}`}>

@@ -1,7 +1,7 @@
 import { batch, cleanup, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
-import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
+import { RESOURCE_NOT_FOUND, RpcError, type ObservationPosition, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTaskActivity } from "./TeamTaskActivity";
 import { TeamTaskCreate } from "./TeamTaskCreate";
@@ -18,7 +18,7 @@ type Observation =
   | { status: "unchanged"; cursor: string }
   | { status: "resync_required" | "unavailable" };
 
-export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam?: Team }) {
   const sdk = props.sdk;
   const teams = signal<Team[] | null>(null);
   const selected = signal<Team | null>(null);
@@ -39,6 +39,14 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
   let reading = false;
   let pending = false;
   let checking: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  let localPosition: ObservationPosition | null = null;
+  const active = () => !disposed && sdk.active();
+  const observationPosition = () => props.scopedTeam ? localPosition : sdk.observationPosition();
+  const rememberObservation = (position: ObservationPosition | null) => {
+    if (props.scopedTeam) localPosition = position;
+    else sdk.rememberObservation(position);
+  };
 
   function open(team: Team | null) {
     if (selected()?.id === team?.id) return;
@@ -52,7 +60,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
       truncated.set(false);
       error.set(null);
     });
-    if (!team || sdk.observationPosition()?.target !== team.id) sdk.rememberObservation(null);
+    if (!team || observationPosition()?.target !== team.id) rememberObservation(null);
     clearTimeout(checking);
     if (team) void loadBoard();
   }
@@ -68,7 +76,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   async function changeTaskStatus() {
     const task = activeTask();
-    if (!task || !sdk.active() || changingTask()) return;
+    if (!task || !active() || changingTask()) return;
     const method = task.status === "paused" ? "teams.task.resume" :
       PAUSABLE_TASK_STATUSES.has(task.status) ? "teams.task.pause" : null;
     const attempted = taskMutation();
@@ -78,7 +86,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
     changingTask.set(true);
     taskError.set(null);
     const team = selected();
-    const current = () => sdk.active() && taskMutation() === request && activeTaskId() === request.taskId;
+    const current = () => active() && taskMutation() === request && activeTaskId() === request.taskId;
     try {
       const reply = await sdk.invoke(request.method, {
         task_id: request.taskId, idempotency_key: request.key,
@@ -89,12 +97,12 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
       if (!valid) throw new Error("Invalid task status response.");
       taskMutation.set(null);
       boardGeneration += 1;
-      sdk.rememberObservation(null);
+      rememberObservation(null);
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
         boardGeneration += 1;
-        sdk.rememberObservation(null);
+        rememberObservation(null);
         batch(() => {
           selectTask(null);
           tasks.set(null);
@@ -104,7 +112,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
         taskError.set("Task status change could not be confirmed.");
       }
     } finally {
-      if (sdk.active() && selected() === team) void loadBoard();
+      if (active() && selected() === team) void loadBoard();
     }
   }
 
@@ -119,7 +127,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   async function loadTeams() {
     const generation = ++directoryGeneration;
-    const current = () => sdk.active() && generation === directoryGeneration;
+    const current = () => active() && generation === directoryGeneration;
     try {
       const reply = await sdk.invoke("teams.list") as { teams?: Team[] };
       if (!current()) return;
@@ -141,7 +149,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   async function loadBoard() {
     const team = selected();
-    if (!team) return;
+    if (!team || !active()) return;
     clearTimeout(checking);
     if (reading) {
       pending = true;
@@ -149,8 +157,8 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
     }
     reading = true;
     const generation = boardGeneration;
-    const current = () => sdk.active() && selected() === team && generation === boardGeneration;
-    const position = sdk.observationPosition();
+    const current = () => active() && selected() === team && generation === boardGeneration;
+    const position = observationPosition();
     const cursor = position?.target === team.id ? position.cursor : null;
     const read = async (after: string | null) => {
       const reply = await sdk.invoke("teams.list_tasks", {
@@ -163,7 +171,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
       let board = await read(cursor);
       if (!current()) return;
       if (cursor && (board?.status === "resync_required" || (board?.status === "unchanged" && tasks() === null))) {
-        sdk.rememberObservation(null);
+        rememberObservation(null);
         tasks.set(null);
         board = await read(null);
         if (!current()) return;
@@ -175,7 +183,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
           (board.status === "snapshot" ? !Array.isArray(board.tasks) : tasks() === null)) {
         throw new Error("Unable to read task status.");
       }
-      sdk.rememberObservation({ target: team.id, cursor: board.cursor });
+      rememberObservation({ target: team.id, cursor: board.cursor });
       batch(() => {
         if (board.status === "snapshot") {
           tasks.set(board.tasks);
@@ -208,22 +216,28 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
       reading = false;
       if (pending) {
         pending = false;
-        if (sdk.active()) void loadBoard();
+        if (active()) void loadBoard();
       } else if (current()) {
         checking = setTimeout(() => void loadBoard(), BOARD_CHECK_MS);
       }
     }
   }
 
-  sdk.on("team.", (event) => {
+  const stopTeamEvents = sdk.on("team.", (event) => {
     const team = selected();
     if (team && event.topic.startsWith(`team.${team.id}.task.`)) void loadBoard();
   });
-  sdk.on("connection.", (event) => {
+  const stopConnectionEvents = sdk.on("connection.", (event) => {
     if (event.topic === "connection.stale" || event.topic === "connection.warning") void loadBoard();
   });
-  cleanup(() => clearTimeout(checking));
-  void loadTeams();
+  cleanup(() => {
+    disposed = true;
+    clearTimeout(checking);
+    stopConnectionEvents();
+    stopTeamEvents();
+  });
+  if (props.scopedTeam) open(props.scopedTeam);
+  else void loadTeams();
 
   return (
     <View class={PANEL_PAGE_BODY}>
@@ -252,7 +266,9 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
           <If when={creatingTask()} else={
             <View class="flex-1 gap-3">
               <View class="flex-row flex-wrap items-center gap-2">
-                <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
+                  <If when={!props.scopedTeam}>
+                    <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
+                  </If>
                 <Text class="flex-1 text-foreground">{selectedName()}</Text>
                 <Button onPress={() => {
                   selectTask(null);

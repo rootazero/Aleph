@@ -721,6 +721,11 @@ impl PanelModel {
         save_artifact(session_key, id, ArtifactSource::Archive).await
     }
 
+    /// Save a private tray item through the native save dialog.
+    pub async fn save_native_tray_item(id: String) -> Result<bool, String> {
+        save_artifact(String::new(), id, ArtifactSource::Tray).await
+    }
+
     /// Explain the Gateway policy for transcripts after an unbind.
     pub fn project_channel_unbind_notice() -> String {
         aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()
@@ -965,6 +970,13 @@ impl PanelModel {
     pub fn set_appearance(stored: String, axis: String, value: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
+    }
+
+    /// Restore appearance defaults while retaining the other device preferences.
+    pub fn reset_appearance(stored: String) -> String {
+        let mut prefs = stored_prefs(&stored);
+        prefs.appearance = Default::default();
+        prefs.to_json()
     }
 
     /// Set the local Chat diff layout. An unknown layout leaves storage untouched.

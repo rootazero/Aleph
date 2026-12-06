@@ -1204,6 +1204,13 @@ test("settings appearance keeps Glass and material independent", async () => {
   await web.press("label:Material aurora");
   await web.waitFor("Light ✓");
   expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+  await web.waitFor("Appearance preview");
+  await web.press("label:Chat diff layout unified");
+  await web.press("Reset appearance");
+  await web.waitFor("System ✓");
+  const reset = JSON.parse((await web.storage())[PREFS_KEY]);
+  expect(reset.appearance?.material).toBe(undefined);
+  expect(reset.diffViewMode).toBe("unified");
 });
 
 test("theme picker and Appearance apply one Panel theme", async () => {
@@ -2336,6 +2343,8 @@ test("Gateway memory saves current compression and decay settings without replac
     enabled: true,
     compression: { turn_threshold: 20, background_interval_seconds: 3600 },
     memory_decay: { half_life_days: 45, min_strength: 0.1, protected_types: ["preference"] },
+    dreaming: { enabled: false, window_start_local: "02:00", window_end_local: "05:00", max_duration_seconds: 300 },
+    retrieval_scoring: { recency_enabled: true, mmr_lambda: 0.7 },
     embedding: { providers: [{ name: "preserve-me" }] },
   };
   const updates: unknown[] = [];
@@ -2345,9 +2354,14 @@ test("Gateway memory saves current compression and decay settings without replac
     "memory_config.summary": () => ({ enabled: true }),
     "memory_config.update": (params) => {
       updates.push(params);
-      const patch = params as { compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay> };
+      const patch = params as {
+        compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay>;
+        dreaming: Partial<typeof memory.dreaming>; retrieval_scoring: Partial<typeof memory.retrieval_scoring>;
+      };
       Object.assign(memory.compression, patch.compression);
       Object.assign(memory.memory_decay, patch.memory_decay);
+      Object.assign(memory.dreaming, patch.dreaming);
+      Object.assign(memory.retrieval_scoring, patch.retrieval_scoring);
       return { success: true };
     },
   }) } });
@@ -2359,12 +2373,22 @@ test("Gateway memory saves current compression and decay settings without replac
   await app.type("label:Compression turn threshold", "25");
   await app.clear("label:Memory decay half-life (days)");
   await app.type("label:Memory decay half-life (days)", "60");
+  await app.clear("label:Protected memory categories");
+  await app.type("label:Protected memory categories", "project, preference, project");
+  await app.press("label:Enable Dreaming");
+  await app.clear("label:Dreaming start (HH:MM)");
+  await app.type("label:Dreaming start (HH:MM)", "03:30");
+  await app.press("label:Score recent memories");
   await app.press("Save memory settings");
   await app.waitFor("Memory settings saved.");
   expect(updates).toEqual([{
     compression: { turn_threshold: 25, background_interval_seconds: 3600 },
-    memory_decay: { half_life_days: 60, min_strength: 0.1 },
+    memory_decay: { half_life_days: 60, min_strength: 0.1, protected_types: ["project", "preference"] },
+    dreaming: { enabled: true, window_start_local: "03:30" },
+    retrieval_scoring: { recency_enabled: false },
   }]);
+  expect(memory.dreaming.window_end_local).toBe("05:00");
+  expect(memory.retrieval_scoring.mmr_lambda).toBe(0.7);
   expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
   expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
 });
@@ -4267,6 +4291,8 @@ test("desktop team previews only enrich teams from the authorized directory", as
       { id: "foreign", last_message: "Outside the team directory" },
     ] }),
     "teams.chat.history": () => ({ items: [] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "release-cursor", truncated: false,
+      tasks: [{ id: "release-task", subject: "Verify release", status: "pending" }] } }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.waitFor("Release is ready");
@@ -4276,6 +4302,13 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("label:Release team");
   await app.waitFor("label:Message team");
   expect(rpcParams(app, "teams.chat.history")).toEqual([{ team_id: "team-1" }]);
+  await app.setViewport(1440, 844);
+  await app.press("Team tasks");
+  await app.waitFor("label:Open task Verify release");
+  expect(app.shows("label:Message team")).toBe(true);
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
+  await app.press("label:Close team tasks");
+  expect(app.shows("label:Open task Verify release")).toBe(false);
 });
 
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
@@ -5087,6 +5120,32 @@ test("conversation file previews render Markdown and preserve literal text", asy
   expect(app.shows("text:" + content)).toBe(false);
 });
 
+test("Chat pins a session artifact and attaches the retained bytes from its tray", async () => {
+  const item = { id: "pinned-file", filename: "release.md", mime_type: "text/markdown", size: 3 };
+  const { handlers } = chatGateway({
+    "artifacts.summary": () => ({ session_key: "s-1", items: [{ ...item, id: "notes", text_preview: true }] }),
+    "artifacts.tray": (params) => {
+      switch ((params as { op: string }).op) {
+        case "pin_artifact": return { item };
+        case "list": return { items: [item] };
+        case "read": return { filename: item.filename, size: item.size, offset: 0, data: ["YWJj"] };
+        default: throw new Error("Unexpected tray operation");
+      }
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, workspace_tray: true });
+  const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
+  await app.press("label:Open conversation files");
+  await app.press("label:Pin release.md");
+  await app.press("label:Attach release.md");
+  await app.waitFor("label:Remove release.md");
+  expect(rpcParams(app, "artifacts.tray")).toEqual([
+    { op: "pin_artifact", session_key: "s-1", id: "notes" },
+    { op: "list" }, { op: "read", id: "pinned-file", offset: 0 },
+  ]);
+});
+
 test("project chat reopens its bound workspace and opens a published document on demand", async () => {
   const root = "/projects/release";
   const url = "/artifact/report?cap=test-token";
@@ -5402,6 +5461,9 @@ test("Chat renders the restored, live and settled session plan", async () => {
     "chat.history": () => ({ session_key: "s-1", plan, messages: [{ role: "assistant", content: answer }] }),
   });
   const app = await openChat(handlers);
+  await app.press("Activity");
+  await app.waitFor("Pending · Check the diff");
+  await app.press("label:Close workspace");
   await app.press("label:Show plan");
   await app.waitFor("Pending · Check the diff");
   await app.type("label:Message", "Verify the release");
@@ -5779,6 +5841,8 @@ test("Chat resolves only a current approval using Core’s offered decisions", a
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
   });
   const app = await openChat(handlers);
+  await app.waitFor("Fixture action");
+  await app.press("Waiting for approval");
   await app.waitFor("Fixture action");
   expect(app.texts()).not.toContain("Foreign action");
   expect(app.texts()).not.toContain("Allow once");

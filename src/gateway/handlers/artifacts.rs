@@ -32,6 +32,9 @@ use super::super::protocol::{
 use super::super::router::SessionKey;
 use super::parse_params;
 
+mod tray;
+pub use tray::handle_workspace_tray;
+
 /// Largest slice of a text artifact returned as a preview.
 ///
 /// Matches `fs.read_file`'s ceiling: both feed the same reading pane, and a
