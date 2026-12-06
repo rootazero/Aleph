@@ -39,7 +39,7 @@ export function NebulaCanvas(props: {
   let fittedWindow: string | undefined;
   let drag: DragState | null = null;
   let pinch: { center: Point; distance: number } | null = null;
-  let middlePointer: Point | null = null;
+  let mousePointer: Point | null = null;
   let drawn: ProjectedPoint[] = [];
   let lastFocusRevision: number | null = null;
 
@@ -52,10 +52,11 @@ export function NebulaCanvas(props: {
   function focus(index: number) {
     const { width, height } = frame;
     const point = props.scene.points[index];
-    if (!point || width <= 0 || height <= 0) return;
+    if (!point || width <= 0 || height <= 0) return false;
     const next = { ...camera(), scale: Math.max(camera().scale, 1), x: 0, y: 0 };
     const [projected] = projectScene([point], next);
     camera.set({ ...next, x: width / 2 - projected.x, y: height / 2 - projected.y });
+    return true;
   }
 
   function setFrame(width: number, height: number) {
@@ -152,16 +153,13 @@ export function NebulaCanvas(props: {
         onResponderRelease={release}
         onResponderTerminate={cancelGesture}
         onMouseMove={(event) => {
-          if (event.pressedButton !== "middle") {
-            middlePointer = null;
-            return;
-          }
           const point: Point = [event.position.x, event.position.y];
-          if (middlePointer) camera.set(panBy(camera(), point[0] - middlePointer[0], point[1] - middlePointer[1]));
-          middlePointer = point;
+          if (event.pressedButton === "middle" && mousePointer) {
+            camera.set(panBy(camera(), point[0] - mousePointer[0], point[1] - mousePointer[1]));
+          }
+          mousePointer = point;
         }}
-        onMouseLeave={() => { middlePointer = null; }}
-        onMouseUp={() => { middlePointer = null; }}
+        onMouseLeave={() => { mousePointer = null; }}
         onWheel={(event) => {
           const unit = event.deltaMode === "lines" ? 16 : 1;
           if (event.delta.y) zoom(Math.exp(-event.delta.y * unit * 0.01), [event.position.x, event.position.y]);
@@ -173,12 +171,12 @@ export function NebulaCanvas(props: {
           zoom(1 + event.delta, [event.position.x, event.position.y]);
         }}
         draw={(cx, { width, height }) => {
+          if (width <= 0 || height <= 0) return;
           setFrame(width, height);
           const selected = props.selected();
           const request = props.focusRequest?.() ?? null;
-          if (request && request.revision !== lastFocusRevision) {
+          if (request && request.revision !== lastFocusRevision && focus(request.index)) {
             lastFocusRevision = request.revision;
-            focus(request.index);
           }
           const orientation = camera();
           const points = projectScene(props.scene.points, orientation);

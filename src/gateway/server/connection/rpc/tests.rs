@@ -1003,6 +1003,15 @@ async fn checked_graph_writes_require_a_bound_caller_and_key() {
             let hits = hits.clone();
             Box::pin(async move {
                 let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                let params = req.params.unwrap();
+                if params["idempotency_key"] == "partial" {
+                    return JsonRpcResponse::error_with_data(
+                        req.id,
+                        INTERNAL_ERROR,
+                        "Note changed on disk. Index reconciliation is required.",
+                        json!({"reconciliation_required": true, "address": params["address"]}),
+                    );
+                }
                 JsonRpcResponse::success(req.id, json!({"hit": hit}))
             })
         }
@@ -1059,12 +1068,29 @@ async fn checked_graph_writes_require_a_bound_caller_and_key() {
     ) else {
         panic!("expected a new slot");
     };
-    slot.complete(json!({"hit": 99}));
+    slot.complete(json!(JsonRpcResponse::success(
+        serde_json::Value::Null,
+        json!({"hit": 99}),
+    )));
     assert_eq!(
         invoke(&executor, &bound, foreign).await["error"]["code"],
         RESOURCE_NOT_FOUND
     );
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    let partial_request = |id| {
+        let mut request = request(id);
+        let params = request.params.as_mut().unwrap();
+        params["action"] = json!({"type": "delete"});
+        params["idempotency_key"] = json!("partial");
+        request
+    };
+    let applied = invoke(&executor, &bound, partial_request(7)).await;
+    let replay = invoke(&executor, &bound, partial_request(8)).await;
+    assert_eq!(applied["error"]["data"]["reconciliation_required"], true);
+    assert_eq!(replay["error"], applied["error"]);
+    assert_eq!(replay["id"], 8);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
