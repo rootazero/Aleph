@@ -220,20 +220,23 @@ test("legacy handoff rejection reaches pairing; a live cookie conflict retries t
 
 test("first_frame_is_hello", async () => {
   const { player, env, events, socket } = harness();
-  await createHost(player, env);
+  const host = await createHost(player, env);
   assert.equal(socket().url, "wss://aleph.test:18790/v1/ws");
   assert.equal(socket().protocol, "aleph.protocol.v1");
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript");
+  expected.params.features.push("chat_transcript", "workspace_tray");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
-  socket().reply(hello());
+  socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
-    data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false, voice_binding: "web-v1-x" },
+    data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
+      voice_binding: "web-v1-x", workspace_tray: true },
   });
+  socket().close();
+  assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
 });
 
 test("conversation download saves the returned file only on the current connection", async () => {

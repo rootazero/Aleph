@@ -14,7 +14,9 @@ export type CapabilityWriteResult =
   | { kind: "rejected"; error: string; conflict: boolean }
   | { kind: "confirmed"; receipt: CapabilitySettingReceipt };
 
-export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean = () => true, observeChanges = true) {
+export function createCapabilitySettings(
+  sdk: PanelSdk, canLoad: () => boolean = () => true, observeChanges = true, observeGroups = false,
+) {
   const items = signal<CapabilitySetting[]>([]);
   const loading = signal(true);
   const loadError = signal("");
@@ -32,6 +34,7 @@ export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean =
       return false;
     }
     const request = ++revision;
+    if (loadError()) loading.set(true);
     try {
       const result = await capabilitySettings(sdk);
       if (!active() || request !== revision) return false;
@@ -83,10 +86,12 @@ export function createCapabilitySettings(sdk: PanelSdk, canLoad: () => boolean =
   };
   const unsubscribe = observeChanges ? sdk.on("config.changed", () => void refresh()) : undefined;
   const unsubscribeStale = observeChanges ? sdk.on("connection.stale", () => void refresh()) : undefined;
+  const unsubscribeGroup = observeGroups ? sdk.on("capability.group.changed", () => void refresh()) : undefined;
   cleanup(() => {
     mounted = false;
     unsubscribe?.();
     unsubscribeStale?.();
+    unsubscribeGroup?.();
   });
   void refresh();
   return { items, loading, loadError, unsupported, writing, notice, refresh, set };

@@ -43,7 +43,7 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
-  constructor(readonly message: string) {}
+  constructor(readonly message: string, readonly code = -32000) {}
 }
 
 function gateway(answers: Answers = {}) {
@@ -69,7 +69,7 @@ function gateway(answers: Answers = {}) {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       const result = await answer(call.params);
-      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      if (result instanceof FixtureRefusal) return { error: { code: result.code, message: result.message } };
       return { result };
     },
   };
@@ -1190,6 +1190,104 @@ test("General ignores a delayed startup language from a replaced connection", as
   await app.waitFor("简体中文 ✓");
 });
 
+const startingPolicies = {
+  exec_tier: "auto", tiers: ["ask", "auto", "full"].map(id => ({ id })),
+  mode: "chat", modes: ["chat", "work", "code", "design"].map(id => ({ id })),
+  default: "ask", overrides: { read_file: "ask", hidden_tool: "deny" },
+};
+
+function policyGateway(answers: Answers = {}) {
+  return gateway({
+    "config.get_tool_permissions": () => startingPolicies,
+    "agents.tools_schema": () => ({ groups: [{ name: "Files", tools: [
+      { name: "read_file", description: "Read a file" },
+      { name: "write_file", description: "Write a file" },
+    ] }] }),
+    "exec.grants.list": () => ({ grants: [] }),
+    ...answers,
+  });
+}
+
+async function openPolicies(handlers: ReturnType<typeof gateway>) {
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  return app;
+}
+
+const policyUpdate = "config.update_tool_permissions";
+
+test("Policies group editing keeps off-catalog explicit overrides", async () => {
+  let refuse = true;
+  const app = await openPolicies(policyGateway({
+    [policyUpdate]: params => refuse ? new FixtureRefusal("Policy save refused") : { ...startingPolicies, ...(params as object) },
+  }));
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Files: Allow all");
+  await app.waitFor("write_file: Allow (override)");
+  await app.press("label:Files: Inherit all");
+  await app.waitFor("read_file: Ask (inherited)");
+  await app.press("label:Files: Deny all");
+  await app.waitFor("write_file: Deny (override)");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policy save refused");
+  expect(app.shows("write_file: Deny (override)")).toBe(true);
+  refuse = false;
+  await app.press("label:read_file ask");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policies saved.");
+  const changes = rpcParams(app, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([
+    { default: "ask", overrides: { read_file: "deny", write_file: "deny", hidden_tool: "deny" } },
+    { default: "ask", overrides: { read_file: "ask", write_file: "deny", hidden_tool: "deny" } },
+  ]);
+});
+
+test("Policies reset restores last loaded defaults and overrides", async () => {
+  const app = await openPolicies(policyGateway());
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Default deny");
+  await app.waitFor("write_file: Deny (inherited)");
+  await app.press("label:Files: Allow all");
+  await app.press("label:Reset tool permissions");
+  await app.waitFor("write_file: Ask (inherited)");
+  expect(app.shows("read_file: Ask (override)")).toBe(true);
+  expect(rpcCalls(app, policyUpdate)).toBe(0);
+});
+
+test("Policies Full tier requires confirmation and members cannot change presets", async () => {
+  const admin = await openPolicies(policyGateway({
+    [policyUpdate]: params => ({ ...startingPolicies, ...(params as object) }),
+  }));
+  await admin.press("label:Tier Full access");
+  await admin.waitFor("Apply the Full execution tier?");
+  expect(rpcCalls(admin, policyUpdate)).toBe(0);
+  await admin.press("label:Cancel tier change");
+  await admin.press("label:Tier Full access");
+  await admin.press("label:Confirm Full tier");
+  await admin.waitFor("Policies saved.");
+  await admin.press("label:Mode Work");
+  await admin.waitFor("Policies saved.");
+  const changes = rpcParams(admin, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([{ exec_tier: "full" }, { mode: "work" }]);
+
+  const member = await openPolicies(policyGateway({
+    "config.get_tool_permissions": () => ({ ...startingPolicies, default: undefined, overrides: undefined }),
+  }));
+  await member.waitFor("Only administrators can change policies.");
+  await member.waitFor("Chat · Current");
+  expect(member.shows("label:Save tool permissions")).toBe(false);
+  expect(member.shows("label:Tier Full access")).toBe(false);
+  expect(rpcCalls(member, "agents.tools_schema")).toBe(0);
+  expect(rpcCalls(member, policyUpdate)).toBe(0);
+});
+
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
   let refused = true;
   let grants = [{
@@ -1234,6 +1332,206 @@ test("settings policies refreshes standing grants after confirmed revocation", a
     fingerprint: "grant-bash-01", scope: "always",
   }]);
   expect(rpcCalls(app, "exec.grants.list")).toBe(2);
+});
+
+const securityGet = "security_config.get";
+const securityUpdate = "security_config.update";
+const rateBucket = { max_requests: 20, window_secs: 60, burst_allow: 5 };
+const initialSecurity = {
+  revision: "rev-1",
+  network_access: "localhost",
+  ssrf_enabled: true,
+  ssrf_allow_private_network: false,
+  ssrf_max_redirects: 5,
+  ssrf_allowed_hosts: ["internal.example"],
+  ssrf_blocked_hosts: ["blocked.example"],
+  shell_security: { enable_custom_patterns: true, custom_blocked: [
+    { pattern: "^legacy-a" }, { pattern: "^legacy-b", reason: "Keep this row" },
+  ] },
+  custom_pii_rules: [],
+  secrets_protection: {},
+  sandbox_rate_limit: { enabled: true, read: rateBucket, write: rateBucket, dangerous: rateBucket, admin: rateBucket },
+  builtin_pii: { enabled: true, email: true, phone: false, id_card: true, bank_card: false },
+};
+
+async function openSecurity(answers: Answers, options: Partial<OpenOptions> = {}) {
+  const app = await openPanel({ ...options, host: { handlers: gateway({ [securityGet]: () => initialSecurity, ...answers }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("label:Save security settings");
+  return app;
+}
+
+test("Security form edits rule rows, limits, and built-in PII in one save", async () => {
+  const app = await openSecurity({ [securityUpdate]: () => ({ needs_restart: true }) });
+  await app.press("label:Remove blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("^legacy-b");
+  await app.press("label:Add blocked rule");
+  await app.type("label:Blocked rule 2 pattern", "^sample-one");
+  await app.press("label:Add dangerous rule");
+  await app.type("label:Dangerous rule 1 pattern", "^sample-two");
+  await app.type("label:Dangerous rule 1 reason", "Sample confirmation");
+  await app.press("label:Add virtual key");
+  await app.type("label:Virtual key 1 alias", "sample-alias");
+  await app.type("label:Virtual key 1 secret name", "SAMPLE_KEY");
+  await app.press("label:Add leak pattern");
+  await app.type("label:Leak pattern 1 name", "Fixture");
+  await app.type("label:Leak pattern 1 pattern", "sample_[a-z]+");
+  for (const [bucket, label, value] of [
+    ["Read", "max requests", "21"], ["Write", "window seconds", "61"],
+    ["Dangerous", "burst allowance", "6"], ["Admin", "max requests", "11"],
+  ]) {
+    await app.clear(`label:${bucket} ${label}`);
+    await app.type(`label:${bucket} ${label}`, value);
+  }
+  await app.press("label:Add custom PII rule");
+  await app.type("label:Custom PII rule 1 name", "Fixture ID");
+  await app.type("label:Custom PII rule 1 pattern", "SAMPLE-[0-9]+");
+  await app.clear("label:Custom PII rule 1 placeholder");
+  await app.type("label:Custom PII rule 1 placeholder", "[FIXTURE]");
+  await app.press("label:Custom PII rule 1 severity");
+  await app.press("label:High");
+  await app.press("label:Custom PII rule 1 action");
+  await app.press("label:Warn");
+  await app.press("label:Enable phone detection");
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings saved. Restart the Gateway to apply all changes.");
+  const [{ idempotency_key, ...request }] = rpcParams(app, securityUpdate);
+  expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(rpcCalls(app, securityUpdate)).toBe(1);
+  const { revision, ...legacy } = initialSecurity;
+  expect(request).toEqual({ ...legacy, expected_revision: revision, builtin_pii: { phone: true },
+    shell_security: { enable_custom_patterns: true,
+      custom_blocked: [{ pattern: "^legacy-b", reason: "Keep this row" }, { pattern: "^sample-one" }],
+      custom_danger: [{ pattern: "^sample-two", reason: "Sample confirmation" }] },
+    secrets_protection: { virtual_keys: [{ alias: "sample-alias", secret_name: "SAMPLE_KEY" }],
+      custom_leak_patterns: [{ name: "Fixture", pattern: "sample_[a-z]+" }] },
+    custom_pii_rules: [{ name: "Fixture ID", pattern: "SAMPLE-[0-9]+", placeholder: "[FIXTURE]", severity: "high", action: "warn" }],
+    sandbox_rate_limit: { enabled: true, read: { ...rateBucket, max_requests: 21 },
+      write: { ...rateBucket, window_secs: 61 }, dangerous: { ...rateBucket, burst_allow: 6 }, admin: { ...rateBucket, max_requests: 11 } },
+  });
+});
+
+test("Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+  let outcome = "regex";
+  const app = await openSecurity({
+    [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
+      : outcome === "reloaded" ? { ...initialSecurity, revision: "rev-2", ssrf_max_redirects: 8 } : initialSecurity,
+    [securityUpdate]: () => {
+      if (outcome === "regex") return new FixtureRefusal("Invalid regex pattern(s): shell blocked rule 1", -32602);
+      if (outcome === "conflict") return new FixtureRefusal("Security settings changed since they were loaded", -32031);
+      outcome = "committed";
+      return { needs_restart: false };
+    },
+  });
+  expect(app.enabled("label:Save security settings")).toBe(false);
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "256");
+  await app.press("label:Save security settings");
+  await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "7");
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "9007199254740992");
+  await app.press("label:Save security settings");
+  await app.waitFor("Read window seconds must be a whole number from 0 to 9007199254740991.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "60");
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "[");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("[");
+  expect(app.value("label:Maximum redirects")).toBe("7");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  const [first, retry] = rpcParams(app, securityUpdate);
+  expect(typeof first?.idempotency_key).toBe("string");
+  expect(retry?.idempotency_key).toBe(first?.idempotency_key);
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "safe-pattern");
+  outcome = "conflict";
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings changed since they were loaded");
+  expect(rpcParams(app, securityUpdate).at(-1)?.idempotency_key).not.toBe(first?.idempotency_key);
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("safe-pattern");
+  outcome = "reloaded";
+  await app.press("label:Reload security settings and discard draft");
+  await app.waitUntil(() => app.value("label:Maximum redirects") === "8");
+  await app.press("label:Use all networks");
+  await app.press("label:Save security settings");
+  await app.press("label:Cancel access changes");
+  expect(rpcCalls(app, securityUpdate)).toBe(3);
+  await app.press("label:Save security settings");
+  await app.press("label:Confirm access changes");
+  await app.waitFor("Security settings saved. Reload to read the current settings.");
+  expect(rpcCalls(app, securityUpdate)).toBe(4);
+  expect(rpcParams(app, securityUpdate).at(-1)?.expected_revision).toBe("rev-2");
+});
+
+const ticketCreate = "gateway.ticket.create";
+const qrLabel = "label:Pairing QR code";
+const ticketTime = 2_000_000_000_000;
+const pairingUrl = "https://first.example/v1/panel/?ticket=fixture%2Bcode&source=test";
+
+async function createPairingTicket(app: Awaited<ReturnType<typeof openSecurity>>) {
+  await app.press("label:Create pairing ticket");
+  await app.waitFor("label:Copy pairing code");
+}
+
+test("Security pairing QR uses the selected copyable URL", async () => {
+  const longUrl = `https://second.example/v1/panel/?ticket=${"x".repeat(4000)}`;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    [ticketCreate]: () => ({ ticket: "fixture-code", urls: [pairingUrl, longUrl], expires_at: ticketTime + 60_000 }),
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(pairingUrl);
+  await app.press("label:Pairing link");
+  await app.press("label:second.example");
+  await app.waitFor("QR code unavailable for this link.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(longUrl);
+  expect(rpcCalls(app, ticketCreate)).toBe(1);
+});
+
+test("Security hides expired and replaced pairing QR material", async () => {
+  let count = 0;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    "gateway.token.rotate": () => ({ rotated: true }),
+    [ticketCreate]: () => {
+      count++;
+      return { ticket: `fixture-code-${count}`, urls: [pairingUrl], expires_at: ticketTime + (count === 1 ? 3000 : 60_000) };
+    },
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.clock!.runFor(3500);
+  expect(app.shows(qrLabel)).toBe(false);
+  expect(app.shows("fixture-code-1")).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Hide pairing ticket");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.press("label:Rotate Gateway token");
+  await app.press("label:Confirm credential change");
+  await app.waitFor("Gateway token rotated.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "another-fixture-user" });
+  await app.waitUntil(() => !app.shows(qrLabel));
+  expect(app.shows("fixture-code-4")).toBe(false);
 });
 
 test("desktop Settings routes within its own sidebar", async () => {
@@ -1284,15 +1582,15 @@ test("Security edits typed rules and rate limits through the Core save and readb
   await app.press("label:Settings page: Security");
   await app.waitFor("label:Enable custom shell rules");
   await app.press("label:Enable custom shell rules");
-  await app.press("label:Add Blocked shell rule");
-  await app.type("label:Blocked shell rule 1 Pattern", "fixture-command");
-  await app.type("label:Read Maximum requests", "5");
+  await app.press("label:Add blocked rule");
+  await app.type("label:Blocked rule 1 pattern", "fixture-command");
+  await app.type("label:Read max requests", "5");
   await app.press("label:Save security settings");
   await app.waitFor("Security settings saved.");
   expect(rpcCalls(app, "security_config.get")).toBe(2);
-  expect(current.shell_security).toEqual({ enable_custom_patterns: true, custom_blocked: [{ pattern: "fixture-command" }] });
+  expect(current.shell_security).toEqual({ enable_custom_patterns: true, custom_blocked: [{ pattern: "fixture-command" }], custom_danger: [] });
   expect(current.sandbox_rate_limit.read).toEqual({ ...lane, max_requests: 5 });
-  expect(current.secrets_protection).toEqual(initial.secrets_protection);
+  expect(current.secrets_protection).toEqual({ ...initial.secrets_protection, custom_leak_patterns: [] });
 });
 
 test("settings general renders native autostart receipts independently of Gateway", async () => {
@@ -1362,6 +1660,13 @@ test("settings appearance keeps Glass and material independent", async () => {
   await web.press("label:Material aurora");
   await web.waitFor("Light ✓");
   expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+  await web.waitFor("Live preview");
+  await web.press("label:Chat diff layout unified");
+  await web.press("Reset appearance");
+  await web.waitFor("System ✓");
+  const reset = JSON.parse((await web.storage())[PREFS_KEY]);
+  expect(reset.appearance?.material).toBe(undefined);
+  expect(reset.diffViewMode).toBe("unified");
 });
 
 test("theme picker and Appearance apply one Panel theme", async () => {
@@ -1394,12 +1699,21 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
     "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
   } } });
   await app.press("label:Open Chat");
+  await app.setViewport(1320, 844);
   await app.waitFor("Open Canvas library");
   await app.press("Open Canvas library");
   await app.waitFor("label:Open canvas HTML fixture");
   await app.press("label:Open canvas HTML fixture");
   await app.waitFor("Open Canvas HTML in browser");
   expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
+  const canvasReads = rpcCalls(app, "canvas.get");
+  await app.press("label:Close Canvas library");
+  await app.press("Open Canvas library");
+  await app.setViewport(390, 844);
+  await app.waitFor("Open Canvas HTML in browser");
+  await app.setViewport(1320, 844);
+  await app.waitFor("Open Canvas HTML in browser");
+  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads);
   expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
   expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
@@ -2105,15 +2419,120 @@ test("Gateway ACP edits canonical preset values and blocks a changed draft", asy
   expect(app.shows("This harness changed in Gateway. Review the current configuration before saving.")).toBe(false);
 });
 
-test("Gateway Browser reports live driver runtime availability", async () => {
+const browserSettings = {
+  default_driver: "managed", headless: true, devtools_profile: "managed",
+  block_private: true, blocked_domains: [], allowed_domains: [], nav_timeout_secs: 30, action_timeout_secs: 15,
+  block_secrets_in_url: true, block_secrets_in_input: true, redact_secrets_in_content: true,
+};
+
+async function openBrowserSettings(answers: Answers) {
   const app = await openPanel({ host: { handlers: gateway({
     "capabilities.settings.list": () => ({ items: [] }),
-    "browser_config.get": () => ({ default_driver: "managed", headless: true, devtools_profile: "managed",
-      block_private: true, blocked_domains: [], allowed_domains: [], nav_timeout_secs: 30, action_timeout_secs: 15 }),
+    "browser_config.get": () => browserSettings,
     "runtimes.list": () => ({ runtimes: [] }),
+    ...answers,
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Browser");
+  await app.waitFor("label:Navigation timeout");
+  return app;
+}
+
+test("Gateway Browser reads on entry and opens the shared runtime workspace", async () => {
+  const app = await openBrowserSettings({
+    "runtimes.list": () => ({ runtimes: [
+      { name: "fnm", status: "missing", supported_on_current_os: false },
+      { name: "node", status: "ready", supported_on_current_os: true },
+      { name: "playwright-cli", status: "ready", supported_on_current_os: true },
+    ] }),
+  });
+  await app.waitFor("text:Browser runtimes unsupported on this Gateway: fnm");
+  expect(rpcCalls(app, "browser_config.get")).toBe(1);
+  expect(rpcCalls(app, "runtimes.list")).toBe(1);
+  await app.press("Open Runtimes");
+  await app.waitFor("label:Navigation timeout", { state: "gone" });
+  await app.waitUntil(() => rpcCalls(app, "runtimes.list") === 2);
+});
+
+test("Gateway Browser validates and saves independent field drafts", async () => {
+  let acceptDriver!: (value: unknown) => void;
+  let startDriver!: () => void;
+  const driverReceipt = new Promise((resolve) => { acceptDriver = resolve; });
+  const driverStarted = new Promise<void>((resolve) => { startDriver = resolve; });
+  const app = await openBrowserSettings({
+    "browser_config.get": () => ({ ...browserSettings, action_timeout_secs: 4 }),
+    "browser_config.update": (raw) => {
+      const { patch } = raw as { patch: Record<string, unknown> };
+      if (patch.default_driver === "cdp") {
+        startDriver();
+        return driverReceipt;
+      }
+      if (patch.devtools_profile === "user") return new FixtureRefusal("Fixture profile refused");
+      return { success: true, reload_impact: { kind: "live" } };
+    },
+  });
+  const timeout = "label:Navigation timeout";
+  await app.clear(timeout);
+  await app.type(timeout, "0");
+  await app.submit(timeout);
+  await app.waitFor("Enter a whole number of seconds between 5 and 300.");
+  expect(rpcCalls(app, "browser_config.update")).toBe(0);
+  const pressDriver = app.press("label:Aleph CDP (obscura)");
+  try {
+    await driverStarted;
+    const action = "label:Action timeout";
+    await app.type(action, "3");
+    await app.submit(action);
+    await app.waitFor("Saved.");
+    await app.press("label:Your Chrome");
+    await app.waitFor("Save refused. Fixture profile refused");
+    expect(app.accessibility("label:Your Chrome")?.checked).toBe("false");
+    expect(app.accessibility("label:Isolated Instance")?.checked).toBe("true");
+  } finally {
+    acceptDriver({ success: true, reload_impact: { kind: "restart" }, provider: { error: "Fixture runtime application unconfirmed" } });
+    await pressDriver;
+  }
+  await app.waitFor("Saved. Browser provider: Fixture runtime application unconfirmed");
+  const writes = rpcParams(app, "browser_config.update");
+  expect(writes.map(({ patch }) => patch)).toEqual([
+    { default_driver: "cdp" }, { action_timeout_secs: 43 }, { devtools_profile: "user" },
+  ]);
+  expect(writes.every(({ idempotency_key }) => typeof idempotency_key === "string" && idempotency_key.length > 0)).toBe(true);
+  expect(rpcCalls(app, "browser_config.get")).toBe(1);
+});
+
+test("Gateway Browser reads before retrying an unconfirmed write with the original key", async () => {
+  let attempts = 0;
+  let reads = 0;
+  let currentTimeout = 15;
+  const app = await openBrowserSettings({
+    "browser_config.get": () => ++reads === 3 ? new FixtureRefusal("Post-retry fixture read failed")
+      : { ...browserSettings, action_timeout_secs: currentTimeout },
+    "browser_config.update": () => ++attempts === 1 ? null : { success: true, reload_impact: { kind: "live" } },
+  });
+  const timeout = "label:Action timeout";
+  await app.clear(timeout);
+  await app.type(timeout, "32");
+  await app.submit(timeout);
+  await app.waitFor("The Gateway still reports a different value.");
+  expect(rpcCalls(app, "browser_config.update")).toBe(1);
+  expect(rpcCalls(app, "browser_config.get")).toBe(2);
+  currentTimeout = 32;
+  await app.press("Retry save");
+  await app.waitFor("The save outcome is unknown.");
+  expect(app.shows("text:Saved.")).toBe(false);
+  await app.press("Check again");
+  await app.waitFor("Readback confirmed the change was saved.");
+  expect(app.value(timeout)).toBe("32");
+  const writes = rpcParams(app, "browser_config.update");
+  expect(writes).toHaveLength(2);
+  expect(writes[0]?.patch).toEqual({ action_timeout_secs: 32 });
+  expect(writes[1]).toEqual(writes[0]);
+  expect(rpcCalls(app, "browser_config.get")).toBe(4);
+});
+
+test("Gateway Browser reports live driver runtime availability", async () => {
+  const app = await openBrowserSettings({});
   await app.waitFor("text:Browser runtimes unavailable: fnm, node, playwright-cli");
   expect(rpcParams(app, "runtimes.list")).toHaveLength(1);
   expect(app.shows("Browser runtimes are ready.")).toBe(false);
@@ -3010,6 +3429,53 @@ test("Gateway memory uses one activation contract and shows capability group blo
   expect(rpcCalls(app, "memory_config.summary") - overviewReads).toBe(0);
 });
 
+test("Gateway memory saves current compression and decay settings without replacing other memory fields", async () => {
+  const memory = memorySettingsFixture();
+  memory.dreaming.enabled = false;
+  const updates: unknown[] = [];
+
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.get": () => JSON.parse(JSON.stringify(memory)),
+    "memory_config.update": (params) => {
+      updates.push(params);
+      const patch = params as {
+        compression: Partial<typeof memory.compression>; memory_decay: Partial<typeof memory.memory_decay>;
+        dreaming: Partial<typeof memory.dreaming>; retrieval_scoring: Partial<typeof memory.retrieval_scoring>;
+      };
+      Object.assign(memory.compression, patch.compression);
+      Object.assign(memory.memory_decay, patch.memory_decay);
+      Object.assign(memory.dreaming, patch.dreaming);
+      Object.assign(memory.retrieval_scoring, patch.retrieval_scoring);
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Memory");
+  await app.waitFor("Compression turn threshold");
+  await app.clear("label:Compression turn threshold");
+  await app.type("label:Compression turn threshold", "25");
+  await app.clear("label:Memory decay half-life (days)");
+  await app.type("label:Memory decay half-life (days)", "60");
+  await app.clear("label:Protected fact types (comma-separated)");
+  await app.type("label:Protected fact types (comma-separated)", "project, preference, project");
+  await app.press("label:Enable dreaming");
+  await app.clear("label:Dream window start (HH:MM)");
+  await app.type("label:Dream window start (HH:MM)", "03:30");
+  await app.press("label:Boost recent memories");
+  await app.press("Save memory settings");
+  await app.waitFor("Memory settings saved.");
+  expect(updates).toEqual([{
+    compression: { turn_threshold: 25 },
+    memory_decay: { half_life_days: 60, protected_types: ["project", "preference"] },
+    dreaming: { enabled: true, window_start_local: "03:30" },
+    retrieval_scoring: { recency_enabled: false },
+  }]);
+  expect(memory.dreaming.window_end_local).toBe("05:00");
+  expect(memory.retrieval_scoring.mmr_lambda).toBe(0.7);
+  expect(memory.embedding).toEqual({ providers: [{ name: "preserve-me" }] });
+  expect(rpcCalls(app, "memory_config.get")).toBeGreaterThan(1);
+});
+
 test("Gateway memory validates edited values and saves a sparse patch at Core precision", async () => {
   const memory = memorySettingsFixture();
   memory.retrieval_scoring.recency_weight = 1.5;
@@ -3824,12 +4290,15 @@ test("model settings narrow detail preserves its route and dirty input", async (
   expect(app.shows("fixture · Default")).toBe(false);
 });
 
-test("Web capability settings route uses the checkbox receipt and keeps MCP separate", async () => {
+test("Web built-in commands show metadata and save a revision-bound switch", async () => {
   const cron = {
     id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",
     origin: "Aleph", aliases: ["/cron"], configured_enabled: true, effective_enabled: true,
     runtime_state: "available", editable: true, revision: "cron-1",
+    group: "cron", description: "Manage scheduled jobs", param_hint: "<action> [id]",
   };
+  const help = { ...cron, id: "builtin:help", label: "Help", aliases: ["/help"], editable: false,
+    group: undefined, description: "Show available commands", param_hint: undefined };
   const mcp = {
     ...cron, id: "mcp:fixture", kind: "mcp", category: "MCP", label: "MCP fixture",
     origin: "Local", aliases: ["/mcp:fixture"], revision: "mcp-1",
@@ -3839,19 +4308,34 @@ test("Web capability settings route uses the checkbox receipt and keeps MCP sepa
   };
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
-      "capabilities.settings.list": () => ({ items: [cron, mcp] }),
+      "capabilities.settings.list": () => ({ items: [cron, help, mcp] }),
       "capabilities.settings.set": () => ({ item: changed, outcome: "restart_required" }),
     }),
     "aleph.initialRoute": () => ({ settings: "commands" }),
   } } });
   await app.waitFor("Scheduled jobs");
   expect(app.shows("MCP fixture")).toBe(false);
-  await app.press("Scheduled jobs");
+  expect(app.shows("2 commands · 0 disabled")).toBe(true);
+  expect(app.shows("cron (1)")).toBe(true);
+  expect(app.shows("Manage scheduled jobs")).toBe(true);
+  expect(app.shows("<action> [id]")).toBe(true);
+  expect(app.shows("/cron")).toBe(true);
+  expect(app.shows("A recovery command is always available and cannot be switched off.")).toBe(true);
+  await app.type("label:Search built-in commands", "absent");
+  await app.waitFor("No commands match your search.");
+  await app.clear("label:Search built-in commands");
+  await app.type("label:Search built-in commands", "/cron");
+  await app.waitFor("Scheduled jobs");
+  expect(app.shows("Show available commands")).toBe(false);
+  await app.press("label:Scheduled jobs");
   await app.waitFor("Saved. Restart the Gateway to apply this change.");
-  expect(app.shows("Aleph · /cron · restart required · Currently enabled")).toBe(true);
-  const [{ idempotency_key, ...params }] = rpcParams(app, "capabilities.settings.set");
-  expect(typeof idempotency_key).toBe("string");
-  expect(params).toEqual({ id: "builtin:cron_manage", enabled: false, revision: "cron-1" });
+  expect(app.shows("Restart required")).toBe(true);
+  expect(app.shows("2 commands · 1 disabled")).toBe(true);
+  const [write] = rpcParams(app, "capabilities.settings.set");
+  expect(write.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  const { id, enabled, revision } = write;
+  expect({ id, enabled, revision }).toEqual({ id: "builtin:cron_manage", enabled: false, revision: "cron-1" });
+  expect(rpcCalls(app, "capabilities.settings.set")).toBe(1);
   await app.host.send("aleph.route.changed", { settings: "mcp" });
   await app.waitFor("MCP fixture");
   expect(app.shows("Scheduled jobs")).toBe(false);
@@ -4002,24 +4486,80 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
   await app.waitFor("Scheduled jobs");
   const pendingEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
   await app.waitUntil(() => rpcCalls(app, "capabilities.settings.list") === 2);
-  await app.press("Scheduled jobs");
+  await app.press("label:Scheduled jobs");
   await app.waitFor("This setting changed. Review its current value and try again.");
-  await app.waitFor("Aleph · /cron · disabled");
+  await app.waitFor("1 command · 1 disabled");
   completeOldRead({ items: [item] });
   await pendingEvent;
-  await app.press("Scheduled jobs");
+  await app.press("label:Scheduled jobs");
   await app.waitFor("Fixture provider unavailable");
-  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+  const writesSent = rpcParams(app, "capabilities.settings.set");
+  expect(writesSent.map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
     { id: item.id, enabled: false, revision: "cron-1" },
     { id: item.id, enabled: true, revision: "cron-2" },
   ]);
+  expect(writesSent[0].idempotency_key === writesSent[1].idempotency_key).toBe(false);
+});
+
+test("Capability groups show member states and refresh when effects complete", async () => {
+  const terminal = { id: "terminal", native_enabled: true, effective_enabled: true, provider: "terminal", status: "ready", outcome: "applied" };
+  const memory = { id: "memory", native_enabled: false, effective_enabled: false, provider: "memory", status: "off", outcome: "failed", error: "Memory provider refused" };
+  const group = {
+    id: "group:local", kind: "group", category: "capability groups", label: "local", origin: "Aleph", aliases: [],
+    configured_enabled: true, effective_enabled: true, runtime_state: "enabled", editable: true, revision: "g-1", members: [terminal],
+  };
+  const failed = { ...group, id: "group:storage", label: "storage", runtime_state: "failed", effective_enabled: false,
+    blocked_reason: "Storage could not apply", members: [memory] };
+  const starting = { ...group, configured_enabled: false, effective_enabled: false, runtime_state: "pending", revision: "g-2",
+    members: [{ ...terminal, effective_enabled: false, status: "stopping", outcome: "pending" }] };
+  const stopped = { ...starting, runtime_state: "disabled", members: [{ ...starting.members[0], status: "stopped", outcome: "applied" }] };
+  let current = group;
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "capabilities.settings.list": () => ({ items: [current, failed] }),
+      "capabilities.settings.set": () => {
+        current = starting;
+        return { item: current, outcome: "applied", message: "Saved; member transitions are in progress" };
+      },
+    }),
+    "aleph.initialRoute": () => ({ settings: "capability-groups" }),
+  } } });
+  await app.waitFor("terminal · ready");
+  expect(app.shows("Member on")).toBe(true);
+  expect(app.shows("Effective: on")).toBe(true);
+  expect(app.shows("Member off")).toBe(true);
+  expect(app.shows("Effective: off")).toBe(true);
+  expect(app.shows("Storage could not apply")).toBe(true);
+  expect(app.shows("Memory provider refused")).toBe(true);
+  await app.press("label:local");
+  await app.waitFor("Saved; member transitions are in progress");
+  await app.waitFor("terminal · stopping");
+  current = stopped;
+  await app.host.send("aleph.event", { topic: "capability.group.changed", data: { id: "local" } });
+  await app.waitFor("terminal · stopped");
+  const writes = rpcParams(app, "capabilities.settings.set");
+  expect(writes.map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
+    { id: "group:local", enabled: false, revision: "g-1" },
+  ]);
+  expect(writes[0].idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+});
+
+test("Capability groups show an empty state in the Gateway language", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "general_config.get": () => ({ language: "zh-CN" }),
+      "capabilities.settings.list": () => ({ items: [] }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "capability-groups" }),
+  } } });
+  await app.waitFor("尚未配置能力组。");
 });
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
   let pending = [
-    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
-    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
-    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] } },
+    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 },
+    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
+    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
   ];
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
@@ -4038,7 +4578,9 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ overlay: "alerts" });
   await app.press("Allow once");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([{ id: "approval-one", decision: "allow-once" }]);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions).toEqual([{ id: "approval-one", decision: "allow-once", idempotency_key: decisions[0]?.idempotency_key }]);
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
   expect(app.shows("First fixture action")).toBe(false);
   expect(app.shows("Second fixture action")).toBe(true);
   await app.host.send("aleph.route.changed", { overlay: "more" });
@@ -6218,6 +6760,8 @@ test("desktop team previews only enrich teams from the authorized directory", as
       { id: "foreign", last_message: "Outside the team directory" },
     ] }),
     "teams.chat.history": () => ({ items: [] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "release-cursor", truncated: false,
+      tasks: [{ id: "release-task", subject: "Verify release", status: "pending" }] } }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.waitFor("Release is ready");
@@ -6227,6 +6771,13 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("label:Release team");
   await app.waitFor("label:Message team");
   expect(rpcParams(app, "teams.chat.history")).toEqual([{ team_id: "team-1" }]);
+  await app.setViewport(1440, 844);
+  await app.press("Team tasks");
+  await app.waitFor("label:Open task Verify release");
+  expect(app.shows("label:Message team")).toBe(true);
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
+  await app.press("label:Close team tasks");
+  expect(app.shows("label:Open task Verify release")).toBe(false);
 });
 
 test("team mentions match authorized member names and complete by keyboard", async () => {
@@ -6376,6 +6927,7 @@ test("Chat Design captures stay in the originating draft and send through image 
     },
   });
   const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) });
+  await app.setViewport(1320, 844);
   const openPreview = async () => {
     await app.press("Prototype preview");
     await app.waitFor("Open preview 1");
@@ -7034,17 +7586,55 @@ test("conversation file previews render Markdown and preserve literal text", asy
     },
   });
   const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
   await app.press("label:Open conversation files");
+  await app.waitFor("label:Preview release.md");
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.shows("label:Message")).toBe(true);
   await app.press("label:Preview release.md");
   await app.waitFor("Release notes");
   await app.waitFor("Ready for review.");
   expect(app.shows("Preview truncated.")).toBe(true);
+  await app.setViewport(390, 844);
+  await app.waitFor("Ready for review.");
+  expect(app.shows("label:Message")).toBe(false);
+  await app.setViewport(1320, 844);
+  await app.waitFor("label:Message");
   await app.press("Back to files");
   await app.press("label:Preview literal.txt");
   await app.waitFor("text:" + content);
   expect(app.shows("Preview truncated.")).toBe(false);
   expect(rpcParams(app, "artifacts.read_text")).toEqual([
     { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
+  ]);
+  await app.press("label:Close conversation files");
+  await app.waitFor("label:Open conversation files");
+  expect(app.shows("text:" + content)).toBe(false);
+});
+
+test("Chat pins a session artifact and attaches the retained bytes from its tray", async () => {
+  const item = { id: "pinned-file", filename: "release.md", mime_type: "text/markdown", size: 3 };
+  const { handlers } = chatGateway({
+    "artifacts.summary": () => ({ session_key: "s-1", items: [{ ...item, id: "notes", text_preview: true }] }),
+    "artifacts.tray": (params) => {
+      switch ((params as { op: string }).op) {
+        case "pin_artifact": return { item };
+        case "list": return { items: [item] };
+        case "read": return { filename: item.filename, size: item.size, offset: 0, data: ["YWJj"] };
+        default: throw new Error("Unexpected tray operation");
+      }
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, workspace_tray: true });
+  const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
+  await app.press("label:Open conversation files");
+  await app.press("label:Pin release.md");
+  await app.press("label:Attach release.md");
+  await app.waitFor("label:Remove release.md");
+  expect(rpcParams(app, "artifacts.tray")).toEqual([
+    { op: "pin_artifact", session_key: "s-1", id: "notes" },
+    { op: "list" }, { op: "read", id: "pinned-file", offset: 0 },
   ]);
 });
 
@@ -7393,6 +7983,9 @@ test("Chat renders the restored, live and settled session plan", async () => {
     "chat.history": () => ({ session_key: "s-1", plan, messages: [{ role: "assistant", content: answer }] }),
   });
   const app = await openChat(handlers);
+  await app.press("Activity");
+  await app.waitFor("Pending · Check the diff");
+  await app.press("label:Close workspace");
   await app.press("label:Show plan");
   await app.waitFor("Pending · Check the diff");
   await app.type("label:Message", "Verify the release");
@@ -7763,24 +8356,67 @@ test("chunks delivered before the send reply adopt only its run", async () => {
 
 test("Chat resolves only a current approval using Core’s offered decisions", async () => {
   const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
-    reason: "Fixture reason", allowed_decisions: ["deny"] } },
-  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] } }];
+    reason: "Fixture reason", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
+  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 }];
   const { handlers } = chatGateway({
     "exec.approvals.pending": () => ({ pending: [...pending] }),
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
   });
   const app = await openChat(handlers);
   await app.waitFor("Fixture action");
+  await app.press("Waiting for approval");
+  await app.waitFor("Fixture action");
   expect(app.texts()).not.toContain("Foreign action");
   expect(app.texts()).not.toContain("Allow once");
   await app.press("Deny");
   await app.type("label:Reason for denial", "Fixture objection");
   await app.press("Confirm denial");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([
-    { id: "approval-1", decision: "deny", reason: "Fixture objection" },
-  ]);
+  const [decision] = rpcParams(app, "exec.approval.resolve");
+  expect(decision).toEqual({ id: "approval-1", decision: "deny", reason: "Fixture objection",
+    idempotency_key: decision?.idempotency_key });
+  expect(typeof decision?.idempotency_key).toBe("string");
   expect(app.texts()).not.toContain("Fixture action");
   expect(rpcCalls(app, "exec.approvals.pending")).toBe(2);
+});
+
+test("Chat does not submit an expired execution approval", async () => {
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [{ record: {
+      id: "expired", session_key: "s-1", command: "Expired fixture action", allowed_decisions: ["deny"],
+    }, remaining_ms: 0 }] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("This approval has expired. Refresh before deciding.");
+  expect(app.enabled("Deny")).toBe(false);
+  expect(rpcCalls(app, "exec.approval.resolve")).toBe(0);
+});
+
+test("Chat honors permanent approvals and reuses the retry key", async () => {
+  const pending = [{ record: {
+    id: "permanent", session_key: "s-1", command: "Permanent fixture action",
+    expires_at_ms: 0, allowed_decisions: ["allow-once"],
+  }, remaining_ms: 0 }];
+  let attempts = 0;
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [...pending] }),
+    "exec.approval.resolve": () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("temporary approval failure");
+      pending.shift();
+      return { ok: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("No deadline.");
+  expect(app.enabled("Allow once")).toBe(true);
+  await app.press("Allow once");
+  await app.waitFor("Could not confirm execution approvals.");
+  await app.waitUntil(() => app.enabled("Allow once"));
+  await app.press("Allow once");
+  await app.waitUntil(() => rpcCalls(app, "exec.approval.resolve") === 2);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions[0]?.idempotency_key).toBe(decisions[1]?.idempotency_key);
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
 });
 
 test("Chat saves and clears reasoning from the authorized conversation snapshot", async () => {
@@ -8315,6 +8951,20 @@ test("palette replacement focuses the visible pane", async () => {
   expect(app.shows("label:Search conversations")).toBe(false);
 });
 
+test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.initialRoute": () => ({ settings: "shortcuts" }),
+  } } });
+  await app.waitFor("label:Settings 的快捷键");
+  await app.type("label:Settings 的快捷键", "mod+j");
+  await app.submit("label:Settings 的快捷键");
+  await app.waitFor("Ctrl+J");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
+  await app.press("label:清除 Settings 的快捷键");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
+});
+
 test("palette replacement leaves compact composer focused without a filter", async () => {
   const { handlers } = chatGateway();
   const app = await openPanel({ storage: {}, host: { handlers }, width: 390 });
@@ -8448,13 +9098,15 @@ test("Browser settings load automatically and retry a refused field without repl
   await app.type("label:Navigation timeout", "43");
   await app.submit("label:Navigation timeout");
   await app.waitFor("Retry save");
-  expect(rpcParams(app, "browser_config.update")).toEqual([{ patch: { nav_timeout_secs: 43 } }]);
+  const [refused] = rpcParams(app, "browser_config.update");
+  expect(refused.patch).toEqual({ nav_timeout_secs: 43 });
+  expect(typeof refused.idempotency_key).toBe("string");
   refuse = false;
   await app.press("Retry save");
   await app.waitFor("Saved. Restart required.");
-  expect(rpcParams(app, "browser_config.update")).toEqual([
-    { patch: { nav_timeout_secs: 43 } }, { patch: { nav_timeout_secs: 43 } },
-  ]);
+  const writes = rpcParams(app, "browser_config.update");
+  expect(writes.map(({ patch }) => patch)).toEqual([{ nav_timeout_secs: 43 }, { nav_timeout_secs: 43 }]);
+  expect(writes[1].idempotency_key).not.toBe(refused.idempotency_key);
 });
 
 test("Browser settings read back an ambiguous result without replay and save a cleared list", async () => {
@@ -8476,12 +9128,12 @@ test("Browser settings read back an ambiguous result without replay and save a c
   await app.keyboard.press("tab");
   await app.waitFor("Readback confirmed the change was saved.");
   expect(rpcParams(app, "browser_config.get")).toHaveLength(2);
-  expect(rpcParams(app, "browser_config.update")).toEqual([{ patch: { allowed_domains: ["one.test", "two.test"] } }]);
+  expect(rpcParams(app, "browser_config.update").map(({ patch }) => patch)).toEqual([{ allowed_domains: ["one.test", "two.test"] }]);
   await app.clear("label:Allowed domains");
   await app.type("label:Allowed domains", " ");
   await app.keyboard.press("tab");
   await app.waitFor("Saved.");
-  expect(rpcParams(app, "browser_config.update")[1]).toEqual({ patch: { allowed_domains: [] } });
+  expect(rpcParams(app, "browser_config.update")[1].patch).toEqual({ allowed_domains: [] });
 });
 
 test("typing in chat does not trigger shortcuts", async () => {

@@ -372,7 +372,9 @@ export function Shell() {
     },
     navigateSection(section) {
       if (platform.os !== "web" || !host.available()) {
-        access.navigate(OVERVIEW, { section: section ?? "overview" });
+        if (settingsOpen() || view()?.layout.active !== OVERVIEW) {
+          access.navigate(OVERVIEW, { section: section ?? "overview" });
+        }
         return;
       }
       navigateWeb({ section });
@@ -482,6 +484,11 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const changeWorkspaceWidth = (width: number | null) => {
+    const current = prefs();
+    if (!current || current.workspaceWidth === width) return;
+    keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
+  };
   const changeTypingSpeed = (speed: number) => {
     const current = prefs();
     if (current && current.typingSpeed !== speed) {
@@ -813,6 +820,7 @@ export function Shell() {
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
@@ -869,6 +877,10 @@ export function Shell() {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
                 }}
+                openRuntimes={() => {
+                  access.navigateSection("runtimes");
+                  settingsSection.set(null);
+                }}
               />}
               </Each>
             </If>
@@ -904,6 +916,8 @@ function ModuleSlot(props: {
   chinese: () => boolean;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
+  workspaceWidth: () => number | null;
+  changeWorkspaceWidth: (width: number | null) => void;
   typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
@@ -933,12 +947,13 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} route={props.route} chinese={props.chinese} />);
+      return workspace(<Overview sdk={sdk} route={platform.os === "web" && host.available() ? props.route : undefined} chinese={props.chinese} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
+        workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;

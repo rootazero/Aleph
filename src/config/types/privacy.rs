@@ -26,6 +26,16 @@ pub enum PiiAction {
     Off,
 }
 
+impl PiiAction {
+    pub(crate) fn set_detection_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            *self = Self::Off;
+        } else if *self == Self::Off {
+            *self = Self::Block;
+        }
+    }
+}
+
 /// Per-platform override for PII filtering rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PlatformPiiPolicy {
