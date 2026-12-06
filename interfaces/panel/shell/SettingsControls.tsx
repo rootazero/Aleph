@@ -65,6 +65,8 @@ export function SettingsChoices(props: {
 
 type SettingsButtonProps = {
   label: string;
+  accessibilityLabel?: string;
+  selected?: boolean;
   tone?: "primary" | "danger";
   class?: string;
   disabled?: boolean;
@@ -72,7 +74,9 @@ type SettingsButtonProps = {
 };
 
 export function SettingsButton(props: SettingsButtonProps) {
-  return <Button accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
+  return <Button accessibilityLabel={props.accessibilityLabel ?? props.label}
+    accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }}
+    disabled={props.disabled} onPress={props.onPress}
     class={`min-h-8 items-center justify-center ${props.tone === "primary"
       ? "rounded-(--radius) border border-primary bg-primary px-2 py-1 focus-visible:border-ring disabled:opacity-40"
       : PANEL_CONTROL} ${props.class ?? ""}`}>
@@ -80,8 +84,9 @@ export function SettingsButton(props: SettingsButtonProps) {
   </Button>;
 }
 
-export function SettingsInput(props: Pick<InputProps, "accessibilityLabel" | "placeholder" | "value" | "onChange" | "disabled" | "masked" | "autoComplete">) {
+export function SettingsInput(props: Pick<InputProps, "accessibilityLabel" | "placeholder" | "value" | "onChange" | "disabled" | "masked" | "autoComplete" | "multiline">) {
   return <Input accessibilityLabel={props.accessibilityLabel} placeholder={props.placeholder} value={props.value}
     onChange={props.onChange} disabled={props.disabled} masked={props.masked} autoComplete={props.autoComplete}
+    multiline={props.multiline}
     class={`min-h-8 min-w-0 disabled:opacity-40 ${PANEL_FIELD}`} />;
 }

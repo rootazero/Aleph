@@ -18,20 +18,20 @@ Preserve current grant-revocation confirmation and read-back, HOST_UNAVAILABLE r
 
 | 问题 / Defect | 证据 / Evidence | 后果 / Consequence |
 | --- | --- | --- |
-| 策略继承被显式覆盖 / Inheritance becomes pinned | `GatewayPolicies.tsx` 原样提交 overrides；历史保存过滤与 default 相同的值。 / The NSH page submits overrides verbatim; the historical save removed values equal to default. | 后续改变 default 时，旧工具不再继承。 / Later default changes no longer flow to those tools. |
+| 继承与显式覆盖需要独立表达 / Inheritance and explicit overrides need distinct controls | 旧界面缺少清晰的继承动作。 / The old UI lacked a clear inherit action. | 无法明确选择跟随默认值或保留同值的显式例外。 / Operators could not clearly choose between following the default and pinning an explicit exception with the same value. |
 | 组操作和草稿恢复缺失 / Missing group actions and draft recovery | 当前无组级 allow/deny、dirty 和 Reset。 / No group allow/deny, dirty tracking or Reset. | 历史逐动作路径中断。 / Historical action paths are incomplete. |
 | 审批审计信息未接线 / Approval audit is not wired | Core 返回 `remaining_ms`、`agent_id`、`expires_at_ms`，并接受 `resolved_by`；Panel 未使用。 / Core supplies those fields but the Panel drops them. | 用户看不到剩余时间和归属，Core actor 退化为空。 / Users lose expiry/ownership context and Core loses the actor. |
 | 安全更新可半保存 / Security can partially commit | `security_config.rs` 顺序调用六个独立 TOML writer。 / The handler calls six independent TOML writers. | 后续校验或 I/O 失败留下部分新配置。 / A later validation or I/O failure leaves a mixed configuration. |
 
 ## 3. 策略数据形状 / Policy data shape
 
-`default` 是继承值；`overrides[name]` 只表示显式覆盖。工具有效权限始终是 `overrides[name] ?? default`。保存时删除所有 `value === default` 的覆盖，显式“继承”通过删除键表达，不能写入第三种权限值。未在静态 schema 中展示的既有 override 保留在同一 map 中，不因渲染列表而丢失。
+`default` 是继承值，`overrides[name]` 表示显式覆盖。工具有效权限为 `overrides[name] ?? default`。保存保留显式选择，包括当前恰好与默认值相同的覆盖。选择“继承”会删除对应键。未在工具清单中展示的覆盖随同一 map 保留。
 
-`default` is the inherited value; `overrides[name]` represents only an explicit override. Effective permission is always `overrides[name] ?? default`. Saving removes entries whose value equals the default, and “inherit” deletes the key rather than introducing another permission value. Existing overrides absent from the static schema stay in the map and are not lost through rendering.
+`default` is the inherited value and `overrides[name]` represents an explicit override. Effective permission is `overrides[name] ?? default`. Saving retains explicit selections, including overrides that currently match the default. Choosing Inherit removes the entry. Overrides absent from the tool catalog remain in the same map.
 
-`originalDefault` 与 `originalOverrides` 只从 Core 回复或已成功保存的规范化快照更新。dirty 比较当前值与该基线；Reset 只恢复草稿，不发写 RPC。组开关沿用历史语义：组内全部有效权限为 allow 时切为 deny，否则全部切为 allow；单项仍可选 allow/ask/deny/inherit。
+以最近的 Core 回复为基线判断草稿变化。Reset 只恢复草稿。每组提供全部允许、全部拒绝和全部继承三个动作，单项仍可选 allow、ask、deny 和继承。
 
-`originalDefault` and `originalOverrides` change only from a Core reply or a successfully saved canonical snapshot. Dirty state compares the draft with that baseline; Reset restores the draft without an RPC. The group switch preserves historical behavior: deny all when every effective permission is allow, otherwise allow all. Individual tools retain allow/ask/deny/inherit.
+Dirty state compares the draft with the last Core reply. Reset restores the draft. Group actions explicitly allow, deny or inherit for all tools. Individual tools retain allow, ask, deny and inherit.
 
 保存只 patch `default` 与 `overrides`，不夹带 tier/mode。每次逻辑写入创建 `idempotency_key`，同一失败载荷重试复用同一 key；Gateway 现有 lane 负责去重，不在 handler 另建注册表。
 
@@ -39,18 +39,18 @@ Saving patches only `default` and `overrides`, never tier/mode. Each logical wri
 
 ## 4. 安全的一次 Core 提交 / One Core commit for Security
 
-保留客户端现有 `security_config.update` 方法和完整 `SecurityConfig` 载荷。Core 新写入入口接收 `ConfigPatcher` 与整份配置，并复用 `update_config_toml`：
+保留客户端现有 `security_config.update` 方法和完整 `SecurityConfig` 载荷。Core 通过 `ConfigPatcher` 定位配置，并调用 `edit_snapshot`：
 
-1. 获取 `<config>.lock`，读取并解析当前 TOML。
-2. 在锁内读取当前有效值，计算 `needs_restart` 和需要保留的非 Panel 管理字段。host、SSRF、shell、PII、secrets、sandbox 任一变化都需要重启，因为此 handler 不调用 `PiiEngine::reload`。
+1. 获取配置文件对应的 `.lock`，读取并解析当前 TOML。
+2. 在锁内核对 `expected_revision`，保留其他设置，并比较需要重启的 host、SSRF、shell、secrets 和 sandbox 字段。Core 在配置变更后热加载内置及自定义 PII 规则。
 3. 在同一个可失败闭包中应用 host、SSRF、shell、PII、secrets 和 sandbox 的全部编辑；TOML 整数范围等校验也在此完成。
 4. 任一编辑失败则闭包返回错误，不写文件；全部成功才序列化并 `write_atomic` 一次。
 5. 写成功后才发送现有 Gateway 重载/热更新通知。写失败不发布新的配置状态。
 
-Keep the existing `security_config.update` method and complete `SecurityConfig` payload. A new Core writer receives the `ConfigPatcher` and complete snapshot, then reuses `update_config_toml`:
+Keep the existing `security_config.update` method and complete `SecurityConfig` payload. Core locates the config through `ConfigPatcher` and calls `edit_snapshot`.
 
-1. Acquire `<config>.lock`, read and parse the current TOML.
-2. Read current effective values under that lock to compute `needs_restart` and preserve fields not managed by the Panel. Host, SSRF, shell, PII, secrets and sandbox changes all require restart because this handler does not call `PiiEngine::reload`.
+1. Acquire the config's `.lock` and parse the current TOML.
+2. Under the lock, check `expected_revision`, preserve other settings, and compare the host, SSRF, shell, secrets and sandbox fields that require restart. Core hot reloads built-in and custom PII rules after config changes.
 3. Apply host, SSRF, shell, PII, secrets and sandbox edits in the same fallible closure, including TOML integer-range validation.
 4. Any error aborts without writing; complete success performs one serialization and one `write_atomic`.
 5. Existing reload/hot-update notifications are sent only after success. A failed write publishes no new configuration state.
@@ -88,8 +88,8 @@ Render `agent_id` and only actions present in `allowed_decisions`. Execution dec
    **Policy NSH behavior:** inherited values are omitted, default changes flow through, explicit and unknown overrides survive, group actions and Reset work, clean drafts do not write, and save feedback/retry keys are correct.
 2. **安全 Core 原子性 / Security Core atomicity**：以 host 改动加 `u64::MAX` sandbox window 触发后期失败，断言原 TOML 字节完全不变；覆盖全字段一次提交、 unmanaged 字段保留、canonical lock、自定义 patcher 路径、原子替换和权限。
    **Security Core atomicity:** combine a host change with a `u64::MAX` sandbox window to force a late failure and assert byte-identical TOML; cover all fields, unmanaged fields, canonical locking, custom patcher paths, atomic replacement and permissions.
-3. **安全 NSH 行为 / Security NSH behavior**：整份草稿只发一次 update；dirty/Reset；非法 JSON 不发写；正则交由 Core 校验，拒绝时整份快照不写；保存成功读回；失败保留草稿；HOST_UNAVAILABLE 要求刷新。不能用 JavaScript RegExp 复制 Rust 正则语义。
-   **Security NSH behavior:** one update for the full draft, dirty/Reset and invalid-JSON suppression. Core validates regexes and rejects the entire snapshot without writing; JavaScript RegExp must not duplicate Rust regex semantics. Verify read-back after save, draft retention on failure and HOST_UNAVAILABLE refresh guards.
+3. **安全 NSH 行为 / Security NSH behavior**。类型化表单只发一次快照更新。验证草稿重置、非法字段拦截、Core 正则校验及拒绝时文件不变，以及保存后读回、失败保留草稿和 `HOST_UNAVAILABLE` 刷新守卫。\
+   **Security NSH behavior.** The typed form sends one snapshot update. Verify draft reset, invalid field suppression, Core regex validation and an unchanged file on rejection, read-back after save, draft retention on failure and `HOST_UNAVAILABLE` refresh guards.
 4. **审批 NSH 行为 / Approval NSH behavior**：显示剩余时间与 agent；倒计时到零禁用；allowed_decisions 限制动作；resolve 带 session actor 和幂等 key；无 session 不伪造 actor。
    **Approval NSH behavior:** countdown and agent display, disabled expiry, offered decisions, stable idempotency and Core-derived actors that ignore a spoofed `resolved_by`.
 5. **回归与真实产品 / Regression and running product**：`just panel-tsx-test`、`nsh check interfaces/panel`、Web host tests、目标 Rust tests；再经共享 NSH Web/桌面入口逐项执行策略保存/重置、组操作、安全成功/失败和审批决定，记录实际错误与证据。

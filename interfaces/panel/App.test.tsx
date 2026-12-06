@@ -43,7 +43,7 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
-  constructor(readonly message: string) {}
+  constructor(readonly message: string, readonly code = -32000) {}
 }
 
 function gateway(answers: Answers = {}) {
@@ -69,7 +69,7 @@ function gateway(answers: Answers = {}) {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       const result = await answer(call.params);
-      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      if (result instanceof FixtureRefusal) return { error: { code: result.code, message: result.message } };
       return { result };
     },
   };
@@ -1145,6 +1145,104 @@ test("General ignores a delayed startup language from a replaced connection", as
   await app.waitFor("简体中文 ✓");
 });
 
+const startingPolicies = {
+  exec_tier: "auto", tiers: ["ask", "auto", "full"].map(id => ({ id })),
+  mode: "chat", modes: ["chat", "work", "code", "design"].map(id => ({ id })),
+  default: "ask", overrides: { read_file: "ask", hidden_tool: "deny" },
+};
+
+function policyGateway(answers: Answers = {}) {
+  return gateway({
+    "config.get_tool_permissions": () => startingPolicies,
+    "agents.tools_schema": () => ({ groups: [{ name: "Files", tools: [
+      { name: "read_file", description: "Read a file" },
+      { name: "write_file", description: "Write a file" },
+    ] }] }),
+    "exec.grants.list": () => ({ grants: [] }),
+    ...answers,
+  });
+}
+
+async function openPolicies(handlers: ReturnType<typeof gateway>) {
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  return app;
+}
+
+const policyUpdate = "config.update_tool_permissions";
+
+test("Policies group editing keeps off-catalog explicit overrides", async () => {
+  let refuse = true;
+  const app = await openPolicies(policyGateway({
+    [policyUpdate]: params => refuse ? new FixtureRefusal("Policy save refused") : { ...startingPolicies, ...(params as object) },
+  }));
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Files: Allow all");
+  await app.waitFor("write_file: Allow (override)");
+  await app.press("label:Files: Inherit all");
+  await app.waitFor("read_file: Ask (inherited)");
+  await app.press("label:Files: Deny all");
+  await app.waitFor("write_file: Deny (override)");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policy save refused");
+  expect(app.shows("write_file: Deny (override)")).toBe(true);
+  refuse = false;
+  await app.press("label:read_file ask");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policies saved.");
+  const changes = rpcParams(app, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([
+    { default: "ask", overrides: { read_file: "deny", write_file: "deny", hidden_tool: "deny" } },
+    { default: "ask", overrides: { read_file: "ask", write_file: "deny", hidden_tool: "deny" } },
+  ]);
+});
+
+test("Policies reset restores last loaded defaults and overrides", async () => {
+  const app = await openPolicies(policyGateway());
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Default deny");
+  await app.waitFor("write_file: Deny (inherited)");
+  await app.press("label:Files: Allow all");
+  await app.press("label:Reset tool permissions");
+  await app.waitFor("write_file: Ask (inherited)");
+  expect(app.shows("read_file: Ask (override)")).toBe(true);
+  expect(rpcCalls(app, policyUpdate)).toBe(0);
+});
+
+test("Policies Full tier requires confirmation and members cannot change presets", async () => {
+  const admin = await openPolicies(policyGateway({
+    [policyUpdate]: params => ({ ...startingPolicies, ...(params as object) }),
+  }));
+  await admin.press("label:Tier Full access");
+  await admin.waitFor("Apply the Full execution tier?");
+  expect(rpcCalls(admin, policyUpdate)).toBe(0);
+  await admin.press("label:Cancel tier change");
+  await admin.press("label:Tier Full access");
+  await admin.press("label:Confirm Full tier");
+  await admin.waitFor("Policies saved.");
+  await admin.press("label:Mode Work");
+  await admin.waitFor("Policies saved.");
+  const changes = rpcParams(admin, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([{ exec_tier: "full" }, { mode: "work" }]);
+
+  const member = await openPolicies(policyGateway({
+    "config.get_tool_permissions": () => ({ ...startingPolicies, default: undefined, overrides: undefined }),
+  }));
+  await member.waitFor("Only administrators can change policies.");
+  await member.waitFor("Chat · Current");
+  expect(member.shows("label:Save tool permissions")).toBe(false);
+  expect(member.shows("label:Tier Full access")).toBe(false);
+  expect(rpcCalls(member, "agents.tools_schema")).toBe(0);
+  expect(rpcCalls(member, policyUpdate)).toBe(0);
+});
+
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
   let refused = true;
   let grants = [{
@@ -1191,142 +1289,204 @@ test("settings policies refreshes standing grants after confirmed revocation", a
   expect(rpcCalls(app, "exec.grants.list")).toBe(2);
 });
 
-test("settings policies preserve dynamic overrides and normalize inheritance", async () => {
-  let current = {
-    exec_tier: "standard", tiers: [{ id: "standard" }], mode: "default", modes: [{ id: "default" }],
-    default: "ask", overrides: { "dynamic__future": "allow", bash: "ask" } as Record<string, string>,
-  };
-  let failFirst = true;
-  const app = await openPanel({ host: { handlers: gateway({
-    "config.get_tool_permissions": () => current,
-    "agents.tools_schema": () => ({ groups: [{ name: "Filesystem", tools: [
-      { name: "bash", description: "Run commands" }, { name: "read", description: "Read files" },
-    ] }] }),
-    "config.update_tool_permissions": (params) => {
-      if (failFirst) {
-        failFirst = false;
-        throw new Error("temporary policy failure");
-      }
-      const patch = params as { default: "ask"; overrides: Record<string, string> };
-      current = { ...current, default: patch.default, overrides: patch.overrides };
-      return current;
-    },
-    "exec.grants.list": () => ({ grants: [] }),
-  }) } });
-  await app.press("label:Settings");
-  await app.press("label:Settings page: Policies");
-  await app.waitFor("Default tool permission: ask");
-  expect(app.enabled("Save tool permissions")).toBe(false);
+const securityGet = "security_config.get";
+const securityUpdate = "security_config.update";
+const rateBucket = { max_requests: 20, window_secs: 60, burst_allow: 5 };
+const initialSecurity = {
+  revision: "rev-1",
+  network_access: "localhost",
+  ssrf_enabled: true,
+  ssrf_allow_private_network: false,
+  ssrf_max_redirects: 5,
+  ssrf_allowed_hosts: ["internal.example"],
+  ssrf_blocked_hosts: ["blocked.example"],
+  shell_security: { enable_custom_patterns: true, custom_blocked: [
+    { pattern: "^legacy-a" }, { pattern: "^legacy-b", reason: "Keep this row" },
+  ] },
+  custom_pii_rules: [],
+  secrets_protection: {},
+  sandbox_rate_limit: { enabled: true, read: rateBucket, write: rateBucket, dangerous: rateBucket, admin: rateBucket },
+  builtin_pii: { enabled: true, email: true, phone: false, id_card: true, bank_card: false },
+};
 
-  await app.press("read deny");
-  await app.press("read ask");
-  expect(app.enabled("Save tool permissions")).toBe(false);
-  await app.press("bash deny");
-  expect(app.enabled("Save tool permissions")).toBe(true);
-  await app.press("Reset tool permission draft");
-  expect(app.enabled("Save tool permissions")).toBe(false);
-  await app.press("label:Filesystem group permission");
-  await app.press("Save tool permissions");
-  await app.waitUntil(() => rpcCalls(app, "config.update_tool_permissions") === 1);
-  await app.waitFor("temporary policy failure");
-  await app.waitUntil(() => app.enabled("Save tool permissions"));
-  await app.press("Save tool permissions");
-  await app.waitFor("Policies saved.");
-  const writes = rpcParams(app, "config.update_tool_permissions");
-  expect(writes).toHaveLength(2);
-  expect(writes[0]?.idempotency_key).toBe(writes[1]?.idempotency_key);
-  expect(writes.map(({ idempotency_key, ...params }) => params)).toEqual([{
-    default: "ask",
-    overrides: { "dynamic__future": "allow", bash: "allow", read: "allow" },
-  }, {
-    default: "ask",
-    overrides: { "dynamic__future": "allow", bash: "allow", read: "allow" },
-  }]);
-  await app.press("label:Filesystem group permission");
-  await app.press("Save tool permissions");
-  await app.waitUntil(() => rpcCalls(app, "config.update_tool_permissions") === 3);
-  const last = rpcParams(app, "config.update_tool_permissions").at(-1)!;
-  expect(last.default).toBe("ask");
-  expect(last.overrides).toEqual({ "dynamic__future": "allow", bash: "deny", read: "deny" });
-});
-
-test("settings security saves one snapshot and resets a dirty draft", async () => {
-  let current = {
-    network_access: "localhost", ssrf_enabled: true, ssrf_allow_private_network: false,
-    ssrf_max_redirects: 3, ssrf_allowed_hosts: [], ssrf_blocked_hosts: [],
-    shell_security: {}, custom_pii_rules: [], secrets_protection: {}, sandbox_rate_limit: {},
-  };
-  let restarts = 0;
-  const app = await openPanel({ host: { handlers: gateway({
-    "security_config.get": () => current,
-    "security_config.update": (params) => {
-      const { idempotency_key, ...config } = params as Record<string, unknown>;
-      current = { ...current, ...config } as typeof current;
-      return { needs_restart: restarts++ === 0 };
-    },
-  }) } });
+async function openSecurity(answers: Answers, options: Partial<OpenOptions> = {}) {
+  const app = await openPanel({ ...options, host: { handlers: gateway({ [securityGet]: () => initialSecurity, ...answers }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Security");
-  await app.waitFor("Refresh security settings");
-  expect(app.enabled("Save security settings")).toBe(false);
-  await app.clear("label:Maximum redirects");
-  await app.type("label:Maximum redirects", "7");
-  await app.press("Reset security draft");
-  expect(app.enabled("Save security settings")).toBe(false);
-  await app.clear("label:Maximum redirects");
-  await app.type("label:Maximum redirects", "7");
-  await app.press("Save security settings");
+  await app.waitFor("label:Save security settings");
+  return app;
+}
+
+test("Security form edits rule rows, limits, and built-in PII in one save", async () => {
+  const app = await openSecurity({ [securityUpdate]: () => ({ needs_restart: true }) });
+  await app.press("label:Remove blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("^legacy-b");
+  await app.press("label:Add blocked rule");
+  await app.type("label:Blocked rule 2 pattern", "^sample-one");
+  await app.press("label:Add dangerous rule");
+  await app.type("label:Dangerous rule 1 pattern", "^sample-two");
+  await app.type("label:Dangerous rule 1 reason", "Sample confirmation");
+  await app.press("label:Add virtual key");
+  await app.type("label:Virtual key 1 alias", "sample-alias");
+  await app.type("label:Virtual key 1 secret name", "SAMPLE_KEY");
+  await app.press("label:Add leak pattern");
+  await app.type("label:Leak pattern 1 name", "Fixture");
+  await app.type("label:Leak pattern 1 pattern", "sample_[a-z]+");
+  for (const [bucket, label, value] of [
+    ["Read", "max requests", "21"], ["Write", "window seconds", "61"],
+    ["Dangerous", "burst allowance", "6"], ["Admin", "max requests", "11"],
+  ]) {
+    await app.clear(`label:${bucket} ${label}`);
+    await app.type(`label:${bucket} ${label}`, value);
+  }
+  await app.press("label:Add custom PII rule");
+  await app.type("label:Custom PII rule 1 name", "Fixture ID");
+  await app.type("label:Custom PII rule 1 pattern", "SAMPLE-[0-9]+");
+  await app.clear("label:Custom PII rule 1 placeholder");
+  await app.type("label:Custom PII rule 1 placeholder", "[FIXTURE]");
+  await app.press("label:Custom PII rule 1 severity");
+  await app.press("label:High");
+  await app.press("label:Custom PII rule 1 action");
+  await app.press("label:Warn");
+  await app.press("label:Enable phone detection");
+  await app.press("label:Save security settings");
   await app.waitFor("Security settings saved. Restart the Gateway to apply all changes.");
-  const writes = rpcParams(app, "security_config.update");
-  expect(writes).toHaveLength(1);
-  expect(writes[0]?.ssrf_max_redirects).toBe(7);
-  expect(writes[0]?.shell_security).toEqual({});
-  expect(writes[0]?.sandbox_rate_limit).toEqual({});
+  const [{ idempotency_key, ...request }] = rpcParams(app, securityUpdate);
+  expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(rpcCalls(app, securityUpdate)).toBe(1);
+  const { revision, ...legacy } = initialSecurity;
+  expect(request).toEqual({ ...legacy, expected_revision: revision, builtin_pii: { phone: true },
+    shell_security: { enable_custom_patterns: true,
+      custom_blocked: [{ pattern: "^legacy-b", reason: "Keep this row" }, { pattern: "^sample-one" }],
+      custom_danger: [{ pattern: "^sample-two", reason: "Sample confirmation" }] },
+    secrets_protection: { virtual_keys: [{ alias: "sample-alias", secret_name: "SAMPLE_KEY" }],
+      custom_leak_patterns: [{ name: "Fixture", pattern: "sample_[a-z]+" }] },
+    custom_pii_rules: [{ name: "Fixture ID", pattern: "SAMPLE-[0-9]+", placeholder: "[FIXTURE]", severity: "high", action: "warn" }],
+    sandbox_rate_limit: { enabled: true, read: { ...rateBucket, max_requests: 21 },
+      write: { ...rateBucket, window_secs: 61 }, dangerous: { ...rateBucket, burst_allow: 6 }, admin: { ...rateBucket, max_requests: 11 } },
+  });
 });
 
-test("settings security preserves Core validation failures and keys edited retries separately", async () => {
-  let current = {
-    network_access: "localhost", ssrf_enabled: true, ssrf_allow_private_network: false,
-    ssrf_max_redirects: 3, ssrf_allowed_hosts: [], ssrf_blocked_hosts: [],
-    shell_security: {}, custom_pii_rules: [], secrets_protection: {}, sandbox_rate_limit: {},
-  };
-  let failFirst = true;
-  const app = await openPanel({ host: { handlers: gateway({
-    "security_config.get": () => current,
-    "security_config.update": (params) => {
-      const rules = (params as { custom_pii_rules?: { pattern?: string }[] }).custom_pii_rules;
-      if (rules?.some(rule => rule.pattern === "(")) {
-        throw new Error("Invalid security config: unsafe custom PII regex");
-      }
-      if (failFirst) {
-        failFirst = false;
-        throw new Error("temporary security failure");
-      }
-      const { idempotency_key, ...config } = params as Record<string, unknown>;
-      current = { ...current, ...config } as typeof current;
+test("Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+  let outcome = "regex";
+  const app = await openSecurity({
+    [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
+      : outcome === "reloaded" ? { ...initialSecurity, revision: "rev-2", ssrf_max_redirects: 8 } : initialSecurity,
+    [securityUpdate]: () => {
+      if (outcome === "regex") return new FixtureRefusal("Invalid regex pattern(s): shell blocked rule 1", -32602);
+      if (outcome === "conflict") return new FixtureRefusal("Security settings changed since they were loaded", -32031);
+      outcome = "committed";
       return { needs_restart: false };
     },
-  }) } });
-  await app.press("label:Settings");
-  await app.press("label:Settings page: Security");
-  await app.waitFor("Refresh security settings");
-  await app.clear("label:Custom PII rules");
-  await app.type("label:Custom PII rules", JSON.stringify([{ pattern: "(" }]));
-  await app.press("Save security settings");
-  await app.waitFor("Invalid security config: unsafe custom PII regex");
-  expect(rpcCalls(app, "security_config.update")).toBe(1);
+  });
+  expect(app.enabled("label:Save security settings")).toBe(false);
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "256");
+  await app.press("label:Save security settings");
+  await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "7");
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "9007199254740992");
+  await app.press("label:Save security settings");
+  await app.waitFor("Read window seconds must be a whole number from 0 to 9007199254740991.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "60");
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "[");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("[");
+  expect(app.value("label:Maximum redirects")).toBe("7");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  const [first, retry] = rpcParams(app, securityUpdate);
+  expect(typeof first?.idempotency_key).toBe("string");
+  expect(retry?.idempotency_key).toBe(first?.idempotency_key);
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "safe-pattern");
+  outcome = "conflict";
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings changed since they were loaded");
+  expect(rpcParams(app, securityUpdate).at(-1)?.idempotency_key).not.toBe(first?.idempotency_key);
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("safe-pattern");
+  outcome = "reloaded";
+  await app.press("label:Reload security settings and discard draft");
+  await app.waitUntil(() => app.value("label:Maximum redirects") === "8");
+  await app.press("label:Use all networks");
+  await app.press("label:Save security settings");
+  await app.press("label:Cancel access changes");
+  expect(rpcCalls(app, securityUpdate)).toBe(3);
+  await app.press("label:Save security settings");
+  await app.press("label:Confirm access changes");
+  await app.waitFor("Security settings saved. Reload to read the current settings.");
+  expect(rpcCalls(app, securityUpdate)).toBe(4);
+  expect(rpcParams(app, securityUpdate).at(-1)?.expected_revision).toBe("rev-2");
+});
 
-  await app.clear("label:Custom PII rules");
-  await app.type("label:Custom PII rules", JSON.stringify([{ pattern: "TICKET-[0-9]+" }]));
-  await app.press("Save security settings");
-  await app.waitFor("temporary security failure");
-  await app.waitUntil(() => app.enabled("Save security settings"));
-  await app.press("Save security settings");
-  await app.waitFor("Security settings saved.");
-  const writes = rpcParams(app, "security_config.update");
-  expect(writes).toHaveLength(3);
-  expect(writes[0]?.idempotency_key).not.toBe(writes[1]?.idempotency_key);
-  expect(writes[1]?.idempotency_key).toBe(writes[2]?.idempotency_key);
+const ticketCreate = "gateway.ticket.create";
+const qrLabel = "label:Pairing QR code";
+const ticketTime = 2_000_000_000_000;
+const pairingUrl = "https://first.example/v1/panel/?ticket=fixture%2Bcode&source=test";
+
+async function createPairingTicket(app: Awaited<ReturnType<typeof openSecurity>>) {
+  await app.press("label:Create pairing ticket");
+  await app.waitFor("label:Copy pairing code");
+}
+
+test("Security pairing QR uses the selected copyable URL", async () => {
+  const longUrl = `https://second.example/v1/panel/?ticket=${"x".repeat(4000)}`;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    [ticketCreate]: () => ({ ticket: "fixture-code", urls: [pairingUrl, longUrl], expires_at: ticketTime + 60_000 }),
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(pairingUrl);
+  await app.press("label:Pairing link");
+  await app.press("label:second.example");
+  await app.waitFor("QR code unavailable for this link.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(longUrl);
+  expect(rpcCalls(app, ticketCreate)).toBe(1);
+});
+
+test("Security hides expired and replaced pairing QR material", async () => {
+  let count = 0;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    "gateway.token.rotate": () => ({ rotated: true }),
+    [ticketCreate]: () => {
+      count++;
+      return { ticket: `fixture-code-${count}`, urls: [pairingUrl], expires_at: ticketTime + (count === 1 ? 3000 : 60_000) };
+    },
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.clock!.runFor(3500);
+  expect(app.shows(qrLabel)).toBe(false);
+  expect(app.shows("fixture-code-1")).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Hide pairing ticket");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.press("label:Rotate Gateway token");
+  await app.press("label:Confirm credential change");
+  await app.waitFor("Gateway token rotated.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "another-fixture-user" });
+  await app.waitUntil(() => !app.shows(qrLabel));
+  expect(app.shows("fixture-code-4")).toBe(false);
 });
 
 test("desktop Settings routes within its own sidebar", async () => {
@@ -3094,9 +3254,9 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
   let pending = [
-    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] }, remaining_ms: 60000 },
-    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
-    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
+    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
+    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
+    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] } },
   ];
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
@@ -3115,9 +3275,7 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ overlay: "alerts" });
   await app.press("Allow once");
-  const decision = rpcParams(app, "exec.approval.resolve")[0];
-  expect(decision).toMatchObject({ id: "approval-one", decision: "allow-once" });
-  expect(typeof decision?.idempotency_key).toBe("string");
+  expect(rpcParams(app, "exec.approval.resolve")).toEqual([{ id: "approval-one", decision: "allow-once" }]);
   expect(app.shows("First fixture action")).toBe(false);
   expect(app.shows("Second fixture action")).toBe(true);
   await app.host.send("aleph.route.changed", { overlay: "more" });
@@ -6417,26 +6575,23 @@ test("chunks delivered before the send reply adopt only its run", async () => {
 
 test("Chat resolves only a current approval using Core’s offered decisions", async () => {
   const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
-    reason: "Fixture reason", agent_id: "fixture-agent", allowed_decisions: ["deny"] }, remaining_ms: 60000 },
-  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] }, remaining_ms: 60000 }];
+    reason: "Fixture reason", allowed_decisions: ["deny"] } },
+  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] } }];
   const { handlers } = chatGateway({
     "exec.approvals.pending": () => ({ pending: [...pending] }),
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
   });
   const app = await openChat(handlers);
   await app.waitFor("Fixture action");
-  expect(app.shows("Agent: fixture-agent")).toBe(true);
   expect(app.texts()).not.toContain("Foreign action");
   expect(app.texts()).not.toContain("Allow once");
   await app.press("Deny");
   await app.type("label:Reason for denial", "Fixture objection");
   await app.press("Confirm denial");
-  const decisions = rpcParams(app, "exec.approval.resolve");
-  expect(decisions).toHaveLength(1);
-  expect(decisions[0]).toMatchObject({
-    id: "approval-1", decision: "deny", reason: "Fixture objection",
-  });
-  expect(typeof decisions[0]?.idempotency_key).toBe("string");
+  const [decision] = rpcParams(app, "exec.approval.resolve");
+  expect(decision).toEqual({ id: "approval-1", decision: "deny", reason: "Fixture objection",
+    idempotency_key: decision?.idempotency_key });
+  expect(typeof decision?.idempotency_key).toBe("string");
   expect(app.texts()).not.toContain("Fixture action");
   expect(rpcCalls(app, "exec.approvals.pending")).toBe(2);
 });
