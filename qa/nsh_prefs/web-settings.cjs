@@ -377,7 +377,7 @@ async function run(filename) {
   const browser = await launch();
   try {
     report.chromium = browser.version();
-    const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1100, height: 760 } });
     page = await context.newPage();
     const readCalls = recordCalls(page);
     await pair(page, base, fixture.ticket);
@@ -405,20 +405,40 @@ async function run(filename) {
     await route(page, '#/settings');
     await wait(overview(page));
     await page.screenshot({ path: path.join(fixture.out, 'web-settings.png') });
-    for (const [section, title, chinese] of fixture.pages) {
-      const start = await sample(() => route(page, `#/settings/${section}`), either(page, title, chinese), readCalls);
-      assert.match(new URL(page.url()).hash, new RegExp(`^#/settings/${section}$`));
-      report.routes.push({ section, ...start });
+    const verifyRoutes = async (onRoute) => {
+      const routes = [];
+      for (const [section, title, chinese] of fixture.pages) {
+        const hash = `#/settings/${section}`;
+        const [heading, chineseHeading] = fixture.pageHeadings[section] ?? [title, chinese];
+        const result = await sample(() => route(page, hash), either(page, heading, chineseHeading), readCalls);
+        assert.equal(new URL(page.url()).hash, hash);
+        routes.push({ section, ...result });
+        await onRoute?.(section);
+      }
+      return routes;
+    };
+    report.routes = await verifyRoutes(async (section) => {
       if (['general', 'policies'].includes(section)) {
         await page.screenshot({ path: path.join(fixture.out, `web-${section}.png`) });
       }
-    }
+    });
     report.languageSaves = await measureLanguageSaves(page, readCalls);
     await page.setViewportSize({ width: 390, height: 780 });
     await route(page, '#/settings');
     await wait(overview(page));
     await page.screenshot({ path: path.join(fixture.out, 'web-settings-compact.png') });
-    console.log(`PASS Web ${report.warm.length} warm cycles and ${report.routes.length} page routes`);
+    report.compactRoutes = await verifyRoutes();
+    if (!fixture.baseline) {
+      report.responsiveRoutes = {};
+      for (const width of [1440, 1024, 768]) {
+        await page.setViewportSize({ width, height: 780 });
+        await route(page, '#/settings');
+        await wait(overview(page));
+        await page.screenshot({ path: path.join(fixture.out, `web-settings-${width}.png`) });
+        report.responsiveRoutes[width] = await verifyRoutes();
+      }
+    }
+    console.log(`PASS Web ${report.warm.length} warm cycles, ${report.routes.length} desktop routes, and ${report.compactRoutes.length} compact routes`);
   } finally {
     if (page) await page.screenshot({ path: path.join(fixture.out, 'web-last.png') }).catch(() => {});
     await browser.close();
@@ -428,7 +448,7 @@ async function run(filename) {
   for (let index = 0; index < 5; index++) {
     const cold = await launch();
     try {
-      const context = await cold.newContext({ viewport: { width: 1100, height: 760 }, storageState: stored });
+      const context = await cold.newContext({ locale: 'en-US', viewport: { width: 1100, height: 760 }, storageState: stored });
       const page = await context.newPage();
       const readCalls = recordCalls(page);
       report.cold.push(await sample(() => page.goto(`${base}#/settings`), overview(page), readCalls));

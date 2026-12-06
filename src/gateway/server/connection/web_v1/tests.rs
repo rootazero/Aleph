@@ -764,6 +764,13 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/projects", "/v1/panel/#/projects"),
         ("/agents", "/v1/panel/#/agents"),
         ("/agents/", "/v1/panel/#/agents"),
+        ("/agents/main", "/v1/panel/#/agents/main/overview"),
+        ("/agents/main/files/", "/v1/panel/#/agents/main/files"),
+        ("/agents/main/retired-tab", "/v1/panel/#/agents/main/overview"),
+        (
+            "/agents/team%2Fblue%20%26%22%23/skills",
+            "/v1/panel/#/agents/team%2Fblue%20%26%22%23/skills",
+        ),
         ("/teams", "/v1/panel/#/teams"),
         ("/teams/", "/v1/panel/#/teams"),
         ("/projects/", "/v1/panel/#/projects"),
@@ -838,13 +845,17 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
             assert!(body.contains("/v1/panel-entry.js"), "{url}");
             assert!(!body.contains("fixture-secret"), "{url}");
         }
-        let url = format!("{}/unmapped-fixture", url.trim_end_matches('/'));
-        let fallback = get_panel(app.clone(), &url).await;
-        assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
+        if !matches!(url, "/agents" | "/agents/" | "/agents/main") {
+            let url = format!("{}/unmapped-fixture", url.trim_end_matches('/'));
+            let fallback = get_panel(app.clone(), &url).await;
+            assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
+        }
     }
-    let response = get_panel(app, "/dashboard/trace/other").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    assert!(!response.headers().contains_key(header::LOCATION));
+    for url in ["/dashboard/trace/other", "/agents/main%00/files"] {
+        let response = get_panel(app.clone(), url).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{url}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{url}");
+    }
 }
 
 #[test]

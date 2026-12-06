@@ -28,7 +28,10 @@ function isMarkdown(mime: string | undefined) {
   return mediaType === "text/markdown" || mediaType === "text/x-markdown";
 }
 
-export function ConversationFiles(props: { sessionKey: string; projectId?: string | null; sdk: PanelSdk; close: () => void }) {
+export function ConversationFiles(props: {
+  sessionKey: string; projectId?: string | null; sdk: PanelSdk; chinese: () => boolean; close: () => void;
+}) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
@@ -205,7 +208,7 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
         <Text class="font-medium">Conversation files</Text>
         <If when={props.projectId}>
           <Button onPress={() => workspace.set(!workspace())}>
-            <Text>{showWorkspace() ? "Published files" : "Project workspace"}</Text>
+            <Text>{showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")}</Text>
           </Button>
         </If>
         <If when={!showWorkspace()}>
@@ -273,7 +276,7 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
       </If>
       <If when={showWorkspace()}>
         {(id) => <Each of={[id()]} key={(projectId) => projectId}>
-          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} />}
+          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} chinese={props.chinese} />}
         </Each>}
       </If>
     </View>

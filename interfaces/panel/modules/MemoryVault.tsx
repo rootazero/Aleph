@@ -7,12 +7,13 @@ import type { NoteRow } from "./MemoryNebula";
 import { MemoryProvenance } from "./MemoryProvenance";
 
 const PAGE_SIZE = 30;
+const MARKDOWN_EXPORT_MAX = 50;
 type Fact = { id: string; agent_id?: string; content: string; category: string };
 type Page = { facts: Fact[]; total: number };
-type RawRecord = { id: string; agent_id: string; content: string };
+type RawRecord = { id: string; agent_id: string; content: string; timestamp?: number; session_id?: string };
 type RawPage = { memories: RawRecord[]; total: number };
 type NoteAddress = { agent_id: string; node_id: string };
-type BatchRow = { id: string; agent_id: string; content: string; key: string; revision?: string };
+type BatchRow = RawRecord & { key: string; revision?: string };
 type BatchFailure = { row: BatchRow; message: string; retry: boolean };
 
 function newBatch() {
@@ -52,6 +53,7 @@ function noteFacet(note: Fact): VaultFacet {
 
 export function MemoryVault(props: {
   sdk: PanelSdk;
+  chinese: () => boolean;
   refreshGeneration: () => number;
   editing: () => boolean;
   agentId: () => string | null;
@@ -67,6 +69,7 @@ export function MemoryVault(props: {
   onDeleteSettled: (agent: string | null, deleted: NoteAddress[]) => void;
   batchScope: ReturnType<typeof createMemoryBatchScopes>;
 }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const agentId = () => props.agentId();
   const page = signal<Page | RawPage | null>(null);
   const facet = signal<VaultFacet>("all");
@@ -126,7 +129,7 @@ export function MemoryVault(props: {
     const existing = selection().find((item) => item.id === id && item.agent_id === agent_id);
     const state = batchState();
     state.selection.set(existing ? selection().filter((item) => item !== existing) :
-      [...selection(), { id, agent_id, content, key: newIdempotencyKey() }]);
+      [...selection(), { ...row, id, agent_id, content, key: newIdempotencyKey() }]);
     state.failures.set([]);
     state.deleted.set([]);
     state.message.set("");
@@ -135,22 +138,23 @@ export function MemoryVault(props: {
 
   async function readSelectedNote(row: BatchRow) {
     const detail = await props.sdk.invoke("graph.node_detail", batchAddress(row)) as {
-      node?: { id?: string; agent_id?: string }; content?: string; revision?: string;
+      node?: { id?: string; agent_id?: string; name?: string }; content?: string; revision?: string;
     };
     return detail?.node?.id === row.id && detail.node.agent_id === row.agent_id ? detail : null;
   }
 
-  async function runBatch(action: "delete" | "export") {
+  async function runBatch(action: "delete" | "export" | "markdown") {
     if (!connected() || busy() || (action === "delete" && (!confirming() || !canDelete()))) return;
     const state = batchState();
     const rows = state.selection();
-    if (!rows.length) return;
+    if (!rows.length || (action === "markdown" && rows.length > MARKDOWN_EXPORT_MAX)) return;
     const isRaw = raw();
     const agent = agentId();
     const scope = batchScope;
     const live = () => scope === batchScope && props.sdk.active();
     const deleted: NoteAddress[] = [];
     const exported: { id: string; agent_id: string; content: string }[] = [];
+    const markdown: string[] = [];
     const failed = action === "delete" ? state.failures().filter((failure) => !failure.retry) : [];
     const completed = action === "delete" ? [...state.deleted()] : [];
     state.busy.set(true);
@@ -163,15 +167,25 @@ export function MemoryVault(props: {
         let sent = false;
         try {
           if (!live() || !connected()) {
-            if (action === "export") return;
+            if (action !== "delete") return;
             failed.push({ row, message: "Deletion paused. Request was not sent.", retry: true });
             continue;
           }
-          if (action === "export") {
+          if (action !== "delete") {
             const detail = isRaw ? null : await readSelectedNote(row);
-            const content = isRaw ? row.content : detail?.revision ? detail.content : undefined;
-            if (typeof content !== "string") throw new Error("Exact note unavailable.");
-            exported.push({ id: row.id, agent_id: row.agent_id, content });
+            const content = isRaw ? row.content : detail?.content;
+            if (typeof content !== "string" || (action === "export" && !isRaw && !detail?.revision)) {
+              throw new Error("Exact note unavailable.");
+            }
+            if (action === "markdown") {
+              const date = new Date((row.timestamp ?? NaN) * 1000);
+              const heading = isRaw && Number.isFinite(date.getTime()) ? date.toISOString() : detail?.node?.name || row.id;
+              const session = isRaw && row.session_id ? ` · session ${row.session_id}` : "";
+              const address = isRaw ? `\`${row.id}\` · ${row.agent_id}${session}` : `\`${row.id}\``;
+              markdown.push(`# ${heading}\n\n${address}\n\n${content.trimEnd()}`);
+            } else {
+              exported.push({ id: row.id, agent_id: row.agent_id, content });
+            }
             continue;
           }
           if (!isRaw && !row.revision) {
@@ -201,6 +215,7 @@ export function MemoryVault(props: {
           }
           completed.push(row);
         } catch (cause) {
+          if (action === "markdown") throw cause;
           const message = cause instanceof Error ? cause.message : String(cause);
           const rpc = cause instanceof RpcError ? cause : null;
           const data = rpc?.data as { reconciliation_required?: boolean; address?: NoteAddress } | undefined;
@@ -221,7 +236,12 @@ export function MemoryVault(props: {
         state.refresh.update((revision) => revision + 1);
         if (deleted.length) props.onDeleteSettled(agent, deleted);
       } else if (live()) {
-        if (exported.length) {
+        if (action === "markdown") {
+          const saved = await saveMemoryExport(`${markdown.join("\n\n").trimEnd()}\n`, "markdown");
+          if (live()) message.set(saved
+            ? label(`已导出 ${rows.length} 条。`, `Exported ${rows.length} entries.`)
+            : label("已取消导出。", "Export canceled."));
+        } else if (exported.length) {
           const content = JSON.stringify({ export_type: isRaw ? "raw_records" : "knowledge_notes", items: exported }, null, 2);
           if (await saveMemoryExport(content) && live()) message.set(`${exported.length} exported · ${failed.length} unavailable`);
         } else {
@@ -229,7 +249,7 @@ export function MemoryVault(props: {
         }
       }
     } catch {
-      if (live()) message.set("Unable to save the selected memory export.");
+      if (live()) message.set(label("无法导出所选条目。", "Unable to save the selected memory export."));
     } finally {
       state.busy.set(false);
     }
@@ -343,7 +363,13 @@ export function MemoryVault(props: {
     </View>
     <If when={selecting()}>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text>{`${selection().length} selected`}</Text>
+        <Text>{label(`已选择 ${selection().length} 条`, `${selection().length} selected`)}</Text>
+        <Button disabled={loading() || busy() || confirming()} onPress={() => {
+          const visible = (raw() ? records() : visibleNotes()).filter((row) => row.agent_id && !isSelected(row));
+          for (const row of visible) toggleRow(row);
+        }}><Text>{label("选择当前页条目", "Select visible entries")}</Text></Button>
+        <Button disabled={!selection().length || !connected() || busy() || confirming() || selection().length > MARKDOWN_EXPORT_MAX}
+          onPress={() => void runBatch("markdown")}><Text>{label("导出 Markdown", "Export Markdown")}</Text></Button>
         <Button disabled={!selection().length || !connected() || busy() || confirming()}
           onPress={() => void runBatch("export")}><Text>Export selected</Text></Button>
         <If when={canDelete()}>
@@ -352,6 +378,9 @@ export function MemoryVault(props: {
               ? "Retry failed deletes" : "Delete selected"}</Text></Button>
         </If>
       </View>
+      <If when={selection().length > MARKDOWN_EXPORT_MAX}>
+        <Text class="text-muted-foreground">{label(`最多可导出 ${MARKDOWN_EXPORT_MAX} 条 Markdown 记录。`, `Select ${MARKDOWN_EXPORT_MAX} entries or fewer to export.`)}</Text>
+      </If>
     </If>
     <If when={confirming()}>
       <View class="gap-1">

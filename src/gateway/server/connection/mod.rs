@@ -127,6 +127,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "memory.sessions.preview",
     "memory.sessions.search_summary",
     "memory.search",
+    "memory.delete",
     "runtimes.list",
     "runtimes.refresh",
     "runtimes.install",
@@ -201,10 +202,16 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.usage",
     "teams.get",
     "teams.rename",
+    "teams.disband",
     "teams.list_tasks",
     "teams.create_task",
+    "teams.update_task",
     "teams.task.pause",
     "teams.task.resume",
+    "teams.task.skip",
+    "teams.task.retry",
+    "teams.workflow.approve_step",
+    "teams.workflow.reject_step",
     "teams.list_task_runs",
     "teams.list_task_comments",
     "teams.add_task_comment",
@@ -419,8 +426,74 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
                     .keys()
                     .all(|key| key != "type" && !key.starts_with("has_"))
         }),
+        "teams.update_task" => request.params.as_ref().is_some_and(|params| {
+            params.as_object().is_some_and(|fields| {
+                fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "task_id" | "status" | "idempotency_key"))
+                    && params
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                    && matches!(
+                        params.get("status").and_then(Value::as_str),
+                        Some("in_progress" | "completed" | "failed" | "cancelled")
+                    )
+            })
+        }),
+        "teams.workflow.approve_step" | "teams.workflow.reject_step" => {
+            request.params.as_ref().is_some_and(|params| {
+                params.as_object().is_some_and(|fields| {
+                    fields.keys().all(|key| {
+                        matches!(
+                            key.as_str(),
+                            "task_id" | "comment" | "grounding" | "idempotency_key"
+                        )
+                    }) && params
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                })
+            })
+        }
         method => v1_mounted(method),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_team_writes_mount_only_panel_lifecycle_updates() {
+    use crate::gateway::{lane::Lane, protocol::JsonRpcRequest};
+    use serde_json::json;
+
+    let mounted = |method, params| {
+        assert!(Lane::for_method(method).needs_idempotency());
+        v1_request_mounted(&JsonRpcRequest::notification(method, Some(params)))
+    };
+    for method in [
+        "teams.task.skip",
+        "teams.task.retry",
+        "teams.workflow.approve_step",
+        "teams.workflow.reject_step",
+    ] {
+        assert!(mounted(method, json!({"task_id": "task-1"})), "{method}");
+    }
+    assert!(mounted(
+        "teams.update_task",
+        json!({"task_id": "task-1", "status": "in_progress"})
+    ));
+    assert!(!mounted(
+        "teams.update_task",
+        json!({"task_id": "task-1", "status": "completed", "owner": "other"})
+    ));
+    assert!(!mounted(
+        "teams.update_task",
+        json!({"task_id": "task-1", "status": "blocked"})
+    ));
+    assert!(!mounted(
+        "teams.workflow.approve_step",
+        json!({"task_id": "task-1", "reviewer_kind": "auto"})
+    ));
 }
 
 #[cfg(test)]
@@ -569,6 +642,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::artifact::TOPIC,
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
     "cron.job.changed",
+    "projects.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,

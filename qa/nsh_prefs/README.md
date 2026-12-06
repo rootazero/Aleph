@@ -5,6 +5,7 @@ For the four restored Settings pages, run `windows-settings.py` against Windows 
 For Panel latency, run each revision with the same pinned Core binary and run Chrome and Windows serially. The drivers use isolated profiles and seed identical directories of 100 or 1,000 conversations. Redirect stdout to a separate log per revision and fixture. / Panel 延迟测试使用同一个固定的 Core 二进制，Chrome 与 Windows 串行运行。驱动使用隔离资料目录，并写入相同的 100 或 1,000 条会话。按版本和夹具分别保留标准输出日志。[Panel 恢复验收 / Panel restoration verification](../../docs/superpowers/runs/2026-12-05-nsh-panel-ui-restoration-verification.md)
 
 - Chrome Web uses `windows-settings.py --web-benchmark --web <packaged-panel-directory> --node-modules <playwright-node-modules> --server <core-exe> --out <output>` with `--session-count 100` and `--session-count 1000` in separate invocations. Set `ALEPH_BROWSER_LIVE_CHROME_PATH` to the chosen Chrome executable. / Chrome 两次分别传入会话规模，并通过该环境变量固定 Chrome 二进制。
+- macOS 使用 `native_panel_benchmark.py --server <core-exe> --shell <shell-exe> --web <packaged-panel-directory> --winlist <winlist> --ax <prefs-ax> --session-count 100 --out <output>`。基线和候选分别运行 100、1,000 条会话，使用同一个 Core 和同一份 Web 夹具路径。测量开始于无障碍驱动发起操作，结束于匹配的会话行可见。默认每次 5 次预热、30 个样本。将标准输出保存到日志。 / Run both 100 and 1,000 conversations for each macOS shell with the same Core and Web fixture path. The timing starts when the accessibility driver initiates the action and ends when the matching conversation rows are visible. Each invocation defaults to five warmups and 30 samples. Save stdout to retain the samples.
 - Windows uses `uv run --no-project --python 3.14 --with pywinauto==0.6.9 --with pillow python qa/nsh_prefs/desktop-panel-benchmark.py --shell <shell-exe> --server <core-exe> --out <output>`. The default covers both fixture sizes and all three metrics. `--warm-only` measures filtering and tab switching. `--cold-only` measures fresh-process startup. / Windows 默认覆盖两种规模和三项指标。`--warm-only` 测过滤和页签切换，`--cold-only` 测新进程启动。
 
 Real-device check of the two-column TSX Panel and its personal preferences
@@ -51,6 +52,16 @@ Recording (window captures) permission. Do not touch the keyboard or mouse
 while it runs.
 
 运行它的终端需要“辅助功能”（按键、点击）与“屏幕录制”（窗口截图）权限；运行期间不要操作键鼠。
+
+## Native Teams board replay / Teams 看板原生回放
+
+Use the same compiled helpers on a macOS display with room for a window at least 1,280 points wide. The driver checks scope, drags a task through two states, confirms that cancelling leaves Core unchanged, and writes screenshots and `report.json`. / 使用同一组已编译的辅助程序，macOS 显示器需能容纳至少 1,280 点宽的窗口。脚本检查任务作用域，经拖拽验证两次状态迁移及取消确认后的 Core 状态，并输出截图和 `report.json`。
+
+```sh
+python3 qa/nsh_prefs/teams_board.py --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
+  --web "interfaces/panel/out-web/Aleph Panel" --winlist /tmp/winlist --ax /tmp/prefs-ax \
+  --out /tmp/teams-board-run
+```
 
 ## Channels save comparison / 频道保存对比
 
