@@ -40,6 +40,7 @@ export function NebulaCanvas(props: {
   let drag: DragState | null = null;
   let pinch: { center: Point; distance: number } | null = null;
   let mousePointer: Point | null = null;
+  let mouseShift = false;
   let drawn: ProjectedPoint[] = [];
   let lastFocusRevision: number | null = null;
 
@@ -111,7 +112,8 @@ export function NebulaCanvas(props: {
     drag = moved.drag;
     if (!drag.moved) return;
     const [dx, dy] = moved.delta;
-    if (event.modifiers.shift) {
+    // The Web responder wrapper omits modifiers. Mouse moves still carry them.
+    if (event.modifiers?.shift ?? (event.pointerType === "mouse" && mouseShift)) {
       camera.set(panBy(camera(), dx, dy));
     } else {
       camera.update((current) => ({ ...current, yaw: current.yaw + dx * 0.009,
@@ -153,6 +155,7 @@ export function NebulaCanvas(props: {
         onResponderRelease={release}
         onResponderTerminate={cancelGesture}
         onMouseMove={(event) => {
+          mouseShift = event.modifiers.shift;
           const point: Point = [event.position.x, event.position.y];
           if (event.pressedButton === "middle" && mousePointer) {
             camera.set(panBy(camera(), point[0] - mousePointer[0], point[1] - mousePointer[1]));

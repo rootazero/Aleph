@@ -217,6 +217,7 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   await page.screenshot({ path: shot('memory-nebula') });
   step('nebula_zoom_frame_sample', await sampleZoomFrames(page));
   if (directGalaxy) {
+    const snapshot = () => canvas.evaluate(element => element.toDataURL());
     const beforePan = await graphPixel(canvas, [0x93, 0xc5, 0xfd], 0.2);
     assert.ok(beforePan, 'the fitted graph must have an interior node');
     await page.mouse.move(beforePan.x, beforePan.y);
@@ -227,9 +228,42 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     const afterPan = await graphPixel(canvas, [0x93, 0xc5, 0xfd], 0.2);
     assert.ok(afterPan && (afterPan.x !== beforePan.x || afterPan.y !== beforePan.y),
       'one middle-button movement must move the painted graph');
+    const middlePanned = await snapshot();
     await page.getByText('Fit graph', { exact: true }).click();
     await waitForGraphPaint();
     step('nebula_middle_button_pan');
+
+    const fitted = await snapshot();
+    await page.mouse.move(beforePan.x, beforePan.y);
+    await page.keyboard.down('Shift');
+    await page.mouse.down();
+    await page.mouse.move(beforePan.x + 23, beforePan.y + 12);
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await waitForGraphPaint();
+    assert.ok(await snapshot() === middlePanned, 'Shift-drag must pan by the same distance as a middle-button drag');
+    await page.getByText('Fit graph', { exact: true }).click();
+    await waitForGraphPaint();
+    const reads = () => graphRequests.filter(({ method }) => method === 'graph.node_detail').length;
+    const readsBeforeDrag = reads();
+    await page.mouse.move(beforePan.x, beforePan.y);
+    await page.mouse.down();
+    await page.mouse.move(beforePan.x + 46, beforePan.y + 22, { steps: 4 });
+    await page.mouse.up();
+    await waitForGraphPaint();
+    assert.ok(await snapshot() !== fitted, 'primary drag must orbit the painted graph');
+    assert.equal(reads(), readsBeforeDrag, 'orbit must not select a note on release');
+    await page.getByText('Reset view', { exact: true }).click();
+    await waitForGraphPaint();
+    assert.ok(await snapshot() === fitted, 'reset must restore the fitted camera');
+
+    await page.mouse.move(beforePan.x, beforePan.y);
+    await page.mouse.wheel(0, -40);
+    await waitForGraphPaint();
+    assert.ok(await snapshot() !== fitted, 'wheel zoom must repaint the graph');
+    await page.getByText('Reset view', { exact: true }).click();
+    await waitForGraphPaint();
+    step('nebula_orbit_shift_pan_and_wheel');
   }
   await page.getByLabel('Zoom in').click();
   await waitForGraphPaint();
