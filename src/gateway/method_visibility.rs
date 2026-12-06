@@ -1136,7 +1136,11 @@ mod tests {
         ] {
             assert_eq!(treatment_of(m), Some(Treatment::KeyChecked), "{m}");
         }
-        for m in ["teams.create", "teams.list_templates"] {
+        for m in [
+            "teams.create",
+            "teams.create_from_template",
+            "teams.list_templates",
+        ] {
             assert_eq!(
                 treatment_of(m),
                 None,
