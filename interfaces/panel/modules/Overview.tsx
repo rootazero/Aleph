@@ -207,8 +207,8 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
               <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
               <If when={latency() !== null}><Text class="text-muted-foreground">{label("网关往返延时", "Gateway round trip")} · {latency()} ms</Text></If>
             </View>
-            <DashboardMetrics sdk={sdk} chinese={props.chinese} />
-            <ScheduledActivity sdk={sdk} chinese={props.chinese} />
+            <DashboardMetrics sdk={sdk} chinese={props.chinese}
+              afterInitialRead={() => <ScheduledActivity sdk={sdk} chinese={props.chinese} />} />
             <RecentActivity sdk={sdk} chinese={props.chinese} />
             <MemoryExport sdk={sdk} chinese={props.chinese} />
             <View class="flex-row flex-wrap gap-2">
