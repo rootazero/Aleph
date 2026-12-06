@@ -47,6 +47,8 @@ mod tests {
     // but never echoes the secret back to the Panel.
     #[tokio::test]
     async fn test_handle_get_reports_has_api_key_without_echoing_secret() {
+        let home = tempfile::tempdir().unwrap();
+        let _home_guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
         let base = Config {
             search: Some(crate::config::types::SearchConfigInternal {
                 enabled: true,
@@ -123,6 +125,81 @@ mod tests {
             back.allow_private_upstream,
             "the opt-in must survive the wire, or the Panel cannot set it"
         );
+    }
+
+    #[tokio::test]
+    async fn search_save_preserves_newer_custom_privacy_rules() {
+        let home = tempfile::tempdir().unwrap();
+        let _home_guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
+        let path = Config::effective_path();
+        let mut original = Config::default();
+        original.privacy.email = crate::config::types::PiiAction::Block;
+        original.privacy.phone = crate::config::types::PiiAction::Warn;
+        original.save().unwrap();
+        let stale = Arc::new(RwLock::new(original));
+
+        // Simulate a Security save after this process loaded its Search state.
+        let mut document: toml::Value =
+            toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        document["privacy"] = toml::from_str(
+            r#"
+                email = "warn"
+                phone = "off"
+                ip_address = "warn"
+                external_marker = "keep"
+
+                [[custom_rules]]
+                name = "local-reference"
+                pattern = "REF-[0-9]+"
+                severity = "medium"
+                action = "block"
+            "#,
+        )
+        .unwrap();
+        std::fs::write(&path, toml::to_string(&document).unwrap()).unwrap();
+
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            home.path().join("test_search.vault"),
+        ));
+        let readback = handle_get(
+            JsonRpcRequest::new("search_config.get", None, None),
+            stale.clone(),
+            vault.clone(),
+        )
+        .await;
+        assert!(readback.is_success(), "{readback:?}");
+        assert_eq!(readback.result.unwrap()["pii_scrub_phone"], false);
+
+        let mut params = update_dto_params(serde_json::json!([]));
+        params["pii_enabled"] = true.into();
+        params["pii_scrub_email"] = true.into();
+        params["pii_scrub_phone"] = true.into();
+        let response = handle_update(
+            JsonRpcRequest::new("search_config.update", Some(params), None),
+            stale.clone(),
+            Arc::new(GatewayEventBus::new()),
+            vault,
+        )
+        .await;
+        assert!(response.is_success(), "{response:?}");
+
+        let saved: toml::Value = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let privacy = &saved["privacy"];
+        assert_eq!(
+            privacy.get("external_marker").and_then(toml::Value::as_str),
+            Some("keep")
+        );
+        assert_eq!(
+            privacy["custom_rules"][0]["name"].as_str(),
+            Some("local-reference")
+        );
+        assert_eq!(privacy["ip_address"].as_str(), Some("warn"));
+        assert_eq!(privacy["email"].as_str(), Some("warn"));
+        assert_eq!(privacy["phone"].as_str(), Some("block"));
+        let config = stale.read().await;
+        assert_eq!(config.privacy.custom_rules[0].name, "local-reference");
+        assert_eq!(config.privacy.email, crate::config::types::PiiAction::Warn);
     }
 
     // Regression (2026-07-02 incident): saving a searxng backend with the

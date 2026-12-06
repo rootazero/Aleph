@@ -1,0 +1,53 @@
+# NSH 工作区恢复与验收 / NSH workspace restoration and verification
+
+工作树 `restore/nsh-chat-workspace`。UI 行为对照 `4cc118298a232ae0f442c85806f3aec70f9b0106:interfaces/webchat`，交付前基线为 `97035deee`。当前设置路由和 Gateway 字段以当前 Core 树为准。 / The `restore/nsh-chat-workspace` worktree uses historical UI from `4cc118298a232ae0f442c85806f3aec70f9b0106:interfaces/webchat` and the pre-change implementation at `97035deee`. Settings routes and Gateway fields follow the current Core tree.
+
+## 设置与导航核对 / Settings and navigation crosswalk
+
+| 旧 UI 来源 / Historical UI | 当前入口和数据路径 / Current view and data | 验证范围 / Evidence |
+| --- | --- | --- |
+| `views/settings/general.rs`、`desktop_autostart.rs`，语言、启动 / Language and launch | `general` 通过 `general_config.get/update` 读写 Core 语言，`LaunchAtLogin` 通过原生宿主读写系统选项。两者保存后回读。 / `general` reads and saves Gateway language. `LaunchAtLogin` reads and saves through a host that exposes the OS operation. Both verify readback. | 宿主可用性、保存失败回读 / Headless native availability and failed readback. |
+| `views/settings/appearance.rs`、原个人偏好 / Appearance and preferences | `appearance` 使用 `PanelPrefs` 管理主题、强调色、材质、字体、圆角、显示密度与聊天显示。新增实时示例和外观重置。 / `appearance` and `PanelPrefs` govern theme, accent, material, font, radius, density, and chat display. Restored the live sample and appearance reset. | 偏好序列化、主题切换和重置后保留 diff 模式 / Preference serialization, display transitions, and diff mode survives reset. |
+| `views/settings/behavior.rs`、`state/hotkey.rs` / Behavior and shortcuts | `behavior` 走 `behavior_config.get/update`。`shortcuts` 用 Rust 快捷键模型和宿主按键事件，保存后回读。 / `behavior` uses `behavior_config.get/update`. `shortcuts` uses the Rust binding model and host key events, then rereads the stored binding. | Gateway 消息交付方式回读，中文快捷键录制和持久化 / Gateway delivery-mode readback and Chinese shortcut capture and persistence. |
+| 菜单、历史会话 / Menu and session archive | `menu` 由 `LayoutEditor` 承载，`sessions` 通过 `SessionArchive` 与有授权的 `memory.sessions.preview`。 / `menu` uses `LayoutEditor`. `sessions` uses `SessionArchive` and scoped `memory.sessions.preview`. | 布局保存、失败和重连，历史会话预览与分块 / Layout save, failure and reconnect, archive preview and chunks. |
+| `views/settings/{providers,embedding_providers,reranking_providers,generation_providers}` | 四类模型目录共用 `ModelSettingsLayout`，走各自 Provider API，重嵌入进度来自 Core。 / The four model directories share `ModelSettingsLayout` and use their respective provider APIs. Core supplies re-embedding progress. | CRUD、凭据遮罩、默认目标、保存回读、探测和重嵌入 / CRUD, masked credentials, defaults, readback, probes and re-embedding. |
+| `views/settings/search/`，后端与网页抓取 / Search backends and fetch | `GatewaySearch` 保留后端设置、验证、选择及 Fetch，配置走 `search_config.*` 和 `fetch_config.*`。 / `GatewaySearch` keeps backend settings, tests, selection, and fetch through `search_config.*` and `fetch_config.*`. | 设置集成用例 / Settings integration tests. |
+| `views/settings/memory.rs`，衰减、Dreaming、检索 / Decay, Dreaming and retrieval | `memory_config.get/update` 接通保护类别、Dreaming 排程和时长、RRF、BM25 与检索打分，仅提交当前字段。单一存储移除了 `vector_db`。现行检索强化取代旧 `access_boost` 配置。 / `memory_config.get/update` exposes protected categories, Dreaming schedule and duration, RRF, BM25, and retrieval scoring with partial updates. Single-store Core removed `vector_db`. Retrieval reinforcement replaces the former `access_boost` configuration. | 真实 Core 回读保护类别和 Dreaming 开始时间，测试确认相邻字段保留 / Real Gateway readback of protected categories and Dreaming start time, with unchanged sibling-field assertions. |
+| `views/settings/channels/`，实例与配对 / Instances and pairing | `channels` 和 `channels/<platform>` 走 `GatewayChannels`。实例与配对各自加载。 / `channels` and `channels/<platform>` use `GatewayChannels` with independent instance and pairing loads. | 配对、拒绝和独立配置的 Webhook/Discord 验收 / Pairing and refusal cases and the existing isolated Webhook and Discord receipt. |
+| `views/settings/{mcp,plugins,skills,acp_harnesses}` / Extensions | `mcp`、`plugins`、`skills`、`acp` 使用当前扩展作用域，`commands` 和 `capability-groups` 使用当前 Capability 设置。 / `mcp`, `plugins`, `skills`, and `acp` use current extension scopes. `commands` and `capability-groups` use current Capability settings. | 扩展测试覆盖作用域、重连和设置回读。本轮外部 MCP、ACP 和插件进程未重演。 / Extension tests cover scopes, reconnect, and readback. This run did not replay external MCP, ACP, or plugin processes. |
+| `views/settings/browser.rs` | `GatewayBrowser` 校验表单，通过 `browser_config.get/update` 保存并回读。工作区入口依赖协商后的原生 IPC。 / `GatewayBrowser` validates and persists through `browser_config.get/update`. The workspace entry requires negotiated native IPC. | 保存、重启、重试、授权的 headless 用例 / Headless save, restart, retry, and grant cases. |
+| `views/settings/{policies,grants,security,execution,workspaces,network}` / Policies, grants, execution, workspace and network | 各表单通过各自 Gateway 授权作用域运行。`policies` 可列出和撤销常驻授权。 / Forms use their scoped Gateway methods. `policies` lists and revokes standing grants. | 授权撤销、执行判定和路由测试。各表单的端到端字段覆盖不同。 / Grant revocation, execution verdicts, and routing checks. End-to-end field coverage varies by form. |
+| `views/{home,runtimes,cron,usage,logs,subagent_tree,tasks,agent_trace}`，监控与调度 / Monitoring and scheduling | `Overview` mounts runtime inventory, scheduled jobs, usage, Gateway logs, and subagent traversal. Agent trace opens from the activity it describes. / 总览承载运行时、定时任务、用量、日志与子代理，执行追踪从对应活动进入。 | Dashboard bookmarks and browser history, Runtime rescan, job and task cases, usage and subagent session handoff. / 深链接、返回记录、运行时重扫、任务状态和会话跳转测试。 |
+| 主导航与各内置页签 / Navigation and built-in tabs | `Shell` mounts the registered slots. Overview, Chat, Sessions, Projects, Agents, Teams, Memory, Capabilities, Terminal, Voice and Settings share the workbench shell. Visible slots depend on the layout and capability grants. Modules with their own detail regions retain their content and navigation. | Existing bookmark, hidden-slot recovery, tab layout and connection generation tests. Chat and scoped Teams exercise the shared trailing pane. Community tabs retain their independent renderer path. |
+
+[Settings routes](../../../interfaces/panel/shell/settingsSections.ts) · [Settings](../../../interfaces/panel/shell/Settings.tsx) · [Headless tests](../../../interfaces/panel/App.test.tsx) · [Desktop shell](../../reference/DESKTOP_SHELL.md)
+
+## 对照测量 / Before and after
+
+同一隔离 Gateway、Chromium、390 × 844 视口和同一份纯文本产物。每包运行三次预热和 25 次采样。可比路径从点击计到目标列表或正文可见。两份产物使用同一脚本和 Core。 / Same isolated Gateway, Chromium, 390 × 844 viewport and plain-text fixture. Each package ran three warm-ups and 25 measured iterations. Time runs from the click until the list or body becomes visible. Both packages use the same script and Core.
+
+| 指标 / Metric | `97035deee` | 恢复后 / Restored |
+| --- | ---: | ---: |
+| 打开文件列表 / Open files, p50 / p95 (ms) | 66.636 / 91.740 | 83.451 / 102.761 |
+| 纯文本预览 / Text preview, p50 / p95 (ms) | 64.592 / 97.075 | 68.575 / 93.589 |
+| 测量段请求 / Measured RPCs (`artifacts.summary` / `artifacts.read_text`) | 25 / 25 | 25 / 25 |
+| 发布包 / Web package bytes, 109 files | 22,009,693 | 22,130,020 |
+| Panel 生产 .ts/.tsx/.mjs 物理行（含空行和注释） / Physical production lines including comments and blanks | 24,828 | 25,458 |
+
+Web 文件列表打开 p50 增加 16.815 ms，纯文本预览 p95 减少 3.486 ms。统计覆盖现有文件路径，新能力和宿主各自使用验收场景。100 倍提速、代码减半均未达到。 / Median file opening increased by 16.815 ms and p95 text preview decreased by 3.486 ms. This comparison covers existing file operations. New workflows have separate acceptance scenarios. The 100× speed and half-code goals remain unmet.
+
+用 `qa/nsh_s2_shell/run.py --web-only --chat-attachments --conversation-files` 加环境变量 `ALEPH_WORKSPACE_BENCHMARK=1` 执行。旧版驱动使用该提交的 `web-panel.cjs` 接入同一 `workspace-benchmark.cjs`。 / Run `qa/nsh_s2_shell/run.py --web-only --chat-attachments --conversation-files` with `ALEPH_WORKSPACE_BENCHMARK=1`. Use that revision’s Web driver with the same `workspace-benchmark.cjs` attached for baseline. [Benchmark](../../../qa/nsh_s2_shell/workspace-benchmark.cjs)
+
+## 验收 / Verification
+
+| 环境 / Environment | 实测 / Observed |
+| --- | --- |
+| NSH、Web host、Rust protocol / Automated suites | NSH 300 项、Web host 51 项、Rust protocol 473 项通过。Rust protocol 另有 2 项忽略。独立偏好测试 27 项通过。Web 与 Linux 原生 bundle 构建通过。 / 300 NSH, 51 Web host, 473 Rust protocol, and 27 targeted preference tests passed. The protocol suite also reported two ignored tests. Web and Linux native bundles built successfully. |
+| 真实 Gateway + Chromium / Real Gateway and Chromium | 390 px 紧凑模式和 1320 px 并排模式均验证文件预览与回焦，键盘 400→424 px、指针 400→448 px。会话产物 47 B、手选文件 716,811 B、草稿 11 B 均验证逐字节取回，覆盖分块协议。另验证 Markdown、纯文本、PNG、JPEG、未授权下载拒绝以及记忆保存读回。 / Verified file previews and focus at 390 px and 1320 px, keyboard resizing from 400 to 424 px and pointer resizing to 448 px. Verified byte-identical retrieval for a 47 B artifact, a 716,811 B picked file, and an 11 B draft including split transport. Also exercised Markdown, text, PNG, JPEG, denied downloads, and memory readback. |
+| 设置与旧书签 / Settings and legacy bookmarks | Chromium 通过旧路由进入设置。390 px 和 1100 px 回放覆盖模型及嵌入 Provider、执行限制、记忆和 Skills 的保存读回，以及归档列表、日期过滤和对话预览。Skills 验证了 Capability 启用状态、独立 scope 更新和 Core 落盘。 / Chromium exercised legacy routes with 390 px and 1100 px replays covering model and embedding providers, execution limits, memory and Skills readback, and archive listing, date filters and transcript preview. The Skills case checked Capability activation, the separate scope update, and Core persistence. |
+| Linux GTK 原生宿主 / Linux GTK native host | 在 X11 和独立 DBus 会话验证文件、画布、空托盘和撰写器并排。独立 Browser 验收使用真实 Obscura 和 Chromium，覆盖引擎切换、画面、输入和 Core 退出。 / Verified Files, Canvas, the empty tray, and the adjacent composer under X11 and an isolated DBus session. A separate Browser run exercised real Obscura and Chromium, including engine handoff, frames, input, and Gateway shutdown. |
+| 平台覆盖 / Platform coverage | Design 冻结帧与草稿裁剪有 NSH 自动化覆盖。托盘通过配对 Web 和 Native Local 协商。macOS Managed Sandbox 的真实原型、Windows 和其余设置字段的逐项实机验收仍待验证。 / NSH automation covers Design's frozen frame and draft capture. Paired Web and Native Local negotiate the tray feature. Live prototype launch with macOS Managed Sandbox, Windows, and field-by-field live coverage of other settings remain unverified. |
+
+Graphify 刷新保留了已有语义节点。Aleph 结构更新后有 171,275 个节点和 400,412 条边，noop 与 NSH 参考分别复核了 2,790 与 93,238 个节点。46 个 SQL 文件因本机缺少对应语法未索引，1 个 Swift 文件仅部分解析。 / The Graphify refresh retained the existing semantic nodes. The refreshed Aleph graph has 171,275 nodes and 400,412 edges. The noop and NSH reference graphs contain 2,790 and 93,238 nodes respectively. The installed parser skipped 46 SQL files and parsed one Swift file partially.
+
+[Web QA](../../../qa/nsh_s2_shell/README.md) · [Linux workspace QA](../../../qa/nsh_s2_shell/verify_loop_wakeups_native_linux.py) · [Native browser QA](../../../qa/nsh_desktop_browser.py)

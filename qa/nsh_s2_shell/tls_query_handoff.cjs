@@ -109,7 +109,6 @@ const BOOKMARK_READS = new Map([
 
 const BOOKMARK_READ_ACTIONS = new Map([
   ['#/settings/behavior', 'Configure reply delivery'],
-  ['#/settings/browser', 'Load browser settings'],
   ['#/settings/execution', 'Configure execution limits'],
   ['#/settings/memory', 'Open Gateway memory settings'],
 ]);
@@ -236,7 +235,8 @@ async function verifyBrowserSettings(page) {
     socket.on('framesent', ({ payload }) => {
       if (!Buffer.isBuffer(payload)) return;
       const { id, method, params } = JSON.parse(payload.subarray(4));
-      if (!method?.startsWith('browser_config.') && method !== 'runtimes.list') return;
+      if (!method?.startsWith('browser_config.') && !method?.startsWith('capabilities.settings.')
+        && method !== 'runtimes.list') return;
       const call = { method, params, sentTime: performance.now() };
       pending.set(id, call);
       calls.push(call);
@@ -255,6 +255,14 @@ async function verifyBrowserSettings(page) {
   const button = name => page.getByRole('button', { name, exact: true });
   const timeout = page.getByLabel('Navigation timeout', { exact: true });
   const updates = () => calls.filter(call => call.method === 'browser_config.update');
+  const keys = new Set();
+  const assertWrite = (update, patch) => {
+    const { idempotency_key, ...params } = update.params;
+    assert.match(idempotency_key, /^[0-9a-f-]{36}$/i);
+    assert(!keys.has(idempotency_key), 'separate edits must use separate keys');
+    keys.add(idempotency_key);
+    assert.deepEqual(params, { patch });
+  };
   const ready = async offset => {
     if (baseline) await button('Load browser settings').click();
     await expect(timeout).toBeVisible();
@@ -281,7 +289,7 @@ async function verifyBrowserSettings(page) {
     assert(['live', 'restart'].includes(reloadImpact), JSON.stringify(update.reply.result));
     assert.equal(updates().length, offset + 1);
     if (baseline) assert.equal(update.params.nav_timeout_secs, value);
-    else assert.deepEqual(update.params, { patch: { nav_timeout_secs: value } });
+    else assertWrite(update, { nav_timeout_secs: value });
     return { ms: elapsed, rpcMs: update.replyTime - update.sentTime,
       payloadBytes: Buffer.byteLength(JSON.stringify(update.params)), rpc: 1, reloadImpact };
   };
@@ -294,6 +302,7 @@ async function verifyBrowserSettings(page) {
   await submit(timeout);
   assert.equal(updates().length, 0, 'an invalid timeout never sends a write');
   const timings = [];
+  let lastMeasuredTimeout = before.nav_timeout_secs;
   for (let sample = 0; sample < (fixture.browserSamples ?? 0); sample++) {
     await page.evaluate(() => { location.hash = '/settings/general'; });
     await expect(timeout).toBeHidden();
@@ -302,15 +311,35 @@ async function verifyBrowserSettings(page) {
     await page.evaluate(() => { location.hash = '/settings/browser'; });
     await ready(offset);
     const load = { ms: performance.now() - start, rpc: calls.slice(offset).map(call => call.method) };
-    const write = await save(sample % 2 === 0 ? 44 : 45);
+    lastMeasuredTimeout = sample % 2 === 0 ? 44 : 45;
+    const write = await save(lastMeasuredTimeout);
     timings.push({ load, write });
   }
-  const lastWrite = await save(43);
+  let lastWrite;
+  let actionTimeout = before.action_timeout_secs;
+  const second = baseline ? null : await page.context().newPage();
+  try {
+    if (second) {
+      await second.goto(`${fixture.origin}${route}`);
+      await expect(second.getByRole('textbox', { name: 'Navigation timeout', exact: true }))
+        .toHaveValue(String(lastMeasuredTimeout));
+    }
+    lastWrite = await save(43);
+    if (second) {
+      const action = second.getByRole('textbox', { name: 'Action timeout', exact: true });
+      actionTimeout = before.action_timeout_secs === 17 ? 18 : 17;
+      await action.fill(String(actionTimeout));
+      await action.press('Tab');
+      await expect(second.getByText(/^Saved\./)).toBeVisible();
+    }
+  } finally {
+    await second?.close();
+  }
   const offset = calls.length;
   await page.reload();
   const after = await ready(offset);
   await expect(timeout).toHaveValue('43');
-  assert.deepEqual(after, { ...before, nav_timeout_secs: 43 });
+  assert.deepEqual(after, { ...before, nav_timeout_secs: 43, action_timeout_secs: actionTimeout });
   assert.equal(updates().length, timings.length + 1, 'unexpected update outside the valid edits');
   let domainEdits = 0;
   let checkedControls = [];
@@ -320,7 +349,7 @@ async function verifyBrowserSettings(page) {
       await edit();
       await expect.poll(() => updates()[offset]?.reply?.result?.provider.persisted).toBe(true);
       assert.equal(updates().length, offset + 1);
-      assert.deepEqual(updates()[offset].params, { patch });
+      assertWrite(updates()[offset], patch);
     };
     const allowed = page.getByRole('textbox', { name: 'Allowed domains', exact: true });
     const original = after.allowed_domains;
@@ -359,7 +388,7 @@ async function verifyBrowserSettings(page) {
       const action = page.getByRole('textbox', { name: 'Action timeout', exact: true });
       const blocked = page.getByRole('textbox', { name: 'Blocked domains', exact: true });
       for (const [control, field, text, value] of [
-        [action, 'action_timeout_secs', '17', 17],
+        [action, 'action_timeout_secs', String(actionTimeout === 17 ? 18 : 17), actionTimeout === 17 ? 18 : 17],
         [blocked, 'blocked_domains', ' danger.example \n\n', ['danger.example']],
       ]) {
         await expectPatch({ [field]: value }, async () => {
@@ -379,7 +408,21 @@ async function verifyBrowserSettings(page) {
   assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
   assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
   await page.screenshot({ path: path.join(fixture.out, 'browser-settings.png') });
-  return { route, navigationTimeout: 43, runtimeRead: true, reloadImpact: lastWrite.reloadImpact,
+  if (!baseline) {
+    const capability = page.getByRole('checkbox', { name: 'Browser', exact: true });
+    await expect(capability).toBeChecked();
+    const beforeActivation = updates().length;
+    await capability.click();
+    const activation = () => calls.find(call => call.method === 'capabilities.settings.set');
+    await expect.poll(() => activation()?.reply?.result?.item?.configured_enabled).toBe(false);
+    assert.equal(activation().params.enabled, false);
+    assert.equal(typeof activation().params.revision, 'string');
+    assert.match(activation().params.idempotency_key, /^[0-9a-f-]{36}$/i);
+    assert.equal(updates().length, beforeActivation);
+    await button('Open Runtimes').click();
+    await page.waitForURL(`${fixture.origin}/v1/panel/#/dashboard/runtimes`);
+  }
+  return { route, navigationTimeout: 43, actionTimeout, runtimeRead: true, reloadImpact: lastWrite.reloadImpact,
     policyPreserved: true, domainEdits, checkedControls, legacyAssets: 0, lastWrite, timings };
 }
 
@@ -418,7 +461,7 @@ async function verifyBrowserMember(browser, options) {
         if (response.id === 1) {
           if (response.error) return finish(new Error('Browser authorization handshake failed'));
           send(2, 'browser_config.get', {});
-          send(3, 'browser_config.update', { patch: { nav_timeout_secs: 46 } });
+          send(3, 'browser_config.update', { patch: { nav_timeout_secs: 46 }, idempotency_key: crypto.randomUUID() });
         } else if (response.id === 2 || response.id === 3) {
           replies.push(response);
           if (replies.length === 2) finish();
@@ -1176,7 +1219,7 @@ async function verifyPhoneAlerts(page) {
     const gatewaySettings = fixture.networkSettings || fixture.workspaceSettings;
     const options = {
       viewport: { width: fixture.width, height: 850 },
-      ...(gatewaySettings || fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord
+      ...(gatewaySettings || fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord || fixture.browserSettings
         ? { locale: 'en-US' } : {}),
     };
     const paired = await browser.newContext(options);

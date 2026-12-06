@@ -1730,6 +1730,10 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
   step('chat_attachments', { narrowWidth: 390, sessionKey, filename: fixture.name, bytes: bytes.length });
   let artifactAddress;
   if (artifactFrames) {
+    if (process.env.ALEPH_WORKSPACE_BENCHMARK === '1') {
+      const { measureFiles } = require('./workspace-benchmark.cjs');
+      step('workspace_benchmark', await measureFiles(page, artifactFrames, fixture));
+    }
     await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
     await page.getByRole('button', { name: `Preview ${fixture.name}`, exact: true }).click();
     await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
@@ -1742,6 +1746,44 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     const preview = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text');
     assert.deepEqual(preview?.request.params, { session_key: sessionKey, id: row.id });
     assert.equal(preview?.response?.result?.content, fixture.text);
+    const closeWorkspace = page.getByRole('button', { name: 'Close conversation files', exact: true });
+    const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+    const pane = page.getByRole('region', { name: 'Conversation files', exact: true });
+    const openWorkspace = page.getByRole('button', { name: 'Open conversation files', exact: true });
+    assert.equal(await composer.isVisible(), false);
+    await page.setViewportSize({ width: 1320, height: 844 });
+    await composer.waitFor();
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
+    const resetWidth = page.getByRole('button', { name: 'Reset workspace width', exact: true });
+    await resetWidth.waitFor();
+    const beforeResize = (await pane.boundingBox()).width;
+    await resetWidth.focus();
+    await resetWidth.press('ArrowLeft');
+    await page.waitForFunction(({ selector, width }) =>
+      document.querySelector(selector)?.getBoundingClientRect().width > width,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const afterResize = (await pane.boundingBox()).width;
+    await resetWidth.click();
+    await page.waitForFunction(({ selector, width }) =>
+      Math.abs(document.querySelector(selector)?.getBoundingClientRect().width - width) < 1,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const dragHandle = page.getByLabel('Resize workspace', { exact: true });
+    const handleBox = await dragHandle.boundingBox();
+    assert.ok(handleBox, 'expected a visible workspace resize handle');
+    const handleX = handleBox.x + handleBox.width / 2;
+    const handleY = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX - 48, handleY, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForFunction(({ selector, width }) =>
+      document.querySelector(selector)?.getBoundingClientRect().width >= width + 24,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const afterDrag = (await pane.boundingBox()).width;
+    await resetWidth.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await composer.waitFor({ state: 'hidden' });
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
     await page.screenshot({ path: shot('chat-conversation-file-preview') });
     await page.getByText('Back to files', { exact: true }).click();
     const [download, response] = await Promise.all([
@@ -1826,10 +1868,70 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await png.waitFor({ state: 'hidden' });
     const jpeg = await verifyRaster(fixture.jpeg.name, 'image/jpeg', fixture.jpeg.data);
     await page.screenshot({ path: shot('chat-conversation-jpeg-preview') });
-    await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
+    await closeWorkspace.click();
     await jpeg.waitFor({ state: 'hidden' });
-    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length,
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open conversation files');
+    await openWorkspace.waitFor();
+    step('chat_conversation_files', { narrowWidth: 390, wideWidth: 1320, sessionKey, rows: rows.length,
+      workspaceWidth: { beforeResize, afterResize, afterDrag },
       markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
+    if (process.env.ALEPH_WORKSPACE_BENCHMARK !== '1') {
+      const trayOpener = page.getByRole('button', { name: 'Open file tray', exact: true });
+      await trayOpener.waitFor();
+      await openWorkspace.click();
+      await page.getByRole('button', { name: `Pin ${fixture.name}`, exact: true }).click();
+      const save = page.getByRole('button', { name: `Save ${fixture.name}`, exact: true });
+      await save.waitFor();
+      const [saved] = await Promise.all([page.waitForEvent('download'), save.click()]);
+      const retained = [];
+      for await (const chunk of await saved.createReadStream()) retained.push(chunk);
+      await saved.delete();
+      assert.deepEqual(Buffer.concat(retained), bytes);
+      await page.getByRole('button', { name: `Attach ${fixture.name}`, exact: true }).click();
+      await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).click();
+      await trayOpener.click();
+      await page.getByRole('button', { name: `Unpin ${fixture.name}`, exact: true }).click();
+      await page.getByText('No pinned files', { exact: true }).waitFor();
+      const picked = { name: 'tray-two-chunks.txt', mimeType: 'text/plain', buffer: Buffer.alloc(700 * 1024 + 11, 't') };
+      const [trayChooser] = await Promise.all([
+        page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Pin a file', exact: true }).click(),
+      ]);
+      await trayChooser.setFiles(picked);
+      await page.waitForFunction(() => !document.querySelector('input[type=file]'));
+      const multiChunkSave = page.getByRole('button', { name: `Save ${picked.name}`, exact: true });
+      try {
+        await multiChunkSave.waitFor();
+      } catch (error) {
+        const uploads = artifactFrames.filter(({ request }) => request.params?.op === 'upload')
+          .map(({ request, response }) => ({ offset: request.params.offset, error: response.error }));
+        const failed = await page.getByText('Could not pin this file.', { exact: true }).isVisible();
+        const controls = await page.getByRole('button').allTextContents();
+        throw new Error(`Tray picker did not publish the file. Uploads ${JSON.stringify(uploads)}. UI failure ${failed}. Controls ${JSON.stringify(controls)}.`, { cause: error });
+      }
+      const [multiChunkDownload] = await Promise.all([page.waitForEvent('download'), multiChunkSave.click()]);
+      const retainedChunks = [];
+      for await (const chunk of await multiChunkDownload.createReadStream()) retainedChunks.push(chunk);
+      await multiChunkDownload.delete();
+      assert.deepEqual(Buffer.concat(retainedChunks), picked.buffer);
+      await page.getByRole('button', { name: `Unpin ${picked.name}`, exact: true }).click();
+      await page.getByText('No pinned files', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      const fromDraft = { name: 'tray-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('draft bytes') };
+      await pick(fromDraft);
+      await page.getByRole('button', { name: `Pin ${fromDraft.name}`, exact: true }).click();
+      const draftSave = page.getByRole('button', { name: `Save ${fromDraft.name}`, exact: true });
+      await draftSave.waitFor();
+      const [draftDownload] = await Promise.all([page.waitForEvent('download'), draftSave.click()]);
+      const draftChunks = [];
+      for await (const chunk of await draftDownload.createReadStream()) draftChunks.push(chunk);
+      await draftDownload.delete();
+      assert.deepEqual(Buffer.concat(draftChunks), fromDraft.buffer);
+      await page.getByRole('button', { name: `Unpin ${fromDraft.name}`, exact: true }).click();
+      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      await page.getByRole('button', { name: `Remove ${fromDraft.name}`, exact: true }).click();
+      step('chat_workspace_tray', { filename: fixture.name, bytes: bytes.length, reattached: true, removed: true,
+        pickerBytes: picked.buffer.length, draftBytes: fromDraft.buffer.length });
+    }
     artifactAddress = { session_key: sessionKey, id: row.id };
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
@@ -2291,7 +2393,11 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
   assert.equal(await overview.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
   await page.waitForURL(entry.href);
-  await overview.waitFor();
+  try {
+    await overview.waitFor();
+  } catch (error) {
+    throw new Error(`Back from ${section} did not restore Settings overview: ${await page.locator('body').innerText()}`, { cause: error });
+  }
   await page.goForward();
   await page.waitForURL(bookmark.href);
   if (reload) await page.reload();
@@ -2307,7 +2413,7 @@ async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
   });
   await page.getByRole('button', { name: 'Primary fixture embedder · Active', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Secondary fixture embedder', exact: true }).click();
-  await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
+  await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).last().waitFor();
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
   await page.getByText('Active embedding provider saved.', { exact: true }).waitFor();
   const writes = frames.filter(({ request }) => request.method === 'embedding_providers.setActive');
@@ -2329,7 +2435,8 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   const route = await openSettingsBookmark(page, 'providers', 'Refresh model providers', { reload: true, legacyWidth, open: false });
   await page.getByRole('button', { name: 'anthropic · Default', exact: true }).waitFor();
   await page.getByRole('button', { name: 's5-secondary · Verified', exact: true }).click();
-  await page.getByText('s5-secondary-model', { exact: true }).waitFor();
+  const detailModel = page.getByText('s5-secondary-model', { exact: true }).last();
+  await detailModel.waitFor();
   await page.getByText('API key configured', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set default provider', exact: true }).click();
   await page.getByText('Default provider saved.', { exact: true }).waitFor();
@@ -2427,14 +2534,14 @@ async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
 async function verifySecuritySettings(page, frames, step, shot) {
   const pattern = '^aleph-round-two-fixture$';
   const rate = 57;
-  const field = page.getByRole('textbox', { name: 'Read Maximum requests', exact: true });
+  const field = page.getByRole('textbox', { name: 'Read max requests', exact: true });
   await openSettingsBookmark(page, 'security', field, { open: false });
   const before = frames.at(-1)?.response.result;
   const writeStart = frames.length;
   assert.ok(before, 'Expected a Security read before editing');
   await page.getByRole('button', { name: 'Enable custom shell rules', exact: true }).click();
-  await page.getByRole('button', { name: 'Add Blocked shell rule', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Blocked shell rule 1 Pattern', exact: true }).fill(pattern);
+  await page.getByRole('button', { name: 'Add blocked rule', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Blocked rule 1 pattern', exact: true }).fill(pattern);
   await field.fill(String(rate));
   await page.getByRole('button', { name: 'Save security settings', exact: true }).click();
   await page.getByText(/^Security settings saved\./).waitFor();
@@ -2454,7 +2561,7 @@ async function verifySecuritySettings(page, frames, step, shot) {
 }
 
 async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'sessions', 'Next session history page', {
+  const route = await openSettingsBookmark(page, 'sessions', 'Search session history', {
     reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
@@ -2492,8 +2599,13 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     assert.deepEqual(preview.request.params, { session_id: key });
     assert.deepEqual(preview.response.result, { session_id: key, text: body + '\n', truncated: false });
     await page.screenshot({ path: shot('session-transcript-narrow') });
-    await page.getByRole('button', { name: 'Back to session history', exact: true }).click();
-    await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
+    const back = page.getByRole('button', { name: 'Back to session history', exact: true });
+    if (await back.isVisible()) {
+      await back.click();
+      await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
+    } else {
+      await page.getByRole('button', { name: 'Search session history', exact: true }).waitFor();
+    }
     step('session_transcript_preview', { session: key, ...viewport });
   }
   const from = page.getByRole('textbox', { name: 'Session history start date', exact: true });
@@ -2528,9 +2640,15 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     }]);
     await page.screenshot({ path: shot('session-search-narrow') });
     await previewButton.click();
-    await page.getByRole('button', { name: 'Back to session history', exact: true }).waitFor();
-    await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
-    assert.equal(frames.at(-1).request.method, 'memory.sessions.preview');
+    await page.getByText('Archived transcript', { exact: true }).waitFor();
+    await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).last().waitFor();
+    const last = frames.at(-1);
+    if (last === search) {
+      assert.equal(await page.getByRole('button', { name: 'Back to session history', exact: true }).count(), 0);
+    } else {
+      assert.equal(last.request.method, 'memory.sessions.preview');
+      assert.deepEqual(last.request.params, { session_id: key });
+    }
     step('session_history_search', { results: 1, session: key, ...viewport });
     if (withToolOutputs) {
       await page.getByRole('button', { name: 'Tool outputs', exact: true }).click();
@@ -2557,7 +2675,16 @@ async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   const detail = page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true });
   if (!(await detail.isVisible())) await page.getByRole('button', { name: 'Refresh skill status', exact: true }).click();
-  await detail.click();
+  try {
+    await detail.click();
+  } catch (error) {
+    const replies = frames.slice(-4).map(({ request, response }) => ({
+      method: request.method, error: response.error, catalog: response.result?.catalog,
+      provider: response.result?.provider?.state, providerError: response.result?.provider?.error,
+      revision: response.result?.provider?.selected_revision, ids: response.result?.skills?.map(({ id }) => id),
+    }));
+    throw new Error(`Fixture skill did not appear: ${JSON.stringify(replies)}`, { cause: error });
+  }
   await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
   await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
   const activation = frames.find(({ request }) => request.method === 'capabilities.settings.set');
@@ -2567,10 +2694,10 @@ async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
   assert.ok(activation?.request.params.revision, 'The Panel did not send the current revision');
   assert.equal(item?.configured_enabled, false);
   assert.notEqual(item?.revision, activation.request.params.revision);
-
   await page.getByRole('button', { name: 'Set skill scope standalone', exact: true }).click();
   await page.getByText('Scope: standalone', { exact: true }).waitFor();
   const updates = frames.filter(({ request }) => request.method === 'skills.update');
+  assert.match(activation.request.params.idempotency_key, /^[0-9a-f-]{36}$/i);
   assert.equal(updates.length, 1, 'Scope uses skills.update and activation uses the Capability method');
   const { idempotency_key, ...params } = updates[0].request.params;
   assert.match(idempotency_key, /^[0-9a-f-]{36}$/i);
@@ -2607,16 +2734,23 @@ async function verifyMemorySettings(page, frames, capabilityFrames, step, shot, 
   assert.ok((await threshold.boundingBox()).y < (await interval.boundingBox()).y, 'narrow form should stack compression fields');
   await page.screenshot({ path: shot('memory-settings-narrow') });
   await threshold.fill('23');
+  await page.getByRole('textbox', { name: 'Protected fact types (comma-separated)', exact: true }).fill('preference, project');
+  await page.getByRole('textbox', { name: 'Dream window start (HH:MM)', exact: true }).fill('03:30');
   const save = page.getByRole('button', { name: 'Save memory settings', exact: true });
   const started = performance.now();
   await save.click();
   await page.getByText('Memory settings saved.', { exact: true }).waitFor();
   const saveMilliseconds = performance.now() - started;
   const writes = frames.filter(({ request }) => request.method === 'memory_config.update');
-  assert.deepEqual(writes.map(({ request }) => request.params), [{ compression: { turn_threshold: 23 } }]);
+  assert.deepEqual(writes.map(({ request }) => request.params), [{ compression: { turn_threshold: 23 },
+    memory_decay: { protected_types: ['preference', 'project'] }, dreaming: { window_start_local: '03:30' } }]);
   assert.equal(frames.at(-1).request.method, 'memory_config.get');
   assert.equal(frames.at(-1).response.result.compression.turn_threshold, 23);
-  step('memory_settings', { savedEnabled: true, threshold: 23, saveMilliseconds, ...viewport, route });
+  const { memory_decay, dreaming } = frames.at(-1).response.result;
+  assert.deepEqual(memory_decay.protected_types, ['preference', 'project']);
+  assert.equal(dreaming.window_start_local, '03:30');
+  step('memory_settings', { savedEnabled: true, threshold: 23, protectedTypes: memory_decay.protected_types,
+    dreamingStart: dreaming.window_start_local, saveMilliseconds, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
   await threshold.scrollIntoViewIfNeeded();
   const first = await threshold.boundingBox();

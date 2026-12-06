@@ -570,6 +570,10 @@ mod tests {
                 "data": {"job_id": "fixture-job", "change": "updated"}
             }),
             json!({
+                "topic": crate::capability::group::TOPIC,
+                "data": {"id": "local-work", "member": "terminal"}
+            }),
+            json!({
                 "topic": "memory.reembed.progress",
                 "data": {"task_id": "fixture-task", "completed": 1, "total": 2}
             }),

@@ -8,8 +8,8 @@ import {
   type MemoryDraft, type MemoryField, type MemoryValues,
 } from "./memorySettings";
 import { RpcError, type PanelSdk } from "./sdk";
+import { SettingsGroup } from "./SettingsControls";
 
-const cardClass = "gap-3 rounded-lg border border-border bg-card p-4";
 const sections = memorySections.map((section) => ({
   ...section,
   rows: section.fields.filter((_, index) => index % 2 === 0).map((_, index) => section.fields.slice(index * 2, index * 2 + 2)),
@@ -157,8 +157,7 @@ export function GatewayMemory(props: {
 
   return (
     <View class="gap-4" onLayout={({ bounds }) => width.set(bounds.size.width)}>
-      <View class={cardClass}>
-        <Text class="text-lg text-foreground">{text("Basic Settings", "基础设置")}</Text>
+      <SettingsGroup title={text("Basic Settings", "基础设置")} gap="gap-3">
         <If when={props.capabilityModel}>
           {(model) => <CapabilityActivation model={model()} kinds={["memory"]} chinese={props.chinese} />}
         </If>
@@ -166,14 +165,13 @@ export function GatewayMemory(props: {
           <Text class="text-muted-foreground">{text("Storage backend", "存储后端")}</Text>
           <Text class="text-foreground">sqlite-vec</Text>
         </View>
-      </View>
+      </SettingsGroup>
       <If when={saved() !== null} else={
         <If when={busy()}><Text accessibilityLiveRegion="polite">{text("Loading memory settings…", "正在加载记忆设置…")}</Text></If>
       }>
         <Each of={sections} key={(section) => section.title[0]}>
           {(section) => (
-            <View class={cardClass}>
-              <Text class="text-lg text-foreground">{section().title[language()]}</Text>
+            <SettingsGroup title={section().title[language()]} gap="gap-3">
               <Text class="text-muted-foreground">{section().description[language()]}</Text>
               <Each of={section().rows} key={(row) => row[0].path}>
                 {(row) => (
@@ -185,7 +183,7 @@ export function GatewayMemory(props: {
                   </View>
                 )}
               </Each>
-            </View>
+            </SettingsGroup>
           )}
         </Each>
         <View class="gap-2">

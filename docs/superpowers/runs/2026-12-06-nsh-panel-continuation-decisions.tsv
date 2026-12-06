@@ -1,0 +1,19 @@
+timestamp	decision	rationale	evidence	outcome
+2026-12-06T08:10:00+08:00	从 main 4c86ef2a58 建立 feat/nsh-panel-continuation	隔离续作且不复用旧功能分支	用户要求从 main 新建 worktree；git worktree add 成功	.worktrees/panel-continuation 已建立且初始干净
+2026-12-06T08:12:00+08:00	先恢复轨迹并保留 Voice 与 Canvas 协议边界	避免把协议缺口误做成宿主 UI 或重复已合入工作	上轮验证记录明确列出逐条朗读、实时字幕和原生 Canvas 保存的协议限制	子代理只读分析活动工作区最近会话
+2026-12-06T08:14:00+08:00	100 倍提速和代码减半只按配对实测报告	目标不是可预先保证的结果，需识别真实瓶颈和功能成本	poteto benchmark-checklist 与 Explain the Number	运行帧记录样本、错误率、波动和限制因素的必填要求
+2026-12-06T09:00:00+08:00	Oracle-Review	Actor	Core derives approval actor from authenticated caller; request resolved_by remains wire-compatible but untrusted	Core trust boundary audit	Avoid forged audit identities while preserving API compatibility	Accepted
+2026-12-06T10:27:00+08:00	Core	Security snapshot uses handler DTO equality and one canonical locked write; unrelated config type derives reverted	Compiler diagnostics and actual re-export types	Awaiting final Core test
+2026-12-06T10:27:00+08:00	Approval	Audit actor derives from authenticated caller and ignores resolved_by; UI preserves Core expiry	Trust-boundary review and real audit-log regression added	Awaiting final Core and NSH tests
+2026-12-06T10:27:00+08:00	Panel	Policy inheritance/group actions and Security/Policy dirty-reset behavior covered through App and RPC payload assertions	Historical inherit semantics plus current Core explicit-override semantics	Awaiting serial NSH test after Core releases build lock
+2026-12-06T10:52:00+08:00	正则校验归 Core	JS RegExp 与 Rust safe_regex 对 lookahead/命名组语义不同；非法 JSON 仍在 Panel 拦截，正则拒绝由 Core 原子拒绝	二审 P2；App 与真实 QA 均改为 Core 拒绝+草稿/文件不变
+2026-12-06T10:58:00+08:00	提交 hook 不绕过	clean main 的精确 cargo fmt hook 也失败（41 个既有文件）；不全仓格式化、不用 no-verify	clean main 4c86ef2a58；/tmp/panel-clean-main-fmt.log
+2026-12-06T12:14:00+08:00	NSH 337/337 与类型检查通过	修正新测试的精确文本、clear-before-type 和 NSH matcher；产品代码未因这些 fixture 失败改变	/tmp/panel-nsh-alone-3.log；/tmp/panel-check-final.log
+2026-12-06T14:55:00+08:00	真实回放通过	使用当前 aleph-server 和 Web 包验证策略/安全，不将旧驱动 PASS 冒充新功能证据	Chrome 158；12 live checks；qa/nsh_prefs/evidence/2026-12-06-policy-security/web-report.json
+2026-12-06T14:58:00+08:00	最终同路径代码量	九个生产文件按首个 cfg(test) 分隔生产与测试	生产 2609→2611（+2，+0.08%）；内联测试 1102→1246；App.test 6972→7156
+2026-12-06T14:50:00+08:00	真实回放采用现行 web-settings-restoration 驱动	旧 web-settings.cjs 只有旧报告不复用；实际 Core schema 不含 read/bash/Filesystem，改为动态读取真实 search 工具	Chrome 158 PASS 12 live checks；qa/nsh_prefs/evidence/2026-12-06-policy-security/web-report.json
+2026-12-06T14:59:00+08:00	最终代码量按生产/测试分开	同九路径生产2609→2611仅+2行；测试独立增加，不删功能或测试	main 4c86ef2a58；Rust #[cfg(test)] 分界
+2026-12-06T15:00:00+08:00	保留验证限制	Core 单体测试 OOM 未运行；审批桌面实击未做；无100倍或代码减半	cargo check/server/真实RPC通过；文档明确未执行项
+2026-12-06T15:07:00+08:00	PII-only 修改需要 restart	handler 未调用 PiiEngine::reload，保守 needs_restart 比较六类配置，不能宣称 PII 热更新	最终 reviewer P1；同锁比较 + pii_only_changes 回归；真实 QA 断言 restart 文案
+2026-12-06T18:45:00+08:00	归档 PII 修复后的真实回放 / Archive the replay after the PII fix	锁内比较已接入，最终源码类型检查和 server 构建通过 / The comparison runs under the same lock, and the final check and server build passed	Chrome 12/12，核对 PII 重启提示和非法规则拒绝后 TOML 字节相等 / Chrome 12/12, PII restart notice and byte-identical TOML after rejection
+2026-12-06T18:46:00+08:00	订正格式失败统计 / Correct format-check counts	原先把格式差异位置计为文件 / Earlier counts used diff locations as files	干净 main 的归档输出有 17 个文件、43 个差异块；未提交决定维持 / Captured clean-main output has 17 files and 43 hunks; changes stay uncommitted

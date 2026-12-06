@@ -61,7 +61,7 @@ MOTION_BURSTS = tuple(
 
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
-            settled_thoughts=False, cache_read_tokens=0):
+            settled_thoughts=False, cache_read_tokens=0, observe_messages=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -77,6 +77,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             body = json.loads(self.rfile.read(int(self.headers['content-length'])))
             request = next(serial)
             messages = body.get('messages', [])
+            if observe_messages is not None:
+                observe_messages(messages)
             tools = {tool['name'] for tool in body.get('tools', [])}
             history = json.dumps(messages)
             # Match only fixture prompts, not injected system context or tool results.

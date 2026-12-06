@@ -2,7 +2,7 @@
 //!
 //! This module handles saving configuration to TOML files with atomic writes.
 
-use crate::config::Config;
+use crate::config::{Config, PrivacyConfig};
 use crate::error::{AlephError, Result};
 use crate::utils::atomic_io::{with_file_lock, write_atomic_checked};
 use std::path::Path;
@@ -321,6 +321,56 @@ enum ProviderRemoval<'a> {
     Embedding(&'a str),
 }
 
+struct IncrementalSource {
+    contents: String,
+    document: toml::Value,
+}
+
+impl IncrementalSource {
+    fn privacy(&self) -> Result<PrivacyConfig> {
+        self.document.get("privacy").cloned().map_or_else(
+            || Ok(PrivacyConfig::default()),
+            |privacy| {
+                privacy.try_into().map_err(|e| {
+                    AlephError::invalid_config(format!(
+                        "Failed to parse saved privacy settings: {e}"
+                    ))
+                })
+            },
+        )
+    }
+}
+
+fn read_incremental_source(path: &Path) -> Result<Option<IncrementalSource>> {
+    #[cfg(test)]
+    reject_real_home_config(path, "save_incremental_to_file");
+
+    let contents = read_existing_config(path).map_err(|e| {
+        AlephError::invalid_config(format!("Failed to read config for incremental save: {e}"))
+    })?;
+    contents
+        .map(|contents| {
+            let document = toml::from_str(&contents).map_err(|e| {
+                AlephError::invalid_config(format!("Failed to parse existing config: {e}"))
+            })?;
+            Ok(IncrementalSource { contents, document })
+        })
+        .transpose()
+}
+
+fn with_incremental_save_lock<T>(path: &Path, save: impl FnOnce() -> Result<T>) -> Result<T> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            AlephError::invalid_config(format!(
+                "Failed to create config directory {}: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+    with_file_lock(&path.with_extension("lock"), |_| Ok(save()))
+        .map_err(|e| AlephError::invalid_config(format!("Failed to lock config for save: {e}")))?
+}
+
 impl Config {
     /// Save configuration to a TOML file with atomic write
     ///
@@ -513,44 +563,73 @@ impl Config {
         sections: &[&str],
         removal: Option<ProviderRemoval<'_>>,
     ) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                AlephError::invalid_config(format!(
-                    "Failed to create config directory {}: {e}",
-                    parent.display()
-                ))
-            })?;
-        }
-        with_file_lock(&path.with_extension("lock"), |_| {
-            self.save_incremental_to_file_unlocked(path, sections, removal)
-                .map_err(|e| std::io::Error::other(e.to_string()))
+        with_incremental_save_lock(path, || {
+            self.save_incremental_from_source(
+                path,
+                sections,
+                removal,
+                read_incremental_source(path)?,
+            )
         })
-        .map_err(|e| AlephError::invalid_config(format!("Failed to lock config for save: {e}")))
     }
 
-    fn save_incremental_to_file_unlocked(
+    pub(crate) fn read_saved_privacy(&self) -> Result<PrivacyConfig> {
+        match read_incremental_source(&Self::effective_path())? {
+            Some(source) => source.privacy(),
+            None => Ok(self.privacy.clone()),
+        }
+    }
+
+    /// Save Search together with the built-in privacy controls it owns. Start
+    /// from the latest disk policy so an enabled Warn action stays Warn and
+    /// the running PII engine can adopt the full policy that was committed.
+    pub(crate) fn save_search_settings(
+        &mut self,
+        update_privacy: impl FnOnce(&mut PrivacyConfig),
+    ) -> Result<()> {
+        let path = Self::effective_path();
+        with_incremental_save_lock(&path, || {
+            let source = read_incremental_source(&path)?;
+            let mut privacy = match &source {
+                Some(source) => source.privacy()?,
+                None => self.privacy.clone(),
+            };
+            update_privacy(&mut privacy);
+            let previous = std::mem::replace(&mut self.privacy, privacy);
+            let result = self.save_incremental_from_source(
+                &path,
+                &[
+                    "search",
+                    "privacy.pii_filtering",
+                    "privacy.email",
+                    "privacy.phone",
+                    "privacy.id_card",
+                    "privacy.bank_card",
+                ],
+                None,
+                source,
+            );
+            if result.is_err() {
+                self.privacy = previous;
+            }
+            result
+        })
+    }
+
+    fn save_incremental_from_source(
         &self,
         path: &Path,
         sections: &[&str],
         removal: Option<ProviderRemoval<'_>>,
+        source: Option<IncrementalSource>,
     ) -> Result<()> {
-        #[cfg(test)]
-        reject_real_home_config(path, "save_incremental_to_file");
-
-        // If file doesn't exist, do a full save
-        if !path.exists() {
+        let Some(IncrementalSource {
+            contents: existing_contents,
+            document: mut existing,
+        }) = source
+        else {
             return self.save_to_file_unlocked(path);
-        }
-
-        // Read existing file
-        let existing_contents = fs::read_to_string(path).map_err(|e| {
-            AlephError::invalid_config(format!("Failed to read config for incremental save: {e}"))
-        })?;
-
-        // Parse existing as toml::Value
-        let mut existing: toml::Value = toml::from_str(&existing_contents).map_err(|e| {
-            AlephError::invalid_config(format!("Failed to parse existing config: {e}"))
-        })?;
+        };
 
         let (model_removal, embedding_removal) = match removal {
             Some(ProviderRemoval::Model(name)) => (Some(name), None),

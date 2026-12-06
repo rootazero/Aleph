@@ -8,6 +8,7 @@
 
 export type ConnectionState = {
   native_browser_workspace?: true;
+  workspace_tray?: true;
   state: "connecting" | "connected" | "disconnected" | "unavailable";
   endpoint: string;
   subject: string | null;
