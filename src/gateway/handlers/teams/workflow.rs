@@ -332,28 +332,14 @@ pub async fn handle_workflow_approve_step(
         VerdictGate::Refuse(msg) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg),
     }
 
-    // B5-01: share the `require_grounding` gate with the tool face. The two
-    // faces of one verb must share the predicate — branching only one is the
-    // same as not branching at all. The leader's prompt and the tool
-    // DESCRIPTION both promise `require_grounding` voids an approval without
-    // evidence; the RPC twin was making that promise a lie.
-    //
-    // Validate grounding kind vocabulary first (mirrors the tool face),
-    // then read the task metadata to consult the flag. `verdict_gate`
-    // already loaded the task; re-read it here rather than threading it
-    // through every arm — the read is cheap and matches the existing arm
-    // shape. A read that FAILS is fatal for the approval (see below): the
-    // gate may never be skipped.
-    if let Some(g) = &params.grounding {
-        if !crate::builtin_tools::team::task_review::grounding_kind_valid(&g.kind) {
+    // Validate evidence with the same contract as the Capability tool before
+    // consulting the task's grounding requirement.
+    if let Some(grounding) = &params.grounding {
+        if let Err(error) = grounding.validate() {
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
-                format!(
-                    "workflow_step_review: grounding.kind '{}' invalid — must be one \
-                     of exit_code | numeric | line_count",
-                    g.kind
-                ),
+                format!("workflow_step_review: {error}"),
             );
         }
     }
@@ -428,13 +414,16 @@ pub async fn handle_workflow_approve_step(
         );
     }
 
-    if let Some(comment) = params.comment.as_deref().filter(|c| !c.trim().is_empty()) {
-        let author = params
-            .reviewer_id
-            .clone()
-            .unwrap_or_else(|| format!("review:{}", reviewer_kind.as_str()));
+    let author = params
+        .reviewer_id
+        .unwrap_or_else(|| format!("review:{}", reviewer_kind.as_str()));
+    let evidence = params.grounding.map(|grounding| grounding.audit_comment());
+    for comment in [params.comment, evidence].into_iter().flatten() {
+        if comment.trim().is_empty() {
+            continue;
+        }
         if let Err(e) = coord_store
-            .add_task_comment(&params.task_id, &author, comment)
+            .add_task_comment(&params.task_id, &author, &comment)
             .await
         {
             tracing::warn!(error = %e, "approve_step: failed to record review comment");
