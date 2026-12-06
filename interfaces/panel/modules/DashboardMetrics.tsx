@@ -1,4 +1,4 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 
@@ -27,27 +27,29 @@ function uptime(seconds: number, chinese: boolean): string {
   return chinese ? `${days} 天 ${hours % 24} 小时 ${minutes % 60} 分钟` : `${days}d ${hours % 24}h ${minutes % 60}m`;
 }
 
-export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean; afterInitialRead: () => JSX.Element }) {
   const { sdk } = props;
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const displayedUsage = (used: number, total: number) => usage(used, total, label("不可用", "Unavailable"));
   const system = signal<SystemInfo | null>(null);
   const memory = signal<MemoryStats | null>(null);
   const pending = signal(false);
+  const initialReadComplete = signal(false);
   let mounted = true;
   cleanup(() => { mounted = false; });
 
   async function refresh() {
     if (pending() || !sdk.active()) return;
     pending.set(true);
-    const [info, stats] = await Promise.allSettled([
-      sdk.invoke("system.info"),
-      sdk.invoke("memory.stats", { agent_id: "main" }),
-    ]);
+    // Keep the passive reads to one in-flight request while Chat and other modules switch in.
+    const info = await sdk.invoke("system.info").then((result) => result as SystemInfo, () => null);
     if (!mounted || !sdk.active()) return;
-    system.set(info.status === "fulfilled" ? info.value as SystemInfo : null);
-    memory.set(stats.status === "fulfilled" ? stats.value as MemoryStats : null);
+    system.set(info);
+    const stats = await sdk.invoke("memory.stats", { agent_id: "main" }).then((result) => result as MemoryStats, () => null);
+    if (!mounted || !sdk.active()) return;
+    memory.set(stats);
     pending.set(false);
+    initialReadComplete.set(true);
   }
 
   void refresh();
@@ -75,6 +77,7 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean 
           {(stats) => <Text class="text-foreground">{stats().totalFacts}{label(" 条事实", " facts")} · {stats().totalMemories}{label(" 条记忆", " memories")}</Text>}
         </If>
       </View>
+      <If when={initialReadComplete()}>{() => props.afterInitialRead()}</If>
     </View>
   );
 }
