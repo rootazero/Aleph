@@ -63,6 +63,21 @@ pub enum ProviderState {
     Failed,
 }
 
+impl ProviderState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Discovered => "discovered",
+            Self::Cold => "cold",
+            Self::Disabled => "disabled",
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+            Self::Stopping => "stopping",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// One committed state transition, including the provider generation that
 /// leases must capture and validate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,7 +103,9 @@ pub enum ProviderLifecycleError {
 
 /// A call was not admitted to the expected live provider instance.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("provider {provider_id} rejects call: {state:?}, expected generation {expected_generation}, current generation {actual_generation}")]
+#[error(
+    "provider {provider_id} rejects call: {state:?}, expected generation {expected_generation}, current generation {actual_generation}"
+)]
 pub struct ProviderCallError {
     pub provider_id: ProviderId,
     pub state: ProviderState,

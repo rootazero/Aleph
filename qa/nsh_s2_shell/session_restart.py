@@ -42,7 +42,7 @@ def write_json(path, value):
 
 
 @contextmanager
-def desktop_rpc(endpoint):
+def desktop_rpc(endpoint, *, on_notification=None):
     # Framed JSON-RPC, the same local transport as the Shell.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(8)
@@ -65,6 +65,8 @@ def desktop_rpc(endpoint):
                     if frame.get('id') == request_id:
                         require('result' in frame, f'{method} failed: {frame.get("error")}')
                         return frame['result']
+                    if on_notification is not None and 'method' in frame and 'id' not in frame:
+                        on_notification(frame)
                 raise RuntimeError(f'no Desktop IPC response to {method}')
 
             call('system.hello', {
