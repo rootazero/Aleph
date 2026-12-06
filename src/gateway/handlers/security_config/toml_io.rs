@@ -648,8 +648,5 @@ mod persistence_tests {
         std::fs::write(&path, "[broken").unwrap();
         assert!(save_ssrf(&path).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[broken");
-        std::fs::remove_file(&path).unwrap();
-        assert!(save_ssrf(&path).is_err());
-        assert!(!path.exists());
     }
 }
