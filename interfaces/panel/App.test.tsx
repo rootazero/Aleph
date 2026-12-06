@@ -4195,6 +4195,8 @@ test("desktop team previews only enrich teams from the authorized directory", as
       { id: "foreign", last_message: "Outside the team directory" },
     ] }),
     "teams.chat.history": () => ({ items: [] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "release-cursor", truncated: false,
+      tasks: [{ id: "release-task", subject: "Verify release", status: "pending" }] } }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.waitFor("Release is ready");
@@ -4204,6 +4206,13 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("label:Release team");
   await app.waitFor("label:Message team");
   expect(rpcParams(app, "teams.chat.history")).toEqual([{ team_id: "team-1" }]);
+  await app.setViewport(1440, 844);
+  await app.press("Team tasks");
+  await app.waitFor("label:Open task Verify release");
+  expect(app.shows("label:Message team")).toBe(true);
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
+  await app.press("label:Close team tasks");
+  expect(app.shows("label:Open task Verify release")).toBe(false);
 });
 
 test("desktop slash suggestions refresh the selected agent's command catalogue", async () => {
@@ -5013,6 +5022,32 @@ test("conversation file previews render Markdown and preserve literal text", asy
   await app.press("label:Close conversation files");
   await app.waitFor("label:Open conversation files");
   expect(app.shows("text:" + content)).toBe(false);
+});
+
+test("Chat pins a session artifact and attaches the retained bytes from its tray", async () => {
+  const item = { id: "pinned-file", filename: "release.md", mime_type: "text/markdown", size: 3 };
+  const { handlers } = chatGateway({
+    "artifacts.summary": () => ({ session_key: "s-1", items: [{ ...item, id: "notes", text_preview: true }] }),
+    "artifacts.tray": (params) => {
+      switch ((params as { op: string }).op) {
+        case "pin_artifact": return { item };
+        case "list": return { items: [item] };
+        case "read": return { filename: item.filename, size: item.size, offset: 0, data: "YWJj" };
+        default: throw new Error("Unexpected tray operation");
+      }
+    },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, workspace_tray: true });
+  const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
+  await app.press("label:Open conversation files");
+  await app.press("label:Pin release.md");
+  await app.press("label:Attach release.md");
+  await app.waitFor("label:Remove release.md");
+  expect(rpcParams(app, "artifacts.tray")).toEqual([
+    { op: "pin_artifact", session_key: "s-1", id: "notes" },
+    { op: "list" }, { op: "read", id: "pinned-file", offset: 0 },
+  ]);
 });
 
 test("project chat reopens its bound workspace and opens a published document on demand", async () => {

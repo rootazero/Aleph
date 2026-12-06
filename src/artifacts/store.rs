@@ -64,6 +64,10 @@ impl ArtifactStore {
         Self { root }
     }
 
+    pub(crate) fn tray(&self) -> super::tray::TrayStore {
+        super::tray::TrayStore::new(self.root.with_file_name("workspace-tray"))
+    }
+
     /// The conventional root, `<aleph_data_dir>/artifacts`.
     ///
     /// Deliberately outside `std::env::temp_dir()`: inbound media currently
@@ -333,7 +337,7 @@ impl PublicationLocks {
 }
 
 /// The lock serializing publication and eviction of one session directory.
-fn publication_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+pub(super) fn publication_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: OnceLock<PublicationLocks> = OnceLock::new();
     // `put` creates the directory first, so this normally collapses relative,
     // absolute, and symlinked spellings onto one key. Keep lookup infallible if
@@ -674,7 +678,7 @@ fn validate_id(id: &str) -> Result<(), ArtifactError> {
 /// `Content-Type` response header; a bare `\r\n` there would be header
 /// injection. An empty or implausibly long value falls back to
 /// `application/octet-stream`.
-fn normalize_mime(mime: &str) -> String {
+pub(super) fn normalize_mime(mime: &str) -> String {
     let cleaned: String = mime.chars().filter(|c| !c.is_control()).collect();
     let cleaned = cleaned.trim();
     if cleaned.is_empty() || cleaned.len() > MAX_MIME_BYTES {

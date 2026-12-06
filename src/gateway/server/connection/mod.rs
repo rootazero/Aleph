@@ -363,6 +363,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "artifacts.read_text",
     "artifacts.read_image",
     aleph_protocol::artifact::READ_CHUNK_METHOD,
+    aleph_protocol::workspace_tray::METHOD,
     aleph_protocol::panel_voice::VOICE_STATUS_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_TRANSCRIBE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
@@ -514,6 +515,7 @@ fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
 pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
     aleph_protocol::system_hello::Feature::LiveEvents,
     aleph_protocol::system_hello::Feature::ChatTranscript,
+    aleph_protocol::system_hello::Feature::WorkspaceTray,
 ];
 
 /// The event topics a v1 connection may receive once it negotiated

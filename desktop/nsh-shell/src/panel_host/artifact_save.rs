@@ -147,6 +147,12 @@ async fn read_chunk(
 ) -> Result<ReadChunkResult, String> {
     let result = match source {
         ArtifactSource::Conversation => client.call(READ_CHUNK_METHOD, Some(params)).await,
+        ArtifactSource::Tray => {
+            client.call(
+                aleph_protocol::workspace_tray::METHOD,
+                Some(json!({ "op": "read", "id": params.id, "offset": params.offset })),
+            ).await
+        }
         ArtifactSource::Archive => {
             client
                 .call(
