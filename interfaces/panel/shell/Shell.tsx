@@ -25,7 +25,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -62,8 +62,17 @@ function readWebRoute(route: unknown): WebRoute | null {
   if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const canvas = (route as { canvas?: unknown } | null)?.canvas;
   if (typeof canvas === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(canvas)) return { canvas };
-  const value = route as { module?: unknown; view?: unknown } | null;
-  if ((value?.module === "aleph:agents" || value?.module === "aleph:chat"
+  const value = route as { module?: unknown; view?: unknown; agent?: unknown; tab?: unknown } | null;
+  if (value?.module === "aleph:agents" && value.view === undefined) {
+    const { agent, tab } = value;
+    if (agent === undefined && tab === undefined) return { module: value.module };
+    if (typeof agent === "string" && agent.length > 0 && agent.length <= 256
+      && !/[\u0000-\u001f\u007f]/.test(agent) && AGENT_TABS.includes(tab as AgentTab)) {
+      return { module: value.module, agent, tab: tab as AgentTab };
+    }
+    return null;
+  }
+  if ((value?.module === "aleph:chat"
     || value?.module === "aleph:projects" || value?.module === "aleph:sessions"
     || value?.module === "aleph:teams" || value?.module === "aleph:terminal") && value.view === undefined) {
     return { module: value.module };
@@ -183,16 +192,17 @@ export function Shell() {
     if (platform.os !== "web") return false;
     const cleared = value == null || (value as { section?: unknown }).section === null;
     const route = cleared ? null : readWebRoute(value) ?? { section: "overview" };
-    if (!view()) {
-      initialRoute = Promise.resolve(route);
-      return false;
-    }
     if (route && "settings" in route) {
+      initialRoute = null;
       phoneOverlay.set(null);
       settingsSection.set(route.settings);
       return false;
     }
     settingsSection.set(null);
+    if (!view()) {
+      initialRoute = Promise.resolve(route);
+      return false;
+    }
     if (route && "overlay" in route) {
       phoneOverlay.set(route.overlay);
       return false;
@@ -299,7 +309,9 @@ export function Shell() {
         view.set(null);
         notice.set(null);
         const section = settingsSection();
-        if (!sameTarget || (section !== "network" && section !== "workspaces")) settingsSection.set(null);
+        const availableOffline = section === "all" || section === "appearance" || section === "shortcuts"
+          || section === "network" || section === "workspaces";
+        if (!sameTarget || !availableOffline) settingsSection.set(null);
       }
       connection.set(next);
       if (changed) general.connect(settingsSdk());
@@ -508,7 +520,7 @@ export function Shell() {
     phoneOverlay.set(null);
     const section = "all";
     settingsSection.set(open ? section : null);
-    if (platform.os === "web" && host.available() && view()) {
+    if (platform.os === "web" && host.available()) {
       navigateWeb(open ? { settings: section } : { section: null }, replace);
     }
   }
@@ -795,6 +807,7 @@ export function Shell() {
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
+                          navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
                     </Each>
@@ -883,6 +896,7 @@ function ModuleSlot(props: {
   typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
+  navigateAgent?: (route: AgentRoute) => void;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   registerFilterFocus: FilterFocusRegistration;
@@ -916,7 +930,11 @@ function ModuleSlot(props: {
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return workspace(<Agents sdk={sdk} chinese={props.chinese} />);
+      return workspace(<Agents sdk={sdk} chinese={props.chinese} navigate={props.navigateAgent}
+        route={props.navigateAgent ? () => {
+          const route = props.route();
+          return route && "module" in route && route.module === "aleph:agents" ? route : null;
+        } : undefined} />);
     case "aleph:teams":
       return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
     case "aleph:projects":
@@ -928,7 +946,10 @@ function ModuleSlot(props: {
     case "aleph:capabilities":
       return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
-      return workspace(<MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />);
+      return workspace(<MemoryNebula sdk={sdk} route={props.route}
+        canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}
+        canDeleteRaw={() => props.tab?.permissions.includes("memory.delete") === true}
+        chinese={props.chinese} />);
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }

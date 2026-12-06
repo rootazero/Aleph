@@ -1,6 +1,7 @@
 import { batch, cleanup, List, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
+import { Button, Input } from "nsh/base";
+import { PANEL_FIELD, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
+import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import { TeamHistory } from "./TeamHistory";
@@ -12,8 +13,42 @@ import { newIdempotencyKey } from "./chatIdempotency";
 const BOARD_CHECK_MS = 10_000;
 
 type Team = { id: string; name: string };
-type Task = { id: string; subject: string; status: string };
-const PAUSABLE_TASK_STATUSES = new Set(["pending", "blocked", "unsatisfiable"]);
+type Task = { id: string; subject: string; status: string; owner?: string | null };
+
+const TASK_ACTIONS = {
+  start: { method: "teams.update_task", status: "in_progress", label: "Start task", zh: "开始任务" },
+  complete: { method: "teams.update_task", status: "completed", label: "Complete task", zh: "完成任务" },
+  fail: { method: "teams.update_task", status: "failed", label: "Fail task", zh: "标记失败" },
+  cancel: { method: "teams.update_task", status: "cancelled", label: "Cancel task", zh: "取消任务" },
+  pause: { method: "teams.task.pause", status: "paused", label: "Pause task", zh: "暂停任务" },
+  resume: { method: "teams.task.resume", status: "pending", label: "Resume task", zh: "恢复任务" },
+  skip: { method: "teams.task.skip", status: "skipped", label: "Skip task", zh: "跳过任务" },
+  retry: { method: "teams.task.retry", status: "pending", label: "Retry task", zh: "重试任务" },
+  approve: { method: "teams.workflow.approve_step", status: "completed", label: "Approve task", zh: "批准任务" },
+  reject: { method: "teams.workflow.reject_step", status: "failed", label: "Reject task", zh: "驳回任务" },
+} as const;
+
+type TaskAction = keyof typeof TASK_ACTIONS;
+
+const ACTIONS_BY_STATUS: Readonly<Record<string, readonly TaskAction[]>> = {
+  pending: ["start", "pause", "skip", "cancel"],
+  blocked: ["pause", "skip", "cancel"],
+  unsatisfiable: ["pause", "skip", "cancel"],
+  in_progress: ["complete", "fail", "cancel"],
+  waiting_review: ["approve", "reject", "skip", "cancel"],
+  paused: ["resume", "cancel"],
+  failed: ["retry"],
+};
+
+function taskActions(status: string): readonly TaskAction[] {
+  return Object.hasOwn(ACTIONS_BY_STATUS, status) ? ACTIONS_BY_STATUS[status] : [];
+}
+
+const STATUS_LABELS: Readonly<Record<string, string>> = {
+  pending: "待处理", blocked: "受阻", unsatisfiable: "依赖无法满足", in_progress: "进行中",
+  waiting_review: "待审核", paused: "已暂停", completed: "已完成", failed: "失败",
+  skipped: "已跳过", cancelled: "已取消",
+};
 type Observation =
   | { status: "snapshot"; cursor: string; tasks: Task[]; truncated: boolean }
   | { status: "unchanged"; cursor: string }
@@ -30,8 +65,19 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const directoryPage = signal<"overview" | "workers">("overview");
   const activeTaskId = signal<string | null>(null);
   const tasks = signal<Task[] | null>(null);
+  const search = signal("");
+  const statusFilter = signal<string | null>(null);
+  const tr = (en: string, zh: string) => props.chinese() ? zh : en;
+  const statusLabel = (status: string) => tr(status.replaceAll("_", " "),
+    Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status] : status);
+  const visibleTasks = () => {
+    const query = search().trim().toLowerCase();
+    const status = statusFilter();
+    return (tasks() ?? []).filter((task) => (!status || task.status === status)
+      && (!query || task.subject.toLowerCase().includes(query) || task.owner?.toLowerCase().includes(query)));
+  };
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
-  const taskMutation = signal<{ taskId: string; method: string; key: string } | null>(null);
+  const taskMutation = signal<{ taskId: string; action: TaskAction; key: string } | null>(null);
   const changingTask = signal(false);
   const taskError = signal<string | null>(null);
   const truncated = signal(false);
@@ -51,6 +97,8 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
       history.set(null);
       creatingTask.set(false);
       selectTask(null);
+      search.set("");
+      statusFilter.set(null);
       tasks.set(null);
       truncated.set(false);
       error.set(null);
@@ -69,26 +117,27 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
     });
   }
 
-  async function changeTaskStatus() {
+  async function changeTaskStatus(action: TaskAction) {
     const task = activeTask();
-    if (!task || !sdk.active() || changingTask()) return;
-    const method = task.status === "paused" ? "teams.task.resume" :
-      PAUSABLE_TASK_STATUSES.has(task.status) ? "teams.task.pause" : null;
+    if (!task || !sdk.active() || changingTask() || !taskActions(task.status).includes(action)) return;
     const attempted = taskMutation();
-    if (!method || (attempted && attempted.method !== method)) return;
-    const request = attempted ?? { taskId: task.id, method, key: newIdempotencyKey() };
+    const request = attempted?.action === action ? attempted : { taskId: task.id, action, key: newIdempotencyKey() };
     taskMutation.set(request);
     changingTask.set(true);
     taskError.set(null);
     const team = selected();
     const current = () => sdk.active() && taskMutation() === request && activeTaskId() === request.taskId;
     try {
-      const reply = await sdk.invoke(request.method, {
-        task_id: request.taskId, idempotency_key: request.key,
-      }) as { status?: unknown };
+      const { method, status } = TASK_ACTIONS[action];
+      const params = { task_id: request.taskId, idempotency_key: request.key };
+      const reply = await sdk.invoke(method, method === "teams.update_task" ? { ...params, status } : params) as {
+        status?: unknown;
+        task?: { id?: unknown; status?: unknown };
+      };
       if (!current()) return;
-      const valid = request.method === "teams.task.pause" ? reply?.status === "paused" :
-        reply?.status === "pending" || reply?.status === "waiting_review";
+      const valid = method === "teams.update_task"
+        ? reply?.task?.id === request.taskId && reply.task.status === status
+        : reply?.status === status || (action === "resume" && reply?.status === "waiting_review");
       if (!valid) throw new Error("Invalid task status response.");
       taskMutation.set(null);
       boardGeneration += 1;
@@ -104,7 +153,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
         });
       } else {
         changingTask.set(false);
-        taskError.set("Task status change could not be confirmed.");
+        taskError.set(tr("Task status change could not be confirmed.", "无法确认任务状态是否已更改。"));
       }
     } finally {
       if (sdk.active() && selected() === team) void loadBoard();
@@ -187,8 +236,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
           const attempted = taskMutation();
           const task = activeTask();
           if (!attempted) changingTask.set(false);
-          if (attempted && task && !changingTask() &&
-              (attempted.method === "teams.task.pause" ? !PAUSABLE_TASK_STATUSES.has(task.status) : task.status !== "paused")) {
+          if (attempted && task && !changingTask() && !taskActions(task.status).includes(attempted.action)) {
             taskMutation.set(null);
             taskError.set(null);
           }
@@ -278,13 +326,28 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
               </View>
               <If when={history()} else={<If when={showingDetails()} else={
                 <If when={activeTask()} else={<View class="flex-1 gap-2">
-                  <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
-                  <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
-                    empty={<Text class="text-muted-foreground">{tasks() ? "No tasks" : error() ?? "Loading tasks…"}</Text>}>
+                  <If when={tasks() !== null}>
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Input class={`min-w-40 flex-1 ${PANEL_FIELD}`} value={search()}
+                        accessibilityLabel={tr("Search tasks", "搜索任务")}
+                        placeholder={tr("Search by title or owner", "按标题或负责人搜索")}
+                        onChange={({ value }) => search.set(value)} />
+                      <SettingsSelect label={tr("Task status filter", "任务状态筛选")}
+                        value={statusFilter() ?? "all"} disabled={false}
+                        items={[{ value: "all", title: tr("All statuses", "所有状态") },
+                          ...Object.keys(STATUS_LABELS).map((status) => ({ value: status, title: statusLabel(status) }))]}
+                        onChange={(value) => statusFilter.set(value === "all" ? null : value)} />
+                    </View>
+                  </If>
+                  <If when={truncated()}><Text class="text-muted-foreground">{tr("Showing a limited task list.", "仅显示部分任务。")}</Text></If>
+                  <List each={visibleTasks()} keyExtractor={(task) => task.id} class="flex-1"
+                    empty={<Text class="text-muted-foreground">{tasks()?.length
+                      ? tr("No matching tasks", "没有匹配的任务")
+                      : tasks() ? tr("No tasks", "暂无任务") : error() ?? tr("Loading tasks…", "正在加载任务…")}</Text>}>
                     {(task) => <Button class="justify-between gap-3" onPress={() => selectTask(task().id)}
                       accessibilityLabel={`Open task ${task().subject}`}>
                       <Text class="flex-1 text-foreground">{task().subject}</Text>
-                      <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
+                      <Text class="text-muted-foreground">{statusLabel(task().status)}</Text>
                     </Button>}
                   </List>
                 </View>}>
@@ -292,12 +355,12 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
                     <View class="flex-row flex-wrap items-center gap-2">
                       <Button onPress={() => selectTask(null)}><Text>Back to tasks</Text></Button>
                       <Text class="flex-1 text-foreground">{task().subject}</Text>
-                      <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
-                      <If when={task().status === "paused" || PAUSABLE_TASK_STATUSES.has(task().status)}>
-                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus()}>
-                          <Text>{task().status === "paused" ? "Resume task" : "Pause task"}</Text>
+                      <Text class="text-muted-foreground">{statusLabel(task().status)}</Text>
+                      <Each of={taskActions(task().status)}>{(action) =>
+                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus(action())}>
+                          <Text>{tr(TASK_ACTIONS[action()].label, TASK_ACTIONS[action()].zh)}</Text>
                         </Button>
-                      </If>
+                      }</Each>
                     </View>
                     <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
                     <TeamTaskActivity sdk={sdk} teamId={team().id} taskId={task().id} />

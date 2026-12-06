@@ -53,6 +53,22 @@ const MODULE_ROUTES = new Map([
   ["#/teams", { module: "aleph:teams" }],
   ["#/terminal", { module: "aleph:terminal" }],
 ]);
+const AGENT_TABS = new Set(["overview", "files", "skills", "channels", "teams"]);
+const validAgentId = (id) => typeof id === "string" && id.length > 0 && id.length <= 256
+  && !/[\u0000-\u001f\u007f]/.test(id);
+
+function agentRoute(hash) {
+  const match = /^#\/agents\/([^/?#]+)(?:\/([^/?#]+))?$/.exec(hash);
+  if (!match) return null;
+  try {
+    const agent = decodeURIComponent(match[1]);
+    const tab = AGENT_TABS.has(match[2]) ? match[2] : "overview";
+    return validAgentId(agent) ? { module: "aleph:agents", agent, tab } : null;
+  } catch {
+    return null;
+  }
+}
+
 const HEADER_BYTES = 4;
 // The Web v1 endpoint's cap; `system.hello` limits replace it once connected.
 const DEFAULT_MAX_PAYLOAD = 1024 * 1024;
@@ -251,7 +267,7 @@ export async function createHost(player, env = globalThis) {
     if (settings) return { settings };
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
-    const moduleRoute = MODULE_ROUTES.get(location.hash);
+    const moduleRoute = MODULE_ROUTES.get(location.hash) ?? agentRoute(location.hash);
     if (moduleRoute) return moduleRoute;
     if (location.hash.startsWith("#/panel/")) return { community: location.hash.slice(1) };
     const canvas = /^#\/canvas\/([a-zA-Z0-9_-]{1,128})$/.exec(location.hash)?.[1];
@@ -326,18 +342,21 @@ export async function createHost(player, env = globalThis) {
     const limit = 8 * 1024 * 1024;
     try {
       let blob, filename;
-      if (kind === "memory") {
+      if (kind === "memory" && (data.format == null || data.format === "json")) {
         blob = new Blob([data.content], { type: "application/json" });
         filename = "aleph-memory.json";
-      } else if (data.format === "svg") {
+      } else if (kind === "memory" && data.format === "markdown") {
+        blob = new Blob([data.content], { type: "text/markdown;charset=utf-8" });
+        filename = "aleph-memory.md";
+      } else if (kind === "canvas" && data.format === "svg") {
         blob = new Blob([data.content], { type: "image/svg+xml" });
         filename = "aleph-canvas.svg";
-      } else if (data.format === "png" && data.content.length <= 4 * Math.ceil(limit / 3)) {
+      } else if (kind === "canvas" && data.format === "png" && data.content.length <= 4 * Math.ceil(limit / 3)) {
         const bytes = Uint8Array.from(atob(data.content), (character) => character.charCodeAt(0));
         blob = new Blob([bytes], { type: "image/png" });
         filename = "aleph-canvas.png";
       } else {
-        return failure(HOST_UNAVAILABLE, "Invalid Canvas export");
+        return failure(HOST_UNAVAILABLE, `Invalid ${kind === "canvas" ? "Canvas" : "memory"} export`);
       }
       if (blob.size > limit) return failure(HOST_UNAVAILABLE, "Panel export is too large");
       return downloadBlob(blob, filename);
@@ -770,6 +789,22 @@ export async function createHost(player, env = globalThis) {
         case "aleph.navigate": {
           if (data?.module === "aleph:chat") {
             openChat(data.replace === true);
+            return Promise.resolve({ result: null });
+          }
+          if (data?.module === "aleph:agents") {
+            let path = "/v1/panel/#/agents";
+            if (data.agent !== undefined || data.tab !== undefined) {
+              if (!validAgentId(data.agent) || !AGENT_TABS.has(data.tab)) {
+                return Promise.resolve(failure(INVALID_PARAMS, "invalid Web Panel agent route"));
+              }
+              try {
+                path += `/${encodeURIComponent(data.agent)}/${data.tab}`;
+              } catch {
+                return Promise.resolve(failure(INVALID_PARAMS, "invalid Web Panel agent identifier"));
+              }
+            }
+            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
+            player.hostEvent("aleph.route.changed", currentRoute());
             return Promise.resolve({ result: null });
           }
           if (data?.overlay === "more" || data?.overlay === "alerts") {
