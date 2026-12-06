@@ -108,6 +108,7 @@ impl PanelSurface {
             move || voice_playback::connection_lost(surface_number),
         ) {
             Ok(host) => {
+                super::bind_local_restart(&host);
                 let context = self.autostart.clone();
                 host.bind_autostart(move |id| context.emit(super::AUTOSTART, id));
                 let host = Rc::new(host);

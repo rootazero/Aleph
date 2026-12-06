@@ -21,6 +21,7 @@ pub(crate) type Stopper = Box<dyn Fn() -> Result<bool, String> + Send + Sync>;
 pub(crate) struct LocalService {
     launcher: Arc<Launcher>,
     stopper: Arc<Stopper>,
+    ownership: Arc<dyn Fn() -> bool + Send + Sync>,
     phase: Arc<watch::Sender<ServerPhase>>,
     /// Whether an attempt is in flight. Held while the phase changes, so an
     /// attempt that settles cannot overwrite the start of a newer one.
@@ -32,6 +33,7 @@ impl LocalService {
         Self {
             launcher: Arc::new(launcher),
             stopper: Arc::new(stopper),
+            ownership: Arc::new(|| false),
             phase: Arc::new(watch::Sender::new(ServerPhase::Starting)),
             running: Arc::new((Mutex::new(false), Condvar::new())),
         }
@@ -44,6 +46,7 @@ impl LocalService {
 
         let owned = Arc::new(Mutex::new(None::<BundledServer>));
         let child = owned.clone();
+        let ownership = owned.clone();
         Self::new(
             Box::new(move || {
                 tokio::runtime::Builder::new_current_thread()
@@ -69,6 +72,20 @@ impl LocalService {
                 Ok(true)
             }),
         )
+        // Readiness and shutdown hold the child lock; status calls must not block the UI.
+        .with_ownership(move || ownership.try_lock().is_ok_and(|child| child.is_some()))
+    }
+
+    pub(crate) fn with_ownership(
+        mut self,
+        ownership: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.ownership = Arc::new(ownership);
+        self
+    }
+
+    pub(crate) fn owns_child(&self) -> bool {
+        (self.ownership)()
     }
 
     /// Waits for any in-flight startup before stopping the child. Call off the
@@ -77,7 +94,7 @@ impl LocalService {
         self.stop_or_restart(false)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn restart_owned(&self) -> Result<bool, String> {
         self.stop_or_restart(true)
     }
