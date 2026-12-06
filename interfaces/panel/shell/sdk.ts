@@ -34,7 +34,11 @@ export type ObservationPosition = { target: string; cursor: string };
  * connection and session, so a workspace round trip (Chat -> Agents -> Chat)
  * does not lose an unsent draft or its attachments.
  */
-export type ChatComposerState = { text: string; files: unknown[] };
+export type ChatComposerState = { text: string; files: unknown[]; revision?: number };
+export type ChatSendLease = {
+  clearSubmittedText(): void;
+  finish(outcome: "accepted" | "refused" | "unknown"): void;
+};
 type ChatSendAcknowledgement = { run_id: string; session_key: string };
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
@@ -94,6 +98,7 @@ export type ShellAccess = {
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
   beginChatSend(): ((unknown: boolean) => void) | null;
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: { id: number }[] }): ChatSendLease | null;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
@@ -201,9 +206,10 @@ export type PanelSdk = {
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   settleChatAttachments(sessionKey: string | null, files: { id: number }[], restore: boolean): void;
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: { id: number }[] }): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
-  sendChat(params: Record<string, unknown>): Promise<ChatSendAcknowledgement>;
+  sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
   /** Commands this module offers while it is mounted. */
@@ -488,31 +494,30 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
       const next = restore ? files : current.files.filter((file) => !ids.has((file as { id: number }).id));
       shell.rememberChatComposer(sessionKey, { ...current, files: next });
     },
+    acquireChatSend: (sessionKey, submitted) => ownsChat() ? shell.acquireChatSend(sessionKey, submitted) : null,
     observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
     rememberObservation(position) {
       if (ownsObservation()) shell.rememberObservation(key, position);
     },
-    async sendChat(params) {
-      if (!ownsChat()) throw new Error("disposed");
-      const finish = shell.beginChatSend();
-      if (!finish) throw new Error("A send is already pending");
-      let unknown = true;
+    async sendChat(params, lease) {
+      const legacyFinish = lease ? null : shell.beginChatSend();
+      if (!lease && !legacyFinish) throw new Error("A send is already pending");
+      let outcome: "accepted" | "refused" | "unknown" = "unknown";
       try {
+        if (!ownsChat()) throw new Error("disposed");
         const result = (await shell.rpc("chat.send", params)) as ChatSendAcknowledgement | null;
         if (!current()) throw new Error("disposed");
         if (typeof result?.session_key !== "string" || !result.session_key ||
-            typeof result.run_id !== "string" || !result.run_id) {
-          throw new Error("Invalid chat.send acknowledgement");
-        }
-        unknown = false;
+            typeof result.run_id !== "string" || !result.run_id) throw new Error("Invalid chat.send acknowledgement");
+        outcome = "accepted";
         return result;
       } catch (failure) {
+        if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) outcome = "refused";
         if (!current()) throw new Error("disposed");
-        if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) unknown = false;
         throw failure;
       } finally {
-        // Keep the shared slot across a tab change until the RPC settles.
-        finish(unknown);
+        if (lease) lease.finish(outcome);
+        else legacyFinish?.(outcome === "unknown");
       }
     },
     chatSendUnknown: () => ownsChat() && shell.chatSendUnknown(),

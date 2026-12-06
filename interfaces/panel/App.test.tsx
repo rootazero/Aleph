@@ -5731,6 +5731,49 @@ test("fresh desktop workbench restores its draft after opening session history",
     .toEqual([[undefined, "Keep my desktop draft"]]);
 });
 
+test("Chat restores multiple session keyed drafts across remounts", async () => {
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta notes", message_count: 2 },
+    ], count: 2 }),
+    "chat.history": (params) => {
+      const session_key = (params as { session_key: string }).session_key;
+      return { session_key, messages: session_key === "s-1" ? [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] : [], active_run: null };
+    },
+  });
+  const app = await openChat(handlers);
+  const chooseFile = (name: string) => app.onPick(() => [{ name, type: "text/plain", data: new Uint8Array([65]) }]);
+  chooseFile("alpha.txt");
+  await app.type("label:Message", "Alpha draft");
+  await app.press("label:Attach files");
+  await app.waitFor("alpha.txt");
+  await app.press("label:Open chat Beta notes");
+  await app.waitFor("label:Message");
+  chooseFile("beta.txt");
+  await app.type("label:Message", "Beta draft");
+  await app.press("label:Attach files");
+  await app.waitFor("beta.txt");
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("Alpha draft");
+  expect(app.shows("alpha.txt")).toBe(true);
+  expect(app.shows("beta.txt")).toBe(false);
+  await app.press("label:Open chat Beta notes");
+  expect(app.value("label:Message")).toBe("Beta draft");
+  expect(app.shows("beta.txt")).toBe(true);
+  expect(app.shows("alpha.txt")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("beta.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("alpha.txt")).toBe(false);
+});
+
 test("inline filter keeps Chat scoped and preserves the selected conversation", async () => {
   const newer = "agent:main:main:shared-new";
   const older = "agent:main:main:shared-old";
@@ -6533,6 +6576,100 @@ test("Chat leaves a deleted conversation while its send is in flight and ignores
   await app.press("label:Settings");
   await app.waitFor("Where shall we start?");
   expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
+});
+
+test("Chat keeps its ordinary composer when Canvas sends a generation", async () => {
+  let revision = 0;
+  const canvas = { id: "cv-draft", title: "Draft canvas", revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": () => ({ revision: ++revision }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "ordinary draft");
+  app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("ordinary.txt");
+  await app.press("Open Canvas library");
+  await app.press("label:Open canvas Draft canvas");
+  await app.waitFor("Add image frame");
+  await app.press("Add image frame");
+  await app.waitFor("label:Image prompt");
+  await app.type("label:Image prompt", "A blue square");
+  await app.press("Generate image");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].attachments).toBe(undefined);
+  await app.press("Back to canvases");
+  await app.press("Close Canvas library");
+  await app.waitFor("ordinary.txt");
+  expect(app.value("label:Message")).toBe("ordinary draft");
+});
+
+test("Chat settles a held refusal in its session after remount and keeps newer text", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return new FixtureRefusal("Definite send refusal");
+  } });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "submitted.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.type("label:Message", "submitted text");
+  await app.press("label:Attach files");
+  await app.waitFor("submitted.txt");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "replacement text");
+    app.onPick(() => [{ name: "newer.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("newer.txt");
+    await app.press("Send");
+    expect(rpcParams(app, "chat.send")).toHaveLength(1);
+    expect(app.value("label:Message")).toBe("replacement text");
+    expect(app.shows("newer.txt")).toBe(true);
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.waitFor("submitted.txt");
+  expect(app.value("label:Message")).toBe("replacement text");
+  expect(app.shows("newer.txt")).toBe(true);
+  expect(app.shows("A send may have reached Aleph. Check Sessions before sending again.")).toBe(false);
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("submitted.txt");
+  expect(app.value("label:Message")).toBe("replacement text");
+});
+
+test("Chat restores a definite refusal received while unmounted", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return new FixtureRefusal("Definite send refusal");
+  } });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "restore this text");
+  app.onPick(() => [{ name: "hidden.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("hidden.txt");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.press("label:Settings");
+  await app.waitFor("hidden.txt");
+  expect(app.value("label:Message")).toBe("restore this text");
+  expect(app.shows("A send may have reached Aleph. Check Sessions before sending again.")).toBe(false);
 });
 
 test("an abandoned send shows a notice on remount without adopting its late key", async () => {
