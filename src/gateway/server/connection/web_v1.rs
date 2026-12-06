@@ -343,6 +343,10 @@ pub(in crate::gateway::server) fn routes(
         }
         router.merge(
             bookmarks
+                .route("/agents/{agent}", get(redirect_agent_entry))
+                .route("/agents/{agent}/", get(redirect_agent_entry))
+                .route("/agents/{agent}/{tab}", get(redirect_agent_entry))
+                .route("/agents/{agent}/{tab}/", get(redirect_agent_entry))
                 .route("/panel/{plugin}/{tab}", get(redirect_community_entry))
                 .route("/settings/channels/{platform}", get(redirect_channel_entry))
                 .route(
@@ -358,6 +362,27 @@ pub(in crate::gateway::server) fn routes(
         (gateway, native_tls, plaintext_loopback),
         require_web_transport,
     ))
+}
+
+async fn redirect_agent_entry(
+    axum::extract::Path(params): axum::extract::Path<HashMap<String, String>>,
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+) -> Response {
+    let Some(agent) = params.get("agent").filter(|agent| {
+        !agent.is_empty()
+            && agent.encode_utf16().count() <= 256
+            && !agent.chars().any(|ch| ch.is_ascii_control())
+    }) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tab = match params.get("tab").map(String::as_str) {
+        Some(tab @ ("files" | "skills" | "channels" | "teams")) => tab,
+        _ => "overview",
+    };
+    let agent = url::form_urlencoded::byte_serialize(agent.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    redirect_panel_entry(query, &format!("/v1/panel/#/agents/{agent}/{tab}")).await
 }
 
 async fn redirect_channel_entry(
