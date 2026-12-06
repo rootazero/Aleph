@@ -8,7 +8,7 @@ use tokio::sync::{Notify, RwLock};
 use super::*;
 use crate::gateway::handlers::{self, HandlerRegistry};
 use crate::gateway::panel_project_context::{PanelCallerContext, PanelProjectSelector};
-use crate::gateway::protocol::{INVALID_PARAMS, RATE_LIMITED};
+use crate::gateway::protocol::{AUTH_REQUIRED, INVALID_PARAMS, RATE_LIMITED};
 use crate::gateway::rate_limiter::RateLimitConfig;
 use crate::gateway::security::store::{DeviceUpsertData, SecurityStore, UserRole};
 use crate::gateway::server::ConnectionState;
@@ -953,13 +953,22 @@ async fn panel_raw_delete_requires_bound_visible_owner() {
     let owner = peer("u-alice");
     let bound_owner = bound_tests::bind(&owner).await;
     let foreign = bound_tests::bind(&peer("u-bob")).await;
-    let request = |id| JsonRpcRequest::with_id(method, Some(json!({"id": record.id})), json!(id));
+    let request = |id| {
+        JsonRpcRequest::with_id(
+            method,
+            Some(json!({"id": record.id, "idempotency_key": format!("raw-delete-{id}")})),
+            json!(id),
+        )
+    };
 
     let guest = peer("guest");
     guest.connections.write().await.get_mut("guest").unwrap().caller_role = "guest".into();
-    assert!(invoke(&executor, &guest, request(1)).await.get("error").is_some());
+    assert_eq!(
+        invoke(&executor, &guest, request(1)).await["error"]["code"],
+        AUTH_REQUIRED
+    );
     let hidden = invoke(&executor, &foreign, request(2)).await;
-    assert!(hidden.get("error").is_some());
+    assert_eq!(hidden["error"]["code"], INTERNAL_ERROR, "response: {hidden}");
     assert_eq!(store.raw_owner(&record.id).await.unwrap().as_deref(), Some("main__u-alice"));
     assert_eq!(invoke(&executor, &bound_owner, request(3)).await["result"]["ok"], true);
     assert_eq!(store.raw_owner(&record.id).await.unwrap(), None);
