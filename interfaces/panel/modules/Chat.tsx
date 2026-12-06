@@ -251,8 +251,6 @@ export function Chat(props: {
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
-  // A workspace round trip unmounts Chat, so the shell keeps the composer for the
-  // next mount of the same live connection and session.
   const retainedComposer = sdk.chatComposer(sessionKey());
   if (retainedComposer) {
     draft.set(retainedComposer.text);
@@ -681,6 +679,11 @@ export function Chat(props: {
     firstMode = null;
     deferredModeRefresh = null;
     const previous = sessionKey();
+    if (previous !== key) {
+      sdk.rememberChatComposer(previous, { text: draft(), files: attachments.files() });
+      const targetDraft = desktopDrafts.get(key);
+      sdk.rememberChatComposer(key, targetDraft ? { text: targetDraft.text, files: targetDraft.files } : { text: "", files: [] });
+    }
     if (props.desktop && previous !== key) {
       if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier() || sessionMemory())))) {
         desktopDrafts.set(previous, {
@@ -942,6 +945,9 @@ export function Chat(props: {
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
     if (!text || !canSend()) return "refused";
     const key = sessionKey();
+    const submittedFiles = [...attachments.files()];
+    const submittedText = draft();
+    const submittedGeneration = sdk.generation;
     // Normally the composer prevents switching during a send. An external
     // delete is the exception, so its late result must not reopen the old key.
     const sendIsStale = () => key !== null && key !== sessionKey();
@@ -967,9 +973,10 @@ export function Chat(props: {
     notice.set(null);
     if (canvasAttachments) {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
-    } else if (attachments.files().length) {
+    } else if (submittedFiles.length) {
       try {
-        params.attachments = await attachments.payload();
+        const payload = await attachments.payload();
+        params.attachments = payload;
         if (!attachments.active()) return "refused";
       } catch {
         if (attachments.active()) {
@@ -981,6 +988,10 @@ export function Chat(props: {
     }
     ++historyRequest;
     loading.set(false);
+    if (submittedFiles.length) {
+      sdk.settleChatAttachments(key, submittedFiles, false);
+      attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
+    }
     apply(model.beginSend(message, Date.now()) as Patch);
     if (!canvasAttachments) draft.set("");
     try {
@@ -988,6 +999,7 @@ export function Chat(props: {
       if (sendIsStale()) return "refused";
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (!canvasAttachments) attachments.clear();
+      sdk.settleChatAttachments(key, submittedFiles, false);
       ++historyRequest;
       if (result.session_key !== sessionKey()) ++conversationEpoch;
       sessionKey.set(result.session_key);
@@ -1006,6 +1018,12 @@ export function Chat(props: {
       if (sendIsStale()) return "refused";
       apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
+        if (sdk.generation === submittedGeneration && key === sessionKey()) {
+          const currentFiles = attachments.files();
+          attachments.replace([...currentFiles, ...submittedFiles.filter((file) => !currentFiles.some((current) => current.id === file.id))]);
+          sdk.settleChatAttachments(key, attachments.files(), true);
+          if (draft() === "") draft.set(submittedText);
+        }
         if (failure.code === RESOURCE_NOT_FOUND && key) {
           ++historyRequest;
           denyHistory(key);

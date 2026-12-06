@@ -4459,6 +4459,9 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
   await wide.waitFor("label:Open chat Release notes");
   await wide.waitFor("label:Message");
   await wide.type("label:Message", "Unsent release note");
+  wide.onPick(() => [{ name: "session-draft.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await wide.press("label:Attach files");
+  await wide.waitFor("session-draft.txt");
   const historyBefore = historyKeys.length;
   const queriesBeforeWide = sessionQueries.length;
   await openReviewer(wide);
@@ -4470,6 +4473,10 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
   expect(historyKeys.slice(historyBefore).length).toBeGreaterThan(0);
   // The composer survives the Chat -> Agents -> Chat round trip.
   expect(wide.value("label:Message")).toBe("Unsent release note");
+  expect(wide.shows("session-draft.txt")).toBe(true);
+  await wide.press("label:Start new conversation");
+  expect(wide.shows("session-draft.txt")).toBe(false);
+  expect(wide.value("label:Message")).toBe("");
 
   // The Cron action lands in the new editor with the verified Agent ID from the landing intent.
   const native = await openPanel({ host: { handlers } });
@@ -8021,6 +8028,19 @@ test("conflicting shortcuts are shown", async () => {
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
   await app.press("label:Reset shortcut for Settings");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBeUndefined();
+});
+
+test("Native Browser Settings opens Runtimes from Overview and dismisses Settings", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => browserSettingsFixture,
+    "runtimes.list": () => ({ runtimes: [{ name: "obscura", status: "ready", supported_on_current_os: false }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("text:Browser runtimes unsupported on this Gateway: obscura");
+  await app.press("label:Open Runtimes");
+  await app.waitFor("Runtimes");
+  expect(app.shows("Settings page: Browser")).toBe(false);
 });
 
 const browserSettingsFixture = {

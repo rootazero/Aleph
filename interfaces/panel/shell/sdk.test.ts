@@ -69,6 +69,7 @@ function standIn() {
     rememberChat: () => true,
     chatComposer: () => null,
     rememberChatComposer: () => {},
+    settleChatAttachments: () => {},
     observationPosition: () => null,
     rememberObservation: () => {},
     beginChatSend() {
