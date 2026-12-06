@@ -34,6 +34,36 @@ The same scope and activation rules govern slash suggestions and dispatch. `/mcp
 
 斜杠建议和分流应用同一套作用域与启停规则。`/mcp:<server-id>` 列出该服务可见的工具，操作员可以显式选择工具。`/cron` 与 `/loop` 经内置命令目录解析。TOML 使用条目的 canonical ID，例如在 `[commands.builtin_enabled]` 下用 `"builtin:cron_manage" = false` 禁用 `/cron`。
 
+### NSH built-in commands and capability groups / NSH 内置命令与能力组
+
+Open **Settings → Extensions → Built-in commands** to find commands by name, alias, ID, or description. An editable row changes the saved switch using its current revision. Recovery commands stay enabled. The same panel shows command aliases, argument hints, and the observed state when Core supplies them.
+
+在「设置 → 扩展 → 内置命令」中，按名称、别名、ID 或说明查找命令。可编辑条目使用当前修订号保存开关。恢复命令始终可用。Core 提供别名、参数提示和观测状态时，面板会一并显示。
+
+Under **Capability groups**, the group switch saves group intent. Read-only member rows show native intent, effective enablement, observed provider state, and the latest transition outcome. The Panel rereads the catalog when it receives `capability.group.changed`. Both settings methods are mounted on Protocol v1 Web and Desktop IPC with the existing operator authorization.
+
+在「能力组」中，组开关保存组的启用意图。只读成员行显示原生开关、有效开关、提供方观测状态和最近一次切换结果。Panel 收到 `capability.group.changed` 后重新读取目录。两条设置方法均挂载到 Protocol v1 Web 和 Desktop IPC，并沿用操作员授权。
+
+| Optional response field / 可选响应字段 | Meaning / 含义 |
+| --- | --- |
+| `description`, `param_hint` | Built-in catalog description and argument hint. / 内置目录的命令说明和参数提示。 |
+| `group` | Built-in command namespace, such as `cron`. / 内置命令的命名空间，例如 `cron`。 |
+| `members[]` | Current projection of configured group members. / 已配置能力组的当前成员投影。 |
+| `members[].id`, `native_enabled`, `effective_enabled` | Member ID, its saved switch, and the effective switch after the group rule. / 成员 ID、其持久化开关与应用组规则后的有效开关。 |
+| `members[].provider`, `status` | Observed provider and its state when available. / 所观测到的提供方及其可用状态。 |
+| `members[].outcome`, `error` | Latest recorded transition when present, with an error for failure. / 最近一次有记录的切换结果，失败时附错误。 |
+
+Linux 验收使用真实 Desktop IPC 和 Chromium Web V1。Desktop IPC 覆盖 203 条设置的目录读取、修订冲突、应用失败回执和能力组事件。Chromium 在 1100 和 390 像素下验证了两页的保存、重载回读和组状态刷新。
+
+Linux acceptance used live Desktop IPC and Chromium Web V1. Desktop IPC covered the 203-row catalog, revision conflicts, apply failures and group notifications. Chromium verified saves, readback after reload and group status refresh at 1100 and 390 pixels.
+
+| Linux 验证 / Linux check | 结果 / Result |
+| --- | --- |
+| Panel、Web host、Core 定向 / Panel, Web host, targeted Core | 307 / 51 / 106 项通过 / passed |
+| `capabilities.settings.list`，Desktop IPC | 150 次往返，中位数 33.970 ms，p95 46.588 ms / 150 round trips, median 33.970 ms, p95 46.588 ms |
+
+[Built-in commands / 内置命令](../../interfaces/panel/shell/BuiltinCommandsSettings.tsx) · [Capability groups / 能力组](../../interfaces/panel/shell/CapabilityGroupsSettings.tsx) · [Shared rows / 共享设置行](../../interfaces/panel/shell/SettingsRows.tsx) · [Linux verification / Linux 验收](../superpowers/runs/2026-12-06-nsh-builtin-commands-capability-groups-verification.md)
+
 ### NSH channel settings / NSH 频道设置
 
 Open **Settings → Channels** in the shared Web or desktop Panel. The platform catalog links to each platform’s setup and instances. In an instance, the Capability control shows durable enablement and observed admission. Start and Stop operate on the runtime and report its observed state. An empty credential field keeps the stored value. The shared form shows a presence indicator and Core omits credential values from configuration reads.

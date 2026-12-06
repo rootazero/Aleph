@@ -7,7 +7,7 @@ import {
   type CapabilitySetting,
 } from "./capabilitySettings";
 
-export function createCapabilitySettings(sdk: PanelSdk) {
+export function createCapabilitySettings(sdk: PanelSdk, chinese: () => boolean = () => false, observeGroups = false) {
   const items = signal<CapabilitySetting[]>([]);
   const loading = signal(true);
   const loadError = signal("");
@@ -23,6 +23,7 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       return;
     }
     const request = ++revision;
+    if (loadError()) loading.set(true);
     try {
       const result = await capabilitySettings(sdk);
       if (!active || request !== revision) return;
@@ -47,12 +48,15 @@ export function createCapabilitySettings(sdk: PanelSdk) {
       const receipt = await setCapabilitySetting(sdk, item, enabled);
       if (!active) return;
       items.set(items().map((current) => current.id === receipt.item.id ? receipt.item : current));
-      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt) });
+      notice.set({ id: item.id, text: capabilityReceiptMessage(receipt, chinese()) });
       return true;
     } catch (error) {
       if (!active) return;
       const conflict = capabilityRevisionConflict(error);
-      notice.set({ id: item.id, text: conflict ? "This setting changed. Review its current value and try again." : error instanceof Error ? error.message : String(error) });
+      const conflictMessage = chinese()
+        ? "此设置已更改。请查看当前值后重试。"
+        : "This setting changed. Review its current value and try again.";
+      notice.set({ id: item.id, text: conflict ? conflictMessage : error instanceof Error ? error.message : String(error) });
       reloadPending = true;
     } finally {
       if (active) {
@@ -66,10 +70,12 @@ export function createCapabilitySettings(sdk: PanelSdk) {
   };
   const unsubscribe = sdk.on("config.changed", () => void refresh());
   const unsubscribeStale = sdk.on("connection.stale", () => void refresh());
+  const unsubscribeGroup = observeGroups ? sdk.on("capability.group.changed", () => void refresh()) : undefined;
   cleanup(() => {
     active = false;
     unsubscribe();
     unsubscribeStale();
+    unsubscribeGroup?.();
   });
   void refresh();
   return { items, loading, loadError, unsupported, writing, notice, refresh, set };

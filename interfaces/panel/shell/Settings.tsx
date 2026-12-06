@@ -4,7 +4,9 @@ import { cleanup, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
+import { BuiltinCommandsSettings } from "./BuiltinCommandsSettings";
 import { CapabilityActivation, createCapabilitySettings } from "./CapabilityActivation";
+import { CapabilityGroupsSettings } from "./CapabilityGroupsSettings";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
@@ -150,8 +152,10 @@ export function Settings(props: {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
+  const commandSettings = page?.[0] === "commands";
+  const groupSettings = page?.[0] === "capability-groups";
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
-    ? createCapabilitySettings(sdk) : null;
+    ? createCapabilitySettings(sdk, commandSettings || groupSettings ? props.chinese : undefined, groupSettings) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : null;
   const showsChannels = () => shows("channels") || channelPlatform() !== null;
   cleanup(() => sdk?.dispose());
@@ -216,10 +220,10 @@ export function Settings(props: {
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["memory"]} />}
         </If>
         <If when={capabilities && shows("commands")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["builtin"]} title="Built-in commands" />}
+          {() => capabilities && <BuiltinCommandsSettings model={capabilities} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("capability-groups")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["group"]} title="Capability groups" />}
+          {() => capabilities && <CapabilityGroupsSettings model={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("network")}>
           {() => sdk && <GatewayNetwork sdk={sdk} />}
