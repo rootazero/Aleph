@@ -904,7 +904,7 @@ impl PanelModel {
     }
 
     /// Personal preferences read from storage:
-    /// `{ appearance, keybindings, diffViewMode, stored, repair, theme, fontFactor, density }`.
+    /// `{ appearance, keybindings, diffViewMode, workspaceWidth, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
     /// the default size, which follows the system setting).
@@ -923,6 +923,7 @@ impl PanelModel {
             "appearance": prefs.appearance,
             "keybindings": prefs.keybindings,
             "diffViewMode": prefs.diff_view_mode,
+            "workspaceWidth": prefs.workspace_width,
             "stored": prefs.to_json(),
             "repair": repair,
             "theme": theme_tokens(&prefs.appearance),
@@ -950,6 +951,9 @@ impl PanelModel {
                     _ => prefs::appearance::PixelCompanion::On,
                 },
             },
+            workspace_width: read("workspaceWidth")
+                .and_then(|width| width.parse().ok())
+                .and_then(prefs::valid_workspace_width),
             ..PanelPrefs::default()
         }
         .to_json()
@@ -968,6 +972,20 @@ impl PanelModel {
         let mut prefs = stored_prefs(&stored);
         prefs.diff_view_mode = shared_ui_logic::transcript::DiffViewMode::parse(&mode)?;
         Some(prefs.to_json())
+    }
+
+    /// Store a device-local workspace width or restore automatic sizing with `null`.
+    pub fn set_workspace_width(stored: String, width: Option<u32>) -> String {
+        let mut prefs = stored_prefs(&stored);
+        match width {
+            None => prefs.workspace_width = None,
+            Some(width) => {
+                if let Some(width) = prefs::valid_workspace_width(width) {
+                    prefs.workspace_width = Some(width);
+                }
+            }
+        }
+        prefs.to_json()
     }
 
     /// Set one command's key: `null` restores the default, `"cleared"`
@@ -1391,6 +1409,7 @@ mod tests {
             "fontScale": "1.25",
             "roundness": "0",
             "density": "1.25",
+            "workspaceWidth": "380",
         }));
         let imported = PanelModel::prefs(Some(stored));
         assert_eq!(imported["appearance"]["mode"], "glass");
@@ -1398,6 +1417,7 @@ mod tests {
         assert_eq!(imported["appearance"]["roundness"], "sharp");
         assert_eq!(imported["density"], "spacious");
         assert_eq!(imported["fontFactor"], 1.25);
+        assert_eq!(imported["workspaceWidth"], 380);
         assert_eq!(imported["keybindings"], json!({}));
         assert_eq!(
             PanelModel::legacy_browser_prefs(json!({"accent": "unknown", "fontScale": 2})),

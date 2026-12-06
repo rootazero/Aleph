@@ -1,0 +1,83 @@
+import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { PANEL_CONTROL, PANEL_TRAILING_PANE } from "./panelLook";
+
+const MAIN_MIN = 320;
+const WORKSPACE_MIN = 280;
+const WORKSPACE_DEFAULT = 400;
+const HANDLE_SPACE = 12;
+const RESIZE_STEP = 24;
+
+export function WorkspacePane(props: {
+  open: boolean;
+  preferredWidth: number | null;
+  onCommitWidth: (width: number | null) => void;
+  title: string;
+  closeLabel: string;
+  chinese: boolean;
+  close: () => void;
+  main: JSX.Element;
+  children: JSX.Element;
+}) {
+  const measuredWidth = signal(0);
+  let closeButton: ViewRef | undefined;
+  effect(() => {
+    if (!props.open) return;
+    const frame = requestAnimationFrame(() => { if (props.open) closeButton?.focus(); });
+    return () => cancelAnimationFrame(frame);
+  });
+  const compact = () => measuredWidth() < MAIN_MIN + WORKSPACE_MIN + HANDLE_SPACE;
+  const maximum = () => Math.max(WORKSPACE_MIN, Math.min(
+    Math.floor(measuredWidth() * 0.8), Math.floor(measuredWidth() - MAIN_MIN - HANDLE_SPACE),
+  ));
+  const clamp = (size: number) => Math.round(Math.min(maximum(), Math.max(WORKSPACE_MIN, size)));
+  const width = () => clamp(props.preferredWidth ?? WORKSPACE_DEFAULT);
+
+  function adjust(key: string) {
+    switch (key) {
+      case "ArrowLeft": props.onCommitWidth(clamp(width() + RESIZE_STEP)); break;
+      case "ArrowRight": props.onCommitWidth(clamp(width() - RESIZE_STEP)); break;
+      case "Home": props.onCommitWidth(WORKSPACE_MIN); break;
+      case "End": props.onCommitWidth(maximum()); break;
+    }
+  }
+
+  return (
+    <View class="min-h-0 min-w-0 flex-1" onLayout={({ bounds }) => measuredWidth.set(bounds.size.width)}>
+      <ResizablePanelGroup class="min-h-0 min-w-0 flex-1" axis="horizontal"
+        handleClass="bg-border group-hover:bg-primary" handleAccessibilityLabel={props.chinese ? "调整工作区宽度" : "Resize workspace"}>
+        <ResizablePanel visible={!props.open || !compact()} minSize={props.open ? MAIN_MIN : 0}>
+          {props.main}
+        </ResizablePanel>
+        <ResizablePanel visible={props.open} fixed={!compact()} size={compact() ? null : width()}
+          minSize={compact() ? 0 : WORKSPACE_MIN} maxSize={compact() ? null : maximum()}
+          onResize={({ size }) => { if (props.open && !compact()) props.onCommitWidth(clamp(size)); }}>
+          <View class={PANEL_TRAILING_PANE} accessible accessibilityLabel={props.title} role="region"
+            testID="panel-workspace-pane" captureKeys={["Escape"]} onKeyDown={({ key }) => {
+              if (key === "Escape" && props.open) props.close();
+            }}>
+            <If when={props.open}>
+              <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+                <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+                <If when={!compact()}>
+                  <View captureKeys={["ArrowLeft", "ArrowRight", "Home", "End"]} onKeyDown={({ key }) => adjust(key)}>
+                    <Button class={PANEL_CONTROL} accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
+                      accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
+                      onPress={() => props.onCommitWidth(null)}>
+                      <Text>{props.chinese ? "重置宽度" : "Reset width"}</Text>
+                    </Button>
+                  </View>
+                </If>
+                <Button ref={(node) => { closeButton = node; }} class={PANEL_CONTROL}
+                  accessibilityLabel={props.closeLabel} onPress={props.close}>
+                  <Text>{compact() ? (props.chinese ? "返回" : "Back") : (props.chinese ? "关闭" : "Close")}</Text>
+                </Button>
+              </View>
+            </If>
+            {props.children}
+          </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    </View>
+  );
+}
