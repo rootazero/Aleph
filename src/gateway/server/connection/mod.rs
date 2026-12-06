@@ -107,6 +107,7 @@ pub(super) mod web_v1;
 pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "system.info",
+    "activity.stats",
     "memory.stats",
     aleph_protocol::capability_settings::LIST_METHOD,
     aleph_protocol::capability_settings::SET_METHOD,
@@ -425,6 +426,19 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
 
 #[cfg(test)]
 #[test]
+fn activity_stats_is_a_v1_operator_query() {
+    assert!(v1_mounted("activity.stats"));
+    assert!(crate::gateway::method_admin::method_requires_admin(
+        "activity.stats"
+    ));
+    assert_eq!(
+        crate::gateway::lane::Lane::for_method("activity.stats"),
+        crate::gateway::lane::Lane::Query
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn v1_mounts_the_operator_capability_settings_methods() {
     use crate::gateway::protocol::JsonRpcRequest;
     use aleph_protocol::capability_settings::{LIST_METHOD, SET_METHOD};
@@ -583,6 +597,8 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::artifact::TOPIC,
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
     crate::capability::group::TOPIC,
+    "presence.joined",
+    "presence.left",
     "cron.job.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
