@@ -29,19 +29,19 @@ Raw data resides in the four run directories above under the worktree's `graphif
 
 The historical count covers the wide directory and detail Rust sources at `4cc118298`. The current Agents count covers six TSX modules. The shared count covers the ten production files this work touched across Chat, Sessions, scheduling, Trace, Shell, SDK, and tab styling. The source counts exclude tests, build outputs, and docs.
 
-| 统计范围 / Scope | 基线 / Baseline lines / bytes | `36ecda01f8` lines / bytes |
+| 统计范围 / Scope | 基线 / Baseline lines / bytes | `f7798888ba` lines / bytes |
 | --- | ---: | ---: |
-| 智能体 TSX / Agents TSX | 839 / 38,242 | 1,047 / 53,932 |
+| 智能体 TSX / Agents TSX | 839 / 38,242 | 1,047 / 53,959 |
 | 本次涉及的共享生产文件 / Shared production files changed in this work | 4,610 / 211,050 | 4,882 / 226,545 |
 | 历史宽屏 Rust / Historical wide Rust | 1,602 / 77,190 | — |
 
-| 共享 Panel 产物 / Shared Panel output | `673504549d` bytes | `36ecda01f8` bytes |
+| 共享 Panel 产物 / Shared Panel output | `673504549d` bytes | `f7798888ba` bytes |
 | --- | ---: | ---: |
-| `bundle.js` | 1,622,862 | 1,652,317 |
-| `bundle.nshc` | 8,680,450 | 8,822,226 |
+| `bundle.js` | 1,622,862 | 1,652,344 |
+| `bundle.nshc` | 8,680,450 | 8,822,299 |
 
 ## 平台与提交范围 / Platform and revision scope
 
-`b8e260f543` 的完整原生回放在 1200 pt 和 390 pt 验证了双栏位置和宽窄切换、五页、写入回读、会话筛选、Cron 和实际 `file_write`、`file_edit` 的 Trace。随后修复了跨页面保存、授权清空、窄窗标签下划线和读写交错。`36ecda01f8` 的真实 Chromium/TLS 回放通过 22 个场景，原生私有 Desktop IPC 冒烟通过。锁屏时 macOS 没有提供无障碍窗口，最新产品提交的原生交互与计时需在桌面解锁后验证。
+`b8e260f543` 的完整原生回放在 1200 pt 和 390 pt 验证了双栏位置和宽窄切换、五页、写入回读、会话筛选、Cron 和实际 `file_write`、`file_edit` 的 Trace。随后修复了跨页面保存、授权清空、窄窗标签下划线和读写交错。`f7798888ba` 的真实 Chromium/TLS 回放通过 22 个场景，原生私有 Desktop IPC 冒烟通过。锁屏时 macOS 没有提供无障碍窗口，最新产品提交的原生交互与计时需在桌面解锁后验证。
 
-The complete native replay on `b8e260f543` verified pane positions and both resize directions, the five pages, write read-back, session filtering, Cron, and Trace for real `file_write` and `file_edit` calls at 1200 and 390 pt. Later fixes covered saves across pages, clearing access settings, the compact tab underline, and overlapping reads and writes. On `36ecda01f8`, real Chromium/TLS replay passed 22 scenarios, and the native private Desktop IPC smoke passed. The locked macOS session exposed no AX window. Native interaction and timing for the latest product revision require an unlocked desktop session.
+The complete native replay on `b8e260f543` verified pane positions and both resize directions, the five pages, write read-back, session filtering, Cron, and Trace for real `file_write` and `file_edit` calls at 1200 and 390 pt. Later fixes covered saves across pages, clearing access settings, the compact tab underline, and overlapping reads and writes. On `f7798888ba`, real Chromium/TLS replay passed 22 scenarios, and the native private Desktop IPC smoke passed. The locked macOS session exposed no AX window. Native interaction and timing for the latest product revision require an unlocked desktop session.
