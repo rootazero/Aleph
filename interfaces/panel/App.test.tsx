@@ -4432,6 +4432,9 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
   const scoped = () => sessionQueries.some(
     (params) => (params as { agent_id?: string } | undefined)?.agent_id === "quality",
   );
+  const scopedSince = (from: number) => sessionQueries.slice(from).some(
+    (params) => (params as { agent_id?: string } | undefined)?.agent_id === "quality",
+  );
   async function openReviewer(app: Awaited<ReturnType<typeof openPanel>>) {
     // A wide screen that already shows Chat reaches the modules through the tools menu.
     if (app.shows("label:Open Agents")) await app.press("label:Open Agents");
@@ -4449,29 +4452,37 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
   await compact.waitFor("Sessions");
   expect(scoped()).toBe(true);
 
-  // A wide screen keeps the open Chat conversation and filters its session list.
+  // A wide screen keeps the open Chat conversation, its composer and filters its session list.
   const wide = await openPanel({ width: 1320, host: { handlers } });
   await wide.press("label:Open Sessions");
   await wide.press("label:Open chat Release notes");
   await wide.waitFor("label:Open chat Release notes");
+  await wide.waitFor("label:Message");
+  await wide.type("label:Message", "Unsent release note");
   const historyBefore = historyKeys.length;
+  const queriesBeforeWide = sessionQueries.length;
   await openReviewer(wide);
   await wide.press("Agent sessions");
   await wide.waitFor("label:Open chat Release notes");
-  expect(scoped()).toBe(true);
+  // Only the RPCs issued after the wide click may satisfy the scoped assertion.
+  expect(scopedSince(queriesBeforeWide)).toBe(true);
   expect(historyKeys.slice(historyBefore).every((key) => key === "s-1")).toBe(true);
   expect(historyKeys.slice(historyBefore).length).toBeGreaterThan(0);
+  // The composer survives the Chat -> Agents -> Chat round trip.
+  expect(wide.value("label:Message")).toBe("Unsent release note");
 
-  // The Cron editor opens once with the verified Agent ID from the landing intent.
+  // The Cron action lands in the new editor with the verified Agent ID from the landing intent.
   const native = await openPanel({ host: { handlers } });
   await openReviewer(native);
   await native.press("Agent scheduled jobs");
-  await native.waitFor("New scheduled job");
-  await native.press("New scheduled job");
   await native.waitFor("label:Scheduled job Agent ID");
   expect(native.value("label:Scheduled job Agent ID")).toBe("quality");
   expect(rpcCalls(native, "agents.list")).toBeGreaterThan(1);
   await native.press("Return to scheduled jobs");
+  // A Cron subtab switch remounts the list; the landing agent is already consumed.
+  await native.press("Session wakeups");
+  await native.press("Cron");
+  await native.waitFor("New scheduled job");
   await native.press("New scheduled job");
   await native.waitFor("label:Scheduled job Agent ID");
   expect(native.value("label:Scheduled job Agent ID")).toBe("main");
@@ -4479,10 +4490,8 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
   // A removed agent is never prefilled; the field stays blank with an explanation.
   const removed = await openPanel({ host: { handlers } });
   await openReviewer(removed);
-  await removed.press("Agent scheduled jobs");
-  await removed.waitFor("New scheduled job");
   roster = [];
-  await removed.press("New scheduled job");
+  await removed.press("Agent scheduled jobs");
   await removed.waitFor("label:Scheduled job Agent ID");
   expect(removed.value("label:Scheduled job Agent ID")).toBe("");
   expect(removed.texts().some((text) => text.includes("no longer in the Core roster"))).toBe(true);
@@ -4493,7 +4502,8 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
   await removed.waitFor("Open runtimes");
   expect(removed.shows("New scheduled job")).toBe(false);
 
-  // The Trace action lands on the agent context even with a non-null Web route.
+  // The Trace action lands on the agent context while a Web route stays non-null:
+  // Agents is entered through a route change, so the route is never cleared first.
   // The Trace scenario needs the agent back in the Core roster.
   roster = [{ id: "quality", name: "Release reviewer" }];
   const webHandlers = {
@@ -4501,11 +4511,19 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
     "aleph.initialRoute": () => ({ section: "overview" }),
   };
   const web = await openPanel({ platform: "web", width: 1320, host: { handlers: webHandlers } });
-  await openReviewer(web);
+  await web.host.send("aleph.route.changed", { module: "aleph:agents" });
+  await web.waitFor("label:Open agent Release reviewer");
+  await web.press("label:Open agent Release reviewer");
   await web.press("Agent trace");
-  await web.waitFor("Live trace covers every agent.");
+  await web.waitFor("Live trace shows every agent event visible to this connection.");
   expect(web.shows("Agent · quality")).toBe(true);
   expect(web.shows("label:Trace task ID")).toBe(true);
+  // A browser history change to Jobs is an exit: the agent must not reach Cron.
+  await web.host.send("aleph.route.changed", { section: "jobs" });
+  await web.waitFor("New scheduled job");
+  await web.press("New scheduled job");
+  await web.waitFor("label:Scheduled job Agent ID");
+  expect(web.value("label:Scheduled job Agent ID")).toBe("main");
 });
 
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {

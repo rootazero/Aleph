@@ -265,7 +265,7 @@ export function ScheduledJobEditor(props: {
         <Text class="text-foreground">Job name</Text>
         <Input accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
         <Text class="text-foreground">Agent ID</Text>
-        <Input accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked()} />
+        <Input accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <Text class="text-foreground">Prompt</Text>
         <Input accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
         <Text class="text-foreground">Schedule</Text>

@@ -28,6 +28,13 @@ const CHAT_TAB = "aleph:chat";
 const TEAMS_TAB = "aleph:teams";
 
 export type ObservationPosition = { target: string; cursor: string };
+
+/**
+ * The composer a Chat mount leaves behind for the next mount of the same live
+ * connection and session, so a workspace round trip (Chat -> Agents -> Chat)
+ * does not lose an unsent draft or its attachments.
+ */
+export type ChatComposerState = { text: string; files: unknown[] };
 type ChatSendAcknowledgement = { run_id: string; session_key: string };
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
@@ -75,10 +82,14 @@ export type ShellAccess = {
   generation(): number;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent): boolean;
-  navigateSection(section: DashboardSection | null): void;
+  /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
+  navigateSection(section: DashboardSection | null, from?: string): void;
   /** The intent last handed to the module `key`, if any. */
   intent(key: string): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
+  /** The composer kept for `sessionKey` on this live connection, if any. */
+  chatComposer(sessionKey: string | null): ChatComposerState | null;
+  rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
   beginChatSend(): ((unknown: boolean) => void) | null;
@@ -186,6 +197,8 @@ export type PanelSdk = {
   /** What the module that navigated here handed over, if any. */
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
+  chatComposer(sessionKey: string | null): ChatComposerState | null;
+  rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
   sendChat(params: Record<string, unknown>): Promise<ChatSendAcknowledgement>;
@@ -457,10 +470,14 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
       return current() && shell.navigate(target, intent);
     },
     navigateSection(section) {
-      if (current()) shell.navigateSection(section);
+      if (current()) shell.navigateSection(section, key);
     },
     intent: () => current() ? shell.intent(key) : null,
     rememberChat: (sessionKey) => ownsChat() && shell.rememberChat(sessionKey),
+    chatComposer: (sessionKey) => ownsChat() ? shell.chatComposer(sessionKey) : null,
+    rememberChatComposer(sessionKey, state) {
+      if (ownsChat()) shell.rememberChatComposer(sessionKey, state);
+    },
     observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
     rememberObservation(position) {
       if (ownsObservation()) shell.rememberObservation(key, position);

@@ -79,7 +79,7 @@ function loadMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void; initialAgentId?: string | null }) {
+export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void; initialAgentId?: () => string | null }) {
   const { sdk } = props;
   const jobs = signal<Job[] | null>(null);
   const selected = signal<Job | null>(null);
@@ -87,12 +87,11 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void; initi
   const loading = signal(false);
   const saving = signal(false);
   const editor = signal<{ job: Job | null; initialAgentId?: string } | null>(null);
-  // A landing agent belongs to the first new editor only; later editors start clean.
-  let landingAgent = props.initialAgentId ?? null;
+  // An agent link lands in the new editor itself; later editors start clean.
+  const landingAgent = props.initialAgentId?.() ?? null;
+  if (landingAgent !== null) editor.set({ job: null, initialAgentId: landingAgent });
   const openNewEditor = () => {
-    const initialAgentId = landingAgent ?? undefined;
-    landingAgent = null;
-    editor.set({ job: null, initialAgentId });
+    editor.set({ job: null });
   };
   const confirmingDelete = signal(false);
   const notice = signal<string | null>(null);
