@@ -94,7 +94,6 @@ export type ShellAccess = {
   /** The composer kept for `sessionKey` on this live connection, if any. */
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
-  settleChatAttachments(sessionKey: string | null, files: { id: number }[], restore: boolean): void;
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
   beginChatSend(): ((unknown: boolean) => void) | null;
@@ -205,7 +204,6 @@ export type PanelSdk = {
   rememberChat(sessionKey: string | null): boolean;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
-  settleChatAttachments(sessionKey: string | null, files: { id: number }[], restore: boolean): void;
   acquireChatSend(sessionKey: string | null, submitted: { text: string; files: { id: number }[] }): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
@@ -485,14 +483,6 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     chatComposer: (sessionKey) => ownsChat() ? shell.chatComposer(sessionKey) : null,
     rememberChatComposer(sessionKey, state) {
       if (ownsChat()) shell.rememberChatComposer(sessionKey, state);
-    },
-    settleChatAttachments(sessionKey, files, restore) {
-      if (!ownsChat()) return;
-      const current = shell.chatComposer(sessionKey);
-      if (!current) return;
-      const ids = new Set(files.map((file) => file.id));
-      const next = restore ? files : current.files.filter((file) => !ids.has((file as { id: number }).id));
-      shell.rememberChatComposer(sessionKey, { ...current, files: next });
     },
     acquireChatSend: (sessionKey, submitted) => ownsChat() ? shell.acquireChatSend(sessionKey, submitted) : null,
     observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
