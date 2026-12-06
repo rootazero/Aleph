@@ -681,7 +681,8 @@ async function verifyTeamDetails(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
-  await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  const task = page.getByRole('button', { name: 'Open task S4 publish notes', exact: true });
+  await task.waitFor();
   await page.getByText('Team details', { exact: true }).click();
   await page.getByText('Coordinate the release fixture', { exact: true }).waitFor();
   await page.getByText('s5-reviewer', { exact: true }).waitFor();
@@ -693,7 +694,7 @@ async function verifyTeamDetails(page, frames, step, shot) {
   assert.equal(Object.hasOwn(reads[0].response.result, 'tasks'), false);
   await page.screenshot({ path: shot('team-details-narrow') });
   await page.getByText('Show tasks', { exact: true }).click();
-  await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await task.waitFor();
   await page.getByText('All teams', { exact: true }).click();
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -1023,10 +1024,13 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.getByText('in progress · 1', { exact: true }).waitFor();
   await page.getByTestId('task-column-pending').getByLabel('Drag task S4 publish notes', { exact: true }).waitFor({ state: 'detached' });
   await dropOn('in progress', 'completed');
-  await page.getByRole('button', { name: 'Cancel task move', exact: true }).click();
+  const confirmation = page.getByLabel('Review task move', { exact: true });
+  await confirmation.getByRole('button', { name: 'Cancel task move', exact: true }).click();
+  await confirmation.waitFor({ state: 'hidden' });
   assert.equal(moves().length, 1);
   await dropOn('in progress', 'completed');
-  await page.getByRole('button', { name: 'Confirm task move', exact: true }).click();
+  await confirmation.getByRole('button', { name: 'Confirm task move', exact: true }).click();
+  await confirmation.waitFor({ state: 'hidden' });
   await page.getByText('completed · 1', { exact: true }).waitFor();
   assert.deepEqual(moves().map(({ response }) => response.result.task.status), ['in_progress', 'completed']);
   await page.screenshot({ path: shot('team-drag-completed') });
