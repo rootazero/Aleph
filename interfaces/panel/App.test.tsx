@@ -5053,6 +5053,41 @@ function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
 
+test("Memory sidebar submits search once and fences an old Agent result", async () => {
+  let settleSearch!: (result: { results: unknown[] }) => void;
+  const oldSearch = new Promise<{ results: unknown[] }>((resolve) => { settleSearch = resolve; });
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Primary Agent", is_default: true },
+        { id: "other", name: "Other Agent", is_default: false },
+      ] }),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "graph.search": () => oldSearch,
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula" }),
+  } } });
+  await app.waitFor("Primary Agent");
+  const filter = "label:Search notes";
+  await app.type(filter, "  release  ");
+  expect(rpcCalls(app, "graph.search")).toBe(0);
+  const submit = app.submit(filter);
+  try {
+    await app.waitUntil(() => rpcCalls(app, "graph.search") === 1);
+    expect(rpcParams(app, "graph.search")).toEqual([{ query: "release", agent_id: "main" }]);
+    await app.press("Primary Agent");
+    await app.press("label:Other Agent");
+    await app.waitUntil(() => rpcCalls(app, "graph.query") === 2);
+  } finally {
+    settleSearch({ results: [{ id: "old", agent_id: "main", name: "Old Agent result", category: "reference" }] });
+    await submit;
+  }
+  await app.waitFor("Other Agent");
+  expect(app.shows("Old Agent result")).toBe(false);
+  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
+});
+
 test("Vault pages by Agent and opens the exact partition returned by Core", async () => {
   const rows = Array.from({ length: 30 }, (_, index) => ({
     id: `reference/note-${index}`, agent_id: "main__u-owner", content: `Vault note ${index}`, category: "reference",
@@ -5084,6 +5119,10 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   await app.press("label:Open Memory Nebula");
   await app.press("Browse notes");
   await app.waitFor("1–30 of 31");
+  await app.press("label:Memory menu");
+  expect(app.shows("label:Search notes")).toBe(false);
+  await app.press("label:Memory menu");
+  await app.waitFor("label:Search notes");
   await app.press("Next notes");
   await app.waitFor("31–31 of 31");
   await app.press("Last vault note");
@@ -5481,13 +5520,13 @@ test("Nebula follows addressed relationships and focuses an off-window note", as
   await app.waitFor("Neighbor body");
   await app.press("Show neighborhood");
   await app.waitFor("2 notes in this neighborhood");
-  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100 }, { limit: 500, focus: target }]);
+  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 500, focus: target }]);
   expect(rpcParams(app, "graph.node_detail").at(-1)).toEqual(target);
   await app.press("← concept/root");
   await app.waitFor("Root body");
   await app.press("Back to overview");
   await app.waitFor("1 of 1 graph notes");
-  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ limit: 100 });
+  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ limit: 100, agent_id: "main" });
 });
 
 test("Nebula keeps its graph after refresh fails and discards a late detail", async () => {
