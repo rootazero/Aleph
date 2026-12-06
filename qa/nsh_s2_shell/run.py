@@ -26,9 +26,15 @@ import time
 import tomllib
 import uuid
 
-from desktop_ipc import desktop_rpc
-
 HERE = Path(__file__).resolve().parent
+
+# Other QA drivers load this fixture by file path.
+sys.path.insert(0, str(HERE))
+try:
+    from desktop_ipc import desktop_rpc
+finally:
+    sys.path.pop(0)
+
 PANEL_APP_ID = 'com.aleph.panel'
 LAYOUT_PREFIX = 'aleph.panel.layout.v1:desktop-ipc:'
 
