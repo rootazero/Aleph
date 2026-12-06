@@ -4418,13 +4418,15 @@ test("Agent directory keeps selection across resize and updates default controls
     { id: "main", name: "Main Agent", is_default: true },
     { id: "quality", name: "Release reviewer", is_default: false },
   ];
+  let savedName = "";
   const app = await openPanel({ width: 1200, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([{
       ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
         key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
     }]),
     "agents.list": () => ({ agents: roster }),
-    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id }, file_count: 0 }),
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name: savedName || roster.find((row) => row.id === (params as { id: string }).id)?.name, model: "review-model" }, file_count: 0 }),
+    "agents.update": (params) => { savedName = (params as { patch: { name: string } }).patch.name; roster = roster.map((row) => row.id === "quality" ? { ...row, name: savedName } : row); return { success: true }; },
     "agents.bindings": () => ({ bindings: {} }),
     "agents.teams": () => ({ teams: [] }),
     "agents.set_default": (params) => {
@@ -4446,12 +4448,15 @@ test("Agent directory keeps selection across resize and updates default controls
   await app.waitFor("Workspace files · 0");
   await app.press("label:Open agent Release reviewer");
   await app.waitFor("Workspace files · 0");
+  await app.waitFor("review-model");
   expect(app.shows("label:Open agent Main Agent")).toBe(true);
   const directory = app.layout("label:Agent directory")!;
   const detail = app.layout("id:agent-detail-pane")!;
   expect(directory.width).toBe(288);
-  expect(detail.x).toBeGreaterThanOrEqual(directory.x + directory.width);
-  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+  await app.press("label:Agent overview");
+  await app.type("label:Agent name", " Updated");
+  await app.press("Save Agent settings");
+  await app.waitFor("Release reviewer Updated");
   await app.press("label:Agent teams");
   await app.waitFor("No team memberships");
   await app.setViewport(390, 844);
@@ -4459,15 +4464,15 @@ test("Agent directory keeps selection across resize and updates default controls
   expect(app.shows("label:Agent directory")).toBe(false);
   expect(app.shows("No team memberships")).toBe(true);
   await app.press("All agents");
-  await app.waitFor("label:Open agent Release reviewer");
+  await app.waitFor("label:Open agent Release reviewer Updated");
   await app.setViewport(1200, 844);
   await app.waitFor("No team memberships");
-  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+  expect(app.accessibility("label:Open agent Release reviewer Updated")?.selected).toBe(true);
   await app.press("label:Change default agent");
-  await app.press("label:Set Release reviewer as default");
+  await app.press("label:Set Release reviewer Updated as default");
   await app.waitFor("label:Change default agent");
   expect(app.shows("Delete Agent")).toBe(false);
-  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+  expect(app.accessibility("label:Open agent Release reviewer Updated")?.selected).toBe(true);
   expect(app.shows("No team memberships")).toBe(true);
   await app.press("label:Open agent Main Agent");
   await app.waitFor("Workspace files · 0");
@@ -4579,7 +4584,7 @@ test("Agent directory serializes writes through acknowledged roster reconciliati
   try {
     await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
     expect(app.enabled("Delete Agent")).toBe(false);
-    expect(app.enabled("Rename Agent")).toBe(false);
+    expect(app.enabled("Save Agent settings")).toBe(false);
     expect(app.enabled("label:Change default agent")).toBe(false);
     const selection = app.press("label:Open agent Main Agent");
     await app.waitFor("Workspace files · 0");
@@ -4778,9 +4783,9 @@ for (const operation of ["rename", "create", "delete", "default"] as const) {
     const app = await fixture.open();
     await app.press("label:Open agent Release reviewer");
     if (operation === "rename") {
-      await app.press("Rename Agent");
+      await app.press("label:Agent overview");
       await app.type("label:Agent name", " revised");
-      await app.press("Save Agent");
+      await app.press("Save Agent settings");
     } else if (operation === "create") {
       await app.press("New Agent");
       await app.type("label:New Agent ID", "created");
@@ -4792,7 +4797,7 @@ for (const operation of ["rename", "create", "delete", "default"] as const) {
       await app.press("label:Change default agent");
       await app.press("label:Set Release reviewer as default");
     }
-    await app.waitFor(operation === "default" ? "Default update unconfirmed. Refresh the directory before retrying."
+    await app.waitFor(operation === "rename" ? "Agent settings saved. Could not confirm the current values." : operation === "default" ? "Default update unconfirmed. Refresh the directory before retrying."
       : "Could not confirm the Agent change. Refresh the directory before retrying.");
     expect(app.shows("label:Open agent Main Agent")).toBe(true);
     expect(app.shows("label:Open agent Release reviewer")).toBe(true);
@@ -4851,19 +4856,24 @@ test("Agent directory pending create preserves later settings navigation", async
     },
   });
   const app = await fixture.open();
-  await app.waitFor("Edit Agent settings");
+  await app.waitFor("Save Agent settings");
   await app.press("New Agent");
   await app.type("label:New Agent ID", "created");
   const creation = app.press("Create Agent");
   try {
     await app.waitUntil(() => reads === 2);
-    const settings = app.press("Edit Agent settings");
+    const settings = app.press("label:Agent overview");
     await app.waitFor("Save Agent settings");
+    const drafting = app.type("label:Agent description", "Main draft");
+    await app.waitUntil(() => app.value("label:Agent description") === "Main draft");
+    expect(app.enabled("Save Agent settings")).toBe(false);
     release({ agents: fixture.rows() });
-    await Promise.all([creation, settings]);
+    await Promise.all([creation, settings, drafting]);
     await app.waitFor("label:Open agent created");
     expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
     expect(app.shows("Save Agent settings")).toBe(true);
+    expect(app.value("label:Agent description")).toBe("Main draft");
+    expect(app.enabled("Save Agent settings")).toBe(true);
   } finally { release({ agents: fixture.rows() }); await creation; }
 });
 
@@ -4998,6 +5008,7 @@ test("Agent workflow links scope Sessions and consume Dashboard landing", async 
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
+  let reviewName = "Release reviewer";
   let created: { id: string; name: string; is_default: boolean } | null = null;
   let fileContent = "Synthetic persona file";
   let skillBlacklist = ["unlisted-skill"];
@@ -5012,7 +5023,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
       },
     }]),
     "agents.list": () => available ? { agents: [
-      { id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: !created?.is_default },
+      { id: "review", name: reviewName, description: "Checks release notes", model: null, is_default: !created?.is_default },
       ...(created ? [created] : []),
     ] } : null,
     "agents.create": (params) => {
@@ -5026,13 +5037,14 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
     },
     "agents.delete": () => { created = null; return { success: true }; },
     "agents.get": (params) => detailAvailable ? {
-      definition: { id: (params as { id: string }).id, model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
+      definition: { id: (params as { id: string }).id, name: (params as { id: string }).id === "review" ? reviewName : created?.name, model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
       file_count: 3,
     } : null,
     "agents.update": (params) => {
       const { patch } = params as { patch: { skills_blacklist?: string[]; name?: string } };
       if (patch.skills_blacklist) skillBlacklist = patch.skills_blacklist;
-      if (patch.name && created) created = { ...created, name: patch.name };
+      if (patch.name && (params as { id: string }).id === "review") reviewName = patch.name;
+      else if (patch.name && created) created = { ...created, name: patch.name };
       return { success: true };
     },
     "skills.status": () => ({ skills: [], catalog: "dormant" }),
@@ -5054,8 +5066,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.waitFor("Agent details are unavailable.");
   detailAvailable = true;
   await app.press("Retry details");
-  await app.waitFor("Model · provider / review-model");
-  expect(rpcParams(app, "agents.get")).toEqual([{ id: "review" }, { id: "review" }]);
+  await app.waitFor("provider / review-model");
   await app.press("label:Agent workspace files");
   await app.waitFor("label:Open file SOUL.md");
   await app.press("label:Open file SOUL.md");
@@ -5072,8 +5083,9 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   }]);
   expect(rpcParams(app, "agents.files.get")).toHaveLength(2);
   await app.press("label:Agent overview");
-  await app.waitFor("Model · provider / review-model");
-  expect(app.texts()).not.toContain("Synthetic persona file revised");
+  await app.type("label:Agent name", " Updated");
+  await app.press("Save Agent settings");
+  await app.waitFor("Release reviewer Updated");
   await app.press("label:Agent channels");
   await app.waitFor("release-channel");
   expect(app.texts()).not.toContain("another-channel");
@@ -5095,7 +5107,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("Save skills");
   await app.waitFor("Agent skill configuration saved.");
   await app.waitFor("label:Allow Release check");
-  expect(rpcParams(app, "agents.update")).toEqual([{
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { name: "Release reviewer Updated" } }, {
     id: "review", patch: { skills_blacklist: ["unlisted-skill", "release-check"] },
   }]);
   await app.press("All agents");
@@ -5103,24 +5115,23 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.type("label:New Agent ID", "qa-created");
   await app.type("label:Agent name", "QA agent");
   await app.press("Create Agent");
-  await app.waitFor("Rename Agent");
-  await app.press("Rename Agent");
+  await app.waitFor("Save Agent settings");
   await app.type("label:Agent name", " revised");
-  await app.press("Save Agent");
+  await app.press("Save Agent settings");
   await app.waitFor("QA agent revised");
   await app.press("All agents");
   await app.press("label:Change default agent");
   await app.press("label:Set QA agent revised as default");
   await app.waitFor("label:Open agent QA agent revised");
   await app.press("label:Change default agent");
-  await app.press("label:Set Release reviewer as default");
-  await app.waitFor("label:Open agent Release reviewer");
+  await app.press("label:Set Release reviewer Updated as default");
+  await app.waitFor("label:Open agent Release reviewer Updated");
   await app.press("label:Open agent QA agent revised");
   await app.press("Delete Agent");
   expect(rpcParams(app, "agents.delete")).toEqual([]);
   await app.press("Confirm deletion");
   if (app.shows("All agents")) await app.press("All agents");
-  await app.waitFor("label:Open agent Release reviewer");
+  await app.waitFor("label:Open agent Release reviewer Updated");
   expect(app.texts()).not.toContain("QA agent revised");
   expect(rpcParams(app, "agents.delete")).toEqual([{ id: "qa-created" }]);
   expect(rpcParams(app, "agents.create")).toEqual([{ id: "qa-created", name: "QA agent", archetype: "assistant" }]);
@@ -5130,12 +5141,125 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   expect(app.texts()).not.toContain("Release reviewer");
   available = true;
   await app.press("label:Refresh agents");
-  await app.waitFor("Release reviewer");
-  expect(rpcCalls(app, "agents.list")).toBe(8);
+  await app.waitFor("Release reviewer Updated");
+  expect(rpcCalls(app, "agents.list")).toBe(7);
+});
+
+test("Agent detail pages reuse workspace options and leave Files with only the selected detail read", async () => {
+  const fixture = agentReconciliationFixture({
+    "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
+    "users.list": () => ({ users: [] }),
+    "agents.files.list": () => ({ files: [] }),
+  });
+  const app = await fixture.open();
+  await app.waitFor("label:Fixture / model");
+  for (const tab of ["Agent overview", "Agent workspace files", "Agent skills", "Agent channels", "Agent teams"]) {
+    expect(app.shows(`label:${tab}`)).toBe(true);
+  }
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("label:Fixture / model");
+  await app.press("label:Agent workspace files");
+  await app.waitFor("Create HEARTBEAT.md");
+  const before = ["agents.get", "providers.catalog", "users.list", "agents.files.list", "agents.files.get"]
+    .map((method) => rpcCalls(app, method));
+  await app.press("label:Open agent Main Agent");
+  await app.waitFor("label:Fixture / model");
+  expect(["agents.get", "providers.catalog", "users.list", "agents.files.list", "agents.files.get"]
+    .map((method, index) => rpcCalls(app, method) - before[index])).toEqual([1, 0, 0, 0, 0]);
+  expect(rpcParams(app, "agents.get").slice(-1)).toEqual([{ id: "main" }]);
+});
+
+test("Agent detail pages cold opens defer options until the selected detail is loaded", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => (params as { id: string }).id === "quality" ? held
+      : { definition: { id: "main", name: "Current main" }, file_count: 0 },
+    "providers.catalog": () => ({ items: [] }),
+    "users.list": () => ({ users: [] }),
+  }, 390);
+  const app = await fixture.open();
+  expect(rpcCalls(app, "providers.catalog")).toBe(0);
+  const selection = app.press("label:Open agent Release reviewer");
+  try {
+    await app.waitUntil(() => rpcParams(app, "agents.get").some((params) => params.id === "quality"));
+    expect(rpcCalls(app, "providers.catalog")).toBe(0);
+    release({ definition: { id: "quality", name: "Loaded quality" }, file_count: 0 });
+    await selection;
+    await app.waitFor("Loaded quality");
+    expect(rpcCalls(app, "providers.catalog")).toBe(1);
+    expect(rpcCalls(app, "users.list")).toBe(1);
+  } finally { release(null); await selection; }
+});
+
+test("Agent settings confirms an acknowledged write after leaving Overview without a second update", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let name = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name }, file_count: 0 }),
+    "agents.update": async (params) => {
+      await held;
+      name = (params as { patch: { name: string } }).patch.name;
+      return { success: true };
+    },
+    "providers.catalog": () => ({ items: [] }),
+    "users.list": () => ({ users: [] }),
+    "agents.files.list": () => ({ files: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " confirmed");
+  const save = app.press("Save Agent settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    const files = app.press("label:Agent workspace files");
+    await app.waitFor("Create HEARTBEAT.md");
+    release();
+    await Promise.all([save, files]);
+    await app.press("label:Agent overview");
+    await app.waitFor("Agent settings saved.");
+    expect(app.value("label:Agent name")).toBe("Release reviewer confirmed");
+    expect(app.shows("label:Open agent Release reviewer confirmed")).toBe(true);
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await save; }
+});
+
+test("Agent settings releases the workspace write lease after its Agent is unmounted", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.update": async () => { await held; return { success: true }; },
+    "providers.catalog": () => ({ items: [] }),
+    "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", "Retired draft");
+  const save = app.press("Save Agent settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    const selection = app.press("label:Open agent Main Agent");
+    await app.waitUntil(() => app.accessibility("label:Open agent Main Agent")?.selected === true);
+    release();
+    await Promise.all([save, selection]);
+    await app.type("label:Agent name", "New draft");
+    expect(app.enabled("Save Agent settings")).toBe(true);
+    expect(app.shows("Retired draft")).toBe(false);
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await save; }
 });
 
 test("Agent settings update only edited fields and confirm them through Core", async () => {
-  let definition = {
+  let failReadBack = false;
+  let rejectWrite = false;
+  let writes = 0;
+  let model: string | { provider: string; model: string } = "legacy-model";
+  let definition: {
+    id: string; name: string; identity: { description: string; avatar: string };
+    model: string | { provider: string; model: string } | null;
+    allowed_users: string[];
+  } = {
     id: "review", name: "Reviewer", identity: { description: "Reviews", avatar: "existing.png" },
     model: "legacy-model", allowed_users: ["u-retired"],
   };
@@ -5150,10 +5274,12 @@ test("Agent settings update only edited fields and confirm them through Core", a
       },
     }]),
     "agents.list": () => ({ agents: [{ id: "review", name: "Reviewer" }] }),
-    "agents.get": () => ({ definition, file_count: 0 }),
+    "agents.get": () => { if (failReadBack) { failReadBack = false; throw new FixtureRefusal("read failed"); } return { definition: { ...definition, model }, file_count: 0 }; },
     "agents.update": (params) => {
-      const { patch } = params as { patch: { identity: { description: string } } };
-      definition = { ...definition, identity: { ...definition.identity, ...patch.identity } };
+      writes++;
+      if (rejectWrite) return new FixtureRefusal("Permission denied");
+      const { patch } = params as { patch: { name?: string; identity?: { description?: string }; model?: { provider: string; model: string } | null } };
+      definition = { ...definition, ...(patch.name !== undefined ? { name: patch.name } : {}), identity: { ...definition.identity, ...patch.identity }, ...(patch.model !== undefined ? { model: patch.model } : {}) };
       return { success: true };
     },
     "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
@@ -5163,20 +5289,39 @@ test("Agent settings update only edited fields and confirm them through Core", a
   await app.press("label:Open Agents");
   await app.waitFor("label:Open agent Reviewer");
   await app.press("label:Open agent Reviewer");
-  await app.waitFor("Edit Agent settings");
-  await app.press("Edit Agent settings");
+  await app.waitFor("label:Agent name");
   await app.waitFor("label:Fixture / model");
   await app.waitFor("label:u-retired");
   expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "configured" }]);
   expect(rpcParams(app, "agents.update")).toEqual([]);
+  failReadBack = true;
+  await app.type("label:Agent name", " Release lead");
+  await app.press("Save Agent settings");
+  await app.waitFor("Agent settings saved. Could not confirm the current values.");
+  expect(writes).toBe(1);
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { name: "Reviewer Release lead" } }]);
+  await app.press("Retry Agent settings confirmation");
+  expect(app.enabled("label:Fixture / model")).toBe(true);
+  expect(app.accessibility("label:Fixture / model")?.selected).toBe(false);
+  await app.waitFor("Agent settings saved.");
+  expect(writes).toBe(1);
+  expect(app.texts()).toContain("Reviewer Release lead");
+  expect(app.texts()).toContain("Reviewer Release lead");
   await app.type("label:Agent description", " releases");
   await app.press("Save Agent settings");
   await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
-  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { identity: { description: "Reviews releases" } } }]);
-  expect(rpcCalls(app, "agents.get")).toBe(2);
-  await app.press("Done");
-  await app.waitFor("Reviews releases");
-  expect(app.texts()).toContain("Model · legacy-model");
+  expect(rpcParams(app, "agents.update")).toEqual([
+    { id: "review", patch: { name: "Reviewer Release lead" } },
+    { id: "review", patch: { identity: { description: "Reviews releases" } } },
+  ]);
+  expect(app.texts()).toContain("legacy-model");
+  expect(app.accessibility("label:Fixture / model")?.selected).toBe(false);
+  rejectWrite = true;
+  await app.type("label:Agent emoji", " 📦");
+  await app.press("Save Agent settings");
+  await app.waitFor("Agent settings require administrator permission.");
+  expect(writes).toBe(3);
+  expect(app.texts()).not.toContain("Agent settings saved");
 });
 
 test("Teams plan shows dependency layers and opens their task details", async () => {

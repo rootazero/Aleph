@@ -13,7 +13,7 @@ export type AgentDefinition = {
 type CatalogEntry = { id: string; display_name: string; roster: { id: string }[] };
 type ModelOption = { reference: ModelRef; label: string };
 type Principal = { user_id: string; display_name: string; status: string };
-type Patch = { identity?: { description?: string; emoji?: string }; model?: ModelRef | null; allowed_users?: string[] };
+type Patch = { name?: string; identity?: { description?: string; emoji?: string }; model?: ModelRef | null; allowed_users?: string[] };
 
 function matchesModel(current: AgentDefinition["model"], requested: ModelRef | null) {
   if (requested === null) return current == null;
@@ -25,104 +25,155 @@ function sameUsers(left: string[], right: string[]) {
   return left.length === right.length && left.every((user) => right.includes(user));
 }
 
-export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinition; onClose: () => void }) {
+export function createAgentOptions(sdk: PanelSdk) {
+  function read<T>(method: string, params: Record<string, unknown>, extract: (value: unknown) => T[] | undefined) {
+    let saved: T[] | undefined;
+    let pending: Promise<T[] | undefined> | undefined;
+    return () => {
+      if (saved) return Promise.resolve(saved);
+      if (pending) return pending;
+      pending = sdk.invoke(method, params).then((value) => {
+        const result = extract(value);
+        if (sdk.active() && Array.isArray(result)) saved = result;
+        return result;
+      }).finally(() => { pending = undefined; });
+      return pending;
+    };
+  }
+  return {
+    catalog: read<CatalogEntry>("providers.catalog", { view: "configured" }, (value) => (value as { items?: CatalogEntry[] } | null)?.items),
+    principals: read<Principal>("users.list", {}, (value) => (value as { users?: Principal[] } | null)?.users),
+  };
+}
+
+export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinition; options: ReturnType<typeof createAgentOptions>; pending: () => boolean; beginWrite: () => boolean; endWrite: () => void; onConfirmed: (definition: AgentDefinition) => void }) {
   const { sdk, definition } = props;
+  const name = signal(definition.name ?? "");
   const description = signal(definition.identity?.description ?? "");
   const emoji = signal(definition.identity?.emoji ?? "");
   const selectedModel = signal<ModelRef | null | undefined>(undefined);
+  const baseline = signal(definition);
   const users = signal(definition.allowed_users ?? []);
   const modelOptions = signal<ModelOption[] | null>(null);
   const principals = signal<Principal[] | null>(null);
+  let optionsPromise: Promise<void> | null = null;
   const loading = signal(true);
   const saving = signal(false);
-  const stored = signal(false);
   const status = signal<string | null>(null);
+  const acknowledged = signal<{ patch: Patch; allowedUsersAppliedLive?: boolean } | null>(null);
   let disposed = false;
   cleanup(() => { disposed = true; });
   const active = () => !disposed && sdk.active();
   const modelChecked = (model: ModelRef | null) => {
     const current = selectedModel();
-    return matchesModel(current === undefined ? definition.model : current ?? undefined, model);
+    return matchesModel(current === undefined ? baseline().model : current ?? undefined, model);
   };
 
   async function loadOptions() {
+    if (modelOptions() !== null && principals() !== null) { loading.set(false); return; }
+    if (optionsPromise) return optionsPromise;
     loading.set(true);
-    const [catalog, roster] = await Promise.allSettled([
-      sdk.invoke("providers.catalog", { view: "configured" }),
-      sdk.invoke("users.list"),
-    ]);
-    if (!active()) return;
-    const entries = catalog.status === "fulfilled" ? (catalog.value as { items?: CatalogEntry[] } | null)?.items : undefined;
-    modelOptions.set(Array.isArray(entries) ? entries.flatMap((entry) => (entry.roster ?? []).map(({ id }) => ({
-      reference: { provider: entry.id, model: id },
-      label: `${entry.display_name} / ${id}`,
-    }))) : null);
-    const available = roster.status === "fulfilled" ? (roster.value as { users?: Principal[] } | null)?.users : undefined;
-    principals.set(Array.isArray(available) ? [...available, ...(definition.allowed_users ?? [])
-      .filter((id) => !available.some((user) => user.user_id === id))
-      .map((id) => ({ user_id: id, display_name: id, status: "unknown" }))] : null);
-    loading.set(false);
+    optionsPromise = (async () => {
+      const [catalog, roster] = await Promise.allSettled([
+        props.options.catalog(),
+        props.options.principals(),
+      ]);
+      if (!active()) return;
+      const entries = catalog.status === "fulfilled" ? catalog.value : undefined;
+      modelOptions.set(Array.isArray(entries) ? entries.flatMap((entry) => (entry.roster ?? []).map(({ id }) => ({
+        reference: { provider: entry.id, model: id },
+        label: `${entry.display_name} / ${id}`,
+      }))) : null);
+      const available = roster.status === "fulfilled" ? roster.value : undefined;
+      principals.set(Array.isArray(available) ? [...available, ...(definition.allowed_users ?? [])
+        .filter((id) => !available.some((user) => user.user_id === id))
+        .map((id) => ({ user_id: id, display_name: id, status: "unknown" }))] : null);
+      loading.set(false);
+    })();
+    try { await optionsPromise; } finally { optionsPromise = null; }
   }
 
   function patch(): Patch {
     const changes: Patch = {};
+    const current = baseline();
+    if (name() !== (current.name ?? "")) changes.name = name();
     const identity: NonNullable<Patch["identity"]> = {};
-    if (description() !== (definition.identity?.description ?? "")) identity.description = description();
-    if (emoji() !== (definition.identity?.emoji ?? "")) identity.emoji = emoji();
+    if (description() !== (current.identity?.description ?? "")) identity.description = description();
+    if (emoji() !== (current.identity?.emoji ?? "")) identity.emoji = emoji();
     if (Object.keys(identity).length) changes.identity = identity;
     const model = selectedModel();
-    if (model !== undefined && !matchesModel(definition.model, model)) changes.model = model;
-    if (!sameUsers(users(), definition.allowed_users ?? [])) changes.allowed_users = users();
+    if (model !== undefined && !matchesModel(current.model, model)) changes.model = model;
+    if (!sameUsers(users(), current.allowed_users ?? [])) changes.allowed_users = users();
     return changes;
+  }
+
+  async function confirmReadBack() {
+    if (saving()) return;
+    const receipt = acknowledged();
+    if (!receipt) return;
+    saving.set(true);
+    try {
+      const response = await sdk.invoke("agents.get", { id: definition.id }) as { definition?: AgentDefinition };
+      if (!active()) return;
+      const current = response.definition;
+      const changes = receipt.patch;
+      if (current?.id !== definition.id
+        || (changes.name !== undefined && current.name !== changes.name)
+        || (changes.identity?.description !== undefined && current.identity?.description !== changes.identity.description)
+        || (changes.identity?.emoji !== undefined && current.identity?.emoji !== changes.identity.emoji)
+        || (changes.model !== undefined && !matchesModel(current.model, changes.model))
+        || (changes.allowed_users && !sameUsers(current.allowed_users ?? [], changes.allowed_users))) throw new Error("Saved settings could not be confirmed");
+      const confirmed: AgentDefinition = { ...baseline(), ...current };
+      props.onConfirmed(confirmed);
+      baseline.set(confirmed);
+      acknowledged.set(null);
+      name.set(confirmed.name ?? ""); description.set(confirmed.identity?.description ?? ""); emoji.set(confirmed.identity?.emoji ?? ""); users.set(confirmed.allowed_users ?? []); selectedModel.set(undefined);
+      const messages = ["Agent settings saved."];
+      if (changes.identity || changes.model !== undefined) messages.push("Restart the Gateway to apply identity and model changes.");
+      if (changes.allowed_users) messages.push(receipt.allowedUsersAppliedLive ? "Agent access updated for new runs." : "Restart the Gateway to apply Agent access changes.");
+      status.set(messages.join(" "));
+    } catch {
+      if (active()) status.set("Agent settings saved. Could not confirm the current values.");
+    } finally { if (active()) saving.set(false); }
   }
 
   async function save() {
     const changes = patch();
-    if (saving() || stored() || !Object.keys(changes).length) return;
+    if (saving() || acknowledged() || !Object.keys(changes).length || !props.beginWrite()) return;
+    try {
+      await writeAndConfirm(changes);
+    } finally { props.endWrite(); }
+  }
+
+  async function writeAndConfirm(changes: Patch) {
     saving.set(true);
     status.set(null);
     try {
-      const result = await sdk.invoke("agents.update", { id: definition.id, patch: changes }) as {
-        success: boolean; allowed_users_applied_live?: boolean;
-      };
+      const result = await sdk.invoke("agents.update", { id: definition.id, patch: changes }) as { success: boolean; allowed_users_applied_live?: boolean };
       if (!active()) return;
       if (result.success !== true) throw new Error("Update unconfirmed");
-      stored.set(true);
-      const response = await sdk.invoke("agents.get", { id: definition.id }) as { definition?: AgentDefinition };
-      if (!active()) return;
-      const current = response.definition;
-      if (current?.id !== definition.id
-        || (changes.identity?.description !== undefined && current.identity?.description !== changes.identity.description)
-        || (changes.identity?.emoji !== undefined && current.identity?.emoji !== changes.identity.emoji)
-        || (changes.model !== undefined && !matchesModel(current.model, changes.model))
-        || (changes.allowed_users && !sameUsers(current.allowed_users ?? [], changes.allowed_users))) {
-        throw new Error("Saved settings could not be confirmed");
-      }
-      const messages = ["Agent settings saved."];
-      if (changes.identity || changes.model !== undefined) messages.push("Restart the Gateway to apply identity and model changes.");
-      if (changes.allowed_users) messages.push(result.allowed_users_applied_live === true
-        ? "Agent access updated for new runs." : "Restart the Gateway to apply Agent access changes.");
-      status.set(messages.join(" "));
+      acknowledged.set({ patch: changes, allowedUsersAppliedLive: result.allowed_users_applied_live });
     } catch (error) {
-      if (!active()) return;
-      status.set(stored() ? "Agent settings saved. Could not confirm the current values."
-        : error instanceof RpcError && error.code === -32000 ? "Agent settings require administrator permission."
-        : "Could not save Agent settings.");
-    } finally {
-      if (active()) saving.set(false);
-    }
+      if (active()) status.set(error instanceof RpcError && error.code === -32000 ? "Agent settings require administrator permission." : "Could not save Agent settings.");
+    } finally { if (active()) saving.set(false); }
+    if (active() && acknowledged()) await confirmReadBack();
   }
 
-  const locked = () => saving() || stored();
+  const locked = () => saving() || acknowledged() !== null;
   void loadOptions();
   return <Scroll class="flex-1" scrollbar>
     <View class="gap-3">
       <Text class="font-semibold text-foreground">Agent settings</Text>
+      <Text class="text-foreground">Agent name</Text>
+      <Input accessibilityLabel="Agent name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
       <Text class="text-foreground">Emoji</Text>
       <Input accessibilityLabel="Agent emoji" value={emoji()} onChange={({ value }) => emoji.set(value)} disabled={locked()} />
       <Text class="text-foreground">Description</Text>
       <Input accessibilityLabel="Agent description" value={description()} onChange={({ value }) => description.set(value)} disabled={locked()} />
       <Text class="font-semibold text-foreground">Primary model</Text>
+      <If when={baseline().model && !modelOptions()?.some((option) => matchesModel(baseline().model, option.reference))}>
+        <Text class="text-muted-foreground">Unavailable model: {typeof baseline().model === "string" ? baseline().model as string : `${(baseline().model as ModelRef)?.provider} / ${(baseline().model as ModelRef)?.model}`}</Text>
+      </If>
       <If when={modelOptions()} else={<Text class="text-muted-foreground">{loading() ? "Loading configured models…" : "Configured models are unavailable."}</Text>}>
         {(options) => <RadioGroup accessibilityLabel="Primary model" class="gap-2">
           <Radio checked={modelChecked(null)} accessibilityLabel="System default model" onChange={({ checked }) => { if (checked) selectedModel.set(null); }} disabled={locked()}>
@@ -151,8 +202,8 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
       </If>
       <If when={status()}><Text class="text-foreground">{status()}</Text></If>
       <View class="flex-row gap-2">
-        <Button onPress={() => void save()} disabled={locked() || !Object.keys(patch()).length}><Text>Save Agent settings</Text></Button>
-        <Button onPress={props.onClose} disabled={saving()}><Text>{stored() ? "Done" : "Cancel"}</Text></Button>
+        <Button onPress={() => void save()} disabled={props.pending() || locked() || !Object.keys(patch()).length}><Text>Save Agent settings</Text></Button>
+        <If when={acknowledged()}><Button accessibilityLabel="Retry Agent settings confirmation" onPress={() => void confirmReadBack()}><Text>Retry Agent settings confirmation</Text></Button></If>
       </View>
     </View>
   </Scroll>;
