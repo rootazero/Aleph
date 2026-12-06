@@ -136,6 +136,8 @@ Add `--web-only --agent-files` to browse a synthetic persona file, or use `--age
 
 Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. It filters by task title and checks Core readback and persisted status after Start and Complete. At 1,600 px it drags the task between columns, verifies that cancelling a completion sends zero writes, and reads the confirmed result from Core. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。脚本另在 1,600 px 跨列拖动，检查取消完成时没有写请求，并从 Core 回读确认后的状态。
 
+`--security-settings` 在 390 px 编辑结构化 Shell 规则与 Sandbox Read 限额，通过 Core 保存并回读，再检查隔离 Gateway 的 TOML。 / At 390 px, `--security-settings` edits a structured Shell rule and the Sandbox Read limit, verifies the Core write and readback, and checks the isolated Gateway TOML.
+
 ## Memory Nebula fixtures / 记忆星云夹具
 
 `--gateway-behavior` 在 390 px 验证外观与回复模式书签、浏览器前进后退和刷新，再检查管理员提交的 Core 写入、即时读回及隔离配置内的 `behavior.output_mode`。/ At 390 px, `--gateway-behavior` checks the Appearance and Behavior bookmarks, browser history and reload, then verifies the administrator’s write, Core readback and persisted `behavior.output_mode`.
