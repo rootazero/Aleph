@@ -25,10 +25,12 @@ Web 的执行读数来自同机、同一 Chrome 版本、相同 390 × 844 视�
 | 环境 / Environment | 验证内容 / Observations |
 | --- | --- |
 | 原生 Desktop IPC，1280 × 830 与 520 × 830 / Native Desktop IPC at 1280 × 830 and 520 × 830 | 执行超时写入 125 秒并落盘。第二客户端更新工作区描述后，原生界面显示冲突并可选择 Core 当前值。第二客户端归档后原生界面可恢复并回读。真实测试节点上线、断开时列表刷新。 / The 125-second timeout persisted. A second-client description edit raised a conflict and the native UI accepted the current Core value. An externally archived workspace could be restored and read back. A real fixture worker joined and disconnected, with roster refreshes. |
-| Chrome，390 与 1100 px，Gateway TLS 与 HTTPS 反向代理 / Chrome at 390 and 1100 px with native TLS and an HTTPS reverse proxy | 工作区创建、更新、归档、恢复及成员拒绝。集群登记、剪贴板命令、取消与确认注销、刷新回读及成员拒绝。POSIX 命令经 `/bin/sh` 解析验证，PowerShell 命令比对精确的转义后文本。 / Workspace creation, editing, archive, restore, and member denial. Cluster enrollment, clipboard commands, cancellation and confirmation of deregistration, readback after reload, and member denial. POSIX arguments round-tripped through `/bin/sh`. PowerShell output was compared against the expected quoted text. |
+| Chrome，390 与 1100 px，Gateway TLS 与 HTTPS 反向代理 / Chrome at 390 and 1100 px with native TLS and an HTTPS reverse proxy | 工作区创建、更新、归档、恢复及成员拒绝。集群登记、剪贴板命令、取消与确认注销、刷新回读及成员拒绝。POSIX 命令经 `/bin/sh` 解析验证。PowerShell 7.7.0 验证普通单引号与弯引号两组名称还原到原始参数。 / Workspace creation, editing, archive, restore, and member denial. Cluster enrollment, clipboard commands, cancellation and confirmation of deregistration, readback after reload, and member denial. POSIX arguments round-tripped through `/bin/sh`. PowerShell 7.7.0 reconstructed the original arguments for names containing straight and curly single quotes. |
 | Chrome，当前 Core 构建 / Chrome with the current Core build | 执行设置进入即读、按字段提交、重启提示以及 TOML 验证。另一次测量中路由到数据中位数为 30.195 ms，p95 为 34.595 ms。 / Automatic execution read, field-specific submit, restart feedback, and TOML verification. A separate sample measured 30.195 ms median route-to-data and 34.595 ms p95. |
 
-本地原始记录在此 worktree 的 `graphify-out/` 下：基线 `settings-baseline/web-execution-comparable/web-report.json`，配对实现 `settings-final/web-retry.4TqGG4/web-execution-comparable/web-report.json`，最新原生及 TLS `settings-final/acceptance.FCroQe/`。全仓 Graphify 在提取结束后的聚类阶段消耗 90 多分钟后终止。相关子系统使用重新提取的 2,590 节点范围图验证。 / Local raw records are under `graphify-out/` in this worktree. The baseline report is `settings-baseline/web-execution-comparable/web-report.json`, the paired implementation report is `settings-final/web-retry.4TqGG4/web-execution-comparable/web-report.json`, and the latest native and TLS results are in `settings-final/acceptance.FCroQe/`. The full-repository Graphify job was stopped after more than 90 minutes in clustering after extraction. A fresh, scoped 2,590-node graph verified the affected subsystems.
+自动验证共通过 359 项 NSH、52 项 Web 宿主、111 项桌面宿主和 17 项 Core v1 事件及作用域测试。 / Automated checks passed 359 NSH, 52 Web host, 111 desktop host, and 17 Core v1 event and event-scope tests.
+
+本地原始记录在此 worktree 的 `graphify-out/` 下：基线 `settings-baseline/web-execution-comparable/web-report.json`，配对实现 `settings-final/web-retry.4TqGG4/web-execution-comparable/web-report.json`，最新原生及 TLS `settings-final/acceptance.FCroQe/`，PowerShell 参数解析 `settings-final/pwsh.adzTfi/roundtrip.json`。全仓 Graphify 在提取结束后的聚类阶段消耗 90 多分钟后终止。相关子系统使用重新提取的 2,590 节点范围图验证。 / Local raw records are under `graphify-out/` in this worktree. The baseline report is `settings-baseline/web-execution-comparable/web-report.json`, the paired implementation report is `settings-final/web-retry.4TqGG4/web-execution-comparable/web-report.json`, the latest native and TLS results are in `settings-final/acceptance.FCroQe/`. PowerShell argument results are in `settings-final/pwsh.adzTfi/roundtrip.json`. The full-repository Graphify job was stopped after more than 90 minutes in clustering after extraction. A fresh, scoped 2,590-node graph verified the affected subsystems.
 
 ## 重放 / Replay
 
@@ -40,6 +42,7 @@ cargo build --locked --bin aleph-server
 cargo build --locked -p aleph-nsh-shell --features tsx-panel
 cargo test --locked -p aleph-nsh-shell --features tsx-panel
 cargo test --locked --lib v1_topics_narrow_by_the_wire_frames_own_topic
+cargo test --locked --lib gateway::event_scope::tests
 swiftc -O qa/nsh_s2_shell/winlist.swift -o /tmp/nsh-settings-winlist
 swiftc -O qa/nsh_s2_shell/session_restart_ax.swift -o /tmp/nsh-settings-ax
 python3 qa/nsh_s2_shell/settings_native.py \
