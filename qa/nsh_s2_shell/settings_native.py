@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import time
@@ -113,11 +114,17 @@ def exercise(pid, desktop, gateway, ax, evidence, baseline):
         require([(node['name'], node['status']) for node in roster] == [(node_name, 'offline')],
                 'Core did not persist the offline registration')
     if not baseline:
+        center = f'ws://127.0.0.1:{gateway.port}'
+        call('replace-text', 'Cluster center address', center)
+        command = f"aleph-server node --center='{center}' --name='nsh GPU '\\''研发'\\'''"
+        worker_args = shlex.split(next(label for label in wait(command)['labels'] if label == command))
+        require(worker_args == ['aleph-server', 'node', f'--center={center}', f'--name={node_name}'],
+                'The generated command did not reconstruct the expected worker arguments')
         worker_home = gateway.root / 'worker'
         worker_home.mkdir(mode=0o700)
         with (desktop.out / 'worker.log').open('w', encoding='utf-8') as log:
             worker = subprocess.Popen(
-                [gateway.server, 'node', f'--center=ws://127.0.0.1:{gateway.port}', f'--name={node_name}'],
+                [gateway.server, *worker_args[1:]],
                 env={**gateway.env, 'HOME': str(worker_home), 'ALEPH_HOME': str(worker_home)},
                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
@@ -126,7 +133,7 @@ def exercise(pid, desktop, gateway, ax, evidence, baseline):
             finally:
                 stop(worker)
         wait(offline)
-        evidence['worker_joined_and_disconnected'] = True
+        evidence['generated_command_joined_worker'] = True
         wait('Local · Desktop IPC')
         call('replace-text', 'Cluster center address', 'wss://worker.example.test/cluster')
         wait("aleph-server node --center='wss://worker.example.test/cluster' --name='nsh GPU '\\''研发'\\'''")

@@ -3069,8 +3069,13 @@ test("Network settings reconnect through the host bridge", async () => {
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Network & Cluster");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Gateway connection: disconnected");
+  expect(app.shows("label:Refresh nodes")).toBe(false);
   await app.press("Reconnect to Aleph");
   expect(connections).toEqual([null]);
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway connection: connected");
 });
 
 test("Network settings show live nodes and enrollment on a narrow viewport", async () => {
@@ -3148,6 +3153,77 @@ test("Workspace settings safely reconcile live changes to an open draft", async 
   expect(app.value("label:Workspace name")).toBe("Design draft unsaved");
   expect(app.shows("label:Save workspace")).toBe(false);
 });
+
+test("Workspace settings keep a draft when another change wins post-save readback", async () => {
+  const timestamp = "2026-12-06T00:00:00Z";
+  let workspace = { id: "design", name: " Design ", description: "Original", icon: null,
+    profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+  const writes: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "workspace.list": () => ({ workspaces: workspace.is_archived ? [] : [workspace] }),
+    "workspace.get": () => ({ workspace }),
+    "workspace.update": (params) => {
+      writes.push(params);
+      workspace = { ...workspace, name: "Remote name", description: "Remote description", is_archived: true };
+      return {};
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Workspaces");
+  await app.press("label:Open workspace design");
+  await app.type("label:Workspace description", " draft");
+  await app.press("label:Save workspace");
+  await app.waitFor("label:Restore workspace");
+  expect(writes[0]).toMatchObject({ id: "design", description: "Original draft" });
+  expect(Object.keys(writes[0] as Record<string, unknown>)).not.toContain("name");
+  expect(app.value("label:Workspace description")).toBe("Original draft");
+  expect(app.value("label:Workspace name")).toBe("Remote name");
+  expect(app.shows("label:Save workspace")).toBe(false);
+});
+
+for (const outcome of ["committed", "uncommitted", "new identity"] as const) {
+  test(`Workspace settings recover a lost write receipt: ${outcome}`, async () => {
+    const timestamp = "2026-12-06T00:00:00Z";
+    let workspace = { id: "design", name: "Design", description: "Original", icon: null,
+      profile: "default", created_at: timestamp, last_active_at: timestamp, is_archived: false };
+    let finish!: (result: unknown) => void;
+    let start!: () => void;
+    const receipt = new Promise(resolve => { finish = resolve; });
+    const dispatched = new Promise<void>(resolve => { start = resolve; });
+    const app = await openPanel({ host: { handlers: gateway({
+      "workspace.list": () => ({ workspaces: workspace.is_archived ? [] : [workspace] }),
+      "workspace.get": () => ({ workspace }),
+      "workspace.update": () => { start(); return receipt; },
+    }) } });
+    await app.press("label:Settings");
+    await app.press("label:Settings page: Workspaces");
+    await app.press("label:Open workspace design");
+    await app.type("label:Workspace description", " draft");
+    const submit = app.press("label:Save workspace");
+    try {
+      await dispatched;
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+      if (outcome === "committed") workspace = { ...workspace, description: "Original draft", is_archived: true };
+      await app.host.send("aleph.connection", outcome === "new identity" ? { ...CONNECTED, subject: "another-member" } : CONNECTED);
+    } finally {
+      finish({});
+      await submit;
+    }
+    if (outcome === "new identity") {
+      await app.press("label:Settings");
+      await app.press("label:Settings page: Workspaces");
+      await app.waitFor("label:Open workspace design");
+      expect(app.shows("label:Workspace description")).toBe(false);
+    } else {
+      await app.waitFor("Workspace reloaded after an interrupted change.");
+      expect(app.value("label:Workspace description")).toBe("Original draft");
+      expect(rpcCalls(app, "workspace.get")).toBe(2);
+      if (outcome === "committed") await app.waitFor("label:Restore workspace");
+      else expect(app.enabled("label:Save workspace")).toBe(true);
+      expect(rpcCalls(app, "workspace.update")).toBe(1);
+    }
+  });
+}
 
 test("Desktop Remote presents token entry on first run", async () => {
   const connections: unknown[] = [];

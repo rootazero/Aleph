@@ -3,7 +3,7 @@ import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { NavigationRow, PaneFrame } from "./PanelChrome";
 import type { Density } from "./prefs";
-import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
+import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "./sdk";
 import { SettingsButton, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
 
 type Row = { id: string; name: string; description: string | null; created_at: string; is_archived: boolean };
@@ -11,6 +11,7 @@ type Detail = Row & { icon: string | null; profile: string; last_active_at: stri
 const fields = ["name", "description", "icon"] as const;
 type Field = typeof fields[number];
 type Draft = Record<Field, string> & { id: string };
+type EditBase = Record<Field, string | null> & { id: string };
 
 const draftOf = (detail: Detail | null): Draft => ({
   id: detail?.id ?? "",
@@ -24,26 +25,35 @@ const fieldLabels = {
   icon: ["Workspace icon", "工作区图标"],
 } as const;
 
-export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean; density: () => Density }) {
-  const { sdk } = props;
+export function createWorkspaceEditor() {
+  return {
+    draft: signal<Draft | null>(null),
+    base: signal<EditBase | null>(null),
+    detail: signal<Detail | null>(null),
+    pendingWrite: signal<{ id: string; creating: boolean; acknowledged: readonly Field[] } | null>(null),
+  };
+}
+
+export function GatewayWorkspaces(props: {
+  sdk: PanelSdk; chinese: () => boolean; density: () => Density;
+  editor: ReturnType<typeof createWorkspaceEditor>;
+}) {
+  const { sdk, editor: { draft, base, detail, pendingWrite } } = props;
   const rows = signal<Row[] | null>(null);
   const includeArchived = signal(false);
-  const draft = signal<Draft | null>(null);
-  const base = signal<Draft | null>(null);
-  const detail = signal<Detail | null>(null);
   const width = signal(0);
   const wide = () => horizontalSizeClass() !== "compact" && width() >= 610;
   const busy = signal(false);
   const error = signal<string | null>(null);
+  const recovered = signal(false);
   const confirmArchive = signal(false);
-  const needsRefresh = signal(false);
+  const needsRefresh = () => pendingWrite() !== null;
   const detailReadFailed = signal(false);
   let disposed = false;
   let refreshPending = false;
   let detailPending = false;
   let recoveryPending = false;
   let openingId: string | null = null;
-  let uncertainCreate: string | null = null;
 
   const tr = (english: string, chinese: string) => props.chinese() ? chinese : english;
   const live = () => !disposed && sdk.active();
@@ -66,7 +76,7 @@ export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean
     if (live() && archived === includeArchived()) rows.set(roster);
   }
 
-  async function readDetail(id: string, preserveDraft = false) {
+  async function readDetail(id: string, preserveDraft = false, acknowledged: readonly Field[] = []) {
     const params = PanelModel.workspaceRef(id) as Record<string, unknown>;
     try {
       const result = PanelModel.workspaceDetail(await sdk.invoke("workspace.get", params)) as Detail | null;
@@ -76,12 +86,17 @@ export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean
       const local = preserveDraft ? draft() : null;
       const original = preserveDraft ? base() : null;
       const nextDraft = { ...remote };
-      const nextBase = { ...remote };
+      const nextBase: EditBase = { ...remote };
       if (local?.id === id && original?.id === id) {
         for (const field of fields) {
-          if (local[field] === original[field] || local[field] === remote[field]) continue;
-          nextDraft[field] = local[field];
-          nextBase[field] = original[field];
+          if (local[field] === remote[field]) continue;
+          if (acknowledged.includes(field)) {
+            nextDraft[field] = local[field];
+            nextBase[field] = null;
+          } else if (local[field] !== original[field]) {
+            nextDraft[field] = local[field];
+            nextBase[field] = original[field];
+          }
         }
       }
       batch(() => {
@@ -115,18 +130,25 @@ export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean
 
   function flushRefresh() {
     if (!refreshPending || busy() || !live()) return;
+    const recovery = recoveryPending ? pendingWrite() : null;
     const id = detailPending ? detail()?.id : undefined;
-    const recovery = recoveryPending;
     refreshPending = detailPending = recoveryPending = false;
     void run(async () => {
-      const results = await Promise.allSettled(id ? [readRoster(), readDetail(id, true)] : [readRoster()]);
+      const target = recovery?.id ?? id;
+      const readTarget = async () => {
+        if (!target) return;
+        try {
+          await readDetail(target, true, recovery?.acknowledged);
+        } catch (failure) {
+          if (!recovery?.creating || !(failure instanceof RpcError) || failure.code !== RESOURCE_NOT_FOUND) throw failure;
+        }
+      };
+      const results = await Promise.allSettled([readRoster(), readTarget()]);
       const failure = results.find(result => result.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;
-      if (!live() || !recovery) return;
-      if (uncertainCreate && rows()?.some(row => row.id === uncertainCreate)) await readDetail(uncertainCreate);
-      if (live()) {
-        uncertainCreate = null;
-        needsRefresh.set(false);
+      if (recovery && live()) {
+        pendingWrite.set(null);
+        recovered.set(true);
       }
     });
   }
@@ -149,6 +171,7 @@ export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean
   function resetEditor() {
     batch(() => {
       confirmArchive.set(false);
+      recovered.set(false);
       detail.set(null);
       base.set(null);
       draft.set(null);
@@ -184,26 +207,28 @@ export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean
     });
   }
 
-  async function write(method: string, params: unknown) {
+  async function write(method: string, id: string, params: unknown, changed: readonly Field[] = []) {
     if (!params || typeof params !== "object") throw new Error(tr("Could not prepare workspace settings.", "无法构造工作区设置。"));
+    recovered.set(false);
+    const pending = { id, creating: method === "workspace.create" };
+    pendingWrite.set({ ...pending, acknowledged: [] });
     try {
       await sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() });
     } catch (failure) {
-      if (live() && (!(failure instanceof RpcError) || failure.code === HOST_UNAVAILABLE)) {
-        needsRefresh.set(true);
-        throw new Error(tr("Workspace change may have reached the Gateway. Refresh to check the saved state.", "工作区改动可能已到达网关，请刷新检查保存结果。"));
+      if (live()) {
+        if (!(failure instanceof RpcError) || failure.code === HOST_UNAVAILABLE) {
+          throw new Error(tr("Workspace change may have reached the Gateway. Refresh to check the saved state.", "工作区改动可能已到达网关，请刷新检查保存结果。"));
+        }
+        pendingWrite.set(null);
       }
       throw failure;
     }
-    if (live()) needsRefresh.set(true);
-  }
-
-  async function confirmWrite(id: string, preserveDraft = false) {
     if (!live()) return;
+    pendingWrite.set({ ...pending, acknowledged: changed });
     await readRoster();
     if (!live()) return;
-    await readDetail(id, preserveDraft);
-    if (live()) needsRefresh.set(false);
+    await readDetail(id, true, changed);
+    if (live()) pendingWrite.set(null);
   }
 
   function save() {
@@ -211,37 +236,34 @@ export function GatewayWorkspaces(props: { sdk: PanelSdk; chinese: () => boolean
     const current = detail();
     if (!local || !local.id.trim() || current?.is_archived || blocked() || fields.some(conflict)) return;
     const id = local.id.trim();
-    const after = { ...local, name: local.name.trim() || id };
     const before = draftOf(current);
+    const name = current && local.name === before.name ? before.name : local.name.trim() || id;
+    const after = { ...local, id, name };
     const changed = (field: Field) => after[field] === before[field] ? null : after[field];
-    if (current && !fields.some(field => changed(field) !== null)) return;
+    const edited = fields.filter(field => changed(field) !== null);
+    if (current && !edited.length) return;
     void run(async () => {
       if (current) {
-        await write("workspace.update", PanelModel.workspaceUpdateParams(id, changed("name"), changed("description"), changed("icon")));
+        draft.set(after);
+        await write("workspace.update", id, PanelModel.workspaceUpdateParams(id, changed("name"), changed("description"), changed("icon")), edited);
       } else {
-        try {
-          await write("workspace.create", PanelModel.workspaceCreateParams(id, after.name, after.description || null, after.icon || null));
-        } finally {
-          if (needsRefresh()) uncertainCreate = id;
-        }
+        await write("workspace.create", id, PanelModel.workspaceCreateParams(id, name, after.description || null, after.icon || null));
       }
-      await confirmWrite(id);
-      if (live()) uncertainCreate = null;
     });
   }
 
   function changeArchiveState(current: Detail) {
     if (blocked() || (!current.is_archived && !confirmArchive())) return;
     void run(async () => {
-      await write(current.is_archived ? "workspace.unarchive" : "workspace.archive", PanelModel.workspaceRef(current.id));
+      await write(current.is_archived ? "workspace.unarchive" : "workspace.archive", current.id, PanelModel.workspaceRef(current.id));
       if (live()) confirmArchive.set(false);
-      await confirmWrite(current.id, true);
     });
   }
 
-  refresh(false);
+  refresh(true, true);
   return <View class="gap-3" onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+    <If when={recovered()}><Text accessibilityLiveRegion="polite">{tr("Workspace reloaded after an interrupted change.", "工作区改动中断后已重新读取。")}</Text></If>
     <View class={`${wide() ? "flex-row" : ""} items-start gap-3`}>
       <If when={wide() || !draft()}>
         <PaneFrame role="page" label={tr("Workspace roster", "工作区列表")} testID="workspace-roster"

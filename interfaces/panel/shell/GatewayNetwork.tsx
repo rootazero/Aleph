@@ -1,6 +1,6 @@
 import { batch, cleanup, Clipboard, platform, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
+import { HOST_UNAVAILABLE, RpcError, type ConnectionState, type PanelSdk } from "./sdk";
 import { SettingsButton, SettingsChoices, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
 
 type Environment = {
@@ -48,7 +48,30 @@ function quoteArgument(value: string, format: string) {
   return `'${escaped}'`;
 }
 
-export function GatewayNetwork(props: { sdk: PanelSdk; onReconnect: () => void; chinese: () => boolean }) {
+export function GatewayServiceConnection(props: {
+  connection: () => ConnectionState; onReconnect: () => void; chinese: () => boolean;
+}) {
+  const { connection } = props;
+  const tr = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const endpoint = () => {
+    try { return new URL(connection().endpoint); } catch { return null; }
+  };
+  const connectionType = () => {
+    if (connection().endpoint === "desktop-ipc") return tr("Local · Desktop IPC", "本地 · 桌面 IPC");
+    const hostname = endpoint()?.hostname;
+    if (!hostname) return tr("Connection type unavailable", "无法识别连接类型");
+    return loopback(hostname) ? tr("Local network", "本地网络") : tr("Remote network", "远程网络");
+  };
+  const stateLabels = { connected: "已连接", connecting: "正在连接", disconnected: "已断开", unavailable: "不可用" };
+  return <SettingsGroup title={tr("Service Connection", "服务连接")}>
+    <Text>{tr(`Gateway connection: ${connection().state}`, `网关连接：${stateLabels[connection().state]}`)}</Text>
+    <Text>{connectionType()}</Text>
+    <If when={connection().endpoint !== "desktop-ipc"}><Text class="text-muted-foreground">{endpoint()?.host || tr("Unavailable", "不可用")}</Text></If>
+    <SettingsButton class="self-start" label={tr("Reconnect to Aleph", "重新连接 Aleph")} onPress={props.onReconnect} />
+  </SettingsGroup>;
+}
+
+export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const { sdk } = props;
   const nodes = signal<Environment[] | null>(null);
   const connection = signal(sdk.connection());
@@ -66,16 +89,6 @@ export function GatewayNetwork(props: { sdk: PanelSdk; onReconnect: () => void; 
   let recoveryPending = false;
   const active = () => mounted && sdk.active();
   const tr = (english: string, chinese: string) => props.chinese() ? chinese : english;
-  const endpoint = () => {
-    try { return new URL(connection().endpoint); } catch { return null; }
-  };
-  const endpointHost = () => endpoint()?.host || tr("Unavailable", "不可用");
-  const connectionType = () => {
-    if (connection().endpoint === "desktop-ipc") return tr("Local · Desktop IPC", "本地 · 桌面 IPC");
-    const hostname = endpoint()?.hostname;
-    if (!hostname) return tr("Connection type unavailable", "无法识别连接类型");
-    return loopback(hostname) ? tr("Local network", "本地网络") : tr("Remote network", "远程网络");
-  };
   const confirmedNode = () => nodes()?.find(node => node.id === enrolled()?.node_id);
   const centerUrl = () => socketUrl(center());
   const joinCommand = () => {
@@ -215,16 +228,8 @@ export function GatewayNetwork(props: { sdk: PanelSdk; onReconnect: () => void; 
     return `${tr("Last seen", "最近在线")} ${new Date(value * 1000).toLocaleString(tr("en-US", "zh-CN"))}`;
   }
 
-  const stateLabels = { connected: "已连接", connecting: "正在连接", disconnected: "已断开", unavailable: "不可用" };
   refresh();
-  return <View class="gap-3">
-    <SettingsGroup title={tr("Service Connection", "服务连接")}>
-      <Text>{tr(`Gateway connection: ${connection().state}`, `网关连接：${stateLabels[connection().state]}`)}</Text>
-      <Text>{connectionType()}</Text>
-      <If when={connection().endpoint !== "desktop-ipc"}><Text class="text-muted-foreground">{endpointHost()}</Text></If>
-      <SettingsButton class="self-start" label={tr("Reconnect to Aleph", "重新连接 Aleph")} onPress={props.onReconnect} />
-    </SettingsGroup>
-    <SettingsGroup title={tr("Cluster nodes", "集群节点")}>
+  return <SettingsGroup title={tr("Cluster nodes", "集群节点")}>
       <SettingsButton class="self-start" label={tr("Refresh nodes", "刷新节点")} disabled={pending() || connection().state !== "connected"} onPress={() => refresh(true)} />
       <If when={pending() && nodes() === null}><Text class="text-muted-foreground">{tr("Loading cluster nodes…", "正在加载集群节点…")}</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive" accessibilityLiveRegion="polite">{message()}</Text>}</If>
@@ -265,6 +270,5 @@ export function GatewayNetwork(props: { sdk: PanelSdk; onReconnect: () => void; 
           <SettingsButton label={tr("Confirm deregistration", "确认注销")} tone="danger" disabled={pending() || refreshRequired()} onPress={deregister} />
         </SettingsRow>
       </SettingsGroup>}</If>
-    </SettingsGroup>
-  </View>;
+  </SettingsGroup>;
 }
