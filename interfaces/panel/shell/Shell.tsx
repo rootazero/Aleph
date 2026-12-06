@@ -455,6 +455,12 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const changeWorkspaceWidth = (width: number | null) => {
+    const current = prefs();
+    if (!current || current.workspaceWidth === width) return;
+    keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
+  };
+
   // A stored form that needed repair is written back, but the Panel shows
   // either way: storage that refuses the write must not leave it blank.
   void loadStored().then((stored) => {
@@ -745,6 +751,7 @@ export function Shell() {
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
                       }}
@@ -830,6 +837,8 @@ function ModuleSlot(props: {
   chinese: () => boolean;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
+  workspaceWidth: () => number | null;
+  changeWorkspaceWidth: (width: number | null) => void;
   fontFactor: () => number;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
@@ -858,6 +867,7 @@ function ModuleSlot(props: {
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode} diffViewMode={props.diffViewMode}
+        workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;

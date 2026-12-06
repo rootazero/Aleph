@@ -775,6 +775,7 @@ export async function createHost(player, env = globalThis) {
             roundness: storage?.getItem("aleph-roundness"),
             density: storage?.getItem("aleph-density"),
             pixelCompanion: storage?.getItem("aleph-pixel-companion"),
+            workspaceWidth: storage?.getItem("aleph.panel.workspace_w"),
           });
         }
         case "aleph.fontScale":
