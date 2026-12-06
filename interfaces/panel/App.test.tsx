@@ -4196,9 +4196,11 @@ test("Projects follows Core management access and confirms a rename", async () =
   await app.press("label:Open project Release project");
   await app.waitFor("Open workspace");
   expect(app.shows("Rename project")).toBe(false);
+  const reads = rpcCalls(app, "projects.get");
   project = { ...project, manageable: true };
-  app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: project.id } });
+  await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: project.id } });
   await app.waitFor("Rename project");
+  expect(rpcCalls(app, "projects.get")).toBe(reads + 1);
   await app.press("Rename project");
   await app.type("label:Project name", " updated  ");
   await app.press("Save project name");
@@ -4962,6 +4964,27 @@ test("Teams filters an observed board and confirms a task transition from Core",
   await app.press("Complete task");
   await app.waitUntil(() => !app.shows("Complete task"));
   expect(rpcParams(app, "teams.update_task").map(({ status }) => status)).toEqual(["in_progress", "completed"]);
+});
+
+test("Teams groups the scoped task board by status on wide screens", async () => {
+  const app = await openPanel({ width: 1200, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: {
+      status: "snapshot", cursor: "board", truncated: false, tasks: [
+        { id: "task-1", subject: "Waiting for fonts", status: "blocked" },
+        { id: "task-2", subject: "Review dependencies", status: "unsatisfiable" },
+        { id: "task-3", subject: "Publish website", status: "completed" },
+      ],
+    } }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("blocked · 2");
+  await app.type("label:Search tasks", "fonts");
+  await app.waitFor("blocked · 1");
+  await app.press("label:Open task Waiting for fonts");
+  await app.waitFor("Pause task");
 });
 
 test("Teams pauses and resumes through the scoped task lifecycle", async () => {

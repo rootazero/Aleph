@@ -777,7 +777,8 @@ async function verifyObservation(page, fixture, frames, step, shot) {
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('pending', { exact: true }).waitFor();
+  await page.getByText('pending · 1', { exact: true }).waitFor();
+  await page.getByText('blocked · 0', { exact: true }).waitFor();
   assert.equal(await page.getByText('S4 Private', { exact: true }).count(), 0);
   await page.screenshot({ path: shot('observation-baseline') });
 
@@ -791,12 +792,14 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
   writeFixture(1, 'completed');
   await page.getByText('Refresh tasks', { exact: true }).click();
-  await page.getByText('completed', { exact: true }).waitFor();
+  await page.getByText('completed · 1', { exact: true }).waitFor();
   writeFixture(257, 'paused');
   await page.getByText('Refresh tasks', { exact: true }).click();
-  await page.getByText('paused', { exact: true }).waitFor();
+  await page.getByText('paused · 1', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 720 });
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await page.getByText('paused', { exact: true }).waitFor();
+  await page.getByText('paused · 1', { exact: true }).waitFor({ state: 'hidden' });
   await page.screenshot({ path: shot('observation-recovered-narrow') });
   await page.setViewportSize({ width: 1100, height: 720 });
   await page.getByText('All teams', { exact: true }).click();

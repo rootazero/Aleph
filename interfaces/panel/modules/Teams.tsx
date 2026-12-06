@@ -1,6 +1,6 @@
-import { batch, cleanup, List, signal, Text, View } from "nsh";
+import { batch, cleanup, computed, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { PANEL_FIELD, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
+import { NavigationRow, PANEL_CARD, PANEL_FIELD, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
@@ -44,6 +44,10 @@ function taskActions(status: string): readonly TaskAction[] {
   return Object.hasOwn(ACTIONS_BY_STATUS, status) ? ACTIONS_BY_STATUS[status] : [];
 }
 
+const BOARD_COLUMNS = [
+  "pending", "blocked", "in_progress", "waiting_review", "paused", "completed", "skipped", "failed", "cancelled",
+];
+
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   pending: "待处理", blocked: "受阻", unsatisfiable: "依赖无法满足", in_progress: "进行中",
   waiting_review: "待审核", paused: "已暂停", completed: "已完成", failed: "失败",
@@ -70,12 +74,35 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const tr = (en: string, zh: string) => props.chinese() ? zh : en;
   const statusLabel = (status: string) => tr(status.replaceAll("_", " "),
     Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status] : status);
-  const visibleTasks = () => {
+  const visibleTasks = computed(() => {
     const query = search().trim().toLowerCase();
     const status = statusFilter();
     return (tasks() ?? []).filter((task) => (!status || task.status === status)
       && (!query || task.subject.toLowerCase().includes(query) || task.owner?.toLowerCase().includes(query)));
-  };
+  });
+  const taskColumns = computed(() => {
+    const columns = new Map<string, Task[]>(BOARD_COLUMNS.map((status) => [status, []]));
+    for (const task of visibleTasks()) {
+      const status = task.status === "unsatisfiable" ? "blocked" : task.status;
+      const column = columns.get(status);
+      if (column) column.push(task);
+      else columns.set(status, [task]);
+    }
+    const filtered = search().trim() !== "" || statusFilter() !== null;
+    return [...columns].filter(([, entries]) => !filtered || entries.length > 0);
+  });
+  const emptyTasks = () => tasks()?.length
+    ? tr("No matching tasks", "没有匹配的任务")
+    : tasks() ? tr("No tasks", "暂无任务") : error() ?? tr("Loading tasks…", "正在加载任务…");
+
+  function taskRow(task: () => Task) {
+    return <NavigationRow label={`Open task ${task().subject}`} onPress={() => selectTask(task().id)}>
+      <View class="min-w-0 flex-1 gap-1">
+        <Text class="text-sm text-foreground">{task().subject}</Text>
+        <Text class="text-sm text-muted-foreground">{statusLabel(task().status)}</Text>
+      </View>
+    </NavigationRow>;
+  }
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
   const taskMutation = signal<{ taskId: string; action: TaskAction; key: string } | null>(null);
   const changingTask = signal(false);
@@ -340,16 +367,23 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
                     </View>
                   </If>
                   <If when={truncated()}><Text class="text-muted-foreground">{tr("Showing a limited task list.", "仅显示部分任务。")}</Text></If>
-                  <List each={visibleTasks()} keyExtractor={(task) => task.id} class="flex-1"
-                    empty={<Text class="text-muted-foreground">{tasks()?.length
-                      ? tr("No matching tasks", "没有匹配的任务")
-                      : tasks() ? tr("No tasks", "暂无任务") : error() ?? tr("Loading tasks…", "正在加载任务…")}</Text>}>
-                    {(task) => <Button class="justify-between gap-3" onPress={() => selectTask(task().id)}
-                      accessibilityLabel={`Open task ${task().subject}`}>
-                      <Text class="flex-1 text-foreground">{task().subject}</Text>
-                      <Text class="text-muted-foreground">{statusLabel(task().status)}</Text>
-                    </Button>}
-                  </List>
+                  <If when={horizontalSizeClass() !== "compact" && visibleTasks().length > 0} else={
+                    <List each={visibleTasks()} keyExtractor={(task) => task.id} class="flex-1"
+                      empty={<Text class="text-muted-foreground">{emptyTasks()}</Text>}>
+                      {taskRow}
+                    </List>
+                  }>
+                    <Scroll horizontal scrollbar class="flex-1">
+                      <View class="h-full flex-row gap-2 pb-2">
+                        <Each of={taskColumns()} key={([status]) => status}>
+                          {(column) => <View class={`${PANEL_CARD} w-48 gap-2 p-2`}>
+                            <Text class="font-semibold text-foreground">{`${statusLabel(column()[0])} · ${column()[1].length}`}</Text>
+                            <List each={column()[1]} keyExtractor={(task) => task.id} class="flex-1">{taskRow}</List>
+                          </View>}
+                        </Each>
+                      </View>
+                    </Scroll>
+                  </If>
                 </View>}>
                   {(task) => <View class="flex-1 gap-2">
                     <View class="flex-row flex-wrap items-center gap-2">
