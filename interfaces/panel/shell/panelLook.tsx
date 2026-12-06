@@ -31,15 +31,17 @@ export function PanelTabs<Key extends string>(props: {
   select: (key: Key) => void;
 }) {
   return (
-    <Tabs orientation="horizontal" accessibilityLabel={props.label}
-      class="flex-row flex-wrap gap-1" indicatorClass="bottom-0 h-0.5 bg-primary">
+    <Tabs orientation="horizontal" accessibilityLabel={props.label} class="flex-row flex-wrap gap-1">
       <Each of={props.items} key={(item) => item.key}>
         {(item) => <Tab selected={props.selected === item().key} accessibilityLabel={item().accessibilityLabel}
           onPress={() => props.select(item().key)}
-          class="rounded-(--radius) border border-transparent px-3 py-2 hover:bg-muted focus-visible:border-ring">
+          class="relative rounded-(--radius) border border-transparent px-3 py-2 hover:bg-muted focus-visible:border-ring">
           <Text class={props.selected === item().key ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
             {item().label}
           </Text>
+          <If when={props.selected === item().key}>
+            <View class="pointer-events-none absolute bottom-0 left-0 right-0 h-0.5 bg-primary" />
+          </If>
         </Tab>}
       </Each>
     </Tabs>
