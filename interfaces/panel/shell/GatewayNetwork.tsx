@@ -22,7 +22,8 @@ function displayEndpoint(endpoint: string): string {
   }
 }
 
-export function GatewayNetwork({ sdk }: { sdk: PanelSdk }) {
+export function GatewayNetwork(props: { sdk: PanelSdk; onReconnect: () => void; chinese: () => boolean }) {
+  const { sdk } = props;
   const nodes = signal<Environment[] | null>(null);
   const name = signal("");
   const pending = signal(false);
@@ -96,6 +97,9 @@ export function GatewayNetwork({ sdk }: { sdk: PanelSdk }) {
       <Text class="font-medium text-foreground">Network</Text>
       <Text>Gateway connection: {connection().state}</Text>
       <Text>{displayEndpoint(connection().endpoint)}</Text>
+      <Button class="self-start" onPress={props.onReconnect}>
+        <Text>{props.chinese() ? "重新连接 Aleph" : "Reconnect to Aleph"}</Text>
+      </Button>
       <If when={!compact()}>
         <View class="gap-2">
           <View class="flex-row items-center justify-between gap-2">

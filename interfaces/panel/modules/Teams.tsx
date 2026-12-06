@@ -1,7 +1,9 @@
 import { batch, cleanup, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
+import { TeamHistory } from "./TeamHistory";
 import { TeamTaskActivity } from "./TeamTaskActivity";
 import { TeamTaskCreate } from "./TeamTaskCreate";
 import { TeamWorkers } from "./TeamWorkers";
@@ -17,14 +19,15 @@ type Observation =
   | { status: "unchanged"; cursor: string }
   | { status: "resync_required" | "unavailable" };
 
-export function Teams(props: { sdk: PanelSdk }) {
+export function Teams(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const sdk = props.sdk;
   const teams = signal<Team[] | null>(null);
   const selected = signal<Team | null>(null);
   const selectedName = signal("");
   const showingDetails = signal(false);
+  const history = signal<"plan" | "replay" | null>(null);
   const creatingTask = signal(false);
-  const showingWorkers = signal(false);
+  const directoryPage = signal<"overview" | "workers">("overview");
   const activeTaskId = signal<string | null>(null);
   const tasks = signal<Task[] | null>(null);
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
@@ -45,6 +48,7 @@ export function Teams(props: { sdk: PanelSdk }) {
       selected.set(team);
       selectedName.set(team?.name ?? "");
       showingDetails.set(false);
+      history.set(null);
       creatingTask.set(false);
       selectTask(null);
       tasks.set(null);
@@ -225,14 +229,16 @@ export function Teams(props: { sdk: PanelSdk }) {
   void loadTeams();
 
   return (
-    <View class="flex-1 gap-3 p-4">
+    <View class={PANEL_PAGE_BODY}>
       <If when={selected()} else={
-        <If when={showingWorkers()} else={
+        <>
+          <PanelTabs label={props.chinese() ? "团队页面" : "Team pages"} selected={directoryPage()} select={directoryPage.set} items={[
+            { key: "overview", label: props.chinese() ? "概览" : "Overview" },
+            { key: "workers", label: props.chinese() ? "ACP 执行器" : "ACP Workers" },
+          ]} />
+          <If when={directoryPage() === "workers"} else={
           <View class="flex-1 gap-2">
-            <View class="flex-row flex-wrap gap-2">
-              <Button onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
-              <Button onPress={() => showingWorkers.set(true)}><Text>ACP Workers</Text></Button>
-            </View>
+            <Button class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
             <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
               empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
               {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
@@ -241,8 +247,9 @@ export function Teams(props: { sdk: PanelSdk }) {
             </List>
           </View>
         }>
-          <TeamWorkers sdk={sdk} onClose={() => showingWorkers.set(false)} />
-        </If>
+            <TeamWorkers sdk={sdk} />
+          </If>
+        </>
       }>
         {(team) => <View class="flex-1 gap-3">
           <If when={creatingTask()} else={
@@ -252,18 +259,24 @@ export function Teams(props: { sdk: PanelSdk }) {
                 <Text class="flex-1 text-foreground">{selectedName()}</Text>
                 <Button onPress={() => {
                   selectTask(null);
+                  history.set(null);
                   showingDetails.set(!showingDetails());
                 }}>
                   <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
                 </Button>
-                <If when={!showingDetails() && !activeTask()}>
+                <Each of={["plan", "replay"] as const}>{(mode) => <Button selected={history() === mode()}
+                  accessibilityState={{ selected: history() === mode() }}
+                  onPress={() => { showingDetails.set(false); selectTask(null); history.set(history() === mode() ? null : mode()); }}>
+                  <Text>{mode() === "plan" ? "Plan DAG" : "Replay"}</Text>
+                </Button>}</Each>
+                <If when={!showingDetails() && !history() && !activeTask()}>
                   <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
                   <If when={tasks() !== null}>
                     <Button onPress={() => creatingTask.set(true)}><Text>New task</Text></Button>
                   </If>
                 </If>
               </View>
-              <If when={showingDetails()} else={
+              <If when={history()} else={<If when={showingDetails()} else={
                 <If when={activeTask()} else={<View class="flex-1 gap-2">
                   <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
                   <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
@@ -297,6 +310,10 @@ export function Teams(props: { sdk: PanelSdk }) {
                   selectedName.set(name);
                   teams.set(teams()?.map((row) => row.id === teamId ? { ...row, name } : row) ?? null);
                 }} />
+              </If>}>
+                {(mode) => <Each of={[mode()]} key={(value) => value}>{(value) =>
+                  <TeamHistory sdk={sdk} teamId={team().id} mode={value()} onUnavailable={unavailable} />
+                }</Each>}
               </If>
             </View>
           }>

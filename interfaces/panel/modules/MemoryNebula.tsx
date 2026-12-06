@@ -1,7 +1,10 @@
-import { cleanup, effect, List, signal, Text, View } from "nsh";
+import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
+import { PANEL_CONTROL, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
+import { PaneFrame } from "../shell/PanelChrome";
+import { MemoryDiagnostics } from "../shell/MemoryDiagnostics";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
@@ -49,7 +52,14 @@ function errorMessage(error: unknown): string {
 
 export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; route?: () => PanelRoute | null }) {
   const vault = signal(false);
-  const memoryOverlay = signal<"curated" | "ledger" | null>(null);
+  const partition = signal<string | null>(null);
+  const activePartition = () => partition() ?? "main";
+  const memoryOverlay = signal<"curated" | "ledger" | "diagnostics" | null>(null);
+  function changePartition(id: string) {
+    memoryOverlay.set(null);
+    clearSelection();
+    partition.set(id);
+  }
   effect(() => {
     if (!props.route) return;
     const route = props.route();
@@ -303,10 +313,11 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
     ];
   }
 
+  const detailOnly = () => horizontalSizeClass() === "compact" && selected() !== null;
   void loadGraph();
 
   return (
-    <View class="flex-1 min-h-0 gap-3 p-4">
+    <View class={PANEL_PAGE_BODY}>
       <View class="flex-row flex-wrap gap-2">
         <Button disabled={!connected() || !!draft()} onPress={() => {
           clearSelection();
@@ -316,12 +327,20 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
         </Button>
         <Button disabled={!connected()} onPress={() => memoryOverlay.set("curated")}><Text>Curated memory</Text></Button>
         <Button disabled={!connected()} onPress={() => memoryOverlay.set("ledger")}><Text>Show write decisions</Text></Button>
+        <Button disabled={!connected()} onPress={() => memoryOverlay.set(memoryOverlay() === "diagnostics" ? null : "diagnostics")}>
+          <Text>{memoryOverlay() === "diagnostics" ? "Hide memory diagnostics" : "Memory diagnostics"}</Text>
+        </Button>
       </View>
       <If when={memoryOverlay() === "curated" && connected()}>
-        <CuratedMemory sdk={props.sdk} close={() => memoryOverlay.set(null)} />
+        <CuratedMemory sdk={props.sdk} agentId={activePartition()} close={() => memoryOverlay.set(null)} />
       </If>
       <If when={memoryOverlay() === "ledger" && connected()}>
-        <MemoryWriteLedger sdk={props.sdk} close={() => memoryOverlay.set(null)} />
+        <MemoryWriteLedger sdk={props.sdk} agentId={activePartition()} close={() => memoryOverlay.set(null)} />
+      </If>
+      <If when={memoryOverlay() === "diagnostics" && connected()}>
+        <Scroll class="max-h-96" scrollbar>
+          <MemoryDiagnostics sdk={props.sdk} agentId={activePartition()} />
+        </Scroll>
       </If>
       <If when={!vault()}>
         <View class="flex-row items-center gap-2">
@@ -358,7 +377,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
         <If when={connected() && graphLoading()}><Text class="text-muted-foreground">Loading graph…</Text></If>
         <If when={graph()}>
           {(view) => (
-            <View class="flex-1 min-h-0 gap-1">
+            <View class={detailOnly() ? "hidden" : "flex-1 min-h-0 gap-1"}>
               <Text class="text-muted-foreground">{view().focus
                 ? `${view().nodes.length} notes in this neighborhood${view().truncated ? " (limited)" : ""}`
                 : `${view().nodes.length} of ${view().total ?? view().nodes.length} graph notes`}</Text>
@@ -379,119 +398,130 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
           )}
         </If>
       </If>
-      <View class={vault() ? "flex-1 min-h-0 flex-col gap-3" : "flex-1 min-h-0 flex-row gap-3"}>
-        <If when={vault()} else={<List
-          each={hits() ?? graph()?.nodes ?? []}
-          keyExtractor={noteKey}
-          empty={<Text class="text-muted-foreground">{hits() ? "No matching notes" : graph() ? "No graph notes" : ""}</Text>}
-          class="flex-1"
-        >
-          {(row) => (
-            <If when={address(row())} else={<Text class="py-2 text-muted-foreground">{row().name}</Text>}>
-              <Button onPress={() => selectRow(row())} disabled={!connected() || !!draft()} class="items-start px-2 py-2">
-                <Text class="text-foreground">{row().name}</Text>
-                <Text class="text-muted-foreground">{`${row().agent_id} · ${row().category}`}</Text>
-              </Button>
-            </If>
-          )}
-        </List>}>
-          <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
-            onSelect={(target, name) => void select(target, name)} onChangePartition={clearSelection} />
-        </If>
+      <View class={vault() || horizontalSizeClass() === "compact"
+        ? "flex-1 min-h-0 flex-col gap-3" : "flex-1 min-h-0 flex-row gap-3"}>
+        <View class={detailOnly() ? "hidden" : "flex-1 min-h-0 min-w-0"}>
+          <If when={vault()} else={<List
+            each={hits() ?? graph()?.nodes ?? []}
+            keyExtractor={noteKey}
+            empty={<Text class="text-muted-foreground">{hits() ? "No matching notes" : graph() ? "No graph notes" : ""}</Text>}
+            class="flex-1"
+          >
+            {(row) => (
+              <If when={address(row())} else={<Text class="py-2 text-muted-foreground">{row().name}</Text>}>
+                <Button onPress={() => selectRow(row())} disabled={!connected() || !!draft()} class="items-start px-2 py-2">
+                  <Text class="text-foreground">{row().name}</Text>
+                  <Text class="text-muted-foreground">{`${row().agent_id} · ${row().category}`}</Text>
+                </Button>
+              </If>
+            )}
+          </List>}>
+            <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
+              agentId={partition} onChangeAgent={changePartition}
+              onSelect={(target, name) => void select(target, name)} onChangePartition={clearSelection} />
+          </If>
+        </View>
         <If when={selected()}>
           {(note) => (
-            <View class="flex-1 min-h-0 gap-1 border-l border-border pl-3">
-              <View class="flex-row items-center gap-2">
-                <Text class="flex-1 text-foreground">{note().name}</Text>
-                <If when={!vault() && selectedIndex() >= 0}>
-                  <Button onPress={centerSelected} disabled={!connected() || graphLoading()}><Text>Center note</Text></Button>
-                </If>
-                <If when={graph()?.focus?.agent_id !== note().address.agent_id || graph()?.focus?.node_id !== note().address.node_id}>
-                  <Button onPress={() => { vault.set(false); void loadGraph(note().address, true); }} disabled={!connected() || graphLoading()}>
-                    <Text>Show neighborhood</Text>
-                  </Button>
-                </If>
-              </View>
-              <If when={!vault() && selectedIndex() < 0}>
-                <Text class="text-muted-foreground">Not in the current graph</Text>
-              </If>
-              <If when={detailError()}>
-                <View class="flex-row items-center gap-2">
-                  <Text class="flex-1 text-destructive">{detailError()}</Text>
-                  <Button onPress={() => void select(note().address, note().name)} disabled={!connected() || saving()}>
-                    <Text>Retry note</Text>
-                  </Button>
+            <PaneFrame role="detail" detailEdge={vault() || detailOnly() ? "top" : "left"} class="flex-1">
+              <Scroll scrollbar class="flex-1 min-h-0" contentClass="gap-2 p-3">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <If when={detailOnly()}>
+                    <Button class={PANEL_CONTROL} onPress={clearSelection} disabled={saving() || !!draft()}><Text>Back to notes</Text></Button>
+                  </If>
+                  <Text class="flex-1 text-foreground">{note().name}</Text>
+                  <If when={!vault() && selectedIndex() >= 0}>
+                    <Button class={PANEL_CONTROL} onPress={() => {
+                      centerSelected();
+                      if (detailOnly()) clearSelection();
+                    }} disabled={!connected() || graphLoading() || !!draft()}><Text>Center note</Text></Button>
+                  </If>
+                  <If when={graph()?.focus?.agent_id !== note().address.agent_id || graph()?.focus?.node_id !== note().address.node_id}>
+                    <Button onPress={() => {
+                      vault.set(false);
+                      void loadGraph(note().address, true);
+                      if (detailOnly()) clearSelection();
+                    }} disabled={!connected() || graphLoading() || !!draft()}>
+                      <Text>Show neighborhood</Text>
+                    </Button>
+                  </If>
                 </View>
-              </If>
-              <If when={props.canMutate() && !!detail()?.revision && !draft()}>
-                <View class="flex-row flex-wrap gap-2">
-                  <Button onPress={() => startDraft("update")} disabled={!connected()}><Text>Edit Markdown</Text></Button>
-                  <Button onPress={() => startDraft("rename")} disabled={!connected()}><Text>Rename</Text></Button>
-                  <Button onPress={() => startDraft("delete")} disabled={!connected()}><Text>Delete</Text></Button>
-                </View>
-              </If>
-              <If when={draft()}>
-                {(pending) => (
-                  <View class="gap-2">
-                    <If when={pending().action === "delete"} else={
-                      <Input
-                        value={pending().value}
-                        onChange={({ value }) => changeDraft(value)}
-                        multiline={pending().action === "update"}
-                        accessibilityLabel={pending().action === "update" ? "Note Markdown" : "New note title"}
-                        readonly={saving() || !!affected()}
-                        class="rounded-(--radius) border border-input px-3 py-2 text-foreground"
-                      />
-                    }>
-                      <Text class="text-foreground">Delete {note().name}?</Text>
-                    </If>
-                    <If when={mutationError()}>
-                      <Text class="text-destructive">{mutationError()}</Text>
-                      <Button onPress={() => void select(affected()?.address ?? pending().address, note().name)} disabled={!connected() || saving()}>
-                        <Text>{affected() ? "Reload affected note" : "Reload note"}</Text>
-                      </Button>
-                      <If when={affected()?.failedSource}>
-                        {(source) => <Button onPress={() => void select(source(), source().node_id)} disabled={!connected() || saving()}>
-                          <Text>Inspect backlink source</Text>
-                        </Button>}
-                      </If>
-                    </If>
-                    <If when={!affected() && draftMatchesNote() && !!detail()?.revision && pending().revision !== detail()?.revision}>
-                      <Button onPress={useCurrentRevision} disabled={saving()}><Text>Use latest revision</Text></Button>
-                    </If>
-                    <View class="flex-row gap-2">
-                      <Button onPress={() => void submitDraft()} disabled={!canSubmitDraft()}>
-                        <Text>{saving() ? "Saving…" : affected() && pending().action === "rename" ? "Resume rename" : pending().action === "delete" ? "Confirm delete" : "Save"}</Text>
-                      </Button>
-                      <Button onPress={cancelDraft} disabled={saving()}><Text>Cancel</Text></Button>
-                    </View>
+                <If when={!vault() && selectedIndex() < 0}>
+                  <Text class="text-muted-foreground">Not in the current graph</Text>
+                </If>
+                <If when={detailError()}>
+                  <View class="flex-row items-center gap-2">
+                    <Text class="flex-1 text-destructive">{detailError()}</Text>
+                    <Button onPress={() => void select(note().address, note().name)} disabled={!connected() || saving()}>
+                      <Text>Retry note</Text>
+                    </Button>
                   </View>
-                )}
-              </If>
-              <If when={detail()} else={<If when={!detailError() && connected()}><Text class="text-muted-foreground">Loading note…</Text></If>}>
-                <List
-                  class="flex-1"
-                  each={relations()}
-                  empty={<Text class="text-muted-foreground">No links</Text>}
-                  header={<View class="gap-2">
-                    <Text class="text-foreground">{detail()?.content}</Text>
-                    <Each of={[note().address]} key={addressKey}>
-                      {(target) => <MemoryProvenance sdk={props.sdk} kind="note" agentId={target().agent_id} target={target().node_id} />}
-                    </Each>
-                  </View>}
-                >
-                  {(link) => (
-                    <If when={link().target} else={<Text class="text-muted-foreground">{link().label}</Text>}>
-                      {(target) => (
-                        <Button onPress={() => void select(target(), target().node_id)} disabled={!connected() || !!draft()} class="items-start">
-                          <Text class="text-foreground">{link().label}</Text>
+                </If>
+                <If when={props.canMutate() && !!detail()?.revision && !draft()}>
+                  <View class="flex-row flex-wrap gap-2">
+                    <Button onPress={() => startDraft("update")} disabled={!connected()}><Text>Edit Markdown</Text></Button>
+                    <Button onPress={() => startDraft("rename")} disabled={!connected()}><Text>Rename</Text></Button>
+                    <Button onPress={() => startDraft("delete")} disabled={!connected()}><Text>Delete</Text></Button>
+                  </View>
+                </If>
+                <If when={draft()}>
+                  {(pending) => (
+                    <View class="gap-2">
+                      <If when={pending().action === "delete"} else={
+                        <Input
+                          value={pending().value}
+                          onChange={({ value }) => changeDraft(value)}
+                          multiline={pending().action === "update"}
+                          accessibilityLabel={pending().action === "update" ? "Note Markdown" : "New note title"}
+                          readonly={saving() || !!affected()}
+                          class="rounded-(--radius) border border-input px-3 py-2 text-foreground"
+                        />
+                      }>
+                        <Text class="text-foreground">Delete {note().name}?</Text>
+                      </If>
+                      <If when={mutationError()}>
+                        <Text class="text-destructive">{mutationError()}</Text>
+                        <Button onPress={() => void select(affected()?.address ?? pending().address, note().name)} disabled={!connected() || saving()}>
+                          <Text>{affected() ? "Reload affected note" : "Reload note"}</Text>
                         </Button>
-                      )}
-                    </If>
+                        <If when={affected()?.failedSource}>
+                          {(source) => <Button onPress={() => void select(source(), source().node_id)} disabled={!connected() || saving()}>
+                            <Text>Inspect backlink source</Text>
+                          </Button>}
+                        </If>
+                      </If>
+                      <If when={!affected() && draftMatchesNote() && !!detail()?.revision && pending().revision !== detail()?.revision}>
+                        <Button onPress={useCurrentRevision} disabled={saving()}><Text>Use latest revision</Text></Button>
+                      </If>
+                      <View class="flex-row gap-2">
+                        <Button onPress={() => void submitDraft()} disabled={!canSubmitDraft()}>
+                          <Text>{saving() ? "Saving…" : affected() && pending().action === "rename" ? "Resume rename" : pending().action === "delete" ? "Confirm delete" : "Save"}</Text>
+                        </Button>
+                        <Button onPress={cancelDraft} disabled={saving()}><Text>Cancel</Text></Button>
+                      </View>
+                    </View>
                   )}
-                </List>
-              </If>
-            </View>
+                </If>
+                <If when={detail()} else={<If when={!detailError() && connected()}><Text class="text-muted-foreground">Loading note…</Text></If>}>
+                  <Text class="text-foreground">{detail()?.content}</Text>
+                  <Each of={[note().address]} key={addressKey}>
+                    {(target) => <MemoryProvenance sdk={props.sdk} kind="note" agentId={target().agent_id} target={target().node_id} />}
+                  </Each>
+                  <If when={relations().length === 0}><Text class="text-muted-foreground">No links</Text></If>
+                  <Each of={relations()}>
+                    {(link) => (
+                      <If when={link().target} else={<Text class="text-muted-foreground">{link().label}</Text>}>
+                        {(target) => (
+                          <Button onPress={() => void select(target(), target().node_id)} disabled={!connected() || !!draft()} class="items-start">
+                            <Text class="text-foreground">{link().label}</Text>
+                          </Button>
+                        )}
+                      </If>
+                    )}
+                  </Each>
+                </If>
+              </Scroll>
+            </PaneFrame>
           )}
         </If>
       </View>

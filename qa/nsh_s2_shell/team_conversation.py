@@ -55,7 +55,7 @@ timeout_seconds = 20
         gateway = Gateway(server, root, env, port, log)
         proxy = None
         try:
-            gateway.start()
+            gateway.start(graceful_shutdown=True)
             browser = {'origin': f'http://127.0.0.1:{port}', 'width': args.width}
             if args.transport != 'loopback':
                 if args.transport == 'proxy':

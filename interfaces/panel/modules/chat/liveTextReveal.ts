@@ -1,8 +1,6 @@
 export type RevealPhase = "live" | "succeeded" | "immediate";
 
-const SETTLE_MS = 250;
 const FIRST_GRAPHEMES = 4;
-const GRAPHEMES_PER_MS = 0.12;
 const EXTEND = /[\p{M}\u{1f3fb}-\u{1f3ff}\u{e0020}-\u{e007f}]/u;
 const REGIONAL_INDICATOR = /[\u{1f1e6}-\u{1f1ff}]/u;
 const segmenter = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
@@ -30,25 +28,17 @@ function* graphemeEnds(text: string): Iterable<number> {
   if (end) yield end;
 }
 
-export function createLiveTextReveal() {
+export function createLiveTextReveal(readSpeed: () => number) {
   let source = "";
   let ends: number[] = [];
   let visible = 0;
   let previousMs = 0;
   let phase: RevealPhase = "immediate";
-  let successAt = 0;
-  let successStart = 0;
 
   const frame = (nowMs: number) => {
     const elapsed = Math.max(0, nowMs - previousMs);
     previousMs = nowMs;
-    if (phase === "succeeded") {
-      const fraction = Math.min(1, (nowMs - successAt) / SETTLE_MS);
-      visible = Math.max(visible, successStart + (ends.length - successStart) * fraction);
-    } else if (phase === "live") {
-      const remaining = ends.length - visible;
-      visible += elapsed * Math.max(GRAPHEMES_PER_MS, remaining / 120);
-    }
+    if (phase !== "immediate") visible += elapsed * readSpeed() / 1000;
     visible = Math.min(ends.length, visible);
     return { text: source.slice(0, ends[Math.floor(visible) - 1] ?? 0), pending: visible < ends.length };
   };
@@ -68,10 +58,6 @@ export function createLiveTextReveal() {
         source = text;
       }
       if (next === "immediate") visible = ends.length;
-      if (next === "succeeded" && phase !== "succeeded") {
-        successAt = nowMs;
-        successStart = visible;
-      }
       phase = next;
     },
     frame,
