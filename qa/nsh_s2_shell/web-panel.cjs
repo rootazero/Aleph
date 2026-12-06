@@ -2674,41 +2674,105 @@ async function run(fixturePath) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
     }
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.getByLabel('Open Agents', { exact: true }).click();
-    await page.getByText('Main Agent', { exact: true }).waitFor({ timeout: 15000 });
-    await page.getByText('Default agent', { exact: true }).waitFor({ timeout: 15000 });
+    const mainAgentRow = page.getByRole('button', { name: 'Open agent Main Agent', exact: true });
+    const agentBack = page.getByRole('button', { name: 'All agents', exact: true });
+    const showAgentDirectory = async () => {
+      await mainAgentRow.or(agentBack).first().waitFor();
+      if (await agentBack.isVisible()) await agentBack.click();
+      await agentBack.waitFor({ state: 'hidden' });
+      await mainAgentRow.waitFor();
+    };
+    await mainAgentRow.waitFor({ timeout: 15000 });
+    const directoryReads = () => agentFrames.filter(({ request }) => request.method === 'agents.list');
     await page.getByLabel('Refresh agents', { exact: true }).click();
-    for (let attempt = 0; attempt < 100 && agentFrames.length < 2; attempt++) {
+    for (let attempt = 0; attempt < 100 && directoryReads().length < 2; attempt++) {
       await page.waitForTimeout(100);
     }
-    assert.equal(agentFrames.length, 2);
-    for (const { request, response } of agentFrames) {
-      assert.equal(request.method, 'agents.list');
+    assert.equal(directoryReads().length, 2);
+    for (const { response } of directoryReads()) {
       assert.equal(response.result.default_id, 'main');
       assert.ok(response.result.agents.some((agent) => agent.id === 'main' && agent.is_default));
     }
     await page.screenshot({ path: shot('agents') });
+    await page.setViewportSize({ width: 1200, height: 844 });
+    await page.getByLabel('Agent overview', { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByText('main', { exact: true }).waitFor();
+    await mainAgentRow.click();
     await page.setViewportSize({ width: 390, height: 844 });
-    const agentName = page.getByText('Main Agent', { exact: true });
-    await agentName.waitFor({ timeout: 15000 });
+    await agentBack.waitFor();
+    await showAgentDirectory();
+    step('agent_first_wide_selection', { id: 'main', width: 1200 });
     // Give Chromium a paint after the viewport and the NSH layout have resized.
     await page.evaluate(() => new Promise((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(resolve));
     }));
-    assert.equal(await agentName.count(), 1);
+    assert.equal(await mainAgentRow.count(), 1);
     assert.equal(await page.locator('#app > .nsh-root').count(), 1);
     await page.screenshot({ path: shot('agents-narrow') });
-    step('agent_directory', { defaultAgent: 'main', reads: agentFrames.length, narrowWidth: 390 });
-    await page.getByLabel('Open agent Main Agent', { exact: true }).click();
-    await page.getByText(/^Workspace files · \d+$/).waitFor();
+    step('agent_directory', { defaultAgent: 'main', reads: directoryReads().length, narrowWidth: 390 });
+    if (fixture.agents_member_ticket) {
+      const memberContext = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 844 } });
+      try {
+        const memberPage = await memberContext.newPage();
+        const memberFrames = recordRpcFrames(memberPage, 'agents.');
+        await memberPage.goto(`${fixture.origin}/v1/panel/`);
+        await memberPage.getByPlaceholder('Pairing ticket or device token').fill(fixture.agents_member_ticket);
+        await memberPage.getByText('Pair with ticket').click();
+        await memberPage.getByLabel('Open Agents', { exact: true }).click();
+        const memberAgent = memberPage.getByRole('button', { name: 'Open agent Main Agent', exact: true });
+        await memberAgent.waitFor();
+        for (let attempt = 0; attempt < 100 && memberFrames.length < 2; attempt++) {
+          await memberPage.waitForTimeout(100);
+        }
+        const roster = memberFrames.find(({ request }) => request.method === 'agents.list');
+        const directoryBinding = memberFrames.find(({ request }) => request.method === 'agents.bindings');
+        assert.ok(roster?.response.result?.agents.some(({ id }) => id === 'main'));
+        assert.equal(directoryBinding?.response.error?.code, -32000);
+        await memberAgent.click();
+        await memberPage.getByLabel('Agent channels', { exact: true }).click();
+        await memberPage.getByText('This Agent page requires administrator permission.', { exact: true }).waitFor();
+        const bindingReads = memberFrames.filter(({ request }) => request.method === 'agents.bindings');
+        assert.deepEqual(bindingReads.map(({ response }) => response.error?.code), [-32000, -32000]);
+        step('agent_member_directory', { defaultAgent: roster.response.result.default_id, bindingDenial: -32000,
+          channelsPermissionShown: true });
+        if (fixture.agent_settings) {
+          await memberPage.getByLabel('Agent overview', { exact: true }).click();
+          const memberName = memberPage.getByRole('textbox', { name: 'Agent name', exact: true });
+          await memberName.fill('Denied member edit');
+          await memberPage.getByRole('button', { name: 'Save Agent settings', exact: true }).click();
+          await memberPage.getByText('Agent settings require administrator permission.', { exact: true }).waitFor();
+          const memberWrites = memberFrames.filter(({ request }) => request.method === 'agents.update');
+          assert.equal(memberWrites.length, 1);
+          assert.deepEqual(memberWrites[0].request.params, { id: 'main', patch: { name: 'Denied member edit' } });
+          assert.equal(memberWrites[0].response.error?.code, -32000);
+          await memberPage.getByText('Main Agent ★', { exact: true }).waitFor();
+          step('agent_member_settings_denied', { id: 'main', writeDenial: -32000 });
+        }
+      } finally {
+        await memberContext.close();
+      }
+    }
+    await mainAgentRow.click();
+    const agentNameField = page.getByRole('textbox', { name: 'Agent name', exact: true });
+    try {
+      await agentNameField.waitFor();
+    } catch (error) {
+      await page.screenshot({ path: shot('agent-overview-failed') });
+      await fs.writeFile(path.join(fixture.out, 'agent-overview-failed.txt'), await page.locator('body').ariaSnapshot());
+      throw error;
+    }
+    assert.equal(await agentNameField.inputValue(), 'Main Agent');
+    await mainAgentRow.waitFor({ state: 'hidden' });
+    await page.getByText('Main Agent ★', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Delete Agent', { exact: true }).count(), 0);
     const details = agentFrames.filter(({ request }) => request.method === 'agents.get');
-    assert.equal(details.length, 1);
-    assert.deepEqual(details[0].request.params, { id: 'main' });
-    const definition = details[0].response.result.definition;
-    assert.equal(definition.id, 'main');
-    const model = typeof definition.model === 'string' ? definition.model
-      : definition.model ? `${definition.model.provider} / ${definition.model.model}` : 'System default';
-    await page.getByText(`Model · ${model}`, { exact: true }).waitFor();
+    assert.ok(details.length >= 1);
+    for (const { request, response } of details) {
+      assert.deepEqual(request.params, { id: 'main' });
+      assert.equal(response.result.definition.id, 'main');
+    }
     await page.screenshot({ path: shot('agent-overview-narrow') });
     if (fixture.agent_files) {
       await page.getByLabel('Agent workspace files', { exact: true }).click();
@@ -2762,7 +2826,12 @@ async function run(fixturePath) {
       assert.equal(await page.getByText('S5 Private Agent team', { exact: true }).count(), 0);
       const teams = agentFrames.find(({ request }) => request.method === 'agents.teams');
       assert.deepEqual(teams.request.params, { agent_id: 'main' });
-      assert.deepEqual(teams.response.result.teams.map((team) => team.id), ['s5-agent-team']);
+      assert.deepEqual(teams.response.result.teams.map(({ id, status, leader_id, member_count }) =>
+        ({ id, status, leader_id, member_count })), [
+        { id: 's5-agent-team', status: 'active', leader_id: 'main', member_count: 1 },
+      ]);
+      await page.getByText(/Leader main/).waitFor();
+      await page.getByText(/\b1 members?\b/).waitFor();
       await page.getByLabel('Agent skills', { exact: true }).click();
       await page.getByText('The Skills provider is dormant. Refresh to start it.').waitFor();
       assert.equal(agentSkillFrames.filter(({ request }) => request.method === 'skills.refresh').length, 0);
@@ -2785,66 +2854,140 @@ async function run(fixturePath) {
     }
     if (fixture.agent_settings) {
       await page.getByLabel('Agent overview', { exact: true }).click();
-      await page.getByText('Edit Agent settings', { exact: true }).click();
+      await agentNameField.waitFor();
       await page.getByLabel('System default model', { exact: true }).waitFor();
+      assert.equal(await page.getByText('Edit Agent settings', { exact: true }).count(), 0);
       const catalog = providerFrames.find(({ request }) => request.method === 'providers.catalog');
       assert.deepEqual(catalog.request.params, { view: 'configured' });
       const provider = catalog.response.result.items.find(({ id }) => id === 'anthropic');
       assert.ok(provider?.roster.some(({ id }) => id === 's5-settings-model'));
       const users = principalFrames.find(({ request }) => request.method === 'users.list');
       const owner = users.response.result.users.find(({ user_id }) => user_id === 'u-owner');
-      await page.getByLabel('Agent description', { exact: true }).fill('S5 settings description');
+      const agentEmoji = page.getByRole('textbox', { name: 'Agent emoji', exact: true });
+      const agentDescription = page.getByRole('textbox', { name: 'Agent description', exact: true });
+      await agentEmoji.fill('🧭');
+      await agentDescription.fill('S5 settings description');
       assert.ok(owner, 'owner principal missing from fixture');
       await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).click();
       await page.getByRole('checkbox', { name: owner.display_name, exact: true }).click();
       await page.getByText('Save Agent settings', { exact: true }).click();
       await page.getByText('Agent settings saved.', { exact: false }).waitFor();
       const write = agentFrames.findLast(({ request }) => request.method === 'agents.update');
-      const expected = { identity: { description: 'S5 settings description' },
+      const expected = { identity: { emoji: '🧭', description: 'S5 settings description' },
         model: { provider: 'anthropic', model: 's5-settings-model' }, allowed_users: ['u-owner'] };
       assert.deepEqual(write.request.params, { id: 'main', patch: expected });
       assert.equal(write.response.result.success, true);
       assert.equal(typeof write.response.result.allowed_users_applied_live, 'boolean');
       const readback = agentFrames.findLast(({ request }) => request.method === 'agents.get');
       for (const [field, value] of Object.entries(expected)) assert.deepEqual(readback.response.result.definition[field], value);
+      await agentDescription.waitFor();
+      assert.equal(await agentDescription.inputValue(), 'S5 settings description');
+      assert.equal(await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).isChecked(), true);
       await page.screenshot({ path: shot('agent-settings-narrow') });
-      await page.getByText('Done', { exact: true }).click();
-      await page.getByText('Model · anthropic / s5-settings-model', { exact: true }).waitFor();
-      step('agent_settings', { id: 'main', narrowWidth: 390, liveAdmission: write.response.result.allowed_users_applied_live });
+      await page.getByLabel('Agent workspace files', { exact: true }).click();
+      await page.getByRole('button', { name: 'Open file SOUL.md', exact: true }).waitFor();
+      await page.getByLabel('Agent overview', { exact: true }).click();
+      await agentDescription.waitFor();
+      assert.equal(await agentDescription.inputValue(), expected.identity.description);
+      assert.equal(await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).isChecked(), true);
+      assert.equal(await page.getByRole('checkbox', { name: owner.display_name, exact: true }).isChecked(), true);
+      step('agent_settings', { id: 'main', narrowWidth: 390, liveAdmission: write.response.result.allowed_users_applied_live,
+        confirmedAfterTabSwitch: true });
+
+      const resetStart = agentFrames.length;
+      const systemModel = page.getByRole('radio', { name: 'System default model', exact: true });
+      const ownerAdmission = page.getByRole('checkbox', { name: owner.display_name, exact: true });
+      await systemModel.click();
+      await ownerAdmission.click();
+      await page.getByText('Save Agent settings', { exact: true }).click();
+      await page.getByText('Agent settings saved.', { exact: false }).waitFor();
+      const resetFrames = agentFrames.slice(resetStart);
+      const resetWrites = resetFrames.filter(({ request }) => request.method === 'agents.update');
+      assert.equal(resetWrites.length, 1);
+      assert.deepEqual(resetWrites[0].request.params, { id: 'main', patch: { model: null, allowed_users: [] } });
+      assert.equal(resetWrites[0].response.result.success, true);
+      const resetDefinition = resetFrames.findLast(({ request }) => request.method === 'agents.get').response.result.definition;
+      assert.equal(Object.hasOwn(resetDefinition, 'model'), false);
+      assert.equal(Object.hasOwn(resetDefinition, 'allowed_users'), false);
+      assert.equal(await systemModel.isChecked(), true);
+      assert.equal(await ownerAdmission.isChecked(), false);
+      await page.getByText('All authenticated users', { exact: true }).waitFor();
+      assert.equal(await agentDescription.inputValue(), expected.identity.description);
+      step('agent_settings_reset', { id: 'main', systemModel: true, allAuthenticatedUsers: true });
     }
-    await page.setViewportSize({ width: 1100, height: 720 });
-    await page.getByText('All agents', { exact: true }).click();
-    await agentName.waitFor();
-    step('agent_overview', { id: 'main', narrowWidth: 390 });
+    const overviewTab = page.getByLabel('Agent overview', { exact: true });
+    await page.setViewportSize({ width: 1200, height: 844 });
+    await mainAgentRow.waitFor();
+    await overviewTab.waitFor();
+    await agentBack.waitFor({ state: 'hidden' });
+    const rosterFrame = await mainAgentRow.boundingBox();
+    const overviewFrame = await overviewTab.boundingBox();
+    assert.ok(rosterFrame && overviewFrame && rosterFrame.x + rosterFrame.width <= overviewFrame.x,
+      'The wide Agents roster should sit to the left of the detail page');
+    assert.ok(overviewFrame.x + overviewFrame.width <= 1200, 'The detail tab should fit in the wide viewport');
+    await page.screenshot({ path: shot('agent-detail-split') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await agentBack.waitFor();
+    await mainAgentRow.waitFor({ state: 'hidden' });
+    await overviewTab.waitFor();
+    await showAgentDirectory();
+    step('agent_overview', { id: 'main', narrowWidth: 390, splitWidth: 1200, detailSurvivedResize: true });
     if (fixture.agent_manage) {
       const firstManagementFrame = agentFrames.length;
-      await page.setViewportSize({ width: 390, height: 844 });
-      const openAgent = (name) => page.getByLabel(`Open agent ${name}`, { exact: true }).click();
-      const defaultAgent = (name) => page.getByLabel(`Open agent ${name}`, { exact: true })
-        .locator('..').getByText('Default agent', { exact: true });
+      const agentRow = (name) => page.getByRole('button', { name: `Open agent ${name}`, exact: true });
+      const openAgent = async (name) => {
+        await showAgentDirectory();
+        await agentRow(name).click();
+      };
+      const defaultAgent = (name) => agentRow(name).getByText('Default agent', { exact: true });
       const button = (name) => page.getByText(name, { exact: true });
       const changeDefault = async (name) => {
-        await openAgent(name);
-        await button('Set default').click();
-        await button('Save Agent').click();
+        await showAgentDirectory();
+        await page.getByRole('button', { name: 'Change default agent', exact: true }).click();
+        await page.getByRole('button', { name: `Set ${name} as default`, exact: true }).click();
         await defaultAgent(name).waitFor();
       };
       await button('New Agent').click();
-      await page.getByLabel('New Agent ID', { exact: true }).fill('s5-qa-created');
-      await page.getByLabel('Agent name', { exact: true }).fill('S5 QA Agent');
+      const newAgentId = page.getByLabel('New Agent ID', { exact: true });
+      await newAgentId.fill('s5-qa-created');
+      await agentNameField.fill('S5 QA Agent');
       await button('Create Agent').click();
+      await newAgentId.waitFor({ state: 'hidden' });
       await openAgent('S5 QA Agent');
-      await button('Rename Agent').click();
-      await page.getByLabel('Agent name', { exact: true }).fill('S5 Renamed Agent');
-      await button('Save Agent').click();
+      await agentNameField.waitFor();
+      assert.equal(await agentNameField.inputValue(), 'S5 QA Agent');
+      assert.equal(await button('Rename Agent').count(), 0);
+      await agentNameField.fill('S5 Renamed Agent');
+      await button('Save Agent settings').click();
+      await page.getByText('Agent settings saved.', { exact: false }).waitFor();
+      const renamed = agentFrames.findLast(({ request }) => request.method === 'agents.get');
+      assert.equal(renamed.response.result.definition.name, 'S5 Renamed Agent');
       await changeDefault('S5 Renamed Agent');
       await changeDefault('Main Agent');
       await openAgent('S5 Renamed Agent');
+      if (fixture.scheduled_job) {
+        await button('Agent scheduled jobs').click();
+        const cronAgent = page.getByLabel('Scheduled job Agent ID', { exact: true });
+        await page.waitForFunction(() =>
+          document.querySelector('[aria-label="Scheduled job Agent ID"]')?.value === 's5-qa-created');
+        assert.equal(await cronAgent.inputValue(), 's5-qa-created');
+        await button('Return to scheduled jobs').click();
+        await button('New scheduled job').click();
+        await cronAgent.waitFor();
+        assert.equal(await cronAgent.inputValue(), 'main');
+        await button('Return to scheduled jobs').click();
+        await page.getByLabel('Open Agents', { exact: true }).click();
+        await openAgent('S5 Renamed Agent');
+        step('agent_scheduled_job_landing', { scopedAgent: 's5-qa-created', ordinaryAgent: 'main' });
+      }
       await button('Delete Agent').click();
       assert.equal(agentFrames.filter(({ request }) => request.method === 'agents.delete').length, 0);
-      await button('Confirm deletion').click();
-      await page.getByLabel('Open agent S5 Renamed Agent', { exact: true }).waitFor({ state: 'hidden' });
-      await agentName.waitFor();
+      const confirmDeletion = button('Confirm deletion');
+      await confirmDeletion.click();
+      await confirmDeletion.waitFor({ state: 'hidden' });
+      await agentBack.waitFor({ state: 'hidden' });
+      await mainAgentRow.waitFor();
+      await agentRow('S5 Renamed Agent').waitFor({ state: 'hidden' });
       const management = agentFrames.slice(firstManagementFrame).filter(({ request }) =>
         ['agents.create', 'agents.update', 'agents.set_default', 'agents.delete'].includes(request.method));
       assert.deepEqual(management.map(({ request }) => [request.method, request.params]), [

@@ -49,7 +49,7 @@ func accessibilityTree(_ windows: [AXUIElement], target: String?,
     return rows
 }
 
-func textFieldCenter(_ element: AXUIElement) -> CGPoint? {
+func frame(_ element: AXUIElement) -> CGRect? {
     guard let position = attribute(element, kAXPositionAttribute),
           let size = attribute(element, kAXSizeAttribute),
           CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
@@ -60,7 +60,20 @@ func textFieldCenter(_ element: AXUIElement) -> CGPoint? {
     guard AXValueGetValue(position as! AXValue, .cgPoint, &origin),
           AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
           dimensions.width > 0, dimensions.height > 0 else { return nil }
-    return CGPoint(x: origin.x + dimensions.width / 2, y: origin.y + dimensions.height / 2)
+    return CGRect(origin: origin, size: dimensions)
+}
+
+func visibleTextFieldCenter(_ element: AXUIElement, windows: [AXUIElement]) -> CGPoint? {
+    guard let field = frame(element) else { return nil }
+    for window in windows {
+        guard let windowFrame = frame(window) else { continue }
+        // A multiline field's accessibility frame can extend beyond the window.
+        let visible = field.intersection(windowFrame)
+        if !visible.isEmpty {
+            return CGPoint(x: visible.midX, y: visible.midY)
+        }
+    }
+    return nil
 }
 
 func waitForForeground(_ pid: pid_t) {
@@ -138,9 +151,9 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size":
+case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds":
     let operation = args[0]
-    let count = operation == "list" ? 2 : ["press", "focus-text"].contains(operation) ? 3 : 4
+    let count = operation == "list" ? 2 : ["press", "focus-text", "bounds"].contains(operation) ? 3 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else {
         fail("NSH process \(pid) exited before the \(operation) action")
@@ -178,11 +191,16 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
         print(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
     } else {
         _ = accessibilityTree(windows, target: args[2]) { element, role in
+            if operation == "bounds" {
+                guard let rect = frame(element), !rect.isEmpty else { return false }
+                print("\(rect.minX) \(rect.minY) \(rect.width) \(rect.height)")
+                return true
+            }
             if operation == "press" {
                 return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
             }
             guard role == kAXTextFieldRole || role == kAXTextAreaRole,
-                  let point = textFieldCenter(element) else { return false }
+                  let point = visibleTextFieldCenter(element, windows: windows) else { return false }
             if operation == "focus-text" {
                 focusText(at: point, in: pid)
                 return true
@@ -194,5 +212,5 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
         }
     }
 default:
-    fail("Expected check, launch, list, press, focus-text, replace-text, submit-text, arrow-from-text, or size")
+    fail("Expected check, launch, list, press, focus-text, replace-text, submit-text, arrow-from-text, size, or bounds")
 }
