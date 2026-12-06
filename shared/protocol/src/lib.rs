@@ -15,6 +15,7 @@
 
 pub mod a2a_provider;
 pub mod artifact;
+pub mod workspace_tray;
 pub mod audit;
 pub mod auth;
 pub mod browser;

@@ -35,7 +35,8 @@ import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
-import { createDraftAttachments, draftAttachmentImage, draftAttachmentName } from "./chat/draftAttachments";
+import { createDraftAttachments, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload } from "./chat/draftAttachments";
+import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
@@ -136,7 +137,7 @@ export function Chat(props: {
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const routeCanvas = () => props.canvasRoute?.() ?? null;
-  const workspace = signal<"files" | "canvas" | "browser" | "design" | "activity" | "approvals" | null>(routeCanvas() ? "canvas" : null);
+  const workspace = signal<"files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray" | null>(routeCanvas() ? "canvas" : null);
   const inspectTool = signal<{ key: string } | null>(null);
   type WorkspaceView = NonNullable<ReturnType<typeof workspace>>;
   const canvasMounted = signal(routeCanvas() !== null);
@@ -1192,11 +1193,41 @@ export function Chat(props: {
   const filesAvailable = () => !!sessionKey() && historyReady() && !waitingForAdmission();
   const browserAvailable = () => sdk.connection().native_browser_workspace === true;
   const designAvailable = () => filesAvailable() && effectiveMode() === "design" && browserAvailable();
+  const trayAvailable = () => {
+    const connection = sdk.connection();
+    return connection.state === "connected" && !!connection.subject && connection.workspace_tray === true;
+  };
+  const pinningDraft = signal(false);
+  async function pinDraft(entry: ReturnType<typeof attachments.files>[number]) {
+    if (pinningDraft() || !trayAvailable()) return;
+    pinningDraft.set(true);
+    const epoch = conversationEpoch;
+    try {
+      const payload = await draftAttachmentPayload(entry);
+      if (!payload || !sdk.active() || epoch !== conversationEpoch) return;
+      await pinTrayDraft(sdk, payload);
+      if (sdk.active() && epoch === conversationEpoch) selectWorkspace("tray");
+    } catch {
+      if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
+    } finally {
+      if (sdk.active()) pinningDraft.set(false);
+    }
+  }
+  async function pinFile(session: string, id: string) {
+    const epoch = conversationEpoch;
+    try {
+      await pinTrayArtifact(sdk, session, id);
+      if (sdk.active() && epoch === conversationEpoch && visibleWorkspace() === "files") selectWorkspace("tray");
+    } catch {
+      if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
+    }
+  }
   const workspaceTabs = () => [
     ...filesAvailable() ? [{ key: "files" as const, label: chinese() ? "文件" : "Files" }] : [],
     { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
     ...browserAvailable() ? [{ key: "browser" as const, label: chinese() ? "浏览器" : "Browser" }] : [],
     ...designAvailable() ? [{ key: "design" as const, label: chinese() ? "设计预览" : "Design preview" }] : [],
+    ...trayAvailable() ? [{ key: "tray" as const, label: chinese() ? "托盘" : "Tray" }] : [],
     ...filesAvailable() ? [
       { key: "activity" as const, label: chinese() ? "活动" : "Activity" },
       { key: "approvals" as const, label: chinese() ? "审批" : "Approvals" },
@@ -1220,6 +1251,7 @@ export function Chat(props: {
       case "browser": return chinese() ? "浏览器" : "Browser workspace";
       case "design": return chinese() ? "原型预览" : "Prototype preview";
       case "activity": return chinese() ? "会话活动" : "Conversation activity";
+      case "tray": return chinese() ? "文件托盘" : "File tray";
       case "approvals": return chinese() ? "执行审批" : "Execution approvals";
       default: return chinese() ? "工作区" : "Workspace";
     }
@@ -1239,7 +1271,9 @@ export function Chat(props: {
       <If when={!desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <View class={`w-60 ${PANEL_NAVIGATION}`}>{sessionWorkspace()}</View>
       </If>
-      <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
+      <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese}
+        preferredWorkspaceWidth={props.workspaceWidth()} onWorkspaceWidth={props.changeWorkspaceWidth}
+        close={() => team.set(null)} />}</If>
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
       </If>
@@ -1294,6 +1328,12 @@ export function Chat(props: {
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
               <If when={recovering() && !historyFailed()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
+              <If when={trayAvailable()}>
+                <Button ref={rememberOpener("tray")} class={PANEL_CONTROL} onPress={() => selectWorkspace("tray")}
+                  accessibilityLabel={chinese() ? "打开文件托盘" : "Open file tray"} expanded={visibleWorkspace() === "tray"}>
+                  <Text>{chinese() ? "托盘" : "Tray"}</Text>
+                </Button>
+              </If>
               <If when={approvals.entries().length > 0}>
                 <Button ref={rememberOpener("approvals")} class={PANEL_CONTROL} onPress={() => selectWorkspace("approvals")}>
                   <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{chinese() ? "等待审批" : "Waiting for approval"}</Text>
@@ -1444,6 +1484,12 @@ export function Chat(props: {
                       accessibilityLabel={chinese() ? "已选元素截图" : "Selected element screenshot"} />
                   )}</If>
                   <Text class="flex-1">{draftAttachmentName(entry())}</Text>
+                  <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
+                    <Button class={PANEL_CONTROL} disabled={sending() || pinningDraft()}
+                      accessibilityLabel={`${chinese() ? "固定" : "Pin"} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}>
+                      <Text>{chinese() ? "固定" : "Pin"}</Text>
+                    </Button>
+                  </If>
                   <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
                     onPress={() => attachments.remove(entry().id)}>
                     <Text>Remove</Text>
@@ -1533,8 +1579,14 @@ export function Chat(props: {
           </View>
         </If>
         <Each of={[filesSession()].filter((key): key is string => key !== null)}>
-          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} />}
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese()}
+            pin={trayAvailable() ? (id) => pinFile(key(), id) : undefined} />}
         </Each>
+        <If when={visibleWorkspace() === "tray"}>
+          <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
+            attachmentTarget={() => sending() || attachments.picking() ? null : String(conversationEpoch)}
+            attach={attachments.addEncoded} attached={closeWorkspace} />
+        </If>
         <If when={canvasMounted()}>
           <View class={visibleWorkspace() === "canvas" ? "flex-1 min-h-0 min-w-0" : "hidden"}>
             <CanvasLibrary sdk={sdk} requestedCanvas={routeCanvas()} canSend={canSend} send={sendMessage} />

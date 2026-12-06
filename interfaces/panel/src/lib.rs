@@ -721,6 +721,11 @@ impl PanelModel {
         save_artifact(session_key, id, ArtifactSource::Archive).await
     }
 
+    /// Save a private tray item through the native save dialog.
+    pub async fn save_native_tray_item(id: String) -> Result<bool, String> {
+        save_artifact(String::new(), id, ArtifactSource::Tray).await
+    }
+
     /// Explain the Gateway policy for transcripts after an unbind.
     pub fn project_channel_unbind_notice() -> String {
         aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()

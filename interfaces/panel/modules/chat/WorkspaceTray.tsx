@@ -1,0 +1,154 @@
+import { cleanup, host, Picker, Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { PanelModel } from "aleph/panel";
+import { PANEL_CONTROL } from "../../shell/panelLook";
+import type { PanelSdk } from "../../shell/sdk";
+import { newIdempotencyKey } from "../chatIdempotency";
+import { encodeBase64, type DraftPayload } from "./draftAttachments";
+
+const METHOD = "artifacts.tray";
+const CHUNK_BYTES = 700 * 1024;
+const MAX_BYTES = 50 * 1024 * 1024;
+type TrayItem = { id: string; filename: string; mime_type: string; size: number };
+
+export async function pinTrayFile(sdk: PanelSdk, file: File, active: () => boolean) {
+  if (file.size > MAX_BYTES) throw new Error("File is too large for the tray");
+  const id = newIdempotencyKey();
+  let offset = 0;
+  do {
+    const end = Math.min(offset + CHUNK_BYTES, file.size);
+    const data = encodeBase64(new Uint8Array(await file.slice(offset, end).arrayBuffer()));
+    if (!active()) return;
+    const response = await sdk.invoke(METHOD, {
+      op: "upload", id, filename: file.name, mime_type: file.type, size: file.size, offset, data,
+    }) as { item?: TrayItem | null } | null;
+    if (!active()) return;
+    if (!response || (end === file.size && response.item?.id !== id)) throw new Error("Tray upload unavailable");
+    offset = end;
+  } while (offset < file.size);
+}
+
+export async function pinTrayDraft(sdk: PanelSdk, payload: DraftPayload) {
+  const id = newIdempotencyKey();
+  const response = await sdk.invoke(METHOD, {
+    op: "upload", id, filename: payload.name, mime_type: payload.mime_type,
+    size: atob(payload.data).length, offset: 0, data: payload.data,
+  }) as { item?: TrayItem } | null;
+  if (response?.item?.id !== id) throw new Error("Tray upload unavailable");
+}
+
+export async function pinTrayArtifact(sdk: PanelSdk, session: string, id: string) {
+  const response = await sdk.invoke(METHOD, { op: "pin_artifact", session_key: session, id }) as { item?: TrayItem } | null;
+  if (!response?.item) throw new Error("Tray unavailable");
+}
+
+export function WorkspaceTray(props: {
+  sdk: PanelSdk;
+  chinese: boolean;
+  capacity: () => number;
+  attachmentTarget: () => string | null;
+  attach: (payload: DraftPayload, size: number) => boolean;
+  attached: () => void;
+}) {
+  const items = signal<TrayItem[] | null>(null);
+  const pending = signal(false);
+  const notice = signal<string | null>(null);
+  let disposed = false;
+  const active = () => !disposed && props.sdk.active();
+  const t = (english: string, chinese: string) => props.chinese ? chinese : english;
+  cleanup(() => { disposed = true; });
+
+  async function refresh() {
+    const response = await props.sdk.invoke(METHOD, { op: "list" }) as { items?: TrayItem[] } | null;
+    if (!active()) return;
+    if (!Array.isArray(response?.items)) throw new Error("Tray unavailable");
+    items.set(response.items);
+  }
+
+  async function run(action: () => Promise<void>, english: string, chinese: string) {
+    if (pending() || !active()) return;
+    pending.set(true);
+    notice.set(null);
+    try {
+      await action();
+    } catch {
+      if (active()) notice.set(t(english, chinese));
+    } finally {
+      if (active()) pending.set(false);
+    }
+  }
+
+  function load() { return run(refresh, "Could not load the tray.", "无法加载托盘。"); }
+  void load();
+
+  function pick() {
+    return run(async () => {
+      const [entry] = await Picker.pickFiles({ multiple: false, limit: 1, maxSize: MAX_BYTES });
+      if (!active() || !entry?.file) return;
+      await pinTrayFile(props.sdk, entry.file, active);
+      if (active()) await refresh();
+    }, "Could not pin this file.", "无法固定此文件。");
+  }
+
+  function download(item: TrayItem) {
+    return run(async () => {
+      if (PanelModel.nativeArtifactSaveAvailable()) {
+        await PanelModel.saveNativeTrayItem(item.id);
+        return;
+      }
+      const response = await host.call("aleph.downloadArtifact", { source: "tray", id: item.id, size: item.size }) as { ok?: boolean } | null;
+      if (!response?.ok) throw new Error("Tray download unavailable");
+    }, "Could not save this file.", "无法保存此文件。");
+  }
+
+  function attach(item: TrayItem) {
+    const target = props.attachmentTarget();
+    if (!target || item.size > props.capacity()) return;
+    return run(async () => {
+      const row = await props.sdk.invoke(METHOD, { op: "read", id: item.id, offset: 0 }) as
+        { filename?: string; size?: number; offset?: number; data?: string } | null;
+      if (!active() || props.attachmentTarget() !== target) return;
+      if (row?.filename !== item.filename || row.size !== item.size || row.offset !== 0 ||
+          typeof row.data !== "string" || atob(row.data).length !== item.size ||
+          !props.attach({ name: item.filename, mime_type: item.mime_type, data: row.data }, item.size)) {
+        throw new Error("Attachment unavailable");
+      }
+      props.attached();
+    }, "Could not attach this file to the draft.", "无法将此文件加入草稿。");
+  }
+
+  function remove(item: TrayItem) {
+    return run(async () => {
+      await props.sdk.invoke(METHOD, { op: "remove", id: item.id });
+      if (active()) await refresh();
+    }, "Could not remove this file.", "无法移除此文件。");
+  }
+
+  return (
+    <View class="flex-1 min-h-0 gap-2 p-3">
+      <View class="flex-row flex-wrap gap-2">
+        <Button class={PANEL_CONTROL} disabled={pending()} onPress={pick}><Text>{t("Pin a file", "固定文件")}</Text></Button>
+        <Button class={PANEL_CONTROL} disabled={pending()} onPress={load}><Text>{t("Refresh", "刷新")}</Text></Button>
+      </View>
+      <If when={notice()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      <If when={!pending() && items()?.length === 0}><Text>{t("No pinned files", "暂无固定文件")}</Text></If>
+      <Scroll class="min-h-0 flex-1" scrollbar>
+        <Each of={items() ?? []} key={(item) => item.id}>
+          {(item) => <View class="gap-1 border-b border-border py-2">
+            <Text class="font-semibold">{item().filename}</Text>
+            <View class="flex-row flex-wrap gap-1">
+              <Button class={PANEL_CONTROL} accessibilityLabel={`${t("Attach", "添加附件")} ${item().filename}`}
+                disabled={pending() || !props.attachmentTarget() || item().size > props.capacity()} onPress={() => attach(item())}>
+                <Text>{t("Attach", "添加附件")}</Text>
+              </Button>
+              <Button class={PANEL_CONTROL} accessibilityLabel={`${t("Save", "保存")} ${item().filename}`}
+                disabled={pending()} onPress={() => download(item())}><Text>{t("Save", "保存")}</Text></Button>
+              <Button class={PANEL_CONTROL} accessibilityLabel={`${t("Unpin", "取消固定")} ${item().filename}`}
+                disabled={pending()} onPress={() => remove(item())}><Text>{t("Unpin", "取消固定")}</Text></Button>
+            </View>
+          </View>}
+        </Each>
+      </Scroll>
+    </View>
+  );
+}
