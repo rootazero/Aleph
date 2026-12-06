@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { chromium, expect } = require('@playwright/test');
 
 const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -108,7 +109,6 @@ const BOOKMARK_READS = new Map([
 
 const BOOKMARK_READ_ACTIONS = new Map([
   ['#/settings/behavior', 'Configure reply delivery'],
-  ['#/settings/browser', 'Load browser settings'],
   ['#/settings/execution', 'Configure execution limits'],
   ['#/settings/memory', 'Open Gateway memory settings'],
 ]);
@@ -225,6 +225,7 @@ async function verifyPrimaryBookmark(page, route) {
 
 async function verifyBrowserSettings(page) {
   const route = '/settings/browser/';
+  const baseline = fixture.browserBaseline;
   const calls = [];
   const paths = [];
   page.on('request', request => paths.push(new URL(request.url()).pathname));
@@ -234,8 +235,9 @@ async function verifyBrowserSettings(page) {
     socket.on('framesent', ({ payload }) => {
       if (!Buffer.isBuffer(payload)) return;
       const { id, method, params } = JSON.parse(payload.subarray(4));
-      if (!method?.startsWith('browser_config.') && method !== 'runtimes.list') return;
-      const call = { method, params };
+      if (!method?.startsWith('browser_config.') && !method?.startsWith('capabilities.settings.')
+        && method !== 'runtimes.list') return;
+      const call = { method, params, sentTime: performance.now() };
       pending.set(id, call);
       calls.push(call);
     });
@@ -243,36 +245,237 @@ async function verifyBrowserSettings(page) {
       if (!Buffer.isBuffer(payload)) return;
       const reply = JSON.parse(payload.subarray(4));
       const call = pending.get(reply.id);
-      if (call) { call.reply = reply; pending.delete(reply.id); }
+      if (call) {
+        call.reply = reply;
+        call.replyTime = performance.now();
+        pending.delete(reply.id);
+      }
     });
   });
+  const button = name => page.getByRole('button', { name, exact: true });
+  const timeout = page.getByLabel('Navigation timeout', { exact: true });
+  const updates = () => calls.filter(call => call.method === 'browser_config.update');
+  const keys = new Set();
+  const assertWrite = (update, patch) => {
+    const { idempotency_key, ...params } = update.params;
+    assert.match(idempotency_key, /^[0-9a-f-]{36}$/i);
+    assert(!keys.has(idempotency_key), 'separate edits must use separate keys');
+    keys.add(idempotency_key);
+    assert.deepEqual(params, { patch });
+  };
+  const ready = async offset => {
+    if (baseline) await button('Load browser settings').click();
+    await expect(timeout).toBeVisible();
+    await expect.poll(() => calls.slice(offset).some(call => call.method === 'runtimes.list' && call.reply?.result)).toBe(true);
+    const reads = calls.slice(offset).filter(call => call.method === 'browser_config.get');
+    assert.equal(reads.length, 1);
+    assert(reads[0].reply?.result);
+    return reads[0].reply.result;
+  };
+  const submit = async input => {
+    if (baseline) await button('Save browser settings').click();
+    else await input.press('Tab');
+  };
+  const save = async value => {
+    const offset = updates().length;
+    await timeout.fill(String(value));
+    const start = performance.now();
+    await submit(timeout);
+    await expect.poll(() => updates()[offset]?.reply?.result?.success).toBe(true);
+    const update = updates()[offset];
+    const elapsed = update.replyTime - start;
+    assert.equal(update.reply.result.provider.persisted, true);
+    const reloadImpact = update.reply.result.reload_impact.kind;
+    assert(['live', 'restart'].includes(reloadImpact), JSON.stringify(update.reply.result));
+    assert.equal(updates().length, offset + 1);
+    if (baseline) assert.equal(update.params.nav_timeout_secs, value);
+    else assertWrite(update, { nav_timeout_secs: value });
+    return { ms: elapsed, rpcMs: update.replyTime - update.sentTime,
+      payloadBytes: Buffer.byteLength(JSON.stringify(update.params)), rpc: 1, reloadImpact };
+  };
+
   await page.goto(`${fixture.origin}${route}`);
   await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/browser`);
-  const button = name => page.getByRole('button', { name, exact: true });
-  const timeout = page.getByRole('textbox', { name: 'Navigation timeout', exact: true });
-  await button('Load browser settings').click();
-  await expect(timeout).toBeVisible();
-  await expect.poll(() => calls.some(call => call.method === 'runtimes.list' && call.reply?.result)).toBe(true);
-  const before = calls.find(call => call.method === 'browser_config.get').reply.result;
+  const before = await ready(0);
+  assert.equal(updates().length, 0, 'loading never sends a write');
   await timeout.fill('0');
-  await button('Save browser settings').click();
-  await expect(page.getByText('Enter positive timeouts in whole seconds.', { exact: true })).toBeVisible();
-  assert(!calls.some(call => call.method === 'browser_config.update'));
-  await timeout.fill('43');
-  await button('Save browser settings').click();
-  await expect(page.getByText(/Browser settings saved\./)).toBeVisible();
-  const update = calls.find(call => call.method === 'browser_config.update');
-  assert.equal(update?.reply?.result?.reload_impact?.kind, 'restart');
-  assert.equal(update.params.nav_timeout_secs, 43);
-  for (const name of ['block_private', 'block_secrets_in_url', 'block_secrets_in_input', 'redact_secrets_in_content']) {
-    assert.equal(update.params[name], before[name]);
+  await submit(timeout);
+  assert.equal(updates().length, 0, 'an invalid timeout never sends a write');
+  const timings = [];
+  let lastMeasuredTimeout = before.nav_timeout_secs;
+  for (let sample = 0; sample < (fixture.browserSamples ?? 0); sample++) {
+    await page.evaluate(() => { location.hash = '/settings/general'; });
+    await expect(timeout).toBeHidden();
+    const offset = calls.length;
+    const start = performance.now();
+    await page.evaluate(() => { location.hash = '/settings/browser'; });
+    await ready(offset);
+    const load = { ms: performance.now() - start, rpc: calls.slice(offset).map(call => call.method) };
+    lastMeasuredTimeout = sample % 2 === 0 ? 44 : 45;
+    const write = await save(lastMeasuredTimeout);
+    timings.push({ load, write });
   }
+  let lastWrite;
+  let actionTimeout = before.action_timeout_secs;
+  const second = baseline ? null : await page.context().newPage();
+  try {
+    if (second) {
+      await second.goto(`${fixture.origin}${route}`);
+      await expect(second.getByRole('textbox', { name: 'Navigation timeout', exact: true }))
+        .toHaveValue(String(lastMeasuredTimeout));
+    }
+    lastWrite = await save(43);
+    if (second) {
+      const action = second.getByRole('textbox', { name: 'Action timeout', exact: true });
+      actionTimeout = before.action_timeout_secs === 17 ? 18 : 17;
+      await action.fill(String(actionTimeout));
+      await action.press('Tab');
+      await expect(second.getByText(/^Saved\./)).toBeVisible();
+    }
+  } finally {
+    await second?.close();
+  }
+  const offset = calls.length;
   await page.reload();
-  await button('Load browser settings').click();
+  const after = await ready(offset);
   await expect(timeout).toHaveValue('43');
+  assert.deepEqual(after, { ...before, nav_timeout_secs: 43, action_timeout_secs: actionTimeout });
+  assert.equal(updates().length, timings.length + 1, 'unexpected update outside the valid edits');
+  let domainEdits = 0;
+  let checkedControls = [];
+  if (!baseline) {
+    const expectPatch = async (patch, edit) => {
+      const offset = updates().length;
+      await edit();
+      await expect.poll(() => updates()[offset]?.reply?.result?.provider.persisted).toBe(true);
+      assert.equal(updates().length, offset + 1);
+      assertWrite(updates()[offset], patch);
+    };
+    const allowed = page.getByRole('textbox', { name: 'Allowed domains', exact: true });
+    const original = after.allowed_domains;
+    for (const [text, expected] of [
+      ['  alpha.example\n\n beta.example  ', ['alpha.example', 'beta.example']],
+      [original.join('\n'), original],
+    ]) {
+      await expectPatch({ allowed_domains: expected }, async () => {
+        await allowed.fill(text);
+        await allowed.press('Tab');
+      });
+      await expect(allowed).toHaveValue(expected.join('\n'));
+      domainEdits++;
+    }
+    if (fixture.browserSamples) {
+      const controls = [
+        ['radio', 'Chrome DevTools (Visible)', 'default_driver', 'existing_session'],
+        ['radio', 'Playwright CLI (Headless)', 'default_driver', 'managed'],
+        ['radio', 'Aleph CDP (obscura)', 'default_driver', 'cdp'],
+        ['radio', 'Isolated Instance', 'devtools_profile', 'managed'],
+        ['switch', 'Run managed browsers headless', 'headless', !after.headless],
+        ['switch', 'Block private network access', 'block_private', !after.block_private],
+        ['switch', 'Block credentials in URLs', 'block_secrets_in_url', !after.block_secrets_in_url],
+        ['switch', 'Block credentials in page input', 'block_secrets_in_input', !after.block_secrets_in_input],
+        ['switch', 'Redact credentials in page content', 'redact_secrets_in_content', !after.redact_secrets_in_content],
+      ];
+      const expected = { ...after };
+      for (const [role, name, field, value] of controls) {
+        if (expected[field] === value) continue;
+        const control = page.getByRole(role, { name, exact: true });
+        await expectPatch({ [field]: value }, () => control.click());
+        await expect(control).toHaveAttribute('aria-checked', String(role === 'radio' || value));
+        expected[field] = value;
+        checkedControls.push(field);
+      }
+      const action = page.getByRole('textbox', { name: 'Action timeout', exact: true });
+      const blocked = page.getByRole('textbox', { name: 'Blocked domains', exact: true });
+      for (const [control, field, text, value] of [
+        [action, 'action_timeout_secs', String(actionTimeout === 17 ? 18 : 17), actionTimeout === 17 ? 18 : 17],
+        [blocked, 'blocked_domains', ' danger.example \n\n', ['danger.example']],
+      ]) {
+        await expectPatch({ [field]: value }, async () => {
+          await control.fill(text);
+          await control.press('Tab');
+        });
+        expected[field] = value;
+        checkedControls.push(field);
+      }
+      const offset = calls.length;
+      await page.reload();
+      const reloaded = await ready(offset);
+      for (const field of checkedControls) assert.deepEqual(reloaded[field], expected[field], field);
+      checkedControls = [...new Set(checkedControls)];
+    }
+  }
   assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
   assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
-  return { route, navigationTimeout: 43, runtimeRead: true, reloadImpact: 'restart', policyPreserved: true, legacyAssets: 0 };
+  await page.screenshot({ path: path.join(fixture.out, 'browser-settings.png') });
+  if (!baseline) {
+    const capability = page.getByRole('checkbox', { name: 'Browser', exact: true });
+    await expect(capability).toBeChecked();
+    const beforeActivation = updates().length;
+    await capability.click();
+    const activation = () => calls.find(call => call.method === 'capabilities.settings.set');
+    await expect.poll(() => activation()?.reply?.result?.item?.configured_enabled).toBe(false);
+    assert.equal(activation().params.enabled, false);
+    assert.equal(typeof activation().params.revision, 'string');
+    assert.match(activation().params.idempotency_key, /^[0-9a-f-]{36}$/i);
+    assert.equal(updates().length, beforeActivation);
+    await button('Open Runtimes').click();
+    await page.waitForURL(`${fixture.origin}/v1/panel/#/dashboard/runtimes`);
+  }
+  return { route, navigationTimeout: 43, actionTimeout, runtimeRead: true, reloadImpact: lastWrite.reloadImpact,
+    policyPreserved: true, domainEdits, checkedControls, legacyAssets: 0, lastWrite, timings };
+}
+
+async function verifyBrowserMember(browser, options) {
+  const context = await browser.newContext(options);
+  try {
+    const { page, status } = await openBookmark(context, fixture.legacy);
+    assert.equal(status, 204);
+    await page.getByPlaceholder('Message Aleph').waitFor();
+    const denied = await page.evaluate(() => new Promise((resolve, reject) => {
+      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
+      socket.binaryType = 'arraybuffer';
+      const replies = [];
+      const timer = setTimeout(() => finish(new Error('Browser authorization check timed out')), 5000);
+      function finish(error) {
+        clearTimeout(timer);
+        socket.close();
+        if (error) reject(error);
+        else resolve(replies);
+      }
+      function send(id, method, params) {
+        const payload = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+        const frame = new Uint8Array(payload.length + 4);
+        new DataView(frame.buffer).setUint32(0, payload.length);
+        frame.set(payload, 4);
+        socket.send(frame);
+      }
+      socket.onerror = () => finish(new Error('Browser authorization socket failed'));
+      socket.onopen = () => send(1, 'system.hello', {
+        protocol: { major: 1, minor: 0 },
+        client: { name: 'aleph-panel', version: '0.1.0', platform: 'web', ui_runtime: 'nsh' },
+        features: [],
+      });
+      socket.onmessage = ({ data }) => {
+        const response = JSON.parse(new TextDecoder().decode(new Uint8Array(data).subarray(4)));
+        if (response.id === 1) {
+          if (response.error) return finish(new Error('Browser authorization handshake failed'));
+          send(2, 'browser_config.get', {});
+          send(3, 'browser_config.update', { patch: { nav_timeout_secs: 46 }, idempotency_key: crypto.randomUUID() });
+        } else if (response.id === 2 || response.id === 3) {
+          replies.push(response);
+          if (replies.length === 2) finish();
+        }
+      };
+    }));
+    for (const response of denied) {
+      assert.equal(response.error?.code, -32000);
+      assert.match(response.error.message, /requires operator privileges/);
+    }
+    return { readDenied: true, updateDenied: true };
+  } finally {
+    await context.close();
+  }
 }
 
 async function verifyWorkspaceSettings(page, browser, options) {
@@ -320,8 +523,10 @@ async function verifyWorkspaceSettings(page, browser, options) {
   await input('Workspace description').fill('Original description');
   await input('Workspace icon').fill('W');
   await button('Save workspace').click();
-  await expect(row).toBeVisible();
   await expect(input('Workspace name')).toHaveValue('NSH workspace');
+  await expect.poll(() => calls.find(call => call.method === 'workspace.create')?.reply?.result?.workspace?.id).toBe(id);
+  if (fixture.width === 390) await expect(row).toHaveCount(0);
+  else await expect(row).toBeVisible();
   await input('Workspace description').fill('Updated description');
   await button('Save workspace').click();
   await expect.poll(() => calls.find(call => call.method === 'workspace.update')?.reply?.result?.workspace?.description).toBe('Updated description');
@@ -334,6 +539,7 @@ async function verifyWorkspaceSettings(page, browser, options) {
   assert(!calls.some(call => call.method === 'workspace.archive'));
   await button('Archive workspace').click();
   await button('Confirm archive').click();
+  await expect(button('Restore workspace')).toBeVisible();
   await expect(row).toHaveCount(0);
   assert.equal(calls.find(call => call.method === 'workspace.archive').reply.result.ok, true);
   await page.reload();
@@ -343,6 +549,7 @@ async function verifyWorkspaceSettings(page, browser, options) {
   await expect(input('Workspace icon')).toHaveValue('W');
   await button('Restore workspace').click();
   await expect.poll(() => calls.find(call => call.method === 'workspace.unarchive')?.reply?.result?.workspace?.is_archived).toBe(false);
+  if (fixture.width === 390) await button('Back to workspaces').click();
   await button('Hide archived workspaces').click();
   await expect(row).toBeVisible();
   assert(requests.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
@@ -529,7 +736,7 @@ async function verifyAcpSettings(page, browser, options) {
   return { route, created: true, probe: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
 }
 
-async function verifyNetworkSettings(page) {
+async function verifyNetworkSettings(page, browser, options) {
   const route = '/settings/network/';
   const calls = [];
   const paths = [];
@@ -561,43 +768,81 @@ async function verifyNetworkSettings(page) {
   await expect(connection).toBeVisible();
   await expect(page.getByText(new URL(fixture.origin).host, { exact: true })).toBeVisible();
   const button = name => page.getByRole('button', { name, exact: true });
-  const name = 'nsh-network-node';
-  if (fixture.width === 390) {
-    await expect(button('Load nodes')).toHaveCount(0);
-    await page.reload();
-    await expect(connection).toBeVisible();
-    assert.deepEqual(calls, []);
-  } else {
-    await button('Load nodes').click();
-    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
-    const nodeName = page.getByRole('textbox', { name: 'Node name', exact: true });
-    await nodeName.fill(name);
-    await button('Enroll node').click();
-    const offline = page.getByText(`${name} · offline`, { exact: true });
-    await expect(offline).toBeVisible();
-    const enroll = calls.find(call => call.method === 'cluster.enroll');
-    assert(enroll?.reply?.result?.node_id);
-    await page.reload();
-    await button('Load nodes').click();
-    await expect(offline).toBeVisible();
-    await button(`Deregister ${name}`).click();
-    await button('Cancel').click();
-    assert(!calls.some(call => call.method === 'cluster.deregister'));
-    await button(`Deregister ${name}`).click();
-    await button('Confirm deregistration').click();
-    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
-    const removal = calls.find(call => call.method === 'cluster.deregister');
-    assert.equal(removal?.params.node, enroll.reply.result.node_id);
-    assert.equal(removal?.reply?.result?.node_id, enroll.reply.result.node_id);
-    assert.equal(removal.reply.result.device_removed, true);
-    await page.reload();
-    await button('Load nodes').click();
-    await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
-    assert(calls.length >= 6 && calls.every(call => call.reply?.result));
+  const name = "nsh GPU '研发'";
+  await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+  const nodeName = page.getByRole('textbox', { name: 'Node name', exact: true });
+  const center = page.getByRole('textbox', { name: 'Cluster center address', exact: true });
+  await nodeName.fill(name);
+  await button('Enroll node').click();
+  const offline = page.getByText(`${name} · offline`, { exact: true });
+  await expect(offline).toBeVisible();
+  await expect(page.getByText('Never connected', { exact: true })).toBeVisible();
+  const enroll = calls.find(call => call.method === 'cluster.enroll');
+  assert(enroll?.reply?.result?.node_id);
+  await expect(center).toHaveValue('');
+  await expect(button('Copy join command')).toBeDisabled();
+  const workerCenter = 'wss://worker.example.test/cluster';
+  await center.fill(workerCenter);
+  const copyCommand = button('Copy join command');
+  await expect(copyCommand).toBeEnabled();
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: fixture.origin });
+  async function clipboardCommand() {
+    await copyCommand.click();
+    await expect(page.getByText('Copied.', { exact: true })).toBeVisible();
+    return page.evaluate(() => navigator.clipboard.readText());
   }
+  const posix = await clipboardCommand();
+  assert.equal(posix, `aleph-server node --center='${workerCenter}' --name='nsh GPU '\\''研发'\\'''`);
+  const args = ['node', `--center=${workerCenter}`, `--name=${name}`];
+  const shell = spawnSync('/bin/sh', ['-c', `set -- ${posix.slice('aleph-server '.length)}\nprintf '%s\\n' "$@"`], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.deepEqual(shell.stdout.trimEnd().split('\n'), args);
+  await button('Command format powershell').click();
+  assert.equal(await clipboardCommand(), `aleph-server node --center='${workerCenter}' --name='nsh GPU ''研发'''`);
+  await page.reload();
+  await expect(offline).toBeVisible();
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    const denial = [];
+    member.page.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/v1/ws') return;
+      let rosterId;
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const { id, method } = JSON.parse(payload.subarray(4));
+        if (method === 'environments.list') rosterId = id;
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        if (rosterId !== undefined && reply.id === rosterId) denial.push(reply);
+      });
+    });
+    await member.page.goto(`${fixture.origin}${route}`);
+    await expect.poll(() => denial[0]?.error?.code).toBeTruthy();
+    await expect(member.page.getByText(`${name} · offline`, { exact: true })).toHaveCount(0);
+    await expect(member.page.getByRole('button', { name: 'Enroll node', exact: true })).toHaveCount(0);
+  } finally {
+    await memberContext.close();
+  }
+  await button(`Deregister ${name}`).click();
+  await button('Cancel').click();
+  assert(!calls.some(call => call.method === 'cluster.deregister'));
+  await button(`Deregister ${name}`).click();
+  await button('Confirm deregistration').click();
+  await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+  const removal = calls.find(call => call.method === 'cluster.deregister');
+  assert.equal(removal?.params.node, enroll.reply.result.node_id);
+  assert.equal(removal?.reply?.result?.node_id, enroll.reply.result.node_id);
+  assert.equal(removal.reply.result.device_removed, true);
+  await page.reload();
+  await expect(page.getByText('No cluster nodes', { exact: true })).toBeVisible();
+  assert(calls.length >= 6 && calls.every(call => call.reply?.result));
   assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
   assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
-  return { route, connection: true, nodeLifecycle: fixture.width === 1100, legacyAssets: 0 };
+  return { route, connection: true, nodeLifecycle: true, memberDenied: true, width: fixture.width, legacyAssets: 0 };
 }
 
 async function verifyGeneralSettings(page) {
@@ -971,22 +1216,25 @@ async function verifyPhoneAlerts(page) {
     channel: 'chrome', args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`],
   });
   try {
+    const gatewaySettings = fixture.networkSettings || fixture.workspaceSettings;
     const options = {
       viewport: { width: fixture.width, height: 850 },
-      ...(fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord
+      ...(gatewaySettings || fixture.rerankingUrl || fixture.generationUrl || fixture.channels || fixture.discord || fixture.browserSettings
         ? { locale: 'en-US' } : {}),
     };
     const paired = await browser.newContext(options);
     const first = await openBookmark(paired, fixture.operator);
     assert.equal(first.status, 204);
-    await first.page.getByPlaceholder('Message Aleph').waitFor();
+    if (!gatewaySettings) await first.page.getByPlaceholder('Message Aleph').waitFor();
     const active = await cookie(paired);
     assert.deepEqual(
       [active?.secure, active?.httpOnly, active?.sameSite, active?.path],
       [true, true, 'Strict', '/'],
     );
-    await first.page.reload();
-    await first.page.getByPlaceholder('Message Aleph').waitFor();
+    if (!gatewaySettings) {
+      await first.page.reload();
+      await first.page.getByPlaceholder('Message Aleph').waitFor();
+    }
     if (fixture.dashboardBookmarks) {
       const dashboard = await verifyDashboardBookmarks(first.page);
       fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
@@ -1000,8 +1248,11 @@ async function verifyPhoneAlerts(page) {
         if (fixture.bookmarkInventory) report = { inventory: await verifyBookmarkInventory(paired) };
         else if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
         else if (fixture.phoneAlerts) report = { alerts: await verifyPhoneAlerts(first.page) };
-        else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
-        else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page) };
+        else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page, browser, options) };
+        else if (fixture.browserSettings) {
+          report = { browser: await verifyBrowserSettings(first.page) };
+          report.browser.memberAuthorization = await verifyBrowserMember(browser, options);
+        }
         else if (fixture.workspaceSettings) report = { workspaces: await verifyWorkspaceSettings(first.page, browser, options) };
         else if (fixture.mcpSettings) report = { mcp: await verifyMcpSettings(first.page, browser, options) };
         else if (fixture.acpSettings) report = { acp: await verifyAcpSettings(first.page, browser, options) };

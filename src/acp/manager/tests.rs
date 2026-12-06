@@ -101,19 +101,35 @@ async fn test_from_entries_with_custom_harness() {
 }
 
 #[tokio::test]
-async fn test_from_entries_skips_disabled() {
-    let mut entries = HashMap::new();
-    entries.insert(
+async fn disabled_config_loaded_at_startup_can_be_enabled() {
+    let config = AcpAdapterEntry {
+        display_name: "Disabled".to_string(),
+        executable: Some("fixture-disabled-tool".to_string()),
+        enabled: false,
+        trust_level: crate::config::types::acp::TrustLevel::Full,
+        ..Default::default()
+    };
+    let manager = AcpAdapterManager::from_entries(HashMap::from([(
         "disabled-tool".to_string(),
-        AcpAdapterEntry {
-            display_name: "Disabled".to_string(),
-            enabled: false,
-            ..Default::default()
-        },
-    );
+        config.clone(),
+    )]));
 
-    let manager = AcpAdapterManager::from_entries(entries);
     assert!(!manager.has_harness("disabled-tool").await);
+    assert!(manager.agent_registrations().unwrap().1.is_empty());
+    assert!(!manager.get_config("disabled-tool").await.unwrap().enabled);
+
+    manager
+        .update_harness(
+            "disabled-tool",
+            AcpAdapterEntry {
+                enabled: true,
+                ..config
+            },
+        )
+        .await
+        .unwrap();
+    assert!(manager.has_harness("disabled-tool").await);
+    assert_eq!(manager.agent_registrations().unwrap().1.len(), 1);
 }
 
 #[tokio::test]

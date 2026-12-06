@@ -2075,6 +2075,7 @@ mod tests {
         let (_facade, source, _, _) =
             terminal_tool_domain_with_config(Default::default(), config.clone());
         let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        server.register_terminal_handlers(source.clone());
         let patcher = ConfigPatcher::new(
             config.clone(),
             path.clone(),
@@ -2087,6 +2088,7 @@ mod tests {
             dir.path().join("test.vault"),
         );
         server.register_config_patch_handler(Arc::new(patcher), Arc::new(vault));
+        server.register_terminal_handlers(source.clone());
         let _router = server.build_router();
         let chain = MiddlewareChain::new(
             server.handlers().clone(),
@@ -2126,10 +2128,20 @@ mod tests {
             response.error
         );
 
-        let response = request(&chain, "operator", set, edit.clone()).await;
+        let mut invalid = edit.clone();
+        invalid["unexpected"] = json!(true);
+        let response = request(&chain, "operator", set, invalid).await;
+        assert_eq!(
+            response.error.unwrap().code,
+            crate::gateway::protocol::INVALID_PARAMS
+        );
+
+        let mut keyed_edit = edit.clone();
+        keyed_edit["idempotency_key"] = json!("enable-terminal");
+        let response = request(&chain, "operator", set, keyed_edit).await;
         assert!(
             response.is_success(),
-            "settings write: {:?}",
+            "settings write with transport key: {:?}",
             response.error
         );
         let receipt = response.result.unwrap();

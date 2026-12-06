@@ -1,17 +1,19 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Slider } from "nsh/base";
+import { Slider } from "nsh/base";
 import type { BindingProblem } from "./commands";
 import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
+import { BuiltinCommandsSettings } from "./BuiltinCommandsSettings";
 import { CapabilityActivation, createCapabilitySettings } from "./CapabilityActivation";
+import { CapabilityGroupsSettings } from "./CapabilityGroupsSettings";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
 import { GatewayExecution } from "./GatewayExecution";
 import { GatewayGeneral, type GatewayGeneralState } from "./GatewayGeneral";
 import { LaunchAtLogin } from "./LaunchAtLogin";
-import { GatewayNetwork } from "./GatewayNetwork";
+import { GatewayNetwork, GatewayServiceConnection } from "./GatewayNetwork";
 import { GatewaySecurity } from "./GatewaySecurity";
 import { GatewayPolicies } from "./GatewayPolicies";
 import { GatewayGeneration } from "./GatewayGeneration";
@@ -19,7 +21,7 @@ import { GatewayReranking } from "./GatewayReranking";
 import { GatewaySearch } from "./GatewaySearch";
 import { GatewayMcp } from "./GatewayMcp";
 import { GatewayAcp } from "./GatewayAcp";
-import { GatewayWorkspaces } from "./GatewayWorkspaces";
+import { GatewayWorkspaces, type createWorkspaceEditor } from "./GatewayWorkspaces";
 import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
@@ -29,7 +31,7 @@ import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import { SettingsButton, SettingsGroup } from "./SettingsControls";
 import type { ReembedJob } from "./reembedJob";
-import type { PanelSdk } from "./sdk";
+import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
 import { SettingsAppearance } from "./SettingsAppearance";
 import type { LayoutSave, PanelView } from "./view";
@@ -40,8 +42,7 @@ import { PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 
-const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "skills"];
-
+const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins"];
 
 export function Settings(props: {
   section: () => SettingsSection;
@@ -69,16 +70,20 @@ export function Settings(props: {
   activeRecorder: () => string | null;
   onRecord: (id: string | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  gatewayConnection: () => ConnectionState;
+  workspaceEditor: ReturnType<typeof createWorkspaceEditor>;
   onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
   reembed: ReembedJob;
   onArchiveChatOpened: () => void;
+  openRuntimes: () => void;
 }) {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
+  const groupSettings = page?.[0] === "capability-groups";
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
-    ? createCapabilitySettings(sdk, props.chinese) : null;
+    ? createCapabilitySettings(sdk, undefined, true, groupSettings) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : null;
   const showsChannels = () => shows("channels") || channelPlatform() !== null;
   cleanup(() => {
@@ -90,14 +95,15 @@ export function Settings(props: {
   const modelWidth = signal(0);
   const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
   const section = props.section();
-  if (sdk && (section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+  if (sdk && (section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
         <SettingsButton class="ml-6 mt-3 self-start" label={props.chinese() ? "返回设置" : "Back to Settings"}
           onPress={() => props.openSection("all")} />
       </If>
-      {section === "providers" ? <GatewayProviders {...presentation} />
+      {section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
+        : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
         : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
@@ -117,12 +123,12 @@ export function Settings(props: {
           <SettingsButton class="self-start"
             onPress={() => props.openSection("all")} label={props.chinese() ? "返回设置" : "Back to Settings"} />
         </If>
-        <If when={page && !(sdk && showsChannels())}>
+        <If when={page && !(sdk && (showsChannels() || shows("skills")))}>
           <Text class={`mb-2 ${PANEL_HEADING}`}>
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
         </If>
-        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior"].includes(props.section())}>
+        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior", "network"].includes(props.section())}>
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
         </If>
         <If when={props.saveFailed()}>
@@ -136,34 +142,31 @@ export function Settings(props: {
           <LaunchAtLogin chinese={props.chinese} />
         </If>
         <If when={sdk && shows("browser")}>
-          {() => sdk && <GatewayBrowser sdk={sdk} />}
+          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} openRuntimes={props.openRuntimes} />}
         </If>
         <If when={capabilities && shows("browser")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("execution")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title="Execution capabilities" />}
-        </If>
-        <If when={capabilities && shows("memory")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["memory"]} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.chinese() ? "执行能力" : "Execution capabilities"} />}
         </If>
         <If when={capabilities && shows("commands")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["builtin"]} title="Built-in commands" />}
+          {() => capabilities && <BuiltinCommandsSettings model={capabilities} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("capability-groups")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["group"]} title="Capability groups" />}
+          {() => capabilities && <CapabilityGroupsSettings model={capabilities} chinese={props.chinese} />}
+        </If>
+        <If when={shows("network")}>
+          {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} onReconnect={props.onReconnect} chinese={props.chinese} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("workspaces")}>
-          {() => sdk && <GatewayWorkspaces sdk={sdk} />}
+          {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
-        </If>
-        <If when={sdk && shows("acp")}>
-          {() => sdk && <GatewayAcp sdk={sdk} capabilitySettings={capabilities} />}
         </If>
         <If when={sdk && shows("search")}>
           {() => sdk && <GatewaySearch sdk={sdk} />}
@@ -216,13 +219,16 @@ export function Settings(props: {
             </Text>
           </SettingsGroup>
         </If>
-        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
+        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
-        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} capabilitySettings={capabilities} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("plugins")}>
-          {() => sdk && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} />}
+          {() => sdk && capabilities && <GatewayPlugins sdk={sdk} capabilitySettings={capabilities} chinese={props.chinese} />}
         </If>
-        <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
+        <If when={sdk && shows("memory")}>
+          {() => sdk && <GatewayMemory sdk={sdk} chinese={props.chinese} fontFactor={() => props.prefs().fontFactor ?? 1}
+            capabilityModel={capabilities || null} />}
+        </If>
       </View>
     </Scroll>
   );

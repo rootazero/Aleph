@@ -26,6 +26,7 @@ async function layoutEntries(page) {
 }
 
 function recordRpcFrames(page, prefix, requests) {
+  const prefixes = Array.isArray(prefix) ? prefix : [prefix];
   const frames = [];
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/v1/ws') return;
@@ -37,7 +38,7 @@ function recordRpcFrames(page, prefix, requests) {
     };
     socket.on('framesent', ({ payload }) => {
       const request = decode(payload);
-      if (!request.method.startsWith(prefix)) return;
+      if (!prefixes.some((current) => request.method?.startsWith(current))) return;
       requests?.push(request);
       pending.set(request.id, request);
     });
@@ -1458,6 +1459,10 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
   step('chat_attachments', { narrowWidth: 390, sessionKey, filename: fixture.name, bytes: bytes.length });
   let artifactAddress;
   if (artifactFrames) {
+    if (process.env.ALEPH_WORKSPACE_BENCHMARK === '1') {
+      const { measureFiles } = require('./workspace-benchmark.cjs');
+      step('workspace_benchmark', await measureFiles(page, artifactFrames, fixture));
+    }
     await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
     await page.getByRole('button', { name: `Preview ${fixture.name}`, exact: true }).click();
     await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
@@ -1470,6 +1475,44 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     const preview = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text');
     assert.deepEqual(preview?.request.params, { session_key: sessionKey, id: row.id });
     assert.equal(preview?.response?.result?.content, fixture.text);
+    const closeWorkspace = page.getByRole('button', { name: 'Close conversation files', exact: true });
+    const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+    const pane = page.getByRole('region', { name: 'Conversation files', exact: true });
+    const openWorkspace = page.getByRole('button', { name: 'Open conversation files', exact: true });
+    assert.equal(await composer.isVisible(), false);
+    await page.setViewportSize({ width: 1320, height: 844 });
+    await composer.waitFor();
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
+    const resetWidth = page.getByRole('button', { name: 'Reset workspace width', exact: true });
+    await resetWidth.waitFor();
+    const beforeResize = (await pane.boundingBox()).width;
+    await resetWidth.focus();
+    await resetWidth.press('ArrowLeft');
+    await page.waitForFunction(({ selector, width }) =>
+      document.querySelector(selector)?.getBoundingClientRect().width > width,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const afterResize = (await pane.boundingBox()).width;
+    await resetWidth.click();
+    await page.waitForFunction(({ selector, width }) =>
+      Math.abs(document.querySelector(selector)?.getBoundingClientRect().width - width) < 1,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const dragHandle = page.getByLabel('Resize workspace', { exact: true });
+    const handleBox = await dragHandle.boundingBox();
+    assert.ok(handleBox, 'expected a visible workspace resize handle');
+    const handleX = handleBox.x + handleBox.width / 2;
+    const handleY = handleBox.y + handleBox.height / 2;
+    await page.mouse.move(handleX, handleY);
+    await page.mouse.down();
+    await page.mouse.move(handleX - 48, handleY, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForFunction(({ selector, width }) =>
+      document.querySelector(selector)?.getBoundingClientRect().width >= width + 24,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const afterDrag = (await pane.boundingBox()).width;
+    await resetWidth.click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await composer.waitFor({ state: 'hidden' });
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
     await page.screenshot({ path: shot('chat-conversation-file-preview') });
     await page.getByText('Back to files', { exact: true }).click();
     const [download, response] = await Promise.all([
@@ -1554,10 +1597,70 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await png.waitFor({ state: 'hidden' });
     const jpeg = await verifyRaster(fixture.jpeg.name, 'image/jpeg', fixture.jpeg.data);
     await page.screenshot({ path: shot('chat-conversation-jpeg-preview') });
-    await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
+    await closeWorkspace.click();
     await jpeg.waitFor({ state: 'hidden' });
-    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length,
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open conversation files');
+    await openWorkspace.waitFor();
+    step('chat_conversation_files', { narrowWidth: 390, wideWidth: 1320, sessionKey, rows: rows.length,
+      workspaceWidth: { beforeResize, afterResize, afterDrag },
       markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
+    if (process.env.ALEPH_WORKSPACE_BENCHMARK !== '1') {
+      const trayOpener = page.getByRole('button', { name: 'Open file tray', exact: true });
+      await trayOpener.waitFor();
+      await openWorkspace.click();
+      await page.getByRole('button', { name: `Pin ${fixture.name}`, exact: true }).click();
+      const save = page.getByRole('button', { name: `Save ${fixture.name}`, exact: true });
+      await save.waitFor();
+      const [saved] = await Promise.all([page.waitForEvent('download'), save.click()]);
+      const retained = [];
+      for await (const chunk of await saved.createReadStream()) retained.push(chunk);
+      await saved.delete();
+      assert.deepEqual(Buffer.concat(retained), bytes);
+      await page.getByRole('button', { name: `Attach ${fixture.name}`, exact: true }).click();
+      await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).click();
+      await trayOpener.click();
+      await page.getByRole('button', { name: `Unpin ${fixture.name}`, exact: true }).click();
+      await page.getByText('No pinned files', { exact: true }).waitFor();
+      const picked = { name: 'tray-two-chunks.txt', mimeType: 'text/plain', buffer: Buffer.alloc(700 * 1024 + 11, 't') };
+      const [trayChooser] = await Promise.all([
+        page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Pin a file', exact: true }).click(),
+      ]);
+      await trayChooser.setFiles(picked);
+      await page.waitForFunction(() => !document.querySelector('input[type=file]'));
+      const multiChunkSave = page.getByRole('button', { name: `Save ${picked.name}`, exact: true });
+      try {
+        await multiChunkSave.waitFor();
+      } catch (error) {
+        const uploads = artifactFrames.filter(({ request }) => request.params?.op === 'upload')
+          .map(({ request, response }) => ({ offset: request.params.offset, error: response.error }));
+        const failed = await page.getByText('Could not pin this file.', { exact: true }).isVisible();
+        const controls = await page.getByRole('button').allTextContents();
+        throw new Error(`Tray picker did not publish the file. Uploads ${JSON.stringify(uploads)}. UI failure ${failed}. Controls ${JSON.stringify(controls)}.`, { cause: error });
+      }
+      const [multiChunkDownload] = await Promise.all([page.waitForEvent('download'), multiChunkSave.click()]);
+      const retainedChunks = [];
+      for await (const chunk of await multiChunkDownload.createReadStream()) retainedChunks.push(chunk);
+      await multiChunkDownload.delete();
+      assert.deepEqual(Buffer.concat(retainedChunks), picked.buffer);
+      await page.getByRole('button', { name: `Unpin ${picked.name}`, exact: true }).click();
+      await page.getByText('No pinned files', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      const fromDraft = { name: 'tray-draft.txt', mimeType: 'text/plain', buffer: Buffer.from('draft bytes') };
+      await pick(fromDraft);
+      await page.getByRole('button', { name: `Pin ${fromDraft.name}`, exact: true }).click();
+      const draftSave = page.getByRole('button', { name: `Save ${fromDraft.name}`, exact: true });
+      await draftSave.waitFor();
+      const [draftDownload] = await Promise.all([page.waitForEvent('download'), draftSave.click()]);
+      const draftChunks = [];
+      for await (const chunk of await draftDownload.createReadStream()) draftChunks.push(chunk);
+      await draftDownload.delete();
+      assert.deepEqual(Buffer.concat(draftChunks), fromDraft.buffer);
+      await page.getByRole('button', { name: `Unpin ${fromDraft.name}`, exact: true }).click();
+      await page.getByRole('button', { name: 'Close workspace', exact: true }).click();
+      await page.getByRole('button', { name: `Remove ${fromDraft.name}`, exact: true }).click();
+      step('chat_workspace_tray', { filename: fixture.name, bytes: bytes.length, reattached: true, removed: true,
+        pickerBytes: picked.buffer.length, draftBytes: fromDraft.buffer.length });
+    }
     artifactAddress = { session_key: sessionKey, id: row.id };
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
@@ -1989,7 +2092,7 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
   else await page.setViewportSize({ width: legacyWidth, height: legacyWidth === 390 ? 844 : 720 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
-  const button = page.getByRole('button', { name: action, exact: true });
+  const target = typeof action === 'string' ? page.getByRole('button', { name: action, exact: true }) : action;
   const overview = page.getByLabel('Settings overview', { exact: true });
   if (legacyWidth === undefined) {
     await page.goto(bookmark.href);
@@ -2001,16 +2104,20 @@ async function openSettingsBookmark(page, section, action, { reload = false, leg
     assert.equal(new URL(response.request().redirectedFrom().url()).pathname, oldPath);
     assert.equal(page.url(), bookmark.href);
   }
-  await button.waitFor();
+  await target.waitFor();
   assert.equal(await overview.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
   await page.waitForURL(entry.href);
-  await overview.waitFor();
+  try {
+    await overview.waitFor();
+  } catch (error) {
+    throw new Error(`Back from ${section} did not restore Settings overview: ${await page.locator('body').innerText()}`, { cause: error });
+  }
   await page.goForward();
   await page.waitForURL(bookmark.href);
   if (reload) await page.reload();
-  if (open) await button.click();
-  else await button.waitFor();
+  if (open) await target.click();
+  else await target.waitFor();
   assert.equal(new URL(page.url()).hash, bookmark.hash);
   return bookmark.hash;
 }
@@ -2021,7 +2128,7 @@ async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
   });
   await page.getByRole('button', { name: 'Primary fixture embedder · Active', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Secondary fixture embedder', exact: true }).click();
-  await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
+  await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).last().waitFor();
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
   await page.getByText('Active embedding provider saved.', { exact: true }).waitFor();
   const writes = frames.filter(({ request }) => request.method === 'embedding_providers.setActive');
@@ -2043,7 +2150,8 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   const route = await openSettingsBookmark(page, 'providers', 'Refresh model providers', { reload: true, legacyWidth, open: false });
   await page.getByRole('button', { name: 'anthropic · Default', exact: true }).waitFor();
   await page.getByRole('button', { name: 's5-secondary · Verified', exact: true }).click();
-  await page.getByText('s5-secondary-model', { exact: true }).waitFor();
+  const detailModel = page.getByText('s5-secondary-model', { exact: true }).last();
+  await detailModel.waitFor();
   await page.getByText('API key configured', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set default provider', exact: true }).click();
   await page.getByText('Default provider saved.', { exact: true }).waitFor();
@@ -2068,35 +2176,84 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function measureExecutionReads(page, frames, field, manual) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const entry = new URL('/v1/panel/#/settings', page.url());
+  const execution = new URL('#/settings/execution', entry);
+  const configure = page.getByRole('button', { name: 'Configure execution limits', exact: true });
+  const samples = [];
+  for (let trial = 0; trial < 35; trial += 1) {
+    await page.goto(entry.href);
+    await page.getByLabel('Settings overview', { exact: true }).waitFor();
+    // Let the overview settle before timing navigation. Rapid route loops can overlap host work.
+    await page.waitForTimeout(1000);
+    const frameStart = frames.length;
+    const routeStart = performance.now();
+    await page.goto(execution.href);
+    if (manual) await configure.waitFor();
+    const actionStart = manual ? performance.now() : routeStart;
+    if (manual) await configure.click();
+    await field.waitFor().catch((error) => {
+      const methods = frames.slice(frameStart).map(({ request, response }) => [request.method, response.error?.code]);
+      throw new Error(`Execution measurement trial ${trial + 1} at ${page.url()}, RPCs ${JSON.stringify(methods)}`, { cause: error });
+    });
+    const result = frames.at(-1)?.response.result;
+    assert.equal(await field.inputValue(), String(result?.default_timeout_secs));
+    const displayed = performance.now();
+    assert.deepEqual(frames.slice(frameStart).map(({ request }) => request.method), ['execution_config.get']);
+    if (trial >= 5) samples.push({ route_ms: displayed - routeStart, read_action_ms: displayed - actionStart, extra_clicks: Number(manual), reads: 1 });
+  }
+  const idleStart = frames.length;
+  const idleMs = 3000;
+  await new Promise(resolve => setTimeout(resolve, idleMs));
+  const summarize = key => {
+    const sorted = samples.map(sample => sample[key]).sort((left, right) => left - right);
+    return { median: (sorted[14] + sorted[15]) / 2, p95: sorted[Math.ceil(sorted.length * 0.95) - 1] };
+  };
+  return {
+    browser: page.context().browser().version(), viewport: page.viewportSize(), warmup: 5,
+    samples, route_ms: summarize('route_ms'), read_action_ms: summarize('read_action_ms'),
+    idle_ms: idleMs, idle_rpcs: frames.length - idleStart,
+  };
+}
+
 async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
+  const manual = process.env.ALEPH_QA_EXECUTION_LEGACY_CONFIGURE === '1';
+  const route = await openSettingsBookmark(page, 'execution', manual ? 'Configure execution limits' : field, {
+    reload: legacyWidth !== undefined, legacyWidth, open: manual,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
   await field.waitFor();
-  const before = frames[0].response.result;
+  const readbackStart = frames.length - 1;
+  const before = frames[readbackStart].response.result;
   const timeout = before.default_timeout_secs === 95 ? 96 : 95;
   await field.fill(String(timeout));
   await page.getByRole('button', { name: 'Save execution limits', exact: true }).click();
   await page.getByText(/^Execution limits saved./).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), [
+  const observed = frames.slice(readbackStart);
+  assert.deepEqual(observed.map(({ request }) => request.method), [
     'execution_config.get', 'execution_config.update', 'execution_config.get',
   ]);
-  assert.deepEqual(frames[1].request.params, { default_timeout_secs: timeout });
-  assert.equal(frames[1].response.result.success, true);
-  assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
+  assert.deepEqual(observed[1].request.params, { default_timeout_secs: timeout });
+  assert.equal(observed[1].response.result.success, true);
+  assert.deepEqual(observed[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
-  step('execution_settings', { timeout, ...viewport, impact: frames[1].response.result.reload_impact.kind, route });
+  step('execution_settings', { timeout, ...viewport, impact: observed[1].response.result.reload_impact.kind, route });
+  if (process.env.ALEPH_QA_EXECUTION_READ_SAMPLES === '1') {
+    step('execution_read_measurement', await measureExecutionReads(page, frames, field, manual));
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'sessions', 'Open session history', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'sessions', 'Search session history', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('21 sessions', { exact: true }).waitFor();
+  const earlierOpens = frames.length - 1;
+  if (earlierOpens > 0) frames.splice(0, earlierOpens);
   assert.equal(frames[0].response.result.sessions.length, 20);
   await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
   await page.getByText('agent:main:main:s100', { exact: true }).waitFor();
@@ -2126,8 +2283,13 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     assert.deepEqual(preview.request.params, { session_id: key });
     assert.deepEqual(preview.response.result, { session_id: key, text: body + '\n', truncated: false });
     await page.screenshot({ path: shot('session-transcript-narrow') });
-    await page.getByRole('button', { name: 'Back to session history', exact: true }).click();
-    await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
+    const back = page.getByRole('button', { name: 'Back to session history', exact: true });
+    if (await back.isVisible()) {
+      await back.click();
+      await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
+    } else {
+      await page.getByRole('button', { name: 'Search session history', exact: true }).waitFor();
+    }
     step('session_transcript_preview', { session: key, ...viewport });
   }
   const from = page.getByRole('textbox', { name: 'Session history start date', exact: true });
@@ -2162,9 +2324,15 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     }]);
     await page.screenshot({ path: shot('session-search-narrow') });
     await previewButton.click();
-    await page.getByRole('button', { name: 'Back to session history', exact: true }).waitFor();
-    await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
-    assert.equal(frames.at(-1).request.method, 'memory.sessions.preview');
+    await page.getByText('Archived transcript', { exact: true }).waitFor();
+    await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).last().waitFor();
+    const last = frames.at(-1);
+    if (last === search) {
+      assert.equal(await page.getByRole('button', { name: 'Back to session history', exact: true }).count(), 0);
+    } else {
+      assert.equal(last.request.method, 'memory.sessions.preview');
+      assert.deepEqual(last.request.params, { session_id: key });
+    }
     step('session_history_search', { results: 1, session: key, ...viewport });
     if (withToolOutputs) {
       await page.getByRole('button', { name: 'Tool outputs', exact: true }).click();
@@ -2185,53 +2353,95 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
 }
 
 async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'skills', 'Refresh skill status', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  await page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true }).click();
+  const detail = page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true });
+  if (!(await detail.isVisible())) await page.getByRole('button', { name: 'Refresh skill status', exact: true }).click();
+  try {
+    await detail.click();
+  } catch (error) {
+    const replies = frames.slice(-4).map(({ request, response }) => ({
+      method: request.method, error: response.error, catalog: response.result?.catalog,
+      provider: response.result?.provider?.state, providerError: response.result?.provider?.error,
+      revision: response.result?.provider?.selected_revision, ids: response.result?.skills?.map(({ id }) => id),
+    }));
+    throw new Error(`Fixture skill did not appear: ${JSON.stringify(replies)}`, { cause: error });
+  }
   await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
   await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
+  const activation = frames.find(({ request }) => request.method === 'capabilities.settings.set');
+  const item = activation?.response?.result?.item;
+  assert.equal(activation?.request.params.id, 'skill:s5-persona-check');
+  assert.equal(activation?.request.params.enabled, false);
+  assert.ok(activation?.request.params.revision, 'The Panel did not send the current revision');
+  assert.equal(item?.configured_enabled, false);
+  assert.notEqual(item?.revision, activation.request.params.revision);
   await page.getByRole('button', { name: 'Set skill scope standalone', exact: true }).click();
   await page.getByText('Scope: standalone', { exact: true }).waitFor();
-  await page.getByText('Skill settings confirmed.', { exact: true }).waitFor();
   const updates = frames.filter(({ request }) => request.method === 'skills.update');
-  const keys = updates.map(({ request }) => request.params.idempotency_key);
-  for (const key of keys) assert.match(key, /^[0-9a-f-]{36}$/i);
-  assert.equal(new Set(keys).size, updates.length);
-  assert.deepEqual(updates.map(({ request }) => {
-    const { idempotency_key, ...params } = request.params;
-    return params;
-  }), [
-    { skill_id: 's5-persona-check', enabled: false },
-    { skill_id: 's5-persona-check', scope: 'standalone' },
-  ]);
-  const saved = frames.at(-1).response.result.skills.find((skill) => skill.id === 's5-persona-check');
+  assert.match(activation.request.params.idempotency_key, /^[0-9a-f-]{36}$/i);
+  assert.equal(updates.length, 1, 'Scope uses skills.update and activation uses the Capability method');
+  const { idempotency_key, ...params } = updates[0].request.params;
+  assert.match(idempotency_key, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(params, { skill_id: 's5-persona-check', scope: 'standalone' });
+  const saved = updates[0].response.result.skill;
   assert.equal(saved.disabled, true);
   assert.equal(saved.scope, 'standalone');
   await page.screenshot({ path: shot('skill-settings-narrow') });
-  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, ...viewport, route });
+  const reads = frames.filter(({ request }) => ['skills.status', 'skills.refresh'].includes(request.method));
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope,
+    activation: activation.response.result.outcome, catalogReads: reads.length, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyMemorySettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings', {
-    reload: legacyWidth !== undefined, legacyWidth,
+async function verifyMemorySettings(page, frames, capabilityFrames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'memory', 'Save memory settings', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  await page.getByText('Memory is configured off.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
-  await page.getByText('Memory configuration saved. Restart the Gateway to apply it.', { exact: true }).waitFor();
-  await page.getByText('Memory is configured on.', { exact: true }).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), [
-    'memory_config.summary', 'memory_config.update', 'memory_config.summary',
-  ]);
-  assert.deepEqual(frames[0].response.result, { enabled: false });
-  assert.deepEqual(frames[1].request.params, { enabled: true });
-  assert.deepEqual(frames[2].response.result, { enabled: true });
+  await page.getByText('sqlite-vec', { exact: true }).waitFor();
+  const activation = page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true });
+  await activation.waitFor().catch(async (error) => {
+    await page.screenshot({ path: shot('memory-settings-failure') });
+    const observed = capabilityFrames.map(({ request, response }) => ({
+      method: request.method, error: response.error, memory: response.result?.items?.find((item) => item.kind === 'memory'),
+    }));
+    throw new Error(`Memory activation unavailable: ${JSON.stringify(observed)}`, { cause: error });
+  });
+  assert.equal(await activation.isChecked(), false);
+  await activation.click();
+  await page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true, checked: true }).waitFor();
+  const threshold = page.getByRole('textbox', { name: 'Compression turn threshold', exact: true });
+  const interval = page.getByRole('textbox', { name: 'Compression interval in seconds', exact: true });
+  assert.ok((await threshold.boundingBox()).y < (await interval.boundingBox()).y, 'narrow form should stack compression fields');
   await page.screenshot({ path: shot('memory-settings-narrow') });
-  step('memory_settings', { savedEnabled: true, ...viewport, route });
+  await threshold.fill('23');
+  await page.getByRole('textbox', { name: 'Protected fact types (comma-separated)', exact: true }).fill('preference, project');
+  await page.getByRole('textbox', { name: 'Dream window start (HH:MM)', exact: true }).fill('03:30');
+  const save = page.getByRole('button', { name: 'Save memory settings', exact: true });
+  const started = performance.now();
+  await save.click();
+  await page.getByText('Memory settings saved.', { exact: true }).waitFor();
+  const saveMilliseconds = performance.now() - started;
+  const writes = frames.filter(({ request }) => request.method === 'memory_config.update');
+  assert.deepEqual(writes.map(({ request }) => request.params), [{ compression: { turn_threshold: 23 },
+    memory_decay: { protected_types: ['preference', 'project'] }, dreaming: { window_start_local: '03:30' } }]);
+  assert.equal(frames.at(-1).request.method, 'memory_config.get');
+  assert.equal(frames.at(-1).response.result.compression.turn_threshold, 23);
+  const { memory_decay, dreaming } = frames.at(-1).response.result;
+  assert.deepEqual(memory_decay.protected_types, ['preference', 'project']);
+  assert.equal(dreaming.window_start_local, '03:30');
+  step('memory_settings', { savedEnabled: true, threshold: 23, protectedTypes: memory_decay.protected_types,
+    dreamingStart: dreaming.window_start_local, saveMilliseconds, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
+  await threshold.scrollIntoViewIfNeeded();
+  const first = await threshold.boundingBox();
+  const second = await interval.boundingBox();
+  assert.equal(first.y, second.y, 'wide form should place compression fields side by side');
+  assert.ok(first.x < second.x);
+  await page.screenshot({ path: shot('memory-settings-wide') });
 }
 
 async function verifyGatewayLogs(page, frames, requests, step, shot) {
@@ -2371,8 +2581,12 @@ async function run(fixturePath) {
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
-    const skillSettingsFrames = fixture.skill_settings ? recordRpcFrames(page, 'skills.') : null;
+    const skillSettingsFrames = fixture.skill_settings
+      ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
+    const memoryCapabilityFrames = fixture.memory_settings ? recordRpcFrames(page, 'capabilities.settings.') : null;
+    const verifyMemory = (page, frames, step, shot, width) =>
+      verifyMemorySettings(page, frames, memoryCapabilityFrames, step, shot, width);
     const sessionHistoryFrames = fixture.session_history ? recordRpcFrames(page, 'memory.sessions.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
@@ -2508,7 +2722,7 @@ async function run(fixturePath) {
       const settingsCases = [
         [providerSettingsFrames, verifyProviderSettings], [embeddingSettingsFrames, verifyEmbeddingSettings],
         [executionSettingsFrames, verifyExecutionSettings], [skillSettingsFrames, verifySkillSettings],
-        [memorySettingsFrames, verifyMemorySettings],
+        [memorySettingsFrames, verifyMemory],
       ].filter(([frames]) => frames);
       for (const [frames, verify] of settingsCases) {
         await verify(page, frames, step, shot, width);
@@ -2820,7 +3034,7 @@ async function run(fixturePath) {
       [embeddingSettingsFrames, verifyEmbeddingSettings],
       [executionSettingsFrames, verifyExecutionSettings],
       [skillSettingsFrames, verifySkillSettings],
-      [memorySettingsFrames, verifyMemorySettings],
+      [memorySettingsFrames, verifyMemory],
     ]) {
       if (!frames) continue;
       await verify(page, frames, step, shot);
@@ -2836,6 +3050,7 @@ async function run(fixturePath) {
     const moveUp = page.getByLabel('Move Capabilities up');
     await moveUp.waitFor();
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
+    // Once Capabilities reaches the first position, the move control is disabled.
     for (let position = 1; position < menuSize && await moveUp.isEnabled(); position += 1) {
       await moveUp.click();
     }
@@ -2902,6 +3117,41 @@ async function run(fixturePath) {
       assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
       await page.screenshot({ path: shot('gateway-logs-denied') });
       step('gateway_logs_member_denied', { width, changedSubject: true, code: -32000 });
+    }
+    if (fixture.memory_settings) {
+      const beforeConfig = memorySettingsFrames.length;
+      const beforeActivation = memoryCapabilityFrames.length;
+      await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.memory_member_ticket);
+      await page.getByText('Pair with ticket').click();
+      await page.getByLabel('Open Overview', { exact: true }).waitFor();
+      await page.goto(`${fixture.origin}/v1/panel/#/settings/memory`);
+      await page.getByText('Memory settings require administrator permission.', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Retry capability settings', exact: true }).waitFor();
+      for (const [frames, before, method] of [
+        [memorySettingsFrames, beforeConfig, 'memory_config.get'],
+        [memoryCapabilityFrames, beforeActivation, 'capabilities.settings.list'],
+      ]) {
+        const reply = frames.slice(before).find(({ request }) => request.method === method)?.response;
+        assert.equal(reply?.error?.code, -32000, method);
+        assert.equal(reply?.result, undefined, method);
+      }
+      assert.equal(await page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true }).count(), 0);
+      const diagnostics = [
+        ['memory.retrieve_with_trace', 'Run retrieval trace', { query: 'scoped memory fixture', limit: 10 }],
+        ['dreaming.list_insights', 'Dream Insights', { limit: 20, agent_id: 'main' }],
+        ['memory.list_corrections', 'Corrections', { limit: 25, include_distilled: true }],
+      ].map(([method, action, request]) => ({ method, action, request, frames: recordRpcFrames(page, method) }));
+      await page.reload();
+      await page.getByRole('button', { name: 'Retrieval Debug', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Memory retrieval query', exact: true }).fill(diagnostics[0].request.query);
+      for (const { method, action, request, frames } of diagnostics) {
+        await page.getByRole('button', { name: action, exact: true }).click();
+        for (let attempt = 0; attempt < 50 && !frames.length; attempt++) await page.waitForTimeout(100);
+        assert.deepEqual(frames[0]?.request.params, request, method);
+        assert.notEqual(frames[0]?.response.error?.code, -32601, method);
+        assert.notEqual(frames[0]?.response.error?.code, -32000, method);
+      }
+      step('memory_settings_member_denied', { code: -32000, diagnosticsInvoked: 3 });
     }
     if (attachmentAddress) {
       const memberPage = await context.newPage();

@@ -31,6 +31,7 @@
 //! B's directory.
 
 mod store;
+pub(crate) mod tray;
 
 pub use store::{ArtifactStore, MAX_ARTIFACTS_PER_SESSION, MAX_ARTIFACT_BYTES};
 

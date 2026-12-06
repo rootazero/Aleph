@@ -23,7 +23,6 @@ export function DesignPreview(props: {
   sdk: PanelSdk;
   sessionKey: string;
   chinese: () => boolean;
-  close: () => void;
   beginCapture: () => ((capture: DesignCapture) => boolean) | null;
 }) {
   const model = new ViewerModel();
@@ -134,7 +133,6 @@ export function DesignPreview(props: {
   return (
     <View class="gap-2 border-b border-border p-2" testID="design-preview">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button onPress={props.close}><Text>{label("关闭预览", "Close preview")}</Text></Button>
         <Button disabled={busy()} onPress={() => void run(async () => {
           await list();
           const frame = displayed();

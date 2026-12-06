@@ -249,6 +249,13 @@ pub(in crate::commands::start) fn register_artifact_handlers(
     );
     register_handler!(
         server,
+        aleph_protocol::workspace_tray::METHOD,
+        artifact_handlers::handle_workspace_tray,
+        store,
+        session_store
+    );
+    register_handler!(
+        server,
         aleph_protocol::artifact::READ_CHUNK_METHOD,
         artifact_handlers::handle_read_chunk,
         store,

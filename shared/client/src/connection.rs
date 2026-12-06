@@ -479,6 +479,7 @@ pub struct AlephClient {
     /// The opaque per-user subject from a Desktop IPC `system.hello`. Set once:
     /// an IPC connection is never reconnected in place.
     hello_subject: std::sync::OnceLock<String>,
+    hello_workspace_tray: std::sync::OnceLock<bool>,
     /// Keep concurrent reconnect attempts from each installing a candidate.
     reconnect_lock: Mutex<()>,
 }
@@ -629,7 +630,7 @@ impl AlephClient {
                 .features
                 .iter()
                 .all(|feature| {
-                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript)
+                    matches!(feature, Feature::LiveEvents | Feature::ChatTranscript | Feature::WorkspaceTray)
                         && hello.features.contains(feature)
                 })
             || result.limits.max_message_bytes != u64::from(local_ipc::MAX_FRAME_BYTES)
@@ -649,6 +650,7 @@ impl AlephClient {
             result.features.contains(&Feature::LiveEvents)
                 && result.features.contains(&Feature::ChatTranscript),
         );
+        let _ = client.hello_workspace_tray.set(result.features.contains(&Feature::WorkspaceTray));
         if let Some(subject) = result.subject {
             let _ = client.hello_subject.set(subject);
         }
@@ -814,6 +816,7 @@ impl AlephClient {
             credential: Arc::new(std::sync::Mutex::new(None)),
             identity: Arc::new(std::sync::Mutex::new(None)),
             hello_subject: std::sync::OnceLock::new(),
+            hello_workspace_tray: std::sync::OnceLock::new(),
             reconnect_lock: Mutex::new(()),
         };
         client.spawn_reader(read, socket);
@@ -1243,6 +1246,10 @@ impl AlephClient {
     #[must_use]
     pub fn hello_subject(&self) -> Option<String> {
         self.hello_subject.get().cloned()
+    }
+
+    pub fn hello_workspace_tray(&self) -> bool {
+        self.hello_workspace_tray.get().copied().unwrap_or(false)
     }
 
     /// Whether the current socket is live and has completed its handshake.
