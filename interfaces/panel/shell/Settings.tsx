@@ -207,7 +207,7 @@ export function Settings(props: {
           <LaunchAtLogin chinese={props.chinese} />
         </If>
         <If when={sdk && shows("browser")}>
-          {() => sdk && <GatewayBrowser sdk={sdk} />}
+          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("browser")}>
           {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} />}
