@@ -43,7 +43,7 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
-  constructor(readonly message: string) {}
+  constructor(readonly message: string, readonly code = -32000) {}
 }
 
 function gateway(answers: Answers = {}) {
@@ -69,7 +69,7 @@ function gateway(answers: Answers = {}) {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       const result = await answer(call.params);
-      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      if (result instanceof FixtureRefusal) return { error: { code: result.code, message: result.message } };
       return { result };
     },
   };
@@ -1287,6 +1287,136 @@ test("settings policies refreshes standing grants after confirmed revocation", a
     fingerprint: "grant-bash-01", scope: "always",
   }]);
   expect(rpcCalls(app, "exec.grants.list")).toBe(2);
+});
+
+const securityGet = "security_config.get";
+const securityUpdate = "security_config.update";
+const rateBucket = { max_requests: 20, window_secs: 60, burst_allow: 5 };
+const initialSecurity = {
+  revision: "rev-1",
+  network_access: "localhost",
+  ssrf_enabled: true,
+  ssrf_allow_private_network: false,
+  ssrf_max_redirects: 5,
+  ssrf_allowed_hosts: ["internal.example"],
+  ssrf_blocked_hosts: ["blocked.example"],
+  shell_security: { enable_custom_patterns: true, custom_blocked: [
+    { pattern: "^legacy-a" }, { pattern: "^legacy-b", reason: "Keep this row" },
+  ] },
+  custom_pii_rules: [],
+  secrets_protection: {},
+  sandbox_rate_limit: { enabled: true, read: rateBucket, write: rateBucket, dangerous: rateBucket, admin: rateBucket },
+  builtin_pii: { enabled: true, email: "warn", phone: "off", id_card: "block", bank_card: "off" },
+};
+
+async function openSecurity(answers: Answers) {
+  const app = await openPanel({ host: { handlers: gateway({ [securityGet]: () => initialSecurity, ...answers }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("label:Save security settings");
+  return app;
+}
+
+test("Security form edits rule rows, limits, and built-in PII in one save", async () => {
+  const app = await openSecurity({ [securityUpdate]: () => ({ needs_restart: true }) });
+  await app.press("label:Remove blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("^legacy-b");
+  await app.press("label:Add blocked rule");
+  await app.type("label:Blocked rule 2 pattern", "^sample-one");
+  await app.press("label:Add dangerous rule");
+  await app.type("label:Dangerous rule 1 pattern", "^sample-two");
+  await app.type("label:Dangerous rule 1 reason", "Sample confirmation");
+  await app.press("label:Add virtual key");
+  await app.type("label:Virtual key 1 alias", "sample-alias");
+  await app.type("label:Virtual key 1 secret name", "SAMPLE_KEY");
+  await app.press("label:Add leak pattern");
+  await app.type("label:Leak pattern 1 name", "Fixture");
+  await app.type("label:Leak pattern 1 pattern", "sample_[a-z]+");
+  for (const [bucket, label, value] of [
+    ["Read", "max requests", "21"], ["Write", "window seconds", "61"],
+    ["Dangerous", "burst allowance", "6"], ["Admin", "max requests", "11"],
+  ]) {
+    await app.clear(`label:${bucket} ${label}`);
+    await app.type(`label:${bucket} ${label}`, value);
+  }
+  await app.press("label:Add custom PII rule");
+  await app.type("label:Custom PII rule 1 name", "Fixture ID");
+  await app.type("label:Custom PII rule 1 pattern", "SAMPLE-[0-9]+");
+  await app.clear("label:Custom PII rule 1 placeholder");
+  await app.type("label:Custom PII rule 1 placeholder", "[FIXTURE]");
+  await app.press("label:Custom PII rule 1 severity");
+  await app.press("label:High");
+  await app.press("label:Custom PII rule 1 action");
+  await app.press("label:Warn");
+  await app.press("label:Enable phone detection");
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings saved. Restart the Gateway to apply all changes.");
+  const [{ idempotency_key, ...request }] = rpcParams(app, securityUpdate);
+  expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(rpcCalls(app, securityUpdate)).toBe(1);
+  const { revision, ...legacy } = initialSecurity;
+  expect(request).toEqual({ ...legacy, expected_revision: revision, builtin_pii: { phone: true },
+    shell_security: { enable_custom_patterns: true,
+      custom_blocked: [{ pattern: "^legacy-b", reason: "Keep this row" }, { pattern: "^sample-one" }],
+      custom_danger: [{ pattern: "^sample-two", reason: "Sample confirmation" }] },
+    secrets_protection: { virtual_keys: [{ alias: "sample-alias", secret_name: "SAMPLE_KEY" }],
+      custom_leak_patterns: [{ name: "Fixture", pattern: "sample_[a-z]+" }] },
+    custom_pii_rules: [{ name: "Fixture ID", pattern: "SAMPLE-[0-9]+", placeholder: "[FIXTURE]", severity: "high", action: "warn" }],
+    sandbox_rate_limit: { enabled: true, read: { ...rateBucket, max_requests: 21 },
+      write: { ...rateBucket, window_secs: 61 }, dangerous: { ...rateBucket, burst_allow: 6 }, admin: { ...rateBucket, max_requests: 11 } },
+  });
+});
+
+test("Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+  let outcome = "regex";
+  const app = await openSecurity({
+    [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
+      : outcome === "reloaded" ? { ...initialSecurity, revision: "rev-2", ssrf_max_redirects: 8 } : initialSecurity,
+    [securityUpdate]: () => {
+      if (outcome === "regex") return new FixtureRefusal("Invalid regex pattern(s): shell blocked rule 1", -32602);
+      if (outcome === "conflict") return new FixtureRefusal("Security settings changed since they were loaded", -32031);
+      outcome = "committed";
+      return { needs_restart: false };
+    },
+  });
+  expect(app.enabled("label:Save security settings")).toBe(false);
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "256");
+  await app.press("label:Save security settings");
+  await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "7");
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "9007199254740992");
+  await app.press("label:Save security settings");
+  await app.waitFor("Read window seconds must be a whole number from 0 to 9007199254740991.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "60");
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "[");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("[");
+  expect(app.value("label:Maximum redirects")).toBe("7");
+  outcome = "conflict";
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings changed since they were loaded");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("[");
+  outcome = "reloaded";
+  await app.press("label:Reload security settings and discard draft");
+  await app.waitUntil(() => app.value("label:Maximum redirects") === "8");
+  await app.press("label:Use all networks");
+  await app.press("label:Save security settings");
+  await app.press("label:Cancel access changes");
+  expect(rpcCalls(app, securityUpdate)).toBe(2);
+  await app.press("label:Save security settings");
+  await app.press("label:Confirm access changes");
+  await app.waitFor("Security settings saved. Reload to read the current settings.");
+  expect(rpcCalls(app, securityUpdate)).toBe(3);
+  expect(rpcParams(app, securityUpdate).at(-1)?.expected_revision).toBe("rev-2");
 });
 
 test("desktop Settings routes within its own sidebar", async () => {
