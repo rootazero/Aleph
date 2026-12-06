@@ -1,5 +1,7 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Radio, RadioGroup } from "nsh/base";
+import { PANEL_CONTROL, PANEL_FIELD } from "../shell/panelLook";
+import { modelSettingsCheck, modelSettingsIndicator, modelSettingsSave } from "../shell/ModelSettingsLayout";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type ModelRef = { provider: string; model: string };
@@ -46,7 +48,15 @@ export function createAgentOptions(sdk: PanelSdk) {
   };
 }
 
-export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinition; options: ReturnType<typeof createAgentOptions>; pending: () => boolean; beginWrite: () => boolean; endWrite: () => void; onConfirmed: (definition: AgentDefinition) => void }) {
+export function createAgentSettingsState(props: {
+  active: () => boolean;
+  sdk: PanelSdk;
+  definition: AgentDefinition;
+  options: ReturnType<typeof createAgentOptions>;
+  beginWrite: () => boolean;
+  endWrite: () => void;
+  onConfirmed: (definition: AgentDefinition) => void;
+}) {
   const { sdk, definition } = props;
   const name = signal(definition.name ?? "");
   const description = signal(definition.identity?.description ?? "");
@@ -61,9 +71,7 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
   const saving = signal(false);
   const status = signal<string | null>(null);
   const acknowledged = signal<{ patch: Patch; allowedUsersAppliedLive?: boolean } | null>(null);
-  let disposed = false;
-  cleanup(() => { disposed = true; });
-  const active = () => !disposed && sdk.active();
+  const active = () => props.active() && sdk.active();
   const modelChecked = (model: ModelRef | null) => {
     const current = selectedModel();
     return matchesModel(current === undefined ? baseline().model : current ?? undefined, model);
@@ -85,9 +93,7 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
         label: `${entry.display_name} / ${id}`,
       }))) : null);
       const available = roster.status === "fulfilled" ? roster.value : undefined;
-      principals.set(Array.isArray(available) ? [...available, ...(definition.allowed_users ?? [])
-        .filter((id) => !available.some((user) => user.user_id === id))
-        .map((id) => ({ user_id: id, display_name: id, status: "unknown" }))] : null);
+      principals.set(Array.isArray(available) ? available : null);
       loading.set(false);
     })();
     try { await optionsPromise; } finally { optionsPromise = null; }
@@ -107,10 +113,19 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
     return changes;
   }
 
-  async function confirmReadBack() {
+  function acceptDefinition(current: AgentDefinition) {
+    baseline.set(current);
+    name.set(current.name ?? "");
+    description.set(current.identity?.description ?? "");
+    emoji.set(current.identity?.emoji ?? "");
+    users.set(current.allowed_users ?? []);
+    selectedModel.set(undefined);
+  }
+
+  async function confirmReadBack(admitted = false) {
     if (saving()) return;
     const receipt = acknowledged();
-    if (!receipt) return;
+    if (!receipt || (!admitted && !props.beginWrite())) return;
     saving.set(true);
     try {
       const response = await sdk.invoke("agents.get", { id: definition.id }) as { definition?: AgentDefinition };
@@ -123,18 +138,20 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
         || (changes.identity?.emoji !== undefined && current.identity?.emoji !== changes.identity.emoji)
         || (changes.model !== undefined && !matchesModel(current.model, changes.model))
         || (changes.allowed_users && !sameUsers(current.allowed_users ?? [], changes.allowed_users))) throw new Error("Saved settings could not be confirmed");
-      const confirmed: AgentDefinition = { ...baseline(), ...current };
+      const confirmed: AgentDefinition = current;
       props.onConfirmed(confirmed);
-      baseline.set(confirmed);
+      acceptDefinition(confirmed);
       acknowledged.set(null);
-      name.set(confirmed.name ?? ""); description.set(confirmed.identity?.description ?? ""); emoji.set(confirmed.identity?.emoji ?? ""); users.set(confirmed.allowed_users ?? []); selectedModel.set(undefined);
       const messages = ["Agent settings saved."];
       if (changes.identity || changes.model !== undefined) messages.push("Restart the Gateway to apply identity and model changes.");
       if (changes.allowed_users) messages.push(receipt.allowedUsersAppliedLive ? "Agent access updated for new runs." : "Restart the Gateway to apply Agent access changes.");
       status.set(messages.join(" "));
     } catch {
       if (active()) status.set("Agent settings saved. Could not confirm the current values.");
-    } finally { if (active()) saving.set(false); }
+    } finally {
+      if (active()) saving.set(false);
+      if (!admitted) props.endWrite();
+    }
   }
 
   async function save() {
@@ -156,31 +173,37 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
     } catch (error) {
       if (active()) status.set(error instanceof RpcError && error.code === -32000 ? "Agent settings require administrator permission." : "Could not save Agent settings.");
     } finally { if (active()) saving.set(false); }
-    if (active() && acknowledged()) await confirmReadBack();
+    if (active() && acknowledged()) await confirmReadBack(true);
   }
 
   const locked = () => saving() || acknowledged() !== null;
   void loadOptions();
+  return { loadOptions, acceptDefinition, name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, saving, status, acknowledged, modelChecked, patch, save, confirmReadBack, locked };
+}
+
+export function AgentSettings(props: { state: ReturnType<typeof createAgentSettingsState>; pending: () => boolean }) {
+  const { name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, status, acknowledged, modelChecked, patch, save, confirmReadBack, locked } = props.state;
+  void props.state.loadOptions();
   return <Scroll class="flex-1" scrollbar>
     <View class="gap-3">
       <Text class="font-semibold text-foreground">Agent settings</Text>
       <Text class="text-foreground">Agent name</Text>
-      <Input accessibilityLabel="Agent name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
+      <Input class={PANEL_FIELD} accessibilityLabel="Agent name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
       <Text class="text-foreground">Emoji</Text>
-      <Input accessibilityLabel="Agent emoji" value={emoji()} onChange={({ value }) => emoji.set(value)} disabled={locked()} />
+      <Input class={PANEL_FIELD} accessibilityLabel="Agent emoji" value={emoji()} onChange={({ value }) => emoji.set(value)} disabled={locked()} />
       <Text class="text-foreground">Description</Text>
-      <Input accessibilityLabel="Agent description" value={description()} onChange={({ value }) => description.set(value)} disabled={locked()} />
+      <Input class={PANEL_FIELD} accessibilityLabel="Agent description" value={description()} onChange={({ value }) => description.set(value)} disabled={locked()} />
       <Text class="font-semibold text-foreground">Primary model</Text>
       <If when={baseline().model && !modelOptions()?.some((option) => matchesModel(baseline().model, option.reference))}>
         <Text class="text-muted-foreground">Unavailable model: {typeof baseline().model === "string" ? baseline().model as string : `${(baseline().model as ModelRef)?.provider} / ${(baseline().model as ModelRef)?.model}`}</Text>
       </If>
       <If when={modelOptions()} else={<Text class="text-muted-foreground">{loading() ? "Loading configured models…" : "Configured models are unavailable."}</Text>}>
         {(options) => <RadioGroup accessibilityLabel="Primary model" class="gap-2">
-          <Radio checked={modelChecked(null)} accessibilityLabel="System default model" onChange={({ checked }) => { if (checked) selectedModel.set(null); }} disabled={locked()}>
+          <Radio class={`${PANEL_CONTROL} flex-row items-center gap-2 checked:border-primary checked:bg-accent`} checked={modelChecked(null)} accessibilityLabel="System default model" onChange={({ checked }) => { if (checked) selectedModel.set(null); }} disabled={locked()}>
             <Text>System default</Text>
           </Radio>
           <Each of={options()} key={(option) => JSON.stringify(option.reference)}>
-            {(option) => <Radio checked={modelChecked(option().reference)} accessibilityLabel={option().label} onChange={({ checked }) => {
+            {(option) => <Radio class={`${PANEL_CONTROL} flex-row items-center gap-2 checked:border-primary checked:bg-accent`} checked={modelChecked(option().reference)} accessibilityLabel={option().label} onChange={({ checked }) => {
               if (checked) selectedModel.set(option().reference);
             }} disabled={locked()}><Text>{option().label}</Text></Radio>}
           </Each>
@@ -190,8 +213,10 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
       <If when={principals()} else={<Text class="text-muted-foreground">{loading() ? "Loading users…" : "User roster is unavailable."}</Text>}>
         {(roster) => <View class="gap-2">
           <If when={users().length === 0}><Text class="text-muted-foreground">All authenticated users</Text></If>
-          <Each of={roster()} key={(user) => user.user_id}>
-            {(user) => <Checkbox checked={users().includes(user().user_id)} disabled={locked() ||
+          <Each of={[...roster(), ...[...new Set([...(baseline().allowed_users ?? []), ...users()])]
+            .filter((id) => !roster().some((user) => user.user_id === id))
+            .map((id) => ({ user_id: id, display_name: id, status: "unknown" }))]} key={(user) => user.user_id}>
+            {(user) => <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={users().includes(user().user_id)} disabled={locked() ||
               (user().status !== "active" && !users().includes(user().user_id))}
               accessibilityLabel={user().display_name} onChange={({ checked }) => {
                 const id = user().user_id;
@@ -202,8 +227,8 @@ export function AgentSettings(props: { sdk: PanelSdk; definition: AgentDefinitio
       </If>
       <If when={status()}><Text class="text-foreground">{status()}</Text></If>
       <View class="flex-row gap-2">
-        <Button onPress={() => void save()} disabled={props.pending() || locked() || !Object.keys(patch()).length}><Text>Save Agent settings</Text></Button>
-        <If when={acknowledged()}><Button accessibilityLabel="Retry Agent settings confirmation" onPress={() => void confirmReadBack()}><Text>Retry Agent settings confirmation</Text></Button></If>
+        <Button class={modelSettingsSave} onPress={() => void save()} disabled={props.pending() || locked() || !Object.keys(patch()).length}><Text class="text-primary-foreground">Save Agent settings</Text></Button>
+        <If when={acknowledged()}><Button class={PANEL_CONTROL} accessibilityLabel="Retry Agent settings confirmation" disabled={props.pending() || props.state.saving()} onPress={() => void confirmReadBack()}><Text>Retry Agent settings confirmation</Text></Button></If>
       </View>
     </View>
   </Scroll>;
