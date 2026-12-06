@@ -11,7 +11,7 @@ import { GatewayChannels } from "./GatewayChannels";
 import { GatewayExecution } from "./GatewayExecution";
 import { GatewayGeneral, type GatewayGeneralState } from "./GatewayGeneral";
 import { LaunchAtLogin } from "./LaunchAtLogin";
-import { GatewayNetwork } from "./GatewayNetwork";
+import { GatewayNetwork, GatewayServiceConnection } from "./GatewayNetwork";
 import { GatewaySecurity } from "./GatewaySecurity";
 import { GatewayPolicies } from "./GatewayPolicies";
 import { GatewayGeneration } from "./GatewayGeneration";
@@ -19,7 +19,7 @@ import { GatewayReranking } from "./GatewayReranking";
 import { GatewaySearch } from "./GatewaySearch";
 import { GatewayMcp } from "./GatewayMcp";
 import { GatewayAcp } from "./GatewayAcp";
-import { GatewayWorkspaces } from "./GatewayWorkspaces";
+import { GatewayWorkspaces, type createWorkspaceEditor } from "./GatewayWorkspaces";
 import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
@@ -29,7 +29,7 @@ import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import { SettingsButton, SettingsGroup } from "./SettingsControls";
 import type { ReembedJob } from "./reembedJob";
-import type { PanelSdk } from "./sdk";
+import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
 import { SettingsAppearance } from "./SettingsAppearance";
 import type { LayoutSave, PanelView } from "./view";
@@ -68,6 +68,8 @@ export function Settings(props: {
   activeRecorder: () => string | null;
   onRecord: (id: string | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  gatewayConnection: () => ConnectionState;
+  workspaceEditor: ReturnType<typeof createWorkspaceEditor>;
   onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
   reembed: ReembedJob;
@@ -121,7 +123,7 @@ export function Settings(props: {
             {page?.[props.chinese() ? 2 : 1]}
           </Text>
         </If>
-        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior"].includes(props.section())}>
+        <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior", "network"].includes(props.section())}>
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
         </If>
         <If when={props.saveFailed()}>
@@ -152,11 +154,14 @@ export function Settings(props: {
         <If when={capabilities && shows("capability-groups")}>
           {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["group"]} title={props.chinese() ? "能力组" : "Capability groups"} />}
         </If>
+        <If when={shows("network")}>
+          {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
+        </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} onReconnect={props.onReconnect} chinese={props.chinese} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("workspaces")}>
-          {() => sdk && <GatewayWorkspaces sdk={sdk} chinese={props.chinese} density={() => props.prefs().density} />}
+          {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
