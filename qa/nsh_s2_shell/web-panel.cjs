@@ -2744,6 +2744,40 @@ async function run(fixturePath) {
         return;
       }
     }
+    if (fixture.preview_bookmarks && fixture.agent_files) {
+      const readEntry = (path) => new Promise((resolve, reject) => {
+        https.get(new URL(path, fixture.origin), { ca: fixture.certificate, timeout: 10000 }, (response) => {
+          response.resume();
+          response.on('end', () => resolve(response));
+          response.on('error', reject);
+        }).on('timeout', function () { this.destroy(new Error('Agent bookmark request timed out')); }).on('error', reject);
+      });
+      const escapes = 'team%2Fblue%20%26%22%23';
+      for (const [path, hash] of [
+        ['/agents/main', 'main/overview'],
+        ['/agents/main/retired-tab', 'main/overview'],
+        [`/agents/${escapes}/skills/`, `${escapes}/skills`],
+      ]) {
+        const entry = await readEntry(path);
+        assert.equal(entry.statusCode, 307, path);
+        assert.equal(entry.headers.location, `${PANEL_PATH}#/agents/${hash}`);
+        assert.equal(entry.headers['cache-control'], 'no-store');
+      }
+      const malformed = await readEntry('/agents/main%00/files');
+      assert.equal(malformed.statusCode, 404);
+      assert.equal(malformed.headers.location, undefined);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const legacy = new URL('/agents/main/files', fixture.origin);
+      const response = await page.goto(legacy.href);
+      assert.equal(response.status(), 200, `Agent bookmark returned HTTP ${response.status()}`);
+      assert.equal(response.request().redirectedFrom()?.url(), legacy.href);
+      await page.waitForURL('**/#/agents/main/files');
+      await page.getByLabel('Open file S5-QA.md', { exact: true }).click();
+      await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
+      step('legacy_agent_bookmark', { path: legacy.pathname, tab: 'files', narrowWidth: 390 });
+      report.ok = true;
+      return;
+    }
     if (fixture.preview_bookmarks && !fixture.gateway_logs) {
       const memoryPage = await context.newPage();
       const memoryFrames = recordRpcFrames(memoryPage, 'memory.listFacts');
