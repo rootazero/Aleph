@@ -156,7 +156,7 @@ export function Settings(props: {
           {() => sdk && <GatewayNetwork sdk={sdk} onReconnect={props.onReconnect} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("workspaces")}>
-          {() => sdk && <GatewayWorkspaces sdk={sdk} />}
+          {() => sdk && <GatewayWorkspaces sdk={sdk} chinese={props.chinese} density={() => props.prefs().density} />}
         </If>
         <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
