@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type WorkspaceFile = { filename: string; size_bytes: number };
+const FIXED_FILES = ["SOUL.md", "IDENTITY.md", "AGENTS.md", "TOOLS.md", "HEARTBEAT.md"] as const;
 
 export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
   const { sdk, agentId } = props;
@@ -46,8 +47,9 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
         missing_identity_files?: string[];
       };
       if (current === operation && sdk.active()) {
+        const present = new Set(result.files.map((file) => file.filename));
         files.set(result.files);
-        missing.set(result.missing_identity_files ?? []);
+        missing.set([...new Set([...(result.missing_identity_files ?? []), ...FIXED_FILES.filter((filename) => !present.has(filename))])]);
       }
     } catch (cause) {
       if (current === operation && sdk.active()) error.set(message(cause, "Could not list workspace files."));
