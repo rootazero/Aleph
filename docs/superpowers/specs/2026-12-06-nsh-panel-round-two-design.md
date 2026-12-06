@@ -1,8 +1,8 @@
 # Aleph NSH Panel 第二轮设计 / Aleph NSH Panel round-two design
 
-设计待确认。分支 `panel-nsh-round-two` 从 `673504549d` 创建。历史基点是 `4cc118298a232ae0f442c85806f3aec70f9b0106`。
+设计已确认。分支 `panel-nsh-round-two` 从 `673504549d` 创建。历史基点是 `4cc118298a232ae0f442c85806f3aec70f9b0106`。
 
-This design is proposed. Branch `panel-nsh-round-two` starts at `673504549d`. The historical reference is `4cc118298a232ae0f442c85806f3aec70f9b0106`.
+The design is approved. Branch `panel-nsh-round-two` starts at `673504549d`. The historical reference is `4cc118298a232ae0f442c85806f3aec70f9b0106`.
 
 ## 目标 / Intent
 
@@ -30,7 +30,7 @@ The inspector appears when the module has related detail. A compact window uses 
 
 | 方案 / Approach | 取舍 / Trade-off |
 | --- | --- |
-| 渐进迁移共享层，拟采用 / Incremental migration of shared components, proposed | 扩展 `panelLook.tsx` 的现有标题、子页签、控件和浮层惯例，按真实调用点收敛窗格、列表和状态提示。每批可独立验证并删除被替代的代码。 / Extend the established workspace, tabs, controls, and overlay conventions. Converge panes, lists, and states through actual callers, allowing each batch to be verified and its superseded code removed. |
+| 渐进迁移共享层，已采用 / Incremental migration of shared components, selected | 扩展 `panelLook.tsx` 的现有标题、子页签、控件和浮层惯例，按真实调用点收敛窗格、列表和状态提示。每批可独立验证并删除被替代的代码。 / Extend the established workspace, tabs, controls, and overlay conventions. Converge panes, lists, and states through actual callers, allowing each batch to be verified and its superseded code removed. |
 | 统一替换主题令牌 / Theme-token sweep | 能快速对齐色彩，仍需后续处理页签结构、详情面板和缺少的功能入口。 / Aligns color quickly. Tab structure, inspectors, and missing workflow entry points require a second pass. |
 | 一次重搭 NSH 页面 / Rebuild the NSH pages together | 能一次发布完整布局，扩大对焦点、路由、流式会话和模块生命周期的回归面。 / Publishes a coherent layout in one pass and expands regression exposure across focus, routing, streaming chat, and module lifecycles. |
 
