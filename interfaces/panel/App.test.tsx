@@ -1230,6 +1230,42 @@ test("desktop Settings routes within its own sidebar", async () => {
   expect(app.shows("label:Search settings")).toBe(false);
 });
 
+test("Security edits typed rules and rate limits through the Core save and readback", async () => {
+  const lane = { max_requests: 0, window_secs: 60, burst_allow: 0 };
+  const initial = {
+    network_access: "localhost", ssrf_enabled: true, ssrf_allow_private_network: false,
+    ssrf_max_redirects: 5, ssrf_allowed_hosts: [], ssrf_blocked_hosts: [],
+    shell_security: { enable_custom_patterns: false }, custom_pii_rules: [],
+    secrets_protection: { virtual_keys: [{ alias: "release", secret_name: "release-key" }] },
+    sandbox_rate_limit: { enabled: true, read: lane, write: lane, dangerous: lane, admin: lane },
+  };
+  let current = initial;
+  const app = await openPanel({ host: { handlers: gateway({
+    "security_config.get": () => current,
+    "security_config.update": (params) => {
+      const { idempotency_key, ...config } = params as typeof initial & { idempotency_key: string };
+      expect(idempotency_key).toBeTruthy();
+      current = config;
+      return { needs_restart: false };
+    },
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("label:Enable custom shell rules");
+  await app.press("label:Enable custom shell rules");
+  await app.press("label:Add Blocked shell rule");
+  await app.type("label:Blocked shell rule 1 Pattern", "fixture-command");
+  await app.type("label:Read Maximum requests", "5");
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings saved.");
+  expect(rpcCalls(app, "security_config.get")).toBe(2);
+  expect(current.shell_security).toEqual({ enable_custom_patterns: true, custom_blocked: [{ pattern: "fixture-command" }] });
+  expect(current.sandbox_rate_limit.read).toEqual({ ...lane, max_requests: 5 });
+  expect(current.secrets_protection).toEqual(initial.secrets_protection);
+});
+
 test("settings general renders native autostart receipts independently of Gateway", async () => {
   let status: unknown = { status: "disabled" };
   let finishSet!: (receipt: unknown) => void;

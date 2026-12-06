@@ -914,12 +914,13 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   await page.goto(`${origin}${PANEL_PATH}#/dashboard/subagents`);
   await page.getByText('No subagents in visible sessions.', { exact: true }).waitFor();
   await page.goto(`${origin}${PANEL_PATH}#/dashboard/trace`);
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.getByLabel('Trace task ID', { exact: true }).waitFor();
   assert.equal(await page.getByText('No subagents in visible sessions.', { exact: true }).count(), 0);
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform,
-    coldRoute: true, history: true, routeReload: true, subagentDeepLink: true,
-    unimplementedRoutesFallBack: ['trace'] });
+    coldRoute: true, history: true, routeReload: true, subagentDeepLink: true, traceDeepLink: true });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390, preview = false) {
@@ -2248,12 +2249,45 @@ async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifySecuritySettings(page, frames, step, shot) {
+  const pattern = '^aleph-round-two-fixture$';
+  const rate = 57;
+  const field = page.getByRole('textbox', { name: 'Read Maximum requests', exact: true });
+  await openSettingsBookmark(page, 'security', field, { open: false });
+  const before = frames.at(-1)?.response.result;
+  const writeStart = frames.length;
+  assert.ok(before, 'Expected a Security read before editing');
+  await page.getByRole('button', { name: 'Enable custom shell rules', exact: true }).click();
+  await page.getByRole('button', { name: 'Add Blocked shell rule', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Blocked shell rule 1 Pattern', exact: true }).fill(pattern);
+  await field.fill(String(rate));
+  await page.getByRole('button', { name: 'Save security settings', exact: true }).click();
+  await page.getByText(/^Security settings saved\./).waitFor();
+  const observed = frames.slice(writeStart);
+  assert.deepEqual(observed.map(({ request }) => request.method), [
+    'security_config.update', 'security_config.get',
+  ]);
+  const saved = observed[1].response.result;
+  assert.equal(saved.shell_security.enable_custom_patterns, true);
+  assert.deepEqual(saved.shell_security.custom_blocked, [{ pattern }]);
+  assert.equal(saved.sandbox_rate_limit.read.max_requests, rate);
+  assert.equal(saved.network_access, before.network_access);
+  assert.deepEqual(saved.secrets_protection, before.secrets_protection);
+  await page.screenshot({ path: shot('security-typed-settings') });
+  step('security_settings', { pattern, rate, width: page.viewportSize().width });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'sessions', 'Open session history', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'sessions', 'Next session history page', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('21 sessions', { exact: true }).waitFor();
+  // Each visit to the bookmark loads the first page. Continue from the last visit.
+  assert.ok(frames.length > 0);
+  for (const { request } of frames) assert.deepEqual(request.params, { limit: 20, offset: 0 });
+  frames.splice(0, frames.length - 1);
   assert.equal(frames[0].response.result.sessions.length, 20);
   await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
   await page.getByText('agent:main:main:s100', { exact: true }).waitFor();
@@ -2554,6 +2588,7 @@ async function run(fixturePath) {
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
+    const securitySettingsFrames = fixture.security_settings ? recordRpcFrames(page, 'security_config.') : null;
     const skillSettingsFrames = fixture.skill_settings
       ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
@@ -3028,6 +3063,11 @@ async function run(fixturePath) {
     ]) {
       if (!frames) continue;
       await verify(page, frames, step, shot);
+      await page.goto(settingsLanding);
+      await waitForSettingsLanding();
+    }
+    if (securitySettingsFrames) {
+      await verifySecuritySettings(page, securitySettingsFrames, step, shot);
       await page.goto(settingsLanding);
       await waitForSettingsLanding();
     }
