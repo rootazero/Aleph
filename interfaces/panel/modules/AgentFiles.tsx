@@ -124,6 +124,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
             </Each>
           </View>
         </If>
+        <If when={error()}><Button disabled={loading()} onPress={() => void list()}><Text>Retry workspace files</Text></Button></If>
         <List
           each={files() ?? []}
           keyExtractor={(file) => file.filename}

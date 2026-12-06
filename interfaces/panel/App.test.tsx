@@ -43,7 +43,7 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
-  constructor(readonly message: string) {}
+  constructor(readonly message: string, readonly code = -32000) {}
 }
 
 function gateway(answers: Answers = {}) {
@@ -69,7 +69,7 @@ function gateway(answers: Answers = {}) {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       const result = await answer(call.params);
-      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      if (result instanceof FixtureRefusal) return { error: { code: result.code, message: result.message } };
       return { result };
     },
   };
@@ -5158,6 +5158,8 @@ test("Agent detail pages reuse workspace options and leave Files with only the s
   }
   await app.press("label:Open agent Release reviewer");
   await app.waitFor("label:Fixture / model");
+  const texts = app.texts();
+  expect(texts.slice(texts.indexOf("Delete Agent") + 1, texts.indexOf("Agent sessions"))).toEqual(["Overview", "Files", "Skills", "Channels", "Teams"]);
   await app.press("label:Agent workspace files");
   await app.waitFor("Create HEARTBEAT.md");
   const before = ["agents.get", "providers.catalog", "users.list", "agents.files.list", "agents.files.get"]
@@ -5225,7 +5227,7 @@ test("Agent settings confirms an acknowledged write after leaving Overview witho
   } finally { release(); await save; }
 });
 
-test("Agent settings releases the workspace write lease after its Agent is unmounted", async () => {
+test("Agent settings keeps the workspace lease through origin confirmation after switching Agents", async () => {
   let release!: () => void;
   const held = new Promise<void>((resolve) => { release = resolve; });
   const fixture = agentReconciliationFixture({
@@ -5241,6 +5243,7 @@ test("Agent settings releases the workspace write lease after its Agent is unmou
     await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
     const selection = app.press("label:Open agent Main Agent");
     await app.waitUntil(() => app.accessibility("label:Open agent Main Agent")?.selected === true);
+    expect(app.enabled("label:Change default agent")).toBe(false);
     release();
     await Promise.all([save, selection]);
     await app.type("label:Agent name", "New draft");
@@ -5248,6 +5251,236 @@ test("Agent settings releases the workspace write lease after its Agent is unmou
     expect(app.shows("Retired draft")).toBe(false);
     expect(rpcCalls(app, "agents.update")).toBe(1);
   } finally { release(); await save; }
+});
+
+for (const compact of [false, true]) test(`Agent settings workspace confirms origin after ${compact ? "compact Back" : "Agent switch"} and preserves retry`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let saved = false;
+  let failed = false;
+  let savedName = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      const id = (params as { id: string }).id;
+      if (saved && id === "quality" && !failed) { failed = true; return new FixtureRefusal("read back unavailable"); }
+      return { definition: { id, name: id === "quality" ? saved ? savedName : "Release reviewer" : "Main Agent" }, file_count: 0 };
+    },
+    "agents.update": async (params) => { await held; savedName = (params as { patch: { name: string } }).patch.name; saved = true; return { success: true }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  }, compact ? 390 : 1200);
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " draft");
+  const save = app.press("Save Agent settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    const leave = app.press(compact ? "All agents" : "label:Open agent Main Agent");
+    await app.waitFor(compact ? "label:Agent directory" : "Workspace files · 0");
+    const reopen = app.press("label:Open agent Release reviewer");
+    await app.waitFor("label:Agent name");
+    expect(app.enabled("Save Agent settings")).toBe(false);
+    release(); await Promise.all([save, leave, reopen]);
+    await app.waitFor("Agent settings saved. Could not confirm the current values.");
+    await app.waitUntil(() => app.enabled("Retry Agent settings confirmation"));
+    await app.press("Retry Agent settings confirmation");
+    await app.waitFor("Agent settings saved.");
+    if (compact) await app.press("All agents");
+    expect(app.shows("label:Open agent Release reviewer draft")).toBe(true);
+    if (compact) await app.press("label:Open agent Release reviewer draft");
+    expect(app.value("label:Agent name")).toBe("Release reviewer draft");
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await save; }
+});
+
+for (const first of ["retry", "directory"] as const) test(`Agent settings and directory admit only one operation with ${first} first`, async () => {
+  let fail = false;
+  let hold = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let savedName = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.get": async (params) => {
+      if (fail) { fail = false; return new FixtureRefusal("read unavailable"); }
+      if (hold) await held;
+      return { definition: { id: (params as { id: string }).id, name: savedName }, file_count: 0 };
+    },
+    "agents.update": (params) => { savedName = (params as { patch: { name: string } }).patch.name; fail = true; return { success: true }; },
+    "agents.set_default": async () => { await held; fixture.setRows(fixture.rows().map((row) => ({ ...row, is_default: row.id === "quality" }))); return { success: true }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " updated"); await app.press("Save Agent settings");
+  await app.waitFor("Retry Agent settings confirmation");
+  let operation: Promise<void> | undefined;
+  try {
+    if (first === "retry") {
+      hold = true;
+      operation = app.press("Retry Agent settings confirmation");
+      await app.waitUntil(() => rpcCalls(app, "agents.get") >= 4);
+      expect(app.enabled("label:Change default agent")).toBe(false);
+      expect(rpcCalls(app, "agents.set_default")).toBe(0);
+    } else {
+      await app.press("label:Change default agent");
+      operation = app.press("label:Set Release reviewer as default");
+      await app.waitUntil(() => rpcCalls(app, "agents.set_default") === 1);
+      expect(app.enabled("Retry Agent settings confirmation")).toBe(false);
+    }
+    release(); await operation;
+    expect(app.shows("Default update unconfirmed. Refresh the directory before retrying.")).toBe(false);
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await operation; }
+});
+
+test("Agent detail pages recover Files after deterministic four slot admission failure", async () => {
+  // Model Desktop's admission ledger independently of headless host dispatch.
+  // Accepted option/skill slots remain occupied until the fixture releases them.
+  let occupied = 0;
+  let detailHold = false;
+  function slot(value: unknown) { occupied++; expect(occupied <= 4).toBe(true); return value; }
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      const result = { definition: { id: (params as { id: string }).id }, file_count: 0 };
+      return detailHold ? slot(result) : result;
+    },
+    "providers.catalog": () => slot({ items: [] }), "users.list": () => slot({ users: [] }),
+    "skills.status": () => slot({ catalog: "ready", skills: [] }),
+    "agents.files.list": () => occupied >= 4 ? new FixtureRefusal("the ordinary RPC queue is full", -32090) : { files: [{ filename: "SOUL.md", size_bytes: 7 }] },
+  });
+  const app = await fixture.open();
+  await app.waitFor("System default");
+  expect(occupied).toBe(2);
+  detailHold = true;
+  await app.press("label:Agent skills");
+  expect(occupied).toBe(4);
+  await app.press("label:Agent workspace files");
+  await app.waitFor("Retry workspace files");
+  expect(app.shows("Could not list workspace files.")).toBe(true);
+  expect(rpcCalls(app, "agents.files.list")).toBe(1);
+  occupied = 0;
+  await app.press("Retry workspace files");
+  await app.waitFor("label:Open file SOUL.md");
+  expect(rpcCalls(app, "agents.files.list")).toBe(2);
+});
+
+test("Agent settings discards a removed owner's receipt before recreating its ID", async () => {
+  let failRead = false;
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      if (failRead) { failRead = false; return new FixtureRefusal("confirmation unavailable"); }
+      const id = (params as { id: string }).id;
+      return { definition: { id, name: fixture.rows().find((row) => row.id === id)?.name }, file_count: 0 };
+    },
+    "agents.update": () => { failRead = true; return { success: true }; },
+    "agents.delete": () => { fixture.setRows(fixture.rows().filter((row) => row.id !== "quality")); return { success: true }; },
+    "agents.create": () => { fixture.setRows([...fixture.rows(), { id: "quality", name: "Fresh quality", is_default: false }]); return { success: true, id: "quality" }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " stale draft"); await app.press("Save Agent settings");
+  await app.waitFor("Retry Agent settings confirmation");
+  await app.press("Delete Agent"); await app.press("Confirm deletion");
+  await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+  await app.press("New Agent"); await app.type("label:New Agent ID", "quality"); await app.press("Create Agent");
+  await app.waitFor("label:Open agent Fresh quality");
+  expect(app.value("label:Agent name")).toBe("Fresh quality");
+  expect(app.shows("Retry Agent settings confirmation")).toBe(false);
+});
+
+test("Agent detail pages discard delayed Teams data from a withdrawn connection", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({ "agents.teams": () => held });
+  const app = await fixture.open();
+  const teams = app.press("label:Agent teams");
+  let disconnect: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.teams") === 1);
+    disconnect = app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected" });
+    await app.waitFor("Disconnected from Aleph");
+    release({ teams: [{ id: "stale", name: "Withdrawn team", status: "active", leader_id: "main", member_count: 2 }] });
+    await Promise.all([teams, disconnect]);
+    await app.host.send("aleph.connection", CONNECTED);
+    await app.press("label:Open Agents");
+    await app.waitFor("Save Agent settings");
+    expect(app.shows("Withdrawn team")).toBe(false);
+  } finally { release({ teams: [] }); await Promise.all([teams, disconnect]); }
+});
+
+test("Agent settings derives unknown principals from the current confirmed definition", async () => {
+  let name = "Main Agent";
+  let users: string[] = [];
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name,
+      ...(users.length ? { allowed_users: users } : {}) }, file_count: 0 }),
+    "agents.update": (params) => {
+      const patch = (params as { patch: { name?: string; allowed_users?: string[] } }).patch;
+      if (patch.name) { name = patch.name; users = ["new-unknown"]; }
+      if (patch.allowed_users) users = patch.allowed_users;
+      return { success: true };
+    },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.type("label:Agent name", " updated"); await app.press("Save Agent settings");
+  await app.waitFor("label:new-unknown");
+  await app.press("label:new-unknown"); await app.press("Save Agent settings");
+  await app.waitFor("All authenticated users");
+  expect(app.shows("label:new-unknown")).toBe(false);
+  expect(rpcCalls(app, "users.list")).toBe(1);
+});
+
+test("Agent settings retry preserves unrelated roster reads and fences only changed identity", async () => {
+  let fail = false;
+  let hold = false;
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let name = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => hold ? held : { agents: fixture.rows() },
+    "agents.get": (params) => {
+      if (fail) { fail = false; return new FixtureRefusal("retry required"); }
+      return { definition: { id: (params as { id: string }).id, name }, file_count: 0 };
+    },
+    "agents.update": (params) => { name = (params as { patch: { name: string } }).patch.name; fail = true; return { success: true }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " confirmed"); await app.press("Save Agent settings");
+  hold = true;
+  const refresh = app.press("label:Refresh agents");
+  let retry: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    retry = app.press("Retry Agent settings confirmation");
+    await app.waitFor("Agent settings saved.");
+    release({ agents: fixture.rows().map((row) => row.id === "main" ? { ...row, name: "Unrelated refreshed main" } : row) });
+    await Promise.all([refresh, retry]);
+    await app.waitFor("label:Open agent Unrelated refreshed main");
+    expect(app.shows("label:Open agent Release reviewer confirmed")).toBe(true);
+  } finally { release({ agents: fixture.rows() }); await Promise.all([refresh, retry]); }
+});
+
+test("Agent settings clears model and users from the complete Core definition", async () => {
+  let cleared = false;
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id,
+      ...(cleared ? {} : { model: { provider: "fixture", model: "model" }, allowed_users: ["owner"] }) }, file_count: 0 }),
+    "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
+    "users.list": () => ({ users: [{ user_id: "owner", display_name: "Owner", status: "active" }] }),
+    "agents.update": () => { cleared = true; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.waitFor("label:Fixture / model");
+  await app.press("label:System default model");
+  await app.press("label:Owner");
+  await app.press("Save Agent settings");
+  await app.waitFor("All authenticated users");
+  expect(app.accessibility("label:System default model")?.selected).toBe(true);
+  expect(app.accessibility("label:Owner")?.selected).toBe(false);
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "main", patch: { model: null, allowed_users: [] } }]);
 });
 
 test("Agent settings update only edited fields and confirm them through Core", async () => {
