@@ -221,7 +221,7 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       // An older transient failure cannot erase a settings transaction admitted
       // after this read. Authorization refusals still clear the visible roster.
       const settingsAdvanced = [...definitionRevision].some(([id, revision]) => revision !== (revisions.get(id) ?? 0));
-      if (settingsAdvanced && !(cause instanceof RpcError && cause.code === -32000)) return;
+      if (settingsAdvanced && !(cause instanceof RpcError && (cause.code === -32000 || cause.code === -32008))) return;
       agents.set(null); defaultAgent.set(null); selected.set(null); compactDetail.set(false);
       detailRead++; detail.set(null); detailFailed.set(false); bindings.set(null); category.set("All"); page.set("overview"); defaultMenu.set(false); linkError.set(null); failed.set(true);
     } finally { if (read === rosterRead && active()) loading.set(false); }
