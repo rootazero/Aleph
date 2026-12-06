@@ -2267,24 +2267,45 @@ async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyMemorySettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings', {
-    reload: legacyWidth !== undefined, legacyWidth,
+async function verifyMemorySettings(page, frames, capabilityFrames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'memory', 'Save memory settings', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  await page.getByText('Memory is configured off.', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
-  await page.getByText('Memory configuration saved. Restart the Gateway to apply it.', { exact: true }).waitFor();
-  await page.getByText('Memory is configured on.', { exact: true }).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), [
-    'memory_config.summary', 'memory_config.update', 'memory_config.summary',
-  ]);
-  assert.deepEqual(frames[0].response.result, { enabled: false });
-  assert.deepEqual(frames[1].request.params, { enabled: true });
-  assert.deepEqual(frames[2].response.result, { enabled: true });
+  await page.getByText('sqlite-vec', { exact: true }).waitFor();
+  const activation = page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true });
+  await activation.waitFor().catch(async (error) => {
+    await page.screenshot({ path: shot('memory-settings-failure') });
+    const observed = capabilityFrames.map(({ request, response }) => ({
+      method: request.method, error: response.error, memory: response.result?.items?.find((item) => item.kind === 'memory'),
+    }));
+    throw new Error(`Memory activation unavailable: ${JSON.stringify(observed)}`, { cause: error });
+  });
+  assert.equal(await activation.isChecked(), false);
+  await activation.click();
+  await page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true, checked: true }).waitFor();
+  const threshold = page.getByRole('textbox', { name: 'Compression turn threshold', exact: true });
+  const interval = page.getByRole('textbox', { name: 'Compression interval in seconds', exact: true });
+  assert.ok((await threshold.boundingBox()).y < (await interval.boundingBox()).y, 'narrow form should stack compression fields');
   await page.screenshot({ path: shot('memory-settings-narrow') });
-  step('memory_settings', { savedEnabled: true, ...viewport, route });
+  await threshold.fill('23');
+  const save = page.getByRole('button', { name: 'Save memory settings', exact: true });
+  const started = performance.now();
+  await save.click();
+  await page.getByText('Memory settings saved.', { exact: true }).waitFor();
+  const saveMilliseconds = performance.now() - started;
+  const writes = frames.filter(({ request }) => request.method === 'memory_config.update');
+  assert.deepEqual(writes.map(({ request }) => request.params), [{ compression: { turn_threshold: 23 } }]);
+  assert.equal(frames.at(-1).request.method, 'memory_config.get');
+  assert.equal(frames.at(-1).response.result.compression.turn_threshold, 23);
+  step('memory_settings', { savedEnabled: true, threshold: 23, saveMilliseconds, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
+  await threshold.scrollIntoViewIfNeeded();
+  const first = await threshold.boundingBox();
+  const second = await interval.boundingBox();
+  assert.equal(first.y, second.y, 'wide form should place compression fields side by side');
+  assert.ok(first.x < second.x);
+  await page.screenshot({ path: shot('memory-settings-wide') });
 }
 
 async function verifyGatewayLogs(page, frames, requests, step, shot) {
@@ -2427,6 +2448,9 @@ async function run(fixturePath) {
     const skillSettingsFrames = fixture.skill_settings
       ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
+    const memoryCapabilityFrames = fixture.memory_settings ? recordRpcFrames(page, 'capabilities.settings.') : null;
+    const verifyMemory = (page, frames, step, shot, width) =>
+      verifyMemorySettings(page, frames, memoryCapabilityFrames, step, shot, width);
     const sessionHistoryFrames = fixture.session_history ? recordRpcFrames(page, 'memory.sessions.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
@@ -2562,7 +2586,7 @@ async function run(fixturePath) {
       const settingsCases = [
         [providerSettingsFrames, verifyProviderSettings], [embeddingSettingsFrames, verifyEmbeddingSettings],
         [executionSettingsFrames, verifyExecutionSettings], [skillSettingsFrames, verifySkillSettings],
-        [memorySettingsFrames, verifyMemorySettings],
+        [memorySettingsFrames, verifyMemory],
       ].filter(([frames]) => frames);
       for (const [frames, verify] of settingsCases) {
         await verify(page, frames, step, shot, width);
@@ -2874,7 +2898,7 @@ async function run(fixturePath) {
       [embeddingSettingsFrames, verifyEmbeddingSettings],
       [executionSettingsFrames, verifyExecutionSettings],
       [skillSettingsFrames, verifySkillSettings],
-      [memorySettingsFrames, verifyMemorySettings],
+      [memorySettingsFrames, verifyMemory],
     ]) {
       if (!frames) continue;
       await verify(page, frames, step, shot);
@@ -2957,6 +2981,41 @@ async function run(fixturePath) {
       assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
       await page.screenshot({ path: shot('gateway-logs-denied') });
       step('gateway_logs_member_denied', { width, changedSubject: true, code: -32000 });
+    }
+    if (fixture.memory_settings) {
+      const beforeConfig = memorySettingsFrames.length;
+      const beforeActivation = memoryCapabilityFrames.length;
+      await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.memory_member_ticket);
+      await page.getByText('Pair with ticket').click();
+      await page.getByLabel('Open Overview', { exact: true }).waitFor();
+      await page.goto(`${fixture.origin}/v1/panel/#/settings/memory`);
+      await page.getByText('Memory settings require administrator permission.', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Retry capability settings', exact: true }).waitFor();
+      for (const [frames, before, method] of [
+        [memorySettingsFrames, beforeConfig, 'memory_config.get'],
+        [memoryCapabilityFrames, beforeActivation, 'capabilities.settings.list'],
+      ]) {
+        const reply = frames.slice(before).find(({ request }) => request.method === method)?.response;
+        assert.equal(reply?.error?.code, -32000, method);
+        assert.equal(reply?.result, undefined, method);
+      }
+      assert.equal(await page.getByRole('checkbox', { name: 'Memory and Nebula', exact: true }).count(), 0);
+      const diagnostics = [
+        ['memory.retrieve_with_trace', 'Run retrieval trace', { query: 'scoped memory fixture', limit: 10 }],
+        ['dreaming.list_insights', 'Dream Insights', { limit: 20, agent_id: 'main' }],
+        ['memory.list_corrections', 'Corrections', { limit: 25, include_distilled: true }],
+      ].map(([method, action, request]) => ({ method, action, request, frames: recordRpcFrames(page, method) }));
+      await page.reload();
+      await page.getByRole('button', { name: 'Retrieval Debug', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Memory retrieval query', exact: true }).fill(diagnostics[0].request.query);
+      for (const { method, action, request, frames } of diagnostics) {
+        await page.getByRole('button', { name: action, exact: true }).click();
+        for (let attempt = 0; attempt < 50 && !frames.length; attempt++) await page.waitForTimeout(100);
+        assert.deepEqual(frames[0]?.request.params, request, method);
+        assert.notEqual(frames[0]?.response.error?.code, -32601, method);
+        assert.notEqual(frames[0]?.response.error?.code, -32000, method);
+      }
+      step('memory_settings_member_denied', { code: -32000, diagnosticsInvoked: 3 });
     }
     if (attachmentAddress) {
       const memberPage = await context.newPage();

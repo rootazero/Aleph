@@ -30,6 +30,10 @@ An opaque revision accompanies each item. A client submits the last observed rev
 
 每个条目附带不透明的修订号。客户端切换时一并提交最近看到的修订号。遇到冲突后刷新，由操作员核对当前设置。回执区分已应用、需要重启、应用失败和无变更。`configured_enabled` 表示持久化意图，`effective_enabled`、`runtime_state` 和 `blocked_reason` 反映观测到的运行时准入。
 
+ACP Harnesses uses `acp:native` for the global switch and `acp.set_enabled` for an individual harness when the manager is mounted. `acp.presets_meta` can return the preset directory even when ACP is off. Desktop IPC and Web use the same admin authorization. The v1 write idempotency contract covers both `acp.set_enabled` and `capabilities.settings.set`. [ACP Settings](../../interfaces/panel/shell/GatewayAcp.tsx) · [Gateway handlers](../../src/gateway/handlers/acp_config.rs)
+
+ACP 适配器页使用 `acp:native` 切换全局设置。管理器已挂载时，`acp.set_enabled` 单独启停适配器。ACP 关闭时仍可通过 `acp.presets_meta` 读取预设目录。桌面 IPC 与 Web 共用管理员授权。`acp.set_enabled` 和 `capabilities.settings.set` 均遵循 v1 写入幂等契约。
+
 The same scope and activation rules govern slash suggestions and dispatch. `/mcp:<server-id>` lists the visible tools offered by that server. An operator can choose a listed tool explicitly. `/cron` and `/loop` resolve through the built-in catalog. Use the row’s canonical ID for a TOML entry, for example `"builtin:cron_manage" = false` under `[commands.builtin_enabled]` for `/cron`.
 
 斜杠建议和分流应用同一套作用域与启停规则。`/mcp:<server-id>` 列出该服务可见的工具，操作员可以显式选择工具。`/cron` 与 `/loop` 经内置命令目录解析。TOML 使用条目的 canonical ID，例如在 `[commands.builtin_enabled]` 下用 `"builtin:cron_manage" = false` 禁用 `/cron`。

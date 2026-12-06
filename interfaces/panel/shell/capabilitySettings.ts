@@ -1,3 +1,4 @@
+import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { RpcError, type PanelSdk } from "./sdk";
 
 export type CapabilitySetting = {
@@ -47,7 +48,9 @@ function isCapabilitySetting(value: unknown): value is CapabilitySetting {
 export async function setCapabilitySetting(
   sdk: PanelSdk, item: CapabilitySetting, enabled: boolean,
 ): Promise<CapabilitySettingReceipt> {
-  const result = await sdk.invoke("capabilities.settings.set", { id: item.id, enabled, revision: item.revision }) as unknown;
+  const result = await sdk.invoke("capabilities.settings.set", {
+    id: item.id, enabled, revision: item.revision, idempotency_key: newIdempotencyKey(),
+  }) as unknown;
   const outcomes = ["applied", "restart_required", "apply_failed", "unchanged"];
   if (!isRecord(result) || !isCapabilitySetting(result.item) || result.item.id !== item.id ||
     typeof result.outcome !== "string" || !outcomes.includes(result.outcome) ||

@@ -20,6 +20,7 @@ const headings = {
   generation: [["Generation Providers", "生成提供商"], ["Configure generation model providers", "配置生成模型提供商"]],
   reranking: [["Reranking Providers", "重排序提供商"], ["Configure reranking providers", "配置重排序提供商"]],
   embedding: [["Embedding Providers", "嵌入提供商"], ["Configure embedding model providers", "配置嵌入模型提供商"]],
+  acp: [["ACP Harnesses", "ACP 适配器"], ["Configure external agent CLIs", "配置外部 Agent CLI"]],
 } as const satisfies Record<string, readonly [Localized, Localized]>;
 
 export function ModelSettingsLayout(props: ModelSettingsPresentation & {
