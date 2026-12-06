@@ -2069,7 +2069,8 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function measureExecutionReads(page, frames, field) {
+async function measureExecutionReads(page, frames, field, manual) {
+  await page.setViewportSize({ width: 390, height: 844 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const execution = new URL('#/settings/execution', entry);
   const configure = page.getByRole('button', { name: 'Configure execution limits', exact: true });
@@ -2077,14 +2078,18 @@ async function measureExecutionReads(page, frames, field) {
   for (let trial = 0; trial < 35; trial += 1) {
     await page.goto(entry.href);
     await page.getByLabel('Settings overview', { exact: true }).waitFor();
+    // Let the overview settle before timing navigation. Rapid route loops can overlap host work.
+    await page.waitForTimeout(1000);
     const frameStart = frames.length;
     const routeStart = performance.now();
     await page.goto(execution.href);
-    await field.or(configure).waitFor();
-    const manual = await configure.isVisible();
+    if (manual) await configure.waitFor();
     const actionStart = manual ? performance.now() : routeStart;
     if (manual) await configure.click();
-    await field.waitFor();
+    await field.waitFor().catch((error) => {
+      const methods = frames.slice(frameStart).map(({ request, response }) => [request.method, response.error?.code]);
+      throw new Error(`Execution measurement trial ${trial + 1} at ${page.url()}, RPCs ${JSON.stringify(methods)}`, { cause: error });
+    });
     const result = frames.at(-1)?.response.result;
     assert.equal(await field.inputValue(), String(result?.default_timeout_secs));
     const displayed = performance.now();
@@ -2129,7 +2134,7 @@ async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
   await page.screenshot({ path: shot('execution-settings-narrow') });
   step('execution_settings', { timeout, ...viewport, impact: observed[1].response.result.reload_impact.kind, route });
   if (process.env.ALEPH_QA_EXECUTION_READ_SAMPLES === '1') {
-    step('execution_read_measurement', await measureExecutionReads(page, frames, field));
+    step('execution_read_measurement', await measureExecutionReads(page, frames, field, manual));
   }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
