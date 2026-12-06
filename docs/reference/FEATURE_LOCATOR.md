@@ -96,6 +96,10 @@ canonical Tool registry 为操作员发布 `capability_group`。Gateway `tools.i
 
 `src/config/capability_groups.rs` 定义持久化的 `capability_groups`。组内成员按 `native_enabled && group_enabled` 计算有效状态。`src/capability/group.rs` 在配置提交边界向成员提交变更，并保留各成员最近一次回执。Terminal 保持 Cold，直至通过授权的 Spawn 到达，停止走已有 companion 清理逻辑。Memory 启用后启动派生运行时，停止时先关闭派生工作准入，再排空已准入工作。原始会话存储与 Markdown 归档沿用自己的路径。变更归属前，在当前组内停止成员并等待清理确认。Terminal 和 Memory 继续持有各自的租约、代际与授权。 [运行契约与操作顺序](ARCHITECTURE.md#capability-group-composition--能力组编排)
 
+The shared NSH capability groups page reads Core’s flattened member details and refreshes them on `capability.group.changed`. It saves group enablement through a revision-bound write. [Group settings](../../interfaces/panel/shell/CapabilityGroupsSettings.tsx) · [Shared rows](../../interfaces/panel/shell/SettingsRows.tsx) · [Core group projection](../../src/capability/group.rs) · [Protocol](../../shared/protocol/src/capability_settings.rs)
+
+共享 NSH 能力组页面读取 Core 展平的成员明细，在收到 `capability.group.changed` 后刷新，并通过携带修订号的操作保存组开关。 [能力组设置](../../interfaces/panel/shell/CapabilityGroupsSettings.tsx) · [共享设置行](../../interfaces/panel/shell/SettingsRows.tsx) · [Core 能力组投影](../../src/capability/group.rs) · [协议](../../shared/protocol/src/capability_settings.rs)
+
 ## Deferred boundaries / Deferred 边界
 
 Gateway `ChannelRegistry` remains the Gateway lifecycle authority; `PtyManager` remains the bounded Terminal lifecycle authority. The production Terminal source is wired for fixed PTY RPCs and the Terminal tool; this does not put Gateway channels or Terminal into a universal Zahir backend/lease surface. Memory retains its own runtime authority. MCP lazy activation, EffectClaim production, universal durable scheduling, remaining Capability kinds, and production Feishu → Zahir remain deferred or NO-GO. Research documents describe direction and design evidence only: [`aleph_modularization_plan.md`](../research/aleph_modularization_plan.md) and [`Everything-externally-composable-is-a-Capability.md`](../research/Everything-externally-composable-is-a-Capability.md) must not be read as current production wiring.
@@ -220,6 +224,7 @@ The dictionary below preserves round-specific implementation evidence and earlie
 | Harness | 装了 skill 却调不到 / 没浏览器还发 24 个 browser schema | Tool Registry 侧通道 | `src/gateway/execution_engine/markdown_skill_tools.rs`·`src/tools/scoped/mod.rs::refreshed_health_snapshot` | ✅ 两条断线接上(§3.5, 2026-08-02) |
 | Harness | 按了 stop 之后那个工具再也调不了 | Cancelled 不是判决 | `src/tools/service.rs::ToolError::Cancelled` | ✅ 修复(§3.3, 2026-08-02) |
 | Harness | 内置命令注册机制 / canonical plugin dispatch | Tool Registry | `src/tools/registry.rs` `runtime.rs` + `src/tools/scoped/` + `src/extension/` | ✅ B4 sealed（`d53821d7f`，§3.5） |
+| Panel | 内置命令设置 / Built-in command settings | Search, metadata and revision-bound toggle / 搜索、元数据与携带修订号的开关 | [Panel](../../interfaces/panel/shell/BuiltinCommandsSettings.tsx) · [Core](../../src/capability/settings.rs) · [Protocol / 协议](../../shared/protocol/src/capability_settings.rs) | [Capability settings / 启停设置](CAPABILITY_SETTINGS.md#nsh-built-in-commands-and-capability-groups--nsh-内置命令与能力组) |
 | Harness | 统一工具注册 / 斜杠命令 | Unified Tool / Slash Command | `src/command/` + `src/tool_metadata/` | ✅ |
 | Harness | AI 动态路由 | LLM task composition / explicit model binding | `src/agents/` · `src/orchestrator/harness_bridge/runner_impl.rs::bind_model_directive` · `src/providers/failover/`（`src/routing/` 仅表示 channel/session routing） | ✅ 当前有效 |
 | Harness | shell / bash 工具 / Windows 上没有 bash / 为什么跑的是 PowerShell / `2>/dev/null` 没报错也没生效 | Shell/Bash Tool | `src/builtin_tools/bash_exec.rs` + `src/utils/shell.rs`（**跑哪个 shell 的唯一源**，探测非常量） | ✅ Windows shell 轮(§3.7, 2026-09-05) |

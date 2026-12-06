@@ -184,6 +184,10 @@ impl NativeSetting {
             blocked_reason,
             editable: true,
             revision: revision(self.id, configured),
+            description: None,
+            param_hint: None,
+            group: None,
+            members: Vec::new(),
         }
     }
 }
@@ -200,17 +204,7 @@ fn restart_state(configured: bool, mounted: bool) -> (bool, &'static str) {
 }
 
 fn provider_state(state: Option<ProviderState>) -> &'static str {
-    match state {
-        Some(ProviderState::Discovered) => "discovered",
-        Some(ProviderState::Cold) => "cold",
-        Some(ProviderState::Disabled) => "disabled",
-        Some(ProviderState::Starting) => "starting",
-        Some(ProviderState::Ready) => "ready",
-        Some(ProviderState::Stopping) => "stopping",
-        Some(ProviderState::Stopped) => "stopped",
-        Some(ProviderState::Failed) => "failed",
-        None => "unavailable",
-    }
+    state.map_or("unavailable", ProviderState::as_str)
 }
 
 fn group_block(config: &Config, member: GroupMember) -> Option<String> {
@@ -445,6 +439,10 @@ async fn skill_setting(
             .then(|| "Disabled by the skill's scope".into()),
         editable: true,
         revision: skill_revision(entry, enabled),
+        description: None,
+        param_hint: None,
+        group: None,
+        members: Vec::new(),
     }
 }
 
@@ -504,6 +502,10 @@ fn plugin_setting(
         runtime_state: plugin.status.clone(),
         blocked_reason: plugin.error.clone(),
         editable: true,
+        description: None,
+        param_hint: None,
+        group: None,
+        members: Vec::new(),
     })
 }
 
@@ -551,7 +553,7 @@ async fn set_plugin(
         Err(error) => {
             return Err(SettingError::Save(AlephError::invalid_config(
                 error.to_string(),
-            )))
+            )));
         }
     };
     let item = manager
@@ -586,6 +588,10 @@ fn builtin_setting(config: &Config, tool: &crate::tool_metadata::UnifiedTool) ->
         blocked_reason: None,
         editable: !crate::config::CommandsConfig::is_recovery(&tool.id),
         revision: revision(&tool.id, enabled),
+        description: Some(tool.description.clone()),
+        param_hint: tool.param_hint.clone(),
+        group: crate::tool_metadata::namespace::tool_namespace(&tool.name).map(str::to_owned),
+        members: Vec::new(),
     }
 }
 
@@ -755,6 +761,10 @@ fn channel_setting(
         blocked_reason: None,
         editable: true,
         revision,
+        description: None,
+        param_hint: None,
+        group: None,
+        members: Vec::new(),
     }
 }
 
@@ -887,6 +897,10 @@ fn mcp_setting(
         blocked_reason: (!parent_enabled).then(|| "The MCP provider is disabled".into()),
         editable: true,
         revision,
+        description: None,
+        param_hint: None,
+        group: None,
+        members: Vec::new(),
     }
 }
 
@@ -962,6 +976,10 @@ fn terminal_setting(patcher: &ConfigPatcher, config: &Config) -> (CapabilitySett
             blocked_reason,
             editable: true,
             revision: revision(TERMINAL_ID, configured_enabled),
+            description: None,
+            param_hint: None,
+            group: None,
+            members: Vec::new(),
         },
         pending,
     )
@@ -1026,6 +1044,62 @@ mod tests {
                 items.iter().any(|item| item.id == id && item.editable),
                 "{id}"
             );
+        }
+    }
+
+    fn builtin_tool(name: &str) -> crate::tool_metadata::UnifiedTool {
+        crate::tool_metadata::UnifiedTool::new(
+            format!("builtin:{name}"),
+            name,
+            "Manage scheduled jobs",
+            crate::tool_metadata::ToolSource::Builtin,
+        )
+        .with_aliases(["jobs"])
+        .with_param_hint("<action> [id]")
+    }
+
+    #[test]
+    fn builtin_row_projects_description_param_hint_and_namespace() {
+        let config = Config::default();
+        let item = builtin_setting(&config, &builtin_tool("cron_manage"));
+        let row = serde_json::to_value(&item).unwrap();
+
+        assert_eq!(row["description"], "Manage scheduled jobs");
+        assert_eq!(row["param_hint"], "<action> [id]");
+        assert_eq!(row["group"], "cron");
+    }
+
+    #[test]
+    fn builtin_row_without_namespace_omits_group() {
+        let config = Config::default();
+        let item = builtin_setting(&config, &builtin_tool("help"));
+        let row = serde_json::to_value(&item).unwrap();
+
+        assert_eq!(row["description"], "Manage scheduled jobs");
+        assert!(
+            row.get("group").is_none(),
+            "a tool without a namespace must not carry a group"
+        );
+    }
+
+    #[tokio::test]
+    async fn non_builtin_rows_omit_the_new_fields() {
+        let mut config = Config::default();
+        config.channels.insert("discord".to_owned(), json!({}));
+        let dir = tempfile::tempdir().unwrap();
+        let patcher = ConfigPatcher::new(
+            Arc::new(RwLock::new(config)),
+            dir.path().join("config.toml"),
+            ConfigBackup::new(dir.path().join("backups"), 3),
+        );
+        let items = list(&patcher).await;
+
+        for item in items.iter().filter(|item| item.kind != "builtin") {
+            let row = serde_json::to_value(item).unwrap();
+            assert!(row.get("description").is_none(), "{}", item.id);
+            assert!(row.get("param_hint").is_none(), "{}", item.id);
+            assert!(row.get("group").is_none(), "{}", item.id);
+            assert!(row.get("members").is_none(), "{}", item.id);
         }
     }
 }

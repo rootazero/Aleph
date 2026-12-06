@@ -2694,12 +2694,15 @@ test("model settings narrow detail preserves its route and dirty input", async (
   expect(app.shows("fixture · Default")).toBe(false);
 });
 
-test("Web capability settings route uses the checkbox receipt and keeps MCP separate", async () => {
+test("Web built-in commands show metadata and save a revision-bound switch", async () => {
   const cron = {
     id: "builtin:cron_manage", kind: "builtin", category: "built-in commands", label: "Scheduled jobs",
     origin: "Aleph", aliases: ["/cron"], configured_enabled: true, effective_enabled: true,
     runtime_state: "available", editable: true, revision: "cron-1",
+    group: "cron", description: "Manage scheduled jobs", param_hint: "<action> [id]",
   };
+  const help = { ...cron, id: "builtin:help", label: "Help", aliases: ["/help"], editable: false,
+    group: undefined, description: "Show available commands", param_hint: undefined };
   const mcp = {
     ...cron, id: "mcp:fixture", kind: "mcp", category: "MCP", label: "MCP fixture",
     origin: "Local", aliases: ["/mcp:fixture"], revision: "mcp-1",
@@ -2709,19 +2712,34 @@ test("Web capability settings route uses the checkbox receipt and keeps MCP sepa
   };
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
-      "capabilities.settings.list": () => ({ items: [cron, mcp] }),
+      "capabilities.settings.list": () => ({ items: [cron, help, mcp] }),
       "capabilities.settings.set": () => ({ item: changed, outcome: "restart_required" }),
     }),
     "aleph.initialRoute": () => ({ settings: "commands" }),
   } } });
   await app.waitFor("Scheduled jobs");
   expect(app.shows("MCP fixture")).toBe(false);
-  await app.press("Scheduled jobs");
+  expect(app.shows("2 commands · 0 disabled")).toBe(true);
+  expect(app.shows("cron (1)")).toBe(true);
+  expect(app.shows("Manage scheduled jobs")).toBe(true);
+  expect(app.shows("<action> [id]")).toBe(true);
+  expect(app.shows("/cron")).toBe(true);
+  expect(app.shows("A recovery command is always available and cannot be switched off.")).toBe(true);
+  await app.type("label:Search built-in commands", "absent");
+  await app.waitFor("No commands match your search.");
+  await app.clear("label:Search built-in commands");
+  await app.type("label:Search built-in commands", "/cron");
+  await app.waitFor("Scheduled jobs");
+  expect(app.shows("Show available commands")).toBe(false);
+  await app.press("label:Scheduled jobs");
   await app.waitFor("Saved. Restart the Gateway to apply this change.");
-  expect(app.shows("Aleph · /cron · restart required · Currently enabled")).toBe(true);
-  expect(rpcParams(app, "capabilities.settings.set").map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
-    { id: "builtin:cron_manage", enabled: false, revision: "cron-1" },
-  ]);
+  expect(app.shows("Restart required")).toBe(true);
+  expect(app.shows("2 commands · 1 disabled")).toBe(true);
+  const [write] = rpcParams(app, "capabilities.settings.set");
+  expect(write.idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  const { id, enabled, revision } = write;
+  expect({ id, enabled, revision }).toEqual({ id: "builtin:cron_manage", enabled: false, revision: "cron-1" });
+  expect(rpcCalls(app, "capabilities.settings.set")).toBe(1);
   await app.host.send("aleph.route.changed", { settings: "mcp" });
   await app.waitFor("MCP fixture");
   expect(app.shows("Scheduled jobs")).toBe(false);
@@ -2761,12 +2779,12 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
   await app.waitFor("Scheduled jobs");
   const pendingEvent = app.host.send("aleph.event", { topic: "config.changed", data: {} });
   await app.waitUntil(() => rpcCalls(app, "capabilities.settings.list") === 2);
-  await app.press("Scheduled jobs");
+  await app.press("label:Scheduled jobs");
   await app.waitFor("This setting changed. Review its current value and try again.");
-  await app.waitFor("Aleph · /cron · disabled");
+  await app.waitFor("1 command · 1 disabled");
   completeOldRead({ items: [item] });
   await pendingEvent;
-  await app.press("Scheduled jobs");
+  await app.press("label:Scheduled jobs");
   await app.waitFor("Fixture provider unavailable");
   const writesSent = rpcParams(app, "capabilities.settings.set");
   expect(writesSent.map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
@@ -2774,6 +2792,60 @@ test("Desktop capability settings refresh a conflict and ignore a late older lis
     { id: item.id, enabled: true, revision: "cron-2" },
   ]);
   expect(writesSent[0].idempotency_key === writesSent[1].idempotency_key).toBe(false);
+});
+
+test("Capability groups show member states and refresh when effects complete", async () => {
+  const terminal = { id: "terminal", native_enabled: true, effective_enabled: true, provider: "terminal", status: "ready", outcome: "applied" };
+  const memory = { id: "memory", native_enabled: false, effective_enabled: false, provider: "memory", status: "off", outcome: "failed", error: "Memory provider refused" };
+  const group = {
+    id: "group:local", kind: "group", category: "capability groups", label: "local", origin: "Aleph", aliases: [],
+    configured_enabled: true, effective_enabled: true, runtime_state: "enabled", editable: true, revision: "g-1", members: [terminal],
+  };
+  const failed = { ...group, id: "group:storage", label: "storage", runtime_state: "failed", effective_enabled: false,
+    blocked_reason: "Storage could not apply", members: [memory] };
+  const starting = { ...group, configured_enabled: false, effective_enabled: false, runtime_state: "pending", revision: "g-2",
+    members: [{ ...terminal, effective_enabled: false, status: "stopping", outcome: "pending" }] };
+  const stopped = { ...starting, runtime_state: "disabled", members: [{ ...starting.members[0], status: "stopped", outcome: "applied" }] };
+  let current = group;
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "capabilities.settings.list": () => ({ items: [current, failed] }),
+      "capabilities.settings.set": () => {
+        current = starting;
+        return { item: current, outcome: "applied", message: "Saved; member transitions are in progress" };
+      },
+    }),
+    "aleph.initialRoute": () => ({ settings: "capability-groups" }),
+  } } });
+  await app.waitFor("terminal · ready");
+  expect(app.shows("Member on")).toBe(true);
+  expect(app.shows("Effective: on")).toBe(true);
+  expect(app.shows("Member off")).toBe(true);
+  expect(app.shows("Effective: off")).toBe(true);
+  expect(app.shows("Storage could not apply")).toBe(true);
+  expect(app.shows("Memory provider refused")).toBe(true);
+  await app.press("label:local");
+  await app.waitFor("Saved; member transitions are in progress");
+  await app.waitFor("terminal · stopping");
+  current = stopped;
+  await app.host.send("aleph.event", { topic: "capability.group.changed", data: { id: "local" } });
+  await app.waitFor("terminal · stopped");
+  const writes = rpcParams(app, "capabilities.settings.set");
+  expect(writes.map(({ id, enabled, revision }) => ({ id, enabled, revision }))).toEqual([
+    { id: "group:local", enabled: false, revision: "g-1" },
+  ]);
+  expect(writes[0].idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+});
+
+test("Capability groups show an empty state in the Gateway language", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "general_config.get": () => ({ language: "zh-CN" }),
+      "capabilities.settings.list": () => ({ items: [] }),
+    }),
+    "aleph.initialRoute": () => ({ settings: "capability-groups" }),
+  } } });
+  await app.waitFor("尚未配置能力组。");
 });
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
