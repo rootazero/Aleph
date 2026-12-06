@@ -1,4 +1,3 @@
-use crate::config::types::PiiAction;
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::normalize_optional_string;
@@ -107,91 +106,59 @@ pub async fn handle_update(
             }
         }
 
-        // Create search config if it doesn't exist
-        if cfg.search.is_none() {
-            cfg.search = Some(crate::config::types::SearchConfigInternal {
-                enabled: false,
-                default_provider: String::new(),
-                fallback_providers: None,
-                max_results: 5,
-                timeout_seconds: 10,
-                backends: std::collections::HashMap::new(),
-                ..Default::default()
-            });
-        }
+        let mut search = cfg.search.clone().unwrap_or_default();
+        search.enabled = dto.enabled;
+        search.default_provider = dto.default_provider.clone();
+        search.max_results = dto.max_results as usize;
+        search.timeout_seconds = dto.timeout_seconds;
 
-        if let Some(search) = &mut cfg.search {
-            search.enabled = dto.enabled;
-            search.default_provider = dto.default_provider.clone();
-            search.max_results = dto.max_results as usize;
-            search.timeout_seconds = dto.timeout_seconds;
-
-            // Update backend configs
-            for backend_dto in &dto.backends {
-                // Store API key in vault if provided
-                if let Some(ref api_key) = normalize_optional_string(backend_dto.api_key.clone()) {
-                    if let Err(e) = vault.store_secret(&vault_key(&backend_dto.name), api_key) {
-                        error!(error = %e, "Failed to store search API key in vault");
-                        return JsonRpcResponse::error(
-                            request.id,
-                            INTERNAL_ERROR,
-                            format!("Failed to store API key: {e}"),
-                        );
-                    }
+        for backend_dto in &dto.backends {
+            // Store API key in vault if provided
+            if let Some(ref api_key) = normalize_optional_string(backend_dto.api_key.clone()) {
+                if let Err(e) = vault.store_secret(&vault_key(&backend_dto.name), api_key) {
+                    error!(error = %e, "Failed to store search API key in vault");
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INTERNAL_ERROR,
+                        format!("Failed to store API key: {e}"),
+                    );
                 }
-
-                let entry = search
-                    .backends
-                    .entry(backend_dto.name.clone())
-                    .or_insert_with(|| crate::config::types::SearchBackendConfig {
-                        provider_type: backend_dto.name.clone(),
-                        api_key: None,
-                        base_url: None,
-                        engine_id: None,
-                        engines: None,
-                        min_request_interval_ms: None,
-                        verified: false,
-                        allow_private_upstream: false,
-                    });
-
-                // api_key stays None in config — vault is the source
-                entry.api_key = None;
-                entry.base_url = backend_dto.base_url.clone();
-                entry.allow_private_upstream = backend_dto.allow_private_upstream;
-                entry.engine_id = backend_dto.engine_id.clone();
-                entry.engines = backend_dto.engines.clone();
-                entry.verified = false; // Config change resets verified
             }
+
+            let entry = search
+                .backends
+                .entry(backend_dto.name.clone())
+                .or_insert_with(|| crate::config::types::SearchBackendConfig {
+                    provider_type: backend_dto.name.clone(),
+                    api_key: None,
+                    base_url: None,
+                    engine_id: None,
+                    engines: None,
+                    min_request_interval_ms: None,
+                    verified: false,
+                    allow_private_upstream: false,
+                });
+
+            // api_key stays None in config — vault is the source
+            entry.api_key = None;
+            entry.base_url = backend_dto.base_url.clone();
+            entry.allow_private_upstream = backend_dto.allow_private_upstream;
+            entry.engine_id = backend_dto.engine_id.clone();
+            entry.engines = backend_dto.engines.clone();
+            entry.verified = false; // Config change resets verified
         }
 
-        // Mirror the PII toggles into the canonical `[privacy]` config — the
-        // section `PiiEngine` actually consumes. Checking a category that was
-        // `Off` turns it `Block`; an already-on category keeps its `Block`/`Warn`
-        // distinction (the simple on/off UI never downgrades Warn→Block).
-        // Unchecking sets `Off`. Other categories (api_key, ssh_key, ip_address)
-        // and custom rules are left untouched.
-        let apply = |current: &mut PiiAction, on: bool| {
-            *current = if on {
-                if *current == PiiAction::Off {
-                    PiiAction::Block
-                } else {
-                    current.clone()
-                }
-            } else {
-                PiiAction::Off
-            };
-        };
-        cfg.privacy.pii_filtering = dto.pii_enabled;
-        apply(&mut cfg.privacy.email, dto.pii_scrub_email);
-        apply(&mut cfg.privacy.phone, dto.pii_scrub_phone);
-        apply(&mut cfg.privacy.id_card, dto.pii_scrub_ssn);
-        apply(&mut cfg.privacy.bank_card, dto.pii_scrub_credit_card);
-
-        // api_key is #[serde(skip)] — never persisted to config.toml
-        if let Err(e) = cfg
-            .save_incremental(&["search", "privacy"])
-            .map_err(|e| e.to_string())
-        {
+        let previous_search = cfg.search.replace(search);
+        if let Err(e) = cfg.save_search_settings(|privacy| {
+            privacy.pii_filtering = dto.pii_enabled;
+            privacy.email.set_detection_enabled(dto.pii_scrub_email);
+            privacy.phone.set_detection_enabled(dto.pii_scrub_phone);
+            privacy.id_card.set_detection_enabled(dto.pii_scrub_ssn);
+            privacy
+                .bank_card
+                .set_detection_enabled(dto.pii_scrub_credit_card);
+        }) {
+            cfg.search = previous_search;
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
