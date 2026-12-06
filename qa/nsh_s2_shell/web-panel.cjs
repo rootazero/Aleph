@@ -835,6 +835,38 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.screenshot({ path: shot('team-lifecycle-completed') });
   step('scoped_task_lifecycle', { taskId: 's4-visible-task', transitions: ['in_progress', 'completed'] });
   await page.getByText('All teams', { exact: true }).click();
+  await page.setViewportSize({ width: 1600, height: 720 });
+  writeFixture(1, 'pending');
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  const moves = () => frames.filter(({ request }) => request.method === 'teams.update_task').slice(writes.length);
+  async function dropOn(source, destination) {
+    const column = page.getByTestId(`task-column-${source.replaceAll(' ', '_')}`);
+    const handle = column.getByLabel('Drag task S4 publish notes', { exact: true });
+    const from = await handle.boundingBox();
+    const to = await page.getByText(`${destination} · 0`, { exact: true }).boundingBox();
+    assert.ok(from && to && to.x + to.width / 2 < page.viewportSize().width, `Drag target ${destination} is not visible`);
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    try {
+      await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
+    } finally {
+      await page.mouse.up();
+    }
+  }
+  await dropOn('pending', 'in progress');
+  await page.getByText('in progress · 1', { exact: true }).waitFor();
+  await page.getByTestId('task-column-pending').getByLabel('Drag task S4 publish notes', { exact: true }).waitFor({ state: 'detached' });
+  await dropOn('in progress', 'completed');
+  await page.getByRole('button', { name: 'Cancel task move', exact: true }).click();
+  assert.equal(moves().length, 1);
+  await dropOn('in progress', 'completed');
+  await page.getByRole('button', { name: 'Confirm task move', exact: true }).click();
+  await page.getByText('completed · 1', { exact: true }).waitFor();
+  assert.deepEqual(moves().map(({ response }) => response.result.task.status), ['in_progress', 'completed']);
+  await page.screenshot({ path: shot('team-drag-completed') });
+  step('scoped_task_drag', { transitions: ['in_progress', 'completed'], cancelledWithoutWrite: true });
+  await page.getByText('All teams', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyDashboard(page, system, memory, runtimes, step, shot) {

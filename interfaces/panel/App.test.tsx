@@ -4983,6 +4983,7 @@ test("Teams groups the scoped task board by status on wide screens", async () =>
   await app.waitFor("blocked · 2");
   await app.type("label:Search tasks", "fonts");
   await app.waitFor("blocked · 1");
+  await app.waitFor("paused · 0");
   await app.press("label:Open task Waiting for fonts");
   await app.waitFor("Pause task");
 });
