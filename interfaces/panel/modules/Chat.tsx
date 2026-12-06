@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, Image, platform, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, Image, platform, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
@@ -136,7 +136,8 @@ export function Chat(props: {
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const routeCanvas = () => props.canvasRoute?.() ?? null;
-  const workspace = signal<"files" | "canvas" | "browser" | "design" | null>(routeCanvas() ? "canvas" : null);
+  const workspace = signal<"files" | "canvas" | "browser" | "design" | "activity" | "approvals" | null>(routeCanvas() ? "canvas" : null);
+  const inspectTool = signal<{ key: string } | null>(null);
   type WorkspaceView = NonNullable<ReturnType<typeof workspace>>;
   const canvasMounted = signal(routeCanvas() !== null);
   const browserTab = signal<string | null>(null);
@@ -1196,17 +1197,30 @@ export function Chat(props: {
     { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
     ...browserAvailable() ? [{ key: "browser" as const, label: chinese() ? "浏览器" : "Browser" }] : [],
     ...designAvailable() ? [{ key: "design" as const, label: chinese() ? "设计预览" : "Design preview" }] : [],
+    ...filesAvailable() ? [
+      { key: "activity" as const, label: chinese() ? "活动" : "Activity" },
+      { key: "approvals" as const, label: chinese() ? "审批" : "Approvals" },
+    ] : [],
   ];
   const visibleWorkspace = () => team() || fullscreen() || thoughtTarget() ? null
     : workspaceTabs().some(({ key }) => key === workspace()) ? workspace() : null;
   const filesSession = () => visibleWorkspace() === "files" ? sessionKey() : null;
   const designSession = () => visibleWorkspace() === "design" ? sessionKey() : null;
+  const recentTools = () => keys().slice(-100).reverse().flatMap((key) => {
+    const row = rows.get(key)?.();
+    return row?.kind === "tool" ? [row] : [];
+  }).slice(0, 20);
+  const toolStatus = (status: ToolRow["status"]) => (chinese()
+    ? { pending: "等待中", running: "运行中", ok: "已完成", error: "失败" }
+    : { pending: "Pending", running: "Running", ok: "Completed", error: "Failed" })[status];
   const workspaceTitle = () => {
     switch (visibleWorkspace()) {
       case "files": return chinese() ? "会话文件" : "Conversation files";
       case "canvas": return chinese() ? "画布库" : "Canvas library";
       case "browser": return chinese() ? "浏览器" : "Browser workspace";
       case "design": return chinese() ? "原型预览" : "Prototype preview";
+      case "activity": return chinese() ? "会话活动" : "Conversation activity";
+      case "approvals": return chinese() ? "执行审批" : "Execution approvals";
       default: return chinese() ? "工作区" : "Workspace";
     }
   };
@@ -1281,7 +1295,9 @@ export function Chat(props: {
             <View class="flex-row flex-wrap items-center gap-2">
               <If when={recovering() && !historyFailed()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
               <If when={approvals.entries().length > 0}>
-                <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">Waiting for approval</Text>
+                <Button ref={rememberOpener("approvals")} class={PANEL_CONTROL} onPress={() => selectWorkspace("approvals")}>
+                  <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{chinese() ? "等待审批" : "Waiting for approval"}</Text>
+                </Button>
               </If>
               <If when={!recovering() && approvals.entries().length === 0 && ((activeRun() && !canResume()) || sending())}>
                 <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
@@ -1301,6 +1317,10 @@ export function Chat(props: {
                   <Button ref={rememberOpener("files")} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                     onPress={() => selectWorkspace("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
                     expanded={visibleWorkspace() === "files"}><Text>{chinese() ? "文件" : "Files"}</Text></Button>
+                  <Button ref={rememberOpener("activity")} class={PANEL_CONTROL}
+                    onPress={() => selectWorkspace("activity")} expanded={visibleWorkspace() === "activity"}>
+                    <Text>{chinese() ? "活动" : "Activity"}</Text>
+                  </Button>
                 </If>
               </If>
               <If when={designAvailable()}>
@@ -1342,7 +1362,7 @@ export function Chat(props: {
         <If when={!loading() && historyReady()}>
           <If when={desktop() && !sessionKey() && keys().length === 0 && !sending() && !fullscreen()}
             else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase}
-            fullscreen={fullscreen} setFullscreen={setFullscreen}
+            fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {
@@ -1405,7 +1425,7 @@ export function Chat(props: {
         </If>
         <If when={!fullscreen()}>
           <Questionnaire state={clarification} fontFactor={props.fontFactor} />
-          <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
+          <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
           <If when={!desktop()}>{pickModel}{pickMode}{pickReasoning}</If>
@@ -1434,7 +1454,7 @@ export function Chat(props: {
             <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
           </View>
         </If>
-        <If when={!fullscreen() && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
+        <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <View class={fullscreen() ? "hidden" : desktop()
@@ -1522,6 +1542,31 @@ export function Chat(props: {
         </If>
         <If when={visibleWorkspace() === "browser"}>
           <BrowserWorkspace sdk={sdk} selectedTab={browserTab()} onSelectTab={browserTab.set} />
+        </If>
+        <If when={visibleWorkspace() === "activity"}>
+          <Scroll class="flex-1 min-h-0" scrollbar>
+            <View class="gap-2 p-3">
+              <Activity plan={plan} nodes={children} canOpen={canChangeConversation}
+                fontFactor={props.fontFactor} expanded openChild={openChild} />
+              <If when={recentTools().length > 0} else={<Text class="text-muted-foreground">
+                {chinese() ? "暂无近期工具调用" : "No recent tool calls"}
+              </Text>}>
+                <Text class="font-semibold">{chinese() ? "近期工具调用" : "Recent tool calls"}</Text>
+                <Each of={recentTools()} key={(row) => row.key}>
+                  {(row) => <Button class={PANEL_CONTROL} onPress={() => inspectTool.set({ key: row().key })}>
+                    <Text>{row().display_name} · {toolStatus(row().status)}</Text>
+                  </Button>}
+                </Each>
+              </If>
+            </View>
+          </Scroll>
+        </If>
+        <If when={visibleWorkspace() === "approvals"}>
+          <Scroll class="flex-1 min-h-0" scrollbar>
+            <View class="gap-2 p-3">
+              <ExecutionApprovalList state={approvals} showEmpty />
+            </View>
+          </Scroll>
         </If>
         <Each of={[designSession()].filter((key): key is string => key !== null)}>
           {(key) => <DesignPreview sdk={sdk} sessionKey={key()} chinese={chinese} beginCapture={beginDesignCapture} />}
