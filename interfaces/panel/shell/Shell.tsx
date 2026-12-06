@@ -26,6 +26,7 @@ import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPre
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -123,6 +124,7 @@ export function Shell() {
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
+  let workspaceEditor = createWorkspaceEditor();
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
@@ -132,6 +134,7 @@ export function Shell() {
     intents.clear();
     observationPositions.clear();
     sendUnknown.set(false);
+    workspaceEditor = createWorkspaceEditor();
     identity = null;
   };
   // The snapshot and storage key the current view was made from.
@@ -278,9 +281,11 @@ export function Shell() {
       if (changed) {
         pendingSend?.(true);
         if (identity) reembed.interrupt();
-        if (!identity || (next.endpoint && next.endpoint !== identity.endpoint)) clearContinuity();
+        const sameTarget = identity !== null
+          && (!next.endpoint || next.endpoint === identity.endpoint)
+          && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
+        if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
-          if (next.subject !== identity?.subject || next.endpoint !== identity?.endpoint) clearContinuity();
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
@@ -293,7 +298,8 @@ export function Shell() {
         webRoute.set(null);
         view.set(null);
         notice.set(null);
-        settingsSection.set(null);
+        const section = settingsSection();
+        if (!sameTarget || (section !== "network" && section !== "workspaces")) settingsSection.set(null);
       }
       connection.set(next);
       if (changed) general.connect(settingsSdk());
@@ -351,7 +357,9 @@ export function Shell() {
     },
     navigateSection(section) {
       if (platform.os !== "web" || !host.available()) {
-        access.navigate(OVERVIEW, { section: section ?? "overview" });
+        if (settingsOpen() || view()?.layout.active !== OVERVIEW) {
+          access.navigate(OVERVIEW, { section: section ?? "overview" });
+        }
         return;
       }
       navigateWeb({ section });
@@ -461,6 +469,11 @@ export function Shell() {
     if (stored) keepPrefs(stored);
   };
 
+  const changeWorkspaceWidth = (width: number | null) => {
+    const current = prefs();
+    if (!current || current.workspaceWidth === width) return;
+    keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
+  };
   const changeTypingSpeed = (speed: number) => {
     const current = prefs();
     if (current && current.typingSpeed !== speed) {
@@ -787,6 +800,7 @@ export function Shell() {
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
@@ -828,6 +842,8 @@ export function Shell() {
                 onBinding={changeBinding}
                 activeRecorder={activeRecorder} onRecord={activeRecorder.set}
                 gatewaySdk={settingsSdk}
+                gatewayConnection={connection}
+                workspaceEditor={workspaceEditor}
                 gatewayGeneral={general}
                 onReconnect={reconnect}
                 reembed={reembed}
@@ -836,6 +852,10 @@ export function Shell() {
                 onArchiveChatOpened={() => {
                   settingsSection.set(null);
                   if (platform.os === "web" && host.available()) navigateWeb({ module: CHAT }, true);
+                }}
+                openRuntimes={() => {
+                  access.navigateSection("runtimes");
+                  settingsSection.set(null);
                 }}
               />}
               </Each>
@@ -872,6 +892,8 @@ function ModuleSlot(props: {
   chinese: () => boolean;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
+  workspaceWidth: () => number | null;
+  changeWorkspaceWidth: (width: number | null) => void;
   typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
@@ -897,12 +919,13 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} route={props.route} />);
+      return workspace(<Overview sdk={sdk} route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
+        workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : null;

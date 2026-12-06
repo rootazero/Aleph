@@ -780,6 +780,11 @@ impl PanelModel {
         save_artifact(session_key, id, ArtifactSource::Archive).await
     }
 
+    /// Save a private tray item through the native save dialog.
+    pub async fn save_native_tray_item(id: String) -> Result<bool, String> {
+        save_artifact(String::new(), id, ArtifactSource::Tray).await
+    }
+
     /// Explain the Gateway policy for transcripts after an unbind.
     pub fn project_channel_unbind_notice() -> String {
         aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()
@@ -963,7 +968,7 @@ impl PanelModel {
     }
 
     /// Personal preferences read from storage:
-    /// `{ appearance, keybindings, diffViewMode, typingSpeed, stored, repair, theme, fontFactor, density }`.
+    /// `{ appearance, keybindings, diffViewMode, workspaceWidth, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
     /// the default size, which follows the system setting).
@@ -982,6 +987,7 @@ impl PanelModel {
             "appearance": prefs.appearance,
             "keybindings": prefs.keybindings,
             "diffViewMode": prefs.diff_view_mode,
+            "workspaceWidth": prefs.workspace_width,
             "typingSpeed": prefs.typing_speed,
             "stored": prefs.to_json(),
             "repair": repair,
@@ -1010,6 +1016,9 @@ impl PanelModel {
                     _ => prefs::appearance::PixelCompanion::On,
                 },
             },
+            workspace_width: read("workspaceWidth")
+                .and_then(|width| width.parse().ok())
+                .and_then(prefs::valid_workspace_width),
             ..PanelPrefs::default()
         }
         .to_json()
@@ -1023,6 +1032,7 @@ impl PanelModel {
         prefs::set_appearance(&mut prefs, &axis, &value).then(|| prefs.to_json())
     }
 
+    /// Restore appearance defaults while retaining the other device preferences.
     pub fn reset_appearance(stored: String) -> String {
         let mut prefs = stored_prefs(&stored);
         prefs::reset_appearance(&mut prefs);
@@ -1057,6 +1067,20 @@ impl PanelModel {
         let mut prefs = stored_prefs(&stored);
         prefs.diff_view_mode = shared_ui_logic::transcript::DiffViewMode::parse(&mode)?;
         Some(prefs.to_json())
+    }
+
+    /// Store a device-local workspace width or restore automatic sizing with `null`.
+    pub fn set_workspace_width(stored: String, width: Option<u32>) -> String {
+        let mut prefs = stored_prefs(&stored);
+        match width {
+            None => prefs.workspace_width = None,
+            Some(width) => {
+                if let Some(width) = prefs::valid_workspace_width(width) {
+                    prefs.workspace_width = Some(width);
+                }
+            }
+        }
+        prefs.to_json()
     }
 
     /// Set the device's reveal speed in graphemes per second.
@@ -1467,6 +1491,7 @@ mod tests {
             "fontScale": "1.25",
             "roundness": "0",
             "density": "1.25",
+            "workspaceWidth": "380",
         }));
         let imported = PanelModel::prefs(Some(stored));
         assert_eq!(imported["appearance"]["mode"], "glass");
@@ -1474,6 +1499,7 @@ mod tests {
         assert_eq!(imported["appearance"]["roundness"], "sharp");
         assert_eq!(imported["density"], "spacious");
         assert_eq!(imported["fontFactor"], 1.25);
+        assert_eq!(imported["workspaceWidth"], 380);
         assert_eq!(imported["keybindings"], json!({}));
         assert_eq!(
             PanelModel::legacy_browser_prefs(json!({"accent": "unknown", "fontScale": 2})),

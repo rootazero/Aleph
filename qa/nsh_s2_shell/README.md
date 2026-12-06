@@ -63,6 +63,10 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
+## Execution, Workspaces, and Network / 执行、工作区与网络
+
+Use `settings_native.py` on a signed-in macOS desktop for all three settings routes over Desktop IPC. Use `run.py --web-only --preview-bookmarks --execution-settings` for the Web execution save and readback. The `tls_query_handoff.py --workspace-settings` and `--network-settings` cases exercise authenticated Web at 390 and 1100 px. / 在已登录的 macOS 桌面运行 `settings_native.py`，通过 Desktop IPC 验证三个设置页。使用 `run.py --web-only --preview-bookmarks --execution-settings` 验证 Web 执行设置保存和回读。通过 `tls_query_handoff.py --workspace-settings` 和 `--network-settings` 验证 390 和 1100 px 下的已认证 Web 页面。 [复跑命令与测量 / Replay and measurements](../../docs/superpowers/runs/2026-12-06-nsh-panel-execution-workspace-network-verification.md)
+
 ## Channels and Discord Web settings / 频道与 Discord Web 设置
 
 Run both routes at 1100 px and 390 px against a local `aleph-server`, published NSH Web assets, and Chrome. The temporary Gateway uses its own TLS certificate, config and vault. Webhook exercises creation, secret and configuration readback after reload, pairing display, and deletion with confirmation. Discord exercises refusal of an invalid token and a server lookup on an instance that has not started.
@@ -140,6 +144,8 @@ Add `--observation` to exercise the actual Teams board through Chromium. The fix
 
 Add `--provider-settings` to switch the default between two synthetic model providers. The fixture verifies both Core reads, the persisted default, and omission of credential fields at 390 px.
 
+`--browser-settings` 使用开启严格幂等模式的真实 Gateway 验证打包后的 Web Panel。脚本检查自动读取配置和运行时、无效超时、两个已配对窗口编辑不同字段、刷新回读和 TOML 落盘，以及独立的能力开关、Runtimes 跳转与成员读取拒绝。配合 `--external-assets` 使用，分别在 1100 和 390 px 运行，各用独立输出目录。 / `--browser-settings` runs the packaged Web Panel against the real Gateway with strict idempotency enabled. It checks automatic config and runtime reads, invalid timeout input, edits to different fields from two paired windows, reload readback and persisted TOML, the separate capability toggle, the Runtimes route, and member read denial. Use `--external-assets` and run at 1100 and 390 px with separate output directories.
+
 Add `--execution-settings` to change only the execution timeout, compare the confirmed Core configuration field by field, and verify the timeout on disk. The browser also records the Core reload verdict.
 
 Add `--memory-raw` to exercise the scoped raw-record list, search and provenance against isolated Markdown records and the real Gateway index. Chromium at 390 px verifies two nonoverlapping pages, a submitted search, and exact-partition traces with and without citing notes. The fixture also checks that a citation from a foreign partition stays hidden and that switching records removes the old citation. / 加 `--memory-raw` 验证 390 px 原始记录分页、搜索、精确分区的反向追溯、外部分区引用隔离和切换后的清理。
@@ -151,6 +157,8 @@ Add `--session-history` to verify Settings against an isolated Gateway session s
 `--chat-attachments` 验证浏览器文件选择、移除和大小限制，并比对 Gateway 留存的原始字节及测试模型收到的 PNG。加上 `--conversation-files` 可验证会话文件列表、纯文本及格式化 Markdown 预览，并核对 PNG 与 JPEG 解码和 Core 返回的原始字节。
 
 `--embedding-settings` checks the active choice in Core and in the fixture TOML, with credentials omitted from both directory responses. / `--embedding-settings` 比对 Core 和测试 TOML 中的活动嵌入供应商，并检查两次目录响应均省略凭据。
+
+`--chat-attachments --conversation-files` also checks the shared workspace at 390 and 1320 px, including pointer and keyboard resizing, preview continuity, and focus return. Use a Gateway that advertises `workspace_tray` to replay artifact, file-picker, and draft pinning through Core, with exact-byte download and draft reuse checks. Set `ALEPH_WORKSPACE_BENCHMARK=1` to record 25 measured file-list and text-preview operations following three warm-ups. The Linux native driver accepts `--chat-workspace` to check Files, Canvas, and the owner-scoped tray over local IPC. / 同时传入 `--chat-attachments --conversation-files` 可在 390 和 1320 px 验证共享工作区、键盘与鼠标调整宽度、预览连续性及焦点恢复。使用协商出 `workspace_tray` 的 Gateway 验证会话产物、文件选择器和草稿三种固定入口，逐字节比对下载并检查草稿复用。设置 `ALEPH_WORKSPACE_BENCHMARK=1` 可在三次预热后测量打开文件列表和纯文本预览各 25 次。Linux 原生驱动通过 `--chat-workspace` 检查本地 IPC 下的文件、画布和主体隔离托盘。
 
 Append `--nebula normal` to the replay above. It verifies two distinct Vault pages at 390 px, excludes the foreign partition, and opens the exact address returned by the list. It also opens the sources for two notes with the same path in different admitted partitions. The driver checks the exact `memory.trace` requests, available and unavailable source rows, and removal of the previous note's sources. Repeat with `--reverse-proxy` in a fresh output directory. / 加 `--nebula normal` 验证 390 px Vault 分页、分区可见范围，以及同路径笔记的精确分区来源请求、来源状态和切换后的清理。使用全新输出目录加 `--reverse-proxy` 复跑。
 

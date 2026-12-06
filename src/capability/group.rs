@@ -86,6 +86,14 @@ impl GroupView {
             blocked_reason: error,
             editable: true,
             revision: self.revision.capability_setting_revision(),
+            description: None,
+            param_hint: None,
+            group: None,
+            members: self
+                .members
+                .iter()
+                .map(MemberView::capability_setting)
+                .collect(),
         }
     }
 }
@@ -103,6 +111,33 @@ struct MemberView {
     effective_enabled: bool,
     state: ObservedState,
     outcome: Option<MemberOutcome>,
+}
+
+impl MemberView {
+    fn capability_setting(&self) -> aleph_protocol::capability_settings::CapabilityGroupMember {
+        use aleph_protocol::capability_settings::CapabilityGroupMember;
+
+        let (provider, status) = match self.state {
+            ObservedState::Terminal(state) => ("terminal", Some(state.as_str())),
+            ObservedState::Memory(state) => ("memory", Some(state.as_str())),
+            ObservedState::Unavailable => ("unavailable", None),
+        };
+        let (outcome, error) = match &self.outcome {
+            Some(MemberOutcome::Pending) => (Some("pending"), None),
+            Some(MemberOutcome::Applied) => (Some("applied"), None),
+            Some(MemberOutcome::Failed { error }) => (Some("failed"), Some(error.clone())),
+            None => (None, None),
+        };
+        CapabilityGroupMember {
+            id: self.id.as_str().into(),
+            native_enabled: self.native_enabled,
+            effective_enabled: self.effective_enabled,
+            provider: provider.into(),
+            status: status.map(str::to_owned),
+            outcome: outcome.map(str::to_owned),
+            error,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -668,4 +703,125 @@ fn native_enabled(config: &Config, member: GroupMember) -> bool {
 
 fn effective_enabled(config: &Config, member: GroupMember) -> bool {
     native_enabled(config, member) && config.group_enabled_for_member(member)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(members: Vec<MemberView>) -> GroupView {
+        GroupView {
+            id: GroupId::new("core").unwrap(),
+            enabled: true,
+            revision: GroupRevision {
+                incarnation: uuid::Uuid::nil(),
+                sequence: 3,
+            },
+            members,
+        }
+    }
+
+    fn member(
+        id: GroupMember,
+        native_enabled: bool,
+        effective_enabled: bool,
+        state: ObservedState,
+        outcome: Option<MemberOutcome>,
+    ) -> MemberView {
+        MemberView {
+            id,
+            native_enabled,
+            effective_enabled,
+            state,
+            outcome,
+        }
+    }
+
+    #[test]
+    fn group_row_projects_member_detail() {
+        let row = serde_json::to_value(
+            view(vec![
+                member(
+                    GroupMember::Terminal,
+                    true,
+                    true,
+                    ObservedState::Terminal(ProviderState::Ready),
+                    Some(MemberOutcome::Applied),
+                ),
+                member(
+                    GroupMember::Memory,
+                    true,
+                    false,
+                    ObservedState::Memory(MemoryState::Off),
+                    Some(MemberOutcome::Failed {
+                        error: "memory refused to stop".into(),
+                    }),
+                ),
+            ])
+            .capability_setting(),
+        )
+        .unwrap();
+
+        let members = row["members"].as_array().expect("members array");
+        assert_eq!(members.len(), 2);
+
+        assert_eq!(members[0]["id"], "terminal");
+        assert_eq!(members[0]["native_enabled"], true);
+        assert_eq!(members[0]["effective_enabled"], true);
+        assert_eq!(members[0]["provider"], "terminal");
+        assert_eq!(members[0]["status"], "ready");
+        assert_eq!(members[0]["outcome"], "applied");
+        assert!(members[0].get("error").is_none());
+
+        assert_eq!(members[1]["id"], "memory");
+        assert_eq!(members[1]["native_enabled"], true);
+        assert_eq!(members[1]["effective_enabled"], false);
+        assert_eq!(members[1]["provider"], "memory");
+        assert_eq!(members[1]["status"], "off");
+        assert_eq!(members[1]["outcome"], "failed");
+        assert_eq!(members[1]["error"], "memory refused to stop");
+    }
+
+    #[test]
+    fn unavailable_member_reports_provider_without_status() {
+        let row = serde_json::to_value(
+            view(vec![member(
+                GroupMember::Terminal,
+                false,
+                false,
+                ObservedState::Unavailable,
+                Some(MemberOutcome::Pending),
+            )])
+            .capability_setting(),
+        )
+        .unwrap();
+
+        let members = row["members"].as_array().expect("members array");
+        assert_eq!(members[0]["provider"], "unavailable");
+        assert!(
+            members[0].get("status").is_none(),
+            "an unavailable member has no provider status"
+        );
+        assert_eq!(members[0]["outcome"], "pending");
+        assert!(members[0].get("error").is_none());
+    }
+
+    #[test]
+    fn member_without_recorded_outcome_omits_outcome() {
+        let row = serde_json::to_value(
+            view(vec![member(
+                GroupMember::Memory,
+                true,
+                true,
+                ObservedState::Memory(MemoryState::Running),
+                None,
+            )])
+            .capability_setting(),
+        )
+        .unwrap();
+
+        let members = row["members"].as_array().expect("members array");
+        assert_eq!(members[0]["status"], "running");
+        assert!(members[0].get("outcome").is_none());
+    }
 }

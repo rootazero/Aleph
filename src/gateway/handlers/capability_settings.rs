@@ -19,10 +19,18 @@ pub(crate) async fn list(req: JsonRpcRequest, patcher: Arc<ConfigPatcher>) -> Js
 }
 
 pub(crate) async fn set(
-    req: JsonRpcRequest,
+    mut req: JsonRpcRequest,
     patcher: Arc<ConfigPatcher>,
     event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
+    // Gateway handles the transport key before the strict settings DTO is parsed.
+    if let Some(fields) = req
+        .params
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        fields.remove("idempotency_key");
+    }
     let edit = match parse_params(&req) {
         Ok(edit) => edit,
         Err(response) => return response,

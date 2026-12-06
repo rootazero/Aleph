@@ -570,6 +570,10 @@ mod tests {
                 "data": {"job_id": "fixture-job", "change": "updated"}
             }),
             json!({
+                "topic": crate::capability::group::TOPIC,
+                "data": {"id": "local-work", "member": "terminal"}
+            }),
+            json!({
                 "topic": "memory.reembed.progress",
                 "data": {"task_id": "fixture-task", "completed": 1, "total": 2}
             }),
@@ -676,6 +680,9 @@ mod tests {
         for topic in [
             aleph_protocol::pty::PTY_SCREEN_TOPIC,
             aleph_protocol::pty::PTY_EXIT_TOPIC,
+            "workspace.changed",
+            "node.connected",
+            "node.disconnected",
         ] {
             let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "data": {}}});
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");

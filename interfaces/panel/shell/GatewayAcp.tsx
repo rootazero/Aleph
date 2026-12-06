@@ -1,223 +1,415 @@
-import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
-import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
+import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
+import { Button } from "nsh/base";
+import { AcpHarnessEditor, AcpSwitch, encodeHarness, harnessDraft, type Harness, type HarnessDraft, type HarnessMode } from "./AcpHarnessEditor";
+import { type CapabilitySettingsModel } from "./CapabilityActivation";
+import {
+  AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle,
+  modelSettingsButton, type ModelSettingsPresentation,
+} from "./ModelSettingsLayout";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
-type HarnessConfig = {
-  display_name?: string;
-  executable?: string;
-  args?: string[];
-  default_mode?: "oneshot" | "native_acp";
-  output_format?: { type: "plain_text" } | { type: "json"; field: string };
-  env?: Record<string, string>;
-  cwd?: string;
-  timeout_seconds?: number;
-  enabled?: boolean;
-};
+type Preset = { id: string; display_name: string; executable: string; default_mode: HarnessMode };
+type Probe = { success: boolean; message: string; duration_ms?: number };
+type DirectoryRow = { id: string; title: string; executable: string; mode?: HarnessMode; preset: boolean; harness?: Harness };
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const hasCode = (error: unknown, code: number) => error instanceof RpcError && error.code === code;
+const unknownWrite = (error: unknown) => !(error instanceof RpcError)
+  || [HOST_UNAVAILABLE, -32603, -32010].includes(error.code);
 
-type Harness = {
-  id: string;
-  display_name: string;
-  available: boolean;
-  enabled: boolean;
-  preset?: string | null;
-  config: HarnessConfig;
-};
-
-type Draft = {
-  harness: Harness | null;
-  id: string;
-  config: HarnessConfig;
-  args: string;
-  timeout: string;
-  env: string;
-};
-
-export function GatewayAcp(props: { sdk: PanelSdk; capabilitySettings?: CapabilitySettingsModel | null }) {
-  const configured = signal<boolean | null>(null);
+export function GatewayAcp(props: ModelSettingsPresentation & {
+  sdk: PanelSdk;
+  capabilitySettings: CapabilitySettingsModel | null;
+}) {
+  const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const capabilityModel = props.capabilitySettings;
+  const activation = computed(() => capabilityModel?.items().find(item => item.id === "acp:native"));
+  const runtime = computed(() => {
+    const item = activation();
+    if (item) return item.effective_enabled ? "running" : "stopped";
+    if (capabilityModel?.loading()) return "loading";
+    return !capabilityModel?.loadError() || capabilityModel.unsupported() ? "legacy" : "loading";
+  });
+  const legacyConfigured = signal<boolean | null>(null);
+  const presets = signal<Preset[]>([]);
+  const presetsReady = signal(false);
   const harnesses = signal<Harness[] | null>(null);
-  const draft = signal<Draft | null>(null);
+  const selected = signal<string | null>(null);
+  const draft = signal<HarnessDraft | null>(null);
+  const conflict = signal(false);
+  let dirty = false;
+  const loading = signal(false);
   const busy = signal(false);
   const uncertain = signal(false);
-  const remove = signal(false);
-  const error = signal<string | null>(null);
-  const probe = signal<string | null>(null);
+  const error = signal("");
+  const readError = signal("");
+  const metadataError = signal("");
+  const notice = signal("");
+  const probing = signal(false);
+  const probe = signal<Probe | null>(null);
   let disposed = false;
-  cleanup(() => { disposed = true; });
+  let refreshPending = false;
+  let choseRow = false;
 
-  async function run(operation: () => Promise<void>) {
+  const locked = () => busy() || loading() || uncertain() || conflict() || !!capabilityModel?.writing()
+    || !!readError() || harnesses() === null;
+  const directory = computed(() => {
+    const live = new Map((harnesses() ?? []).map(harness => [harness.id, harness]));
+    const rows: DirectoryRow[] = presets().map(preset => {
+      const harness = live.get(preset.id);
+      live.delete(preset.id);
+      return { id: preset.id, title: harness?.display_name || preset.display_name,
+        executable: harness?.executable || preset.executable, mode: harness?.config.default_mode ?? preset.default_mode,
+        preset: true, harness };
+    });
+    for (const harness of live.values()) {
+      rows.push({ id: harness.id, title: harness.display_name || harness.id,
+        executable: harness.executable ?? harness.config.executable ?? "", mode: harness.config.default_mode,
+        preset: !!harness.preset, harness });
+    }
+    return rows;
+  });
+  const selectedRow = computed(() => directory().find(row => row.id === selected()));
+  const pendingRestart = computed(() => {
+    const item = activation();
+    if (item) return item.configured_enabled !== item.effective_enabled;
+    const configured = legacyConfigured();
+    return runtime() === "legacy" && configured !== null && !readError() && configured !== (harnesses() !== null);
+  });
+
+  function openRow(row?: DirectoryRow) {
+    choseRow = true;
+    selected.set(row?.id ?? null);
+    draft.set(null);
+    dirty = false;
+    conflict.set(false);
+    probe.set(null);
+    error.set("");
+    notice.set("");
+    if (row?.harness) void reload(true);
+  }
+
+  function configSnapshot(config: Harness["config"]) {
+    return JSON.stringify(config, (_key, value) => value && typeof value === "object" && !Array.isArray(value)
+      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value);
+  }
+
+  async function readHarness(id: string) {
+    const canonical = await props.sdk.invoke("acp.get", { id }) as Harness;
+    if (canonical?.id !== id || !canonical.config) throw new Error(t("Gateway returned an unreadable ACP harness.", "Gateway 返回了无法读取的适配器。"));
+    return canonical;
+  }
+
+  async function readPresets() {
+    try {
+      const result = await props.sdk.invoke("acp.presets_meta") as Preset[];
+      if (!Array.isArray(result)) throw new Error(t("Gateway returned an unreadable preset directory.", "Gateway 返回了无法读取的预设目录。"));
+      if (!disposed) {
+        presets.set(result);
+        metadataError.set("");
+      }
+    } catch (failure) {
+      if (!disposed) metadataError.set(hasCode(failure, -32601) ? "" : message(failure));
+    } finally {
+      if (!disposed) presetsReady.set(true);
+    }
+  }
+
+  function flushRefresh() {
+    if (refreshPending && !busy() && !loading()) {
+      refreshPending = false;
+      void reload();
+    }
+  }
+
+  async function reload(detailOnly = false) {
+    const state = runtime();
+    if (disposed || state === "loading") return;
+    if (busy() || loading()) {
+      refreshPending = true;
+      return;
+    }
+    loading.set(true);
+    try {
+      let configured = legacyConfigured();
+      let rows = harnesses();
+      if (!detailOnly) {
+        if (state === "legacy") {
+          const result = await props.sdk.invoke("config.get", { section: "acp" }) as { enabled?: boolean };
+          if (typeof result?.enabled !== "boolean") throw new Error(t("Gateway returned an unreadable ACP configuration.", "Gateway 返回了无法读取的 ACP 配置。"));
+          configured = result.enabled;
+        }
+        rows = null;
+        if (state !== "stopped") {
+          try {
+            rows = await props.sdk.invoke("acp.list") as Harness[];
+            if (!Array.isArray(rows)) throw new Error(t("Gateway returned an unreadable ACP harness list.", "Gateway 返回了无法读取的适配器列表。"));
+          } catch (failure) {
+            if (!hasCode(failure, -32099) && !(configured === false && hasCode(failure, -32601))) throw failure;
+          }
+        }
+      }
+      if (disposed || state !== runtime()) return;
+      const current = draft();
+      const selection = selected();
+      const id = selection ?? (uncertain() && current ? current.id.trim() : null);
+      if (id && rows?.some(row => row.id === id)) {
+        const canonical = await readHarness(id);
+        if (disposed || state !== runtime() || selection !== selected()) return;
+        if (dirty && current?.harness && !uncertain()) {
+          conflict.set(configSnapshot(current.harness.config) !== configSnapshot(canonical.config));
+        } else {
+          selected.set(id);
+          draft.set(harnessDraft(canonical));
+          dirty = false;
+          conflict.set(false);
+        }
+      } else if (current?.harness) {
+        if (dirty && !uncertain()) conflict.set(true);
+        else draft.set(null);
+      }
+      harnesses.set(rows);
+      legacyConfigured.set(configured);
+      readError.set("");
+      uncertain.set(false);
+    } catch (failure) {
+      if (!disposed) readError.set(message(failure));
+    } finally {
+      if (!disposed) {
+        loading.set(false);
+        flushRefresh();
+      }
+    }
+  }
+
+  function refresh() {
+    error.set("");
+    void readPresets();
+    void capabilityModel?.refresh();
+    void reload();
+  }
+
+  effect(() => {
+    const state = runtime();
+    if (state !== "loading") untracked(() => void reload());
+  });
+  effect(() => {
+    if (!props.wide() || choseRow || loading() || !presetsReady()) return;
+    const row = directory().find(row => row.harness);
+    if (row) untracked(() => openRow(row));
+  });
+  const offStale = props.sdk.on("connection.stale", refresh);
+  const offConfig = props.sdk.on("config.changed", event => {
+    if ((event.data as { section?: string } | null)?.section === "acp") void reload();
+  });
+  cleanup(() => {
+    disposed = true;
+    offStale();
+    offConfig();
+  });
+  void readPresets();
+
+  async function run(action: () => Promise<void>) {
     if (busy() || disposed) return;
     busy.set(true);
-    error.set(null);
+    error.set("");
+    notice.set("");
     try {
-      await operation();
+      await action();
     } catch (failure) {
-      if (!disposed) error.set(failure instanceof Error ? failure.message : String(failure));
+      if (!disposed) error.set(message(failure));
     } finally {
-      if (!disposed) busy.set(false);
-    }
-  }
-
-  async function read() {
-    const result = await props.sdk.invoke("config.get", { section: "acp" }) as { enabled?: boolean };
-    if (typeof result?.enabled !== "boolean") throw new Error("Gateway returned an unreadable ACP configuration.");
-    if (disposed) return;
-    configured.set(result.enabled);
-    harnesses.set(null);
-    uncertain.set(false);
-    if (result.enabled) {
-      const rows = await props.sdk.invoke("acp.list") as Harness[];
-      if (!Array.isArray(rows)) throw new Error("Gateway returned an unreadable ACP harness list.");
-      if (!disposed) harnesses.set(rows);
-    }
-  }
-
-  function close() {
-    draft.set(null);
-    remove.set(false);
-    probe.set(null);
-  }
-
-  function edit(harness: Harness | null) {
-    const config: HarnessConfig = harness?.config ?? { enabled: true, default_mode: "oneshot", output_format: { type: "plain_text" } };
-    remove.set(false);
-    probe.set(null);
-    draft.set({
-      harness,
-      id: harness?.id ?? "",
-      config,
-      args: config.args?.join("\n") ?? "",
-      timeout: String(config.timeout_seconds ?? 300),
-      env: JSON.stringify(config.env ?? {}, null, 2),
-    });
-  }
-
-  function patchConfig(patch: Partial<HarnessConfig>) {
-    const current = draft();
-    if (current) draft.set({ ...current, config: { ...current.config, ...patch } });
-  }
-
-  async function mutate(method: string, params: Record<string, unknown>) {
-    try {
-      await props.sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() });
-    } catch (failure) {
-      if (!disposed && (!(failure instanceof RpcError) || failure.code === HOST_UNAVAILABLE)) {
-        close();
-        uncertain.set(true);
+      if (!disposed) {
+        busy.set(false);
+        flushRefresh();
       }
+    }
+  }
+
+  async function write(method: string, params: Record<string, unknown>) {
+    try {
+      return await props.sdk.invoke(method, { ...params, idempotency_key: newIdempotencyKey() });
+    } catch (failure) {
+      if (!disposed && unknownWrite(failure)) uncertain.set(true);
       throw failure;
     }
-    if (disposed) return;
-    close();
-    uncertain.set(true);
-    await read();
   }
 
-  function save(current: Draft) {
+  function save() {
+    const current = draft();
+    if (!current || locked()) return;
     void run(async () => {
-      const timeout = Number(current.timeout);
-      if (!Number.isSafeInteger(timeout) || timeout < 1) throw new Error("Enter a positive timeout in seconds.");
-      let env: unknown;
-      try {
-        env = JSON.parse(current.env);
-      } catch {
-        throw new Error("Enter valid JSON for environment variables.");
+      const config = encodeHarness(current, t);
+      const id = current.harness?.id ?? current.id.trim();
+      if (current.harness) {
+        const canonical = await readHarness(id);
+        if (disposed) return;
+        if (configSnapshot(current.harness.config) !== configSnapshot(canonical.config)) {
+          conflict.set(true);
+          return;
+        }
       }
-      if (!env || typeof env !== "object" || Array.isArray(env) || Object.values(env).some(value => typeof value !== "string")) {
-        throw new Error("Enter environment variables as a JSON object with string values.");
+      const result = await write(current.harness ? "acp.update" : "acp.create", { id, config }) as Harness;
+      if (disposed) return;
+      if (result?.id !== id || !result.config) {
+        uncertain.set(true);
+        throw new Error(t("Gateway returned an unreadable save result.", "Gateway 返回了无法读取的保存结果。"));
       }
-      await mutate(current.harness ? "acp.update" : "acp.create", {
-        id: current.id.trim(),
-        config: {
-          ...current.config,
-          executable: current.config.executable?.trim() || undefined,
-          cwd: current.config.cwd?.trim() || undefined,
-          args: current.args ? current.args.split("\n") : [],
-          env,
-          timeout_seconds: timeout,
-        },
-      });
+      selected.set(id);
+      draft.set(harnessDraft(result));
+      dirty = false;
+      probe.set(null);
+      notice.set(t("Harness saved.", "已保存适配器。"));
+      refreshPending = true;
     });
   }
 
-  const blocked = () => busy() || uncertain();
-  void run(read);
-  return (
-    <View class="gap-3">
-      <Text class="text-lg text-foreground">ACP harnesses</Text>
-      <View class="flex-row flex-wrap gap-2">
-        <Button disabled={busy()} onPress={() => { close(); void run(read); }}><Text>Refresh ACP settings</Text></Button>
-        <If when={props.capabilitySettings}>
-          {() => props.capabilitySettings && <CapabilityActivation model={props.capabilitySettings} kinds={["acp"]} />}
-        </If>
-        <If when={configured() !== null && (!props.capabilitySettings || props.capabilitySettings.unsupported())}>
-          <Checkbox checked={configured() === true} disabled={blocked()} onChange={({ checked }) => {
-            void run(() => mutate("config.patch", { path: "acp", patch: { enabled: checked } }));
-          }}><Text>Enable ACP</Text></Checkbox>
-        </If>
-        <If when={harnesses() !== null}>
-          <Button disabled={blocked()} onPress={() => edit(null)}><Text>New ACP harness</Text></Button>
-        </If>
-      </View>
-      <If when={uncertain()}><Text>Refresh ACP settings to check the saved configuration.</Text></If>
-      <If when={error()}>{message => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={harnesses()?.length === 0}><Text>No ACP harnesses.</Text></If>
-      <Each of={harnesses() ?? []} key={harness => harness.id}>
-        {harness => (
-          <Button accessibilityLabel={`Open ACP harness ${harness().id}`} disabled={blocked()} onPress={() => void run(async () => {
-            const result = await props.sdk.invoke("acp.get", { id: harness().id }) as Harness;
-            if (result?.id !== harness().id || !result.config) throw new Error("Gateway returned an unreadable ACP harness.");
-            if (!disposed) edit(result);
-          })}>
-            <Text>{harness().display_name || harness().id} · {harness().available ? "Available" : "Unavailable"}</Text>
-          </Button>
-        )}
-      </Each>
-      <If when={draft()}>{current => (
+  function toggle(enabled: boolean) {
+    const current = draft();
+    const harness = current?.harness;
+    if (!current || !harness || locked()) return;
+    void run(async () => {
+      await write("acp.set_enabled", { id: harness.id, enabled });
+      if (disposed) return;
+      draft.set({ ...current, harness: { ...harness, enabled, config: { ...harness.config, enabled } },
+        config: { ...current.config, enabled } });
+      probe.set(null);
+      refreshPending = true;
+    });
+  }
+
+  function testSaved() {
+    const current = draft();
+    if (!current?.harness?.enabled || locked()) return;
+    void run(async () => {
+      probing.set(true);
+      probe.set(null);
+      try {
+        const result = await props.sdk.invoke("acp.test", { id: current.id, idempotency_key: newIdempotencyKey() }) as Probe;
+        if (!disposed) probe.set(result);
+      } finally {
+        if (!disposed) probing.set(false);
+      }
+    });
+  }
+
+  function remove() {
+    const current = draft();
+    if (!current?.harness || current.harness.preset || selectedRow()?.preset || locked()) return;
+    void run(async () => {
+      await write("acp.delete", { id: current.id });
+      if (disposed) return;
+      openRow();
+      notice.set(t("Harness removed.", "已删除适配器。"));
+      refreshPending = true;
+    });
+  }
+
+  function setActivation(enabled: boolean) {
+    if (loading() || busy() || uncertain() || capabilityModel?.loading()) return;
+    const item = activation();
+    if (item && capabilityModel) {
+      void capabilityModel.set(item, enabled);
+    } else if (runtime() === "legacy") {
+      void run(async () => {
+        await write("config.patch", { path: "acp", patch: { enabled } });
+        if (!disposed) refreshPending = true;
+      });
+    }
+  }
+
+  const activationControls = () => <View class="gap-2">
+    <If when={activation() || legacyConfigured() !== null}>
+      <AcpSwitch label={t("Enable ACP", "启用 ACP")} checked={activation()?.configured_enabled ?? legacyConfigured() ?? false}
+        disabled={busy() || loading() || uncertain() || !!capabilityModel?.writing() || !!capabilityModel?.loading()
+          || (activation() ? !activation()?.editable || !!capabilityModel?.loadError() : !!readError())}
+        onChange={setActivation} />
+    </If>
+    <If when={pendingRestart()}>
+      <Text class="text-sm text-muted-foreground">{(activation()?.effective_enabled ?? harnesses() !== null)
+        ? t("ACP is still running. Restart the Gateway to disable it.", "ACP 仍在运行。重启 Gateway 后停用。")
+        : t("ACP is currently stopped. Restart the Gateway to enable it.", "ACP 当前已停用。重启 Gateway 后启用。")}</Text>
+    </If>
+    <If when={capabilityModel?.notice()?.id === "acp:native" && (!pendingRestart() || capabilityModel?.notice()?.failed)}>
+      <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{capabilityModel?.notice()?.text(props.chinese())}</Text>
+    </If>
+    <If when={capabilityModel?.loadError() && !capabilityModel.unsupported()}>
+      <Text class="text-sm text-destructive">{capabilityModel?.loadError()}</Text>
+    </If>
+  </View>;
+
+  const modeLabel = (mode: HarnessMode | undefined) => mode === "native_acp"
+    ? t("Native ACP", "原生 ACP") : t("Oneshot", "单次执行");
+  const renderRows = (preset: boolean) => <Each of={directory().filter(row => row.preset === preset)} key={row => row.id}>
+    {row => <ProviderDirectoryRow title={row().title} selected={selected() === row().id} disabled={busy() || loading() || uncertain()}
+      subtitle={[row().executable, row().mode && modeLabel(row().mode), row().harness?.enabled
+        ? row().harness?.available ? t("Available", "可用") : t("Unavailable", "不可用")
+        : t("Availability not checked", "未检查可用性")].filter(Boolean).join(" · ")}
+      badge={!row().harness ? undefined : row().harness?.enabled ? t("Enabled", "已启用") : t("Disabled", "已停用")}
+      onPress={() => openRow(row())} />}
+  </Each>;
+
+  const actions = () => <View class="gap-2">
+    <If when={conflict()}><View class="gap-2">
+      <Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{t("This harness changed in Gateway. Review the current configuration before saving.", "Gateway 中的适配器配置已变更。请查看当前配置后再保存。")}</Text>
+      <Button class={`${modelSettingsButton} self-start`} disabled={busy() || loading()} onPress={() => openRow(selectedRow())}>
+        <Text>{t("Discard draft and load current configuration", "放弃草稿并加载当前配置")}</Text>
+      </Button>
+    </View></If>
+    <If when={uncertain()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">
+      {t("The write outcome is unknown. Refresh ACP settings before writing again.", "写入结果未知。请刷新 ACP 设置后再写入。")}
+    </Text></If>
+    <If when={readError()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{readError()}</Text></If>
+    <If when={error()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{error()}</Text></If>
+    <If when={notice()}><Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{notice()}</Text></If>
+  </View>;
+  const refreshButton = () => <Button class={`${modelSettingsButton} self-start`} disabled={busy() || loading()} onPress={refresh}>
+    <Text>{t("Refresh ACP settings", "刷新 ACP 设置")}</Text>
+  </Button>;
+
+  return <ModelSettingsLayout chinese={props.chinese} wide={props.wide} page="acp"
+    detailOpen={() => !!draft() || !!selectedRow()} onBack={() => openRow()} backDisabled={() => busy() || loading()} list={() => <>
+      {activationControls()}
+      {refreshButton()}
+      <If when={!props.wide() || (!selectedRow() && !draft())}>{actions}</If>
+      <If when={metadataError()}><Text class="text-sm text-destructive">{metadataError()}</Text></If>
+      <If when={loading() || capabilityModel?.loading()}><Text class="text-sm text-muted-foreground">{t("Loading ACP settings…", "正在加载 ACP 设置…")}</Text></If>
+      <If when={directory().some(row => row.preset)}>
         <View class="gap-2">
-          <Text>{current().harness ? `Edit ${current().id}` : "Create ACP harness"}</Text>
-          <If when={!current().harness}>
-            <Input accessibilityLabel="Harness ID" value={current().id} disabled={blocked()} onChange={({ value }) => draft.set({ ...current(), id: value })} />
-          </If>
-          <Input accessibilityLabel="Display name" value={current().config.display_name ?? ""} disabled={blocked()} onChange={({ value }) => patchConfig({ display_name: value })} />
-          <Input accessibilityLabel="Executable" value={current().config.executable ?? ""} disabled={blocked()} autoCorrect={false} onChange={({ value }) => patchConfig({ executable: value })} />
-          <Input accessibilityLabel="Arguments" placeholder="One argument per line" value={current().args} disabled={blocked()} multiline onChange={({ value }) => draft.set({ ...current(), args: value })} />
-          <Input accessibilityLabel="Working directory" value={current().config.cwd ?? ""} disabled={blocked()} autoCorrect={false} onChange={({ value }) => patchConfig({ cwd: value })} />
-          <Input accessibilityLabel="Timeout in seconds" value={current().timeout} disabled={blocked()} onChange={({ value }) => draft.set({ ...current(), timeout: value })} />
-          <Input accessibilityLabel="Environment variables JSON" value={current().env} disabled={blocked()} multiline autoCorrect={false} autoComplete="off" onChange={({ value }) => draft.set({ ...current(), env: value })} />
-          <View class="flex-row flex-wrap gap-2">
-            <Checkbox checked={current().config.default_mode === "native_acp"} disabled={blocked()} onChange={({ checked }) => patchConfig({ default_mode: checked ? "native_acp" : "oneshot" })}><Text>Use native ACP protocol</Text></Checkbox>
-            <Checkbox checked={current().config.enabled === true} disabled={blocked()} onChange={({ checked }) => patchConfig({ enabled: checked })}><Text>Enable harness</Text></Checkbox>
-          </View>
-          <If when={current().config.default_mode !== "native_acp"}>
-            <Checkbox checked={current().config.output_format?.type === "json"} disabled={blocked()} onChange={({ checked }) => patchConfig({ output_format: checked ? { type: "json", field: "" } : { type: "plain_text" } })}><Text>Read result from JSON output</Text></Checkbox>
-            <If when={current().config.output_format?.type === "json"}>
-              <Input accessibilityLabel="JSON result field" value={(current().config.output_format as { field?: string }).field ?? ""} disabled={blocked()} onChange={({ value }) => patchConfig({ output_format: { type: "json", field: value } })} />
-            </If>
-          </If>
-          <View class="flex-row flex-wrap gap-2">
-            <Button disabled={blocked() || !current().id.trim()} onPress={() => save(current())}><Text>Save ACP harness</Text></Button>
-            <If when={current().harness}>
-              <Button disabled={blocked()} onPress={() => void run(async () => {
-                probe.set(null);
-                const result = await props.sdk.invoke("acp.test", { id: current().id, idempotency_key: newIdempotencyKey() }) as { message?: string; success?: boolean };
-                if (!disposed) probe.set(`${result?.success ? "Available" : "Unavailable"} · ${result?.message ?? "No probe result"}`);
-              })}><Text>Test saved harness</Text></Button>
-            </If>
-            <If when={current().harness && !current().harness?.preset}>
-              <Button disabled={blocked()} onPress={() => remove.set(true)}><Text>Remove ACP harness</Text></Button>
-            </If>
-            <Button disabled={busy()} onPress={close}><Text>Close editor</Text></Button>
-          </View>
-          <If when={probe()}>{message => <Text>{message()}</Text>}</If>
-          <If when={remove()}>
-            <Text>Remove {current().id}?</Text>
-            <Button disabled={blocked()} onPress={() => void run(() => mutate("acp.delete", { id: current().id }))}><Text>Confirm removal</Text></Button>
-            <Button disabled={busy()} onPress={() => remove.set(false)}><Text>Cancel removal</Text></Button>
-          </If>
+          <ProviderSectionTitle>{t("Preset CLI", "预设 CLI")}</ProviderSectionTitle>
+          {renderRows(true)}
         </View>
-      )}</If>
-    </View>
-  );
+      </If>
+      <If when={harnesses() !== null}>
+        <View class="gap-2">
+          <ProviderSectionTitle>{t("Custom CLI", "自定义 CLI")}</ProviderSectionTitle>
+          {renderRows(false)}
+          <AddProviderRow label={t("Add Custom CLI", "添加自定义 CLI")} disabled={locked()} onPress={() => {
+            openRow();
+            draft.set(harnessDraft(null));
+          }} />
+        </View>
+      </If>
+    </>} detail={() => <>
+      <If when={selectedRow() || draft()}>{actions}</If>
+      <If when={!props.wide() && (uncertain() || readError())}>{refreshButton}</If>
+      <Each of={draft() ? [draft()!] : []} key={item => item.harness ? `harness:${item.id}` : "new"}>
+        {current => <AcpHarnessEditor t={t} draft={current} disabled={locked} probing={probing} probe={probe}
+          preset={() => !!current().harness?.preset || !!selectedRow()?.preset} onChange={value => { dirty = true; draft.set(value); }}
+          onSave={save} onToggle={toggle} onTest={testSaved} onDelete={remove} onCancel={() => openRow()} />}
+      </Each>
+      <If when={!draft()}>
+        <If when={selectedRow()}>{row => <View class="gap-2">
+          <Text class="text-xl font-semibold text-foreground">{row().title}</Text>
+          <Text class="text-sm text-muted-foreground">{[row().executable, row().mode && modeLabel(row().mode)].filter(Boolean).join(" · ")}</Text>
+          <Text class="text-sm text-muted-foreground">{loading() ? t("Loading harness…", "正在加载适配器…") : row().harness
+            ? t("The saved configuration is unavailable.", "无法读取已保存的配置。")
+            : t("Start ACP to manage this harness.", "启用 ACP 后可管理此适配器。")}</Text>
+        </View>}</If>
+        <If when={!selectedRow()}>
+          <ProviderDetailEmpty title={t("Select an ACP harness", "选择 ACP 适配器")}
+            description={t("Choose an adapter from the directory.", "从目录中选择一个适配器。")} />
+        </If>
+      </If>
+    </>} />;
 }

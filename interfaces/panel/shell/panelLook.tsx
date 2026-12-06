@@ -7,7 +7,7 @@ export { localizedTabLabel as tabLabel } from "./view";
 // Frame roles shared by the desktop workbench and compact navigation.
 export const PANEL_HEADING = "text-2xl font-semibold text-foreground";
 export const PANEL_FIELD = "rounded-(--radius) border border-input bg-background px-2 py-1.5 text-sm text-foreground focus-visible:border-ring";
-export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 hover:bg-accent focus-visible:border-ring disabled:opacity-40";
+export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 text-foreground hover:bg-accent focus-visible:border-ring disabled:opacity-40";
 export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-card";
 export const PANEL_POPOVER = "rounded-(--radius) border border-border bg-popover shadow-lg";

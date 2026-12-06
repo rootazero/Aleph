@@ -142,13 +142,42 @@ async def exercise(panel, rpc, session):
     return snapshots
 
 
-async def scenario(server, shell, evidence, endpoint):
+async def exercise_workspace(panel, _rpc, _session):
+    async def press(label):
+        await asyncio.to_thread(panel.press, label)
+
+    async def visible(role, label):
+        await asyncio.to_thread(panel.find, lambda node: node.getRoleName() == role and node.name == label, label)
+
+    await press("Open chat Session wakeup QA reply")
+    await press("Open conversation files")
+    await visible("button", "Close conversation files")
+    await visible("text", "Message")
+    await press("Close conversation files")
+    await press("Open Canvas library")
+    await visible("button", "Close Canvas library")
+    await visible("text", "Message")
+    await press("Close Canvas library")
+    await press("Open file tray")
+    await visible("button", "Pin a file")
+    await visible("label", "No pinned files")
+    await press("Close workspace")
+    return {"files": True, "canvas": True, "tray": True, "adjacent_composer": True}
+
+
+async def scenario(server, shell, evidence, endpoint, chat_workspace=False):
     model = WakeupModel()
     async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
         port = socket_port()
         config, env = configure(evidence, port, model_server.sockets[0].getsockname()[1])
-        config.write_text(config.read_text().replace("[memory]\nenabled = true", "[memory]\nenabled = false")
-                          .replace("[skills]\nenabled = false\n", ""), encoding="utf-8")
+        text = config.read_text().replace("[memory]\nenabled = true", "[memory]\nenabled = false")
+        text = text.replace("[skills]\nenabled = false\n", "")
+        if chat_workspace:
+            if "[general]\n" in text:
+                text = text.replace("[general]\n", '[general]\nlanguage = "en"\n', 1)
+            else:
+                text += '\n[general]\nlanguage = "en"\n'
+        config.write_text(text, encoding="utf-8")
         connection_env = dict(os.environ) | env | {
             "ALEPH_SHELL_PANEL": "tsx",
             "ALEPH_SHELL_PANEL_IPC": str(endpoint),
@@ -177,8 +206,10 @@ async def scenario(server, shell, evidence, endpoint):
                 panel = NativePanel(process.pid, evidence)
                 try:
                     window = await asyncio.to_thread(panel.window)
-                    snapshots = await exercise(panel, rpc, seeded["session_key"])
-                    screenshot = await asyncio.to_thread(panel.screenshot, "session-wakeup-stopped")
+                    replay = exercise_workspace if chat_workspace else exercise
+                    snapshots = await replay(panel, rpc, seeded["session_key"])
+                    screenshot_name = "chat-workspace" if chat_workspace else "session-wakeup-stopped"
+                    screenshot = await asyncio.to_thread(panel.screenshot, screenshot_name)
                 finally:
                     if process.returncode is None:
                         process.terminate()
@@ -201,6 +232,7 @@ def main():
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--shell", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--chat-workspace", action="store_true", help="verify Files, Canvas and tray over Desktop IPC")
     args = parser.parse_args()
     evidence = args.out.resolve()
     evidence.mkdir(parents=True, exist_ok=False)
@@ -208,10 +240,13 @@ def main():
     shell = args.shell.resolve(strict=True)
     print(f"Evidence directory: {evidence}", flush=True)
     with tempfile.TemporaryDirectory(prefix="aleph-native-wakeup-") as socket_dir:
-        report = asyncio.run(scenario(server, shell, evidence, Path(socket_dir) / "gw.sock"))
+        report = asyncio.run(scenario(server, shell, evidence, Path(socket_dir) / "gw.sock", args.chat_workspace))
     report.update(server_sha256=sha256(server), shell_sha256=sha256(shell))
     (evidence / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("PASS real Linux NSH window create, edit, refresh, pause, resume and stop over Desktop IPC")
+    if args.chat_workspace:
+        print("PASS real Linux NSH Chat workspace and adjacent composer over Desktop IPC")
+    else:
+        print("PASS real Linux NSH window create, edit, refresh, pause, resume and stop over Desktop IPC")
 
 
 if __name__ == "__main__":
