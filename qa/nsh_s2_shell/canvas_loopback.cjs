@@ -66,7 +66,7 @@ async function decodePixel(page, encoded, x, y) {
 async function main() {
   const { origin, image, upload, html, realtime, generate, annotate } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome' });
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1100, height: 800 } });
   const page = await context.newPage();
   const socketCloses = [];
   await page.addInitScript(() => {
