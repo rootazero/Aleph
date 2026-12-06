@@ -1588,7 +1588,8 @@ export function Chat(props: {
             attach={attachments.addEncoded} attached={closeWorkspace} />
         </If>
         <If when={canvasMounted()}>
-          <View class={visibleWorkspace() === "canvas" ? "flex-1 min-h-0 min-w-0" : "hidden"}>
+          <View class={visibleWorkspace() === "canvas" ? "flex-1 min-h-0 min-w-0" : "hidden"}
+            accessibilityElementsHidden={visibleWorkspace() !== "canvas"}>
             <CanvasLibrary sdk={sdk} requestedCanvas={routeCanvas()} canSend={canSend} send={sendMessage} />
           </View>
         </If>

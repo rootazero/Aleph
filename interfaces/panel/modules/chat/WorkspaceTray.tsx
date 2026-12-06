@@ -9,6 +9,15 @@ import { encodeBase64, type DraftPayload } from "./draftAttachments";
 const METHOD = "artifacts.tray";
 const CHUNK_BYTES = 700 * 1024;
 const MAX_BYTES = 50 * 1024 * 1024;
+const BASE64_FRAGMENT_BYTES = 64 * 1024;
+
+function fragmentBase64(data: string) {
+  const parts: string[] = [];
+  for (let offset = 0; offset < data.length; offset += BASE64_FRAGMENT_BYTES) {
+    parts.push(data.slice(offset, offset + BASE64_FRAGMENT_BYTES));
+  }
+  return parts;
+}
 type TrayItem = { id: string; filename: string; mime_type: string; size: number };
 
 export async function pinTrayFile(sdk: PanelSdk, file: File, active: () => boolean) {
@@ -20,7 +29,7 @@ export async function pinTrayFile(sdk: PanelSdk, file: File, active: () => boole
     const data = encodeBase64(new Uint8Array(await file.slice(offset, end).arrayBuffer()));
     if (!active()) return;
     const response = await sdk.invoke(METHOD, {
-      op: "upload", id, filename: file.name, mime_type: file.type, size: file.size, offset, data,
+      op: "upload", id, filename: file.name, mime_type: file.type, size: file.size, offset, data: fragmentBase64(data),
     }) as { item?: TrayItem | null } | null;
     if (!active()) return;
     if (!response || (end === file.size && response.item?.id !== id)) throw new Error("Tray upload unavailable");
@@ -32,7 +41,7 @@ export async function pinTrayDraft(sdk: PanelSdk, payload: DraftPayload) {
   const id = newIdempotencyKey();
   const response = await sdk.invoke(METHOD, {
     op: "upload", id, filename: payload.name, mime_type: payload.mime_type,
-    size: atob(payload.data).length, offset: 0, data: payload.data,
+    size: atob(payload.data).length, offset: 0, data: fragmentBase64(payload.data),
   }) as { item?: TrayItem } | null;
   if (response?.item?.id !== id) throw new Error("Tray upload unavailable");
 }
@@ -84,7 +93,8 @@ export function WorkspaceTray(props: {
   function pick() {
     return run(async () => {
       const [entry] = await Picker.pickFiles({ multiple: false, limit: 1, maxSize: MAX_BYTES });
-      if (!active() || !entry?.file) return;
+      if (!active() || !entry) return;
+      if (!entry.file) throw new Error("Tray picker could not read the file");
       await pinTrayFile(props.sdk, entry.file, active);
       if (active()) await refresh();
     }, "Could not pin this file.", "无法固定此文件。");
@@ -106,11 +116,13 @@ export function WorkspaceTray(props: {
     if (!target || item.size > props.capacity()) return;
     return run(async () => {
       const row = await props.sdk.invoke(METHOD, { op: "read", id: item.id, offset: 0 }) as
-        { filename?: string; size?: number; offset?: number; data?: string } | null;
+        { filename?: string; size?: number; offset?: number; data?: string[] } | null;
       if (!active() || props.attachmentTarget() !== target) return;
+      const data = Array.isArray(row?.data) && row.data.every((part) => typeof part === "string")
+        ? row.data.join("") : null;
       if (row?.filename !== item.filename || row.size !== item.size || row.offset !== 0 ||
-          typeof row.data !== "string" || atob(row.data).length !== item.size ||
-          !props.attach({ name: item.filename, mime_type: item.mime_type, data: row.data }, item.size)) {
+          data === null || atob(data).length !== item.size ||
+          !props.attach({ name: item.filename, mime_type: item.mime_type, data }, item.size)) {
         throw new Error("Attachment unavailable");
       }
       props.attached();
