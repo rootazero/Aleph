@@ -203,7 +203,7 @@ export function TeamDirectory(props: {
   const close = () => { if (!sending()) modal.set(null); };
   return <>
     <View class="shrink-0 flex-row flex-wrap items-center gap-2">
-      <If when={props.teams}><Text class="flex-1 text-sm text-muted-foreground">
+      <If when={props.teams}><Text class="grow shrink-0 text-sm text-muted-foreground">
         {t(`${activeCount()} active · ${disbandedCount()} disbanded`, `${activeCount()} 个活跃 · ${disbandedCount()} 个已解散`)}
       </Text></If>
       <Button onPress={() => props.onRefresh()}><Text>{t("Refresh teams", "刷新团队")}</Text></Button>
