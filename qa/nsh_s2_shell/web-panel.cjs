@@ -1960,6 +1960,9 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   if (fixture.project_folder) await verifyProjectBinding(page, frames, step, shot, fixture.project_folder);
   if (fixture.project_channels) await verifyProjectChannels(page, frames, step, shot, fixture.project_channel_write);
   if (rename) {
+    const activityPage = await page.context().newPage();
+    await activityPage.goto(new URL('/v1/panel/#/dashboard/overview', page.url()).href);
+    await activityPage.getByText('No recent activity.', { exact: true }).waitFor();
     assert.equal(frames[1].response.result.project.manageable, true);
     const projectReads = () => frames.filter(({ request }) => request.method === 'projects.get');
     const readsBeforeRename = projectReads().length;
@@ -1978,7 +1981,11 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     assert.equal(projectReads().length, readsBeforeRename + 1);
     assert.equal(projectReads().at(-1).response.result.project.name, name);
     await page.screenshot({ path: shot('project-rename-narrow') });
-    step('project_rename', { narrowWidth: 390, projectId: 'p-s5-visible', eventReadback: true });
+    await activityPage.getByText('Project updated', { exact: true }).waitFor();
+    assert.equal(await activityPage.getByText('p-s5-visible', { exact: true }).count(), 0);
+    await activityPage.screenshot({ path: shot('overview-recent-activity') });
+    await activityPage.close();
+    step('project_rename', { narrowWidth: 390, projectId: 'p-s5-visible', eventReadback: true, overviewActivity: true });
   }
   if (archive) {
     await page.getByText('Archive project', { exact: true }).click();

@@ -315,6 +315,22 @@ test("Overview localizes system metrics and scheduled activity", async () => {
   await app.waitFor("label:会话唤醒页签");
 });
 
+test("Overview shows recent Gateway activity only for the current visit", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("No recent activity.");
+  await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { text: "Fixture stream data" } });
+  expect(app.shows("No recent activity.")).toBe(true);
+  await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: "fixture-private-id" } });
+  await app.waitFor("Project updated");
+  expect(app.shows("fixture-private-id")).toBe(false);
+  await app.press("Open scheduled jobs");
+  await app.waitFor("Session wakeups tab");
+  await app.host.send("aleph.event", { topic: "projects.changed", data: {} });
+  await app.press("Back to Overview");
+  await app.waitFor("No recent activity.");
+  expect(app.shows("Project updated")).toBe(false);
+});
+
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
