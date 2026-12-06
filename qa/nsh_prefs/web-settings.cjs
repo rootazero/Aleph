@@ -428,6 +428,16 @@ async function run(filename) {
     await wait(overview(page));
     await page.screenshot({ path: path.join(fixture.out, 'web-settings-compact.png') });
     report.compactRoutes = await verifyRoutes();
+    if (!fixture.baseline) {
+      report.responsiveRoutes = {};
+      for (const width of [1440, 1024, 768]) {
+        await page.setViewportSize({ width, height: 780 });
+        await route(page, '#/settings');
+        await wait(overview(page));
+        await page.screenshot({ path: path.join(fixture.out, `web-settings-${width}.png`) });
+        report.responsiveRoutes[width] = await verifyRoutes();
+      }
+    }
     console.log(`PASS Web ${report.warm.length} warm cycles, ${report.routes.length} desktop routes, and ${report.compactRoutes.length} compact routes`);
   } finally {
     if (page) await page.screenshot({ path: path.join(fixture.out, 'web-last.png') }).catch(() => {});

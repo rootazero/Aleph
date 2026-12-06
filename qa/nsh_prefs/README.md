@@ -52,6 +52,16 @@ while it runs.
 
 运行它的终端需要“辅助功能”（按键、点击）与“屏幕录制”（窗口截图）权限；运行期间不要操作键鼠。
 
+## Native Teams board replay / Teams 看板原生回放
+
+Use the same compiled helpers on a macOS display with room for a window at least 1,280 points wide. The driver checks scope, drags a task through two states, confirms that cancelling leaves Core unchanged, and writes screenshots and `report.json`. / 使用同一组已编译的辅助程序，macOS 显示器需能容纳至少 1,280 点宽的窗口。脚本检查任务作用域，经拖拽验证两次状态迁移及取消确认后的 Core 状态，并输出截图和 `report.json`。
+
+```sh
+python3 qa/nsh_prefs/teams_board.py --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
+  --web "interfaces/panel/out-web/Aleph Panel" --winlist /tmp/winlist --ax /tmp/prefs-ax \
+  --out /tmp/teams-board-run
+```
+
 ## Channels save comparison / 频道保存对比
 
 `channels_save_compare.cjs` runs two published NSH Web packages in the same Chromium process against the same local Protocol v1 replay. It checks the selected Telegram instance and every RPC used to save and read back an edited field. It records 20 samples per build after four warmups, the package entry hashes, and wide, compact, dark/large-text, and Chinese screenshots. The latency includes the browser and the replay, so it does not measure a real Gateway, network transport, or third-party channel service.
