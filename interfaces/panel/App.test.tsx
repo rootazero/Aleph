@@ -4403,6 +4403,131 @@ test("Agent directory filters authorized channel bindings and keeps the roster o
   await app.waitFor("label:Open agent Release reviewer");
   expect(app.shows("Standalone")).toBe(false);
   expect(app.shows("release-channel")).toBe(false);
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:Agent channels");
+  await app.waitFor("This Agent page requires administrator permission.");
+  expect(app.accessibility("label:Agent channels")?.selected).toBe(true);
+  await app.press("label:Refresh agents");
+  await app.waitFor("This Agent page requires administrator permission.");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  expect(app.accessibility("label:Agent channels")?.selected).toBe(true);
+});
+
+test("Agent directory keeps selection across resize and updates default controls", async () => {
+  let roster = [
+    { id: "main", name: "Main Agent", is_default: true },
+    { id: "quality", name: "Release reviewer", is_default: false },
+  ];
+  const app = await openPanel({ width: 1200, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id }, file_count: 0 }),
+    "agents.bindings": () => ({ bindings: {} }),
+    "agents.teams": () => ({ teams: [] }),
+    "agents.set_default": (params) => {
+      roster = roster.map((agent) => ({ ...agent, is_default: agent.id === (params as { id: string }).id }));
+      return { success: true };
+    },
+    "agents.create": (params) => {
+      const id = (params as { id: string }).id;
+      roster = [...roster, { id, name: id, is_default: false }];
+      return { success: true, id };
+    },
+    "agents.delete": (params) => {
+      roster = roster.filter((agent) => agent.id !== (params as { id: string }).id);
+      return { success: true };
+    },
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("Workspace files · 0");
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Workspace files · 0");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  const directory = app.layout("label:Agent directory")!;
+  const detail = app.layout("id:agent-detail-pane")!;
+  expect(directory.width).toBe(288);
+  expect(detail.x).toBeGreaterThanOrEqual(directory.x + directory.width);
+  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+  await app.press("label:Agent teams");
+  await app.waitFor("No team memberships");
+  await app.setViewport(390, 844);
+  await app.waitFor("All agents");
+  expect(app.shows("label:Agent directory")).toBe(false);
+  expect(app.shows("No team memberships")).toBe(true);
+  await app.press("All agents");
+  await app.waitFor("label:Open agent Release reviewer");
+  await app.setViewport(1200, 844);
+  await app.waitFor("No team memberships");
+  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer as default");
+  await app.waitFor("label:Change default agent");
+  expect(app.shows("Delete Agent")).toBe(false);
+  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+  expect(app.shows("No team memberships")).toBe(true);
+  await app.press("label:Open agent Main Agent");
+  await app.waitFor("Workspace files · 0");
+  await app.press("New Agent");
+  for (const archetype of ["assistant", "expert", "companion", "maker"]) expect(app.shows(archetype)).toBe(true);
+  await app.type("label:New Agent ID", "created");
+  await app.press("Create Agent");
+  await app.waitFor("label:Open agent created");
+  expect(app.accessibility("label:Open agent created")?.selected).toBe(true);
+  await app.press("Delete Agent");
+  await app.press("Confirm deletion");
+  await app.waitFor("label:Open agent Main Agent");
+  expect(app.shows("label:Open agent created")).toBe(false);
+  expect(rpcParams(app, "agents.set_default")).toEqual([{ id: "quality" }]);
+});
+
+test("Agent directory rejects late details and unverified management receipts", async () => {
+  let finishDetail!: (value: unknown) => void;
+  const lateDetail = new Promise((resolve) => { finishDetail = resolve; });
+  const roster = [
+    { id: "main", name: "Main Agent", is_default: true },
+    { id: "quality", name: "Release reviewer", is_default: false },
+  ];
+  const app = await openPanel({ width: 1200, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.bindings": () => ({ bindings: {} }),
+    "agents.get": (params) => (params as { id: string }).id === "quality" ? lateDetail
+      : { definition: { id: "main" }, file_count: 0 },
+    "agents.delete": () => ({ success: true }),
+    "agents.set_default": () => ({ success: true }),
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("Workspace files · 0");
+  expect(app.shows("Delete Agent")).toBe(false);
+  const pendingSelection = app.press("label:Open agent Release reviewer");
+  await app.waitUntil(() => rpcParams(app, "agents.get").some((params) => params.id === "quality"));
+  expect(app.shows("Loading agent details…")).toBe(true);
+  const mainSelection = app.press("label:Open agent Main Agent");
+  await app.waitFor("Workspace files · 0");
+  finishDetail({ definition: { id: "quality", name: "Stale detail" }, file_count: 99 });
+  await Promise.all([pendingSelection, mainSelection]);
+  await app.setViewport(1200, 845);
+  expect(app.shows("Stale detail")).toBe(false);
+  expect(app.shows("Workspace files · 99")).toBe(false);
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer as default");
+  await app.waitFor("Default update unconfirmed. Refresh the directory before retrying.");
+  expect(app.shows("Delete Agent")).toBe(false);
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Workspace files · 99");
+  await app.press("Delete Agent");
+  await app.press("Confirm deletion");
+  await app.waitFor("Could not confirm the Agent change. Refresh the directory before retrying.");
+  expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
 });
 
 test("Agent workflow links scope Sessions and consume Dashboard landing", async () => {
@@ -4539,7 +4664,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   let created: { id: string; name: string; is_default: boolean } | null = null;
   let fileContent = "Synthetic persona file";
   let skillBlacklist = ["unlisted-skill"];
-  const app = await openPanel({ host: { handlers: gateway({
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([{
       ...NEBULA_TAB,
       descriptor: {
@@ -4641,24 +4766,24 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.type("label:New Agent ID", "qa-created");
   await app.type("label:Agent name", "QA agent");
   await app.press("Create Agent");
-  await app.waitFor("label:Open agent QA agent");
-  await app.press("label:Open agent QA agent");
+  await app.waitFor("Rename Agent");
   await app.press("Rename Agent");
   await app.type("label:Agent name", " revised");
   await app.press("Save Agent");
+  await app.waitFor("QA agent revised");
+  await app.press("All agents");
+  await app.press("label:Change default agent");
+  await app.press("label:Set QA agent revised as default");
   await app.waitFor("label:Open agent QA agent revised");
-  await app.press("label:Open agent QA agent revised");
-  await app.press("Set default");
-  await app.press("Save Agent");
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer as default");
   await app.waitFor("label:Open agent Release reviewer");
-  await app.press("label:Open agent Release reviewer");
-  await app.press("Set default");
-  await app.press("Save Agent");
-  await app.waitFor("label:Open agent QA agent revised");
   await app.press("label:Open agent QA agent revised");
   await app.press("Delete Agent");
   expect(rpcParams(app, "agents.delete")).toEqual([]);
   await app.press("Confirm deletion");
+  await app.waitFor("All agents");
+  await app.press("All agents");
   await app.waitFor("label:Open agent Release reviewer");
   expect(app.texts()).not.toContain("QA agent revised");
   expect(rpcParams(app, "agents.delete")).toEqual([{ id: "qa-created" }]);
