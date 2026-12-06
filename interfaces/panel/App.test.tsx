@@ -5217,13 +5217,15 @@ test("Teams delegates managed starts to Core and sends measured approval evidenc
   expect(typeof write?.idempotency_key).toBe("string");
 });
 
-test("Teams Workers distinguishes dormant associations and asks Core to shut down", async () => {
+test("Teams Workers cancels live work and shuts down dormant associations", async () => {
   const worker = { harness_id: "fixture-harness", cwd: "/workspace", session_name: "saved", state: "dormant", alive: false };
+  const address = { harness: "fixture-harness", cwd: "/workspace", session_name: "saved" };
   let rows = [worker];
   const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [] }),
     "acp.sessions.list": () => rows,
+    "acp.sessions.cancel": () => { rows = [{ ...worker, state: "idle", alive: true }]; return { success: true }; },
     "acp.sessions.shutdown": () => { rows = []; return { success: true }; },
   }) } });
   await app.press("label:Open Teams");
@@ -5234,15 +5236,20 @@ test("Teams Workers distinguishes dormant associations and asks Core to shut dow
   rows = [{ ...worker, state: "busy", alive: true }];
   await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
   await app.waitFor("Online");
+  await app.press("Cancel turn");
+  await app.waitFor("idle");
+  const cancel = rpcParams(app, "acp.sessions.cancel")[0];
+  expect(cancel).toMatchObject(address);
+  expect(cancel.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
   rows = [worker];
   await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
   await app.waitFor("dormant");
   await app.press("Shut down");
   await app.press("Confirm shut down");
   await app.waitFor("No ACP workers.");
-  expect(rpcParams(app, "acp.sessions.shutdown")[0]).toMatchObject({
-    harness: "fixture-harness", cwd: "/workspace", session_name: "saved",
-  });
+  const shutdown = rpcParams(app, "acp.sessions.shutdown")[0];
+  expect(shutdown).toMatchObject(address);
+  expect(shutdown.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 
 test("Team details display the admitted roster and clear the board on denial", async () => {
