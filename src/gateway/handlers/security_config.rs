@@ -15,7 +15,6 @@ use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBu
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 mod rate_limit;
 mod toml_io;
@@ -59,7 +58,7 @@ impl NetworkAccess {
 }
 
 // Shell Security Configuration
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ShellSecurityConfig {
     #[serde(default)]
     pub enable_custom_patterns: bool,
@@ -69,7 +68,7 @@ pub struct ShellSecurityConfig {
     pub custom_danger: Vec<CustomRiskPattern>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomRiskPattern {
     pub pattern: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -77,7 +76,7 @@ pub struct CustomRiskPattern {
 }
 
 // Custom PII Rule
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomPiiRule {
     pub name: String,
     pub pattern: String,
@@ -93,7 +92,7 @@ fn default_custom_pii_placeholder() -> String {
     "[CUSTOM_PII]".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CustomPiiSeverity {
     #[default]
@@ -103,7 +102,7 @@ pub enum CustomPiiSeverity {
     Critical,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PiiAction {
     #[default]
@@ -113,7 +112,7 @@ pub enum PiiAction {
 }
 
 // Secret Protection
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct SecretsProtectionConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub virtual_keys: Vec<VirtualKeyEntry>,
@@ -121,13 +120,13 @@ pub struct SecretsProtectionConfig {
     pub custom_leak_patterns: Vec<CustomLeakPattern>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct VirtualKeyEntry {
     pub alias: String,
     pub secret_name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomLeakPattern {
     pub name: String,
     pub pattern: String,
@@ -278,7 +277,7 @@ pub async fn handle_update(
                 request.id,
                 INVALID_PARAMS,
                 format!("Invalid security config: {e}"),
-            )
+            );
         }
     };
 
@@ -293,126 +292,21 @@ pub async fn handle_update(
         );
     }
 
-    // Check current host to determine if restart is needed
-    let current_host = toml_io::read_gateway_host_from_config(&config_patcher);
-
-    // Preserve custom addresses when the two-value network mode is unchanged.
-    let new_host = if security_config
-        .network_access
-        .matches_bind_address(&current_host)
-    {
-        current_host.clone()
-    } else {
-        security_config.network_access.to_bind_address().to_string()
-    };
-    // The bind address is read once at boot, so a change requires a restart.
-    let host_changed = current_host != new_host;
-
-    // SSRF / shell / secrets / sandbox-rate-limit are all captured by their
-    // consumers at boot (WebFetch clones the SsrfPolicy at construction,
-    // SecurityKernel/rate-limiter/leak-scanner are built once during startup)
-    // and there is no live-reload subscriber for them, so any change needs a
-    // restart to take effect. Detect changes by comparing the on-disk values
-    // we're about to overwrite against the incoming request. (Custom PII rules
-    // are intentionally excluded: the config file watcher hot-reloads PiiEngine
-    // on `[privacy]` changes, so they take effect without a restart.)
-    let (cur_ssrf_en, cur_ssrf_priv, cur_ssrf_redir, cur_ssrf_allowed, cur_ssrf_blocked) =
-        toml_io::read_ssrf_config_from_toml(&config_patcher);
-    let ssrf_changed = cur_ssrf_en != security_config.ssrf_enabled
-        || cur_ssrf_priv != security_config.ssrf_allow_private_network
-        || cur_ssrf_redir != security_config.ssrf_max_redirects
-        || cur_ssrf_allowed != security_config.ssrf_allowed_hosts
-        || cur_ssrf_blocked != security_config.ssrf_blocked_hosts;
-    let json_changed = |current: serde_json::Result<Value>, incoming: serde_json::Result<Value>| {
-        current.ok() != incoming.ok()
-    };
-    let shell_changed = json_changed(
-        serde_json::to_value(toml_io::read_shell_security_from_toml(&config_patcher)),
-        serde_json::to_value(&security_config.shell_security),
-    );
-    let secrets_changed = json_changed(
-        serde_json::to_value(toml_io::read_secrets_protection_from_toml(&config_patcher)),
-        serde_json::to_value(&security_config.secrets_protection),
-    );
-    let sandbox_changed = json_changed(
-        serde_json::to_value(rate_limit::read_sandbox_rate_limit_from_toml(
-            &config_patcher,
-        )),
-        serde_json::to_value(&security_config.sandbox_rate_limit),
-    );
-
-    let needs_restart =
-        host_changed || ssrf_changed || shell_changed || secrets_changed || sandbox_changed;
-
-    // Must be the same file `handle_get` reads through `config_patcher`, or the
-    // Panel shows one file's settings and saves into another.
-    let config_path = crate::config::Config::effective_path();
-
-    // Persist gateway.host directly to TOML (cannot use ConfigPatcher because
-    // Config struct has no `gateway` field — the patcher would discard it).
-    if host_changed {
-        if let Err(e) = toml_io::write_gateway_host_to_config(&config_path, &new_host) {
+    // Read, compare and edit the same TOML document under the canonical lock.
+    // Any validation or serialization failure leaves the original file intact.
+    let needs_restart = match toml_io::update_security_config_toml(
+        config_patcher.config_path(),
+        &security_config,
+    ) {
+        Ok(needs_restart) => needs_restart,
+        Err(error) => {
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
+                format!("Failed to save security config: {error}"),
             );
         }
-    }
-
-    // Write SSRF config
-    if let Err(e) = toml_io::write_ssrf_config_to_toml(&config_path, &security_config) {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to save SSRF config: {e}"),
-        );
-    }
-
-    // Write shell security config
-    if let Err(e) =
-        toml_io::write_shell_security_to_toml(&config_path, &security_config.shell_security)
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to save shell security config: {e}"),
-        );
-    }
-
-    // Write custom PII rules
-    if let Err(e) =
-        toml_io::write_custom_pii_rules_to_toml(&config_path, &security_config.custom_pii_rules)
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to save custom PII rules: {e}"),
-        );
-    }
-
-    // Write secret protection
-    if let Err(e) =
-        toml_io::write_secrets_protection_to_toml(&config_path, &security_config.secrets_protection)
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to save secret protection config: {e}"),
-        );
-    }
-
-    // Write sandbox rate limit
-    if let Err(e) = rate_limit::write_sandbox_rate_limit_to_toml(
-        &config_path,
-        &security_config.sandbox_rate_limit,
-    ) {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to save sandbox rate limit config: {e}"),
-        );
-    }
+    };
 
     // Broadcast event
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
@@ -440,6 +334,24 @@ mod tests {
 
     fn cfg_from(json: serde_json::Value) -> SecurityConfig {
         serde_json::from_value(json).expect("valid SecurityConfig json")
+    }
+
+    #[test]
+    fn pii_only_changes_require_restart_until_saved_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut config = cfg_from(serde_json::json!({}));
+        toml_io::update_security_config_toml(&path, &config).unwrap();
+        config.custom_pii_rules.push(CustomPiiRule {
+            name: "ticket".to_string(),
+            pattern: "TICKET-[0-9]+".to_string(),
+            placeholder: "[TICKET]".to_string(),
+            severity: CustomPiiSeverity::Medium,
+            action: PiiAction::Warn,
+        });
+        assert!(toml_io::update_security_config_toml(&path, &config).unwrap());
+        assert!(!toml_io::update_security_config_toml(&path, &config).unwrap());
     }
 
     #[tokio::test]
@@ -507,6 +419,98 @@ mod tests {
                 Some(switched_mode.to_bind_address())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn update_is_atomic_and_uses_the_patcher_path() {
+        use crate::config::{backup::ConfigBackup, Config};
+        use crate::utils::paths::AlephHomeEnvGuard;
+
+        let home = tempfile::tempdir().unwrap();
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let effective_path = Config::effective_path();
+        std::fs::create_dir_all(effective_path.parent().unwrap()).unwrap();
+        std::fs::write(&effective_path, "[search]\nmarker = 'untouched'\n").unwrap();
+
+        let config_path = home.path().join("custom").join("security.toml");
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let original = "[gateway]\nhost = '127.0.0.1'\n[search]\nmarker = 'keep'\n[ssrf]\nstrip_auth_on_cross_origin = false\n[sandbox]\nunmanaged = true\n";
+        std::fs::write(&config_path, original).unwrap();
+        let patcher = Arc::new(ConfigPatcher::new(
+            Arc::new(tokio::sync::RwLock::new(Config::default())),
+            config_path.clone(),
+            ConfigBackup::new(home.path().join("backups"), 1),
+        ));
+        let event_bus = Arc::new(GatewayEventBus::new());
+        let mut events = event_bus.subscribe();
+        let current = handle_get(
+            JsonRpcRequest::new("security_config.get", None, None),
+            patcher.clone(),
+        )
+        .await
+        .result
+        .unwrap();
+        let mut params = current;
+        params["network_access"] = serde_json::to_value(NetworkAccess::AllNetworks).unwrap();
+        params["ssrf_enabled"] = serde_json::json!(false);
+        params["shell_security"]["enable_custom_patterns"] = serde_json::json!(true);
+        params["custom_pii_rules"] = serde_json::json!([{
+            "name": "ticket", "pattern": "TICKET-[0-9]+",
+            "placeholder": "[TICKET]", "severity": "medium", "action": "warn"
+        }]);
+        params["secrets_protection"]["custom_leak_patterns"] = serde_json::json!([{
+            "name": "internal", "pattern": "internal-[a-z]+"
+        }]);
+        params["sandbox_rate_limit"]["read"]["window_secs"] = serde_json::json!(u64::MAX);
+
+        let rejected = handle_update(
+            JsonRpcRequest::new("security_config.update", Some(params.clone()), None),
+            patcher.clone(),
+            event_bus.clone(),
+        )
+        .await;
+        assert!(rejected.is_error(), "{rejected:?}");
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(&effective_path).unwrap(),
+            "[search]\nmarker = 'untouched'\n"
+        );
+        assert!(
+            events.try_recv().is_err(),
+            "a rejected snapshot must not emit an event"
+        );
+
+        params["sandbox_rate_limit"]["read"]["window_secs"] = serde_json::json!(60);
+        for expected_restart in [true, false] {
+            let saved = handle_update(
+                JsonRpcRequest::new("security_config.update", Some(params.clone()), None),
+                patcher.clone(),
+                event_bus.clone(),
+            )
+            .await;
+            assert!(saved.is_success(), "{saved:?}");
+            assert_eq!(saved.result.unwrap()["needs_restart"], expected_restart);
+        }
+        let document: toml::Table = std::fs::read_to_string(&config_path)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(document["search"]["marker"].as_str(), Some("keep"));
+        assert_eq!(document["sandbox"]["unmanaged"].as_bool(), Some(true));
+        assert_eq!(
+            document["ssrf"]["strip_auth_on_cross_origin"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(document["gateway"]["host"].as_str(), Some("0.0.0.0"));
+        assert_eq!(document["ssrf"]["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            document["security"]["enable_custom_patterns"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&effective_path).unwrap(),
+            "[search]\nmarker = 'untouched'\n"
+        );
     }
 
     #[test]

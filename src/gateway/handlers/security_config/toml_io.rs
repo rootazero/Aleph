@@ -20,67 +20,56 @@ use crate::config::patcher::ConfigPatcher;
 ///
 /// The edit runs against the parsed document and may fail. A failed edit
 /// leaves the file untouched — there is no partial commit.
-pub(super) fn update_config_toml<F>(path: &Path, edit: F) -> Result<(), String>
+pub(super) fn update_config_toml<F, T>(path: &Path, edit: F) -> Result<T, String>
 where
-    F: FnOnce(&mut toml::Table) -> Result<(), String>,
+    F: FnOnce(&mut toml::Table) -> Result<T, String>,
 {
     let lock_path = path.with_extension("lock");
-    crate::utils::atomic_io::with_file_lock(&lock_path, |_| -> std::io::Result<()> {
+    crate::utils::atomic_io::with_file_lock(&lock_path, |_| -> std::io::Result<T> {
         let contents = std::fs::read_to_string(path)
             .map_err(|e| std::io::Error::other(format!("Failed to read config: {e}")))?;
         let mut doc: toml::Table = toml::from_str(&contents)
             .map_err(|e| std::io::Error::other(format!("Failed to parse config: {e}")))?;
-        edit(&mut doc).map_err(std::io::Error::other)?;
+        let result = edit(&mut doc).map_err(std::io::Error::other)?;
         let new_contents = toml::to_string_pretty(&doc)
             .map_err(|e| std::io::Error::other(format!("Failed to serialize config: {e}")))?;
         crate::utils::atomic_io::write_atomic(path, new_contents.as_bytes())
-            .map_err(|e| std::io::Error::other(format!("Failed to write config: {e}")))
+            .map_err(|e| std::io::Error::other(format!("Failed to write config: {e}")))?;
+        Ok(result)
     })
     .map_err(|e| e.to_string())
 }
 
-/// Write gateway.host to the config TOML file on disk.
-pub(super) fn write_gateway_host_to_config(path: &Path, host: &str) -> Result<(), String> {
-    let contents =
-        std::fs::read_to_string(path).map_err(|e| format!("Failed to read config: {e}"))?;
-    let mut doc: toml::Table =
-        toml::from_str(&contents).map_err(|e| format!("Failed to parse config: {e}"))?;
+fn read_config_document(patcher: &ConfigPatcher) -> Option<toml::Table> {
+    std::fs::read_to_string(patcher.config_path())
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()
+}
 
-    // Create or update [gateway] section
+fn gateway_host_from_document(doc: &toml::Table) -> Option<String> {
+    doc.get("gateway")
+        .and_then(toml::Value::as_table)
+        .and_then(|gateway| gateway.get("host"))
+        .and_then(toml::Value::as_str)
+        .map(String::from)
+}
+
+fn apply_gateway_host_to_document(doc: &mut toml::Table, host: &str) {
     let gateway = doc
         .entry("gateway".to_string())
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    if let toml::Value::Table(t) = gateway {
-        t.insert("host".to_string(), toml::Value::String(host.to_string()));
+    if let toml::Value::Table(table) = gateway {
+        table.insert("host".to_string(), toml::Value::String(host.to_string()));
     }
-
-    let new_contents =
-        toml::to_string_pretty(&doc).map_err(|e| format!("Failed to serialize config: {e}"))?;
-
-    // Atomic write
-    let temp_path = path.with_extension("tmp");
-    std::fs::write(&temp_path, &new_contents).map_err(|e| format!("Failed to write temp: {e}"))?;
-    std::fs::rename(&temp_path, path).map_err(|e| {
-        let _ = std::fs::remove_file(&temp_path);
-        format!("Failed to rename: {e}")
-    })?;
-
-    Ok(())
 }
 
 /// Read gateway.host from the config TOML file on disk.
 pub(super) fn read_gateway_host_from_config(patcher: &ConfigPatcher) -> String {
-    let config_path = patcher.config_path();
-    if let Ok(contents) = std::fs::read_to_string(config_path) {
-        if let Ok(table) = contents.parse::<toml::Table>() {
-            if let Some(gateway) = table.get("gateway").and_then(|v| v.as_table()) {
-                if let Some(host) = gateway.get("host").and_then(|v| v.as_str()) {
-                    return host.to_string();
-                }
-            }
-        }
-    }
-    "127.0.0.1".to_string() // default
+    read_config_document(patcher)
+        .as_ref()
+        .and_then(gateway_host_from_document)
+        .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 /// Read SSRF settings from the canonical top-level `[ssrf]` section
 /// (`crate::security::ssrf::SsrfPolicy`) — the same section the runtime
@@ -88,22 +77,13 @@ pub(super) fn read_gateway_host_from_config(patcher: &ConfigPatcher) -> String {
 ///
 /// Returns `(enabled, allow_private_network, max_redirects, allowed_hosts,
 /// blocked_hosts)`.
-pub(super) fn read_ssrf_config_from_toml(
-    patcher: &ConfigPatcher,
-) -> (bool, bool, u8, Vec<String>, Vec<String>) {
+fn ssrf_config_from_document(table: &toml::Table) -> (bool, bool, u8, Vec<String>, Vec<String>) {
     // Canonical defaults (mirror SsrfPolicy::default()).
     let mut enabled = true;
     let mut allow_private = false;
     let mut max_redirects: u8 = 5;
     let mut allowed: Vec<String> = Vec::new();
     let mut blocked: Vec<String> = Vec::new();
-
-    let Ok(contents) = std::fs::read_to_string(patcher.config_path()) else {
-        return (enabled, allow_private, max_redirects, allowed, blocked);
-    };
-    let Ok(table) = contents.parse::<toml::Table>() else {
-        return (enabled, allow_private, max_redirects, allowed, blocked);
-    };
 
     // Overlay helper: applies an SSRF-shaped table over the running values.
     // `private_key` differs between the canonical section and the legacy one.
@@ -149,186 +129,172 @@ pub(super) fn read_ssrf_config_from_toml(
     (enabled, allow_private, max_redirects, allowed, blocked)
 }
 
+pub(super) fn read_ssrf_config_from_toml(
+    patcher: &ConfigPatcher,
+) -> (bool, bool, u8, Vec<String>, Vec<String>) {
+    read_config_document(patcher)
+        .as_ref()
+        .map(ssrf_config_from_document)
+        .unwrap_or((true, false, 5, Vec::new(), Vec::new()))
+}
+
 /// Read shell security settings from the canonical flat `[security]` section
 /// (`crate::config::types::ShellSecurityConfig`) — the same section consumed
 /// by `SecurityKernel::from_config` at boot.
-pub(super) fn read_shell_security_from_toml(patcher: &ConfigPatcher) -> ShellSecurityConfig {
-    let config_path = patcher.config_path();
-    if let Ok(contents) = std::fs::read_to_string(config_path) {
-        if let Ok(table) = contents.parse::<toml::Table>() {
-            if let Some(shell) = table.get("security").and_then(|v| v.as_table()) {
-                {
-                    let enable = shell
-                        .get("enable_custom_patterns")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-
-                    let blocked = shell
-                        .get("custom_blocked")
-                        .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| {
-                                    v.as_table().map(|t| CustomRiskPattern {
-                                        pattern: t
-                                            .get("pattern")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("")
-                                            .to_string(),
-                                        reason: t
-                                            .get("reason")
-                                            .and_then(|v| v.as_str())
-                                            .map(String::from),
-                                    })
-                                })
-                                .collect()
+fn shell_security_from_document(table: &toml::Table) -> ShellSecurityConfig {
+    if let Some(shell) = table.get("security").and_then(toml::Value::as_table) {
+        let enable = shell
+            .get("enable_custom_patterns")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        let read_patterns = |key: &str| {
+            shell
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .map(|patterns| {
+                    patterns
+                        .iter()
+                        .filter_map(|value| {
+                            value.as_table().map(|pattern| CustomRiskPattern {
+                                pattern: pattern
+                                    .get("pattern")
+                                    .and_then(toml::Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string(),
+                                reason: pattern
+                                    .get("reason")
+                                    .and_then(toml::Value::as_str)
+                                    .map(String::from),
+                            })
                         })
-                        .unwrap_or_default();
-
-                    let danger = shell
-                        .get("custom_danger")
-                        .and_then(|v| v.as_array())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| {
-                                    v.as_table().map(|t| CustomRiskPattern {
-                                        pattern: t
-                                            .get("pattern")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("")
-                                            .to_string(),
-                                        reason: t
-                                            .get("reason")
-                                            .and_then(|v| v.as_str())
-                                            .map(String::from),
-                                    })
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-
-                    return ShellSecurityConfig {
-                        enable_custom_patterns: enable,
-                        custom_blocked: blocked,
-                        custom_danger: danger,
-                    };
-                }
-            }
-        }
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        return ShellSecurityConfig {
+            enable_custom_patterns: enable,
+            custom_blocked: read_patterns("custom_blocked"),
+            custom_danger: read_patterns("custom_danger"),
+        };
     }
     ShellSecurityConfig::default()
 }
 
+pub(super) fn read_shell_security_from_toml(patcher: &ConfigPatcher) -> ShellSecurityConfig {
+    read_config_document(patcher)
+        .as_ref()
+        .map(shell_security_from_document)
+        .unwrap_or_default()
+}
+
 /// Read custom PII rules from [[`privacy.custom_rules`]] entries.
+fn custom_pii_rules_from_document(table: &toml::Table) -> Vec<CustomPiiRule> {
+    table
+        .get("privacy")
+        .and_then(toml::Value::as_table)
+        .and_then(|privacy| privacy.get("custom_rules"))
+        .and_then(toml::Value::as_array)
+        .map(|rules| {
+            rules
+                .iter()
+                .filter_map(|value| {
+                    value.as_table().map(|rule| CustomPiiRule {
+                        name: rule
+                            .get("name")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        pattern: rule
+                            .get("pattern")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        placeholder: rule
+                            .get("placeholder")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("[CUSTOM_PII]")
+                            .to_string(),
+                        severity: match rule.get("severity").and_then(toml::Value::as_str) {
+                            Some("low") => CustomPiiSeverity::Low,
+                            Some("high") => CustomPiiSeverity::High,
+                            Some("critical") => CustomPiiSeverity::Critical,
+                            _ => CustomPiiSeverity::Medium,
+                        },
+                        action: match rule.get("action").and_then(toml::Value::as_str) {
+                            Some("warn") => PiiAction::Warn,
+                            Some("off") => PiiAction::Off,
+                            _ => PiiAction::Block,
+                        },
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn read_custom_pii_rules_from_toml(patcher: &ConfigPatcher) -> Vec<CustomPiiRule> {
-    let config_path = patcher.config_path();
-    if let Ok(contents) = std::fs::read_to_string(config_path) {
-        if let Ok(table) = contents.parse::<toml::Table>() {
-            if let Some(privacy) = table.get("privacy").and_then(|v| v.as_table()) {
-                if let Some(rules) = privacy.get("custom_rules").and_then(|v| v.as_array()) {
-                    return rules
-                        .iter()
-                        .filter_map(|v| {
-                            v.as_table().map(|t| CustomPiiRule {
-                                name: t
-                                    .get("name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                pattern: t
-                                    .get("pattern")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("")
-                                    .to_string(),
-                                placeholder: t
-                                    .get("placeholder")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("[CUSTOM_PII]")
-                                    .to_string(),
-                                severity: t
-                                    .get("severity")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| match s {
-                                        "low" => CustomPiiSeverity::Low,
-                                        "medium" => CustomPiiSeverity::Medium,
-                                        "high" => CustomPiiSeverity::High,
-                                        "critical" => CustomPiiSeverity::Critical,
-                                        _ => CustomPiiSeverity::Medium,
-                                    })
-                                    .unwrap_or_default(),
-                                action: t
-                                    .get("action")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| match s {
-                                        "block" => PiiAction::Block,
-                                        "warn" => PiiAction::Warn,
-                                        "off" => PiiAction::Off,
-                                        _ => PiiAction::Block,
-                                    })
-                                    .unwrap_or_default(),
-                            })
-                        })
-                        .collect();
-                }
-            }
-        }
-    }
-    Vec::new()
+    read_config_document(patcher)
+        .as_ref()
+        .map(custom_pii_rules_from_document)
+        .unwrap_or_default()
 }
 
 /// Read secret protection from [`secrets_config`] section.
+fn secrets_protection_from_document(table: &toml::Table) -> SecretsProtectionConfig {
+    let Some(secrets) = table.get("secrets_config").and_then(toml::Value::as_table) else {
+        return SecretsProtectionConfig::default();
+    };
+    let virtual_keys = secrets
+        .get("virtual_keys")
+        .and_then(toml::Value::as_table)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(alias, secret_name)| VirtualKeyEntry {
+                    alias: alias.clone(),
+                    secret_name: secret_name.as_str().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let custom_leak_patterns = secrets
+        .get("custom_leak_patterns")
+        .and_then(toml::Value::as_array)
+        .map(|patterns| {
+            patterns
+                .iter()
+                .filter_map(|value| {
+                    value.as_table().map(|pattern| CustomLeakPattern {
+                        name: pattern
+                            .get("name")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        pattern: pattern
+                            .get("pattern")
+                            .and_then(toml::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    SecretsProtectionConfig {
+        virtual_keys,
+        custom_leak_patterns,
+    }
+}
+
 pub(super) fn read_secrets_protection_from_toml(
     patcher: &ConfigPatcher,
 ) -> SecretsProtectionConfig {
-    let config_path = patcher.config_path();
-    if let Ok(contents) = std::fs::read_to_string(config_path) {
-        if let Ok(table) = contents.parse::<toml::Table>() {
-            if let Some(secrets) = table.get("secrets_config").and_then(|v| v.as_table()) {
-                let virtual_keys = secrets
-                    .get("virtual_keys")
-                    .and_then(|v| v.as_table())
-                    .map(|t| {
-                        t.iter()
-                            .map(|(alias, secret_name)| VirtualKeyEntry {
-                                alias: alias.clone(),
-                                secret_name: secret_name.as_str().unwrap_or("").to_string(),
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                let leak_patterns = secrets
-                    .get("custom_leak_patterns")
-                    .and_then(|v| v.as_array())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| {
-                                v.as_table().map(|t| CustomLeakPattern {
-                                    name: t
-                                        .get("name")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    pattern: t
-                                        .get("pattern")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-
-                return SecretsProtectionConfig {
-                    virtual_keys,
-                    custom_leak_patterns: leak_patterns,
-                };
-            }
-        }
-    }
-    SecretsProtectionConfig::default()
+    read_config_document(patcher)
+        .as_ref()
+        .map(secrets_protection_from_document)
+        .unwrap_or_default()
 }
+
 /// Write SSRF settings to the canonical top-level `[ssrf]` section
 /// (`crate::security::ssrf::SsrfPolicy`).
 ///
@@ -337,248 +303,274 @@ pub(super) fn read_secrets_protection_from_toml(
 /// always write the full set of fields, preserving the panel-unmanaged
 /// `strip_auth_on_cross_origin` (defaulting to `true`) from any existing value.
 /// The legacy nested `[security.ssrf]` table is removed if present.
-pub(super) fn write_ssrf_config_to_toml(
-    path: &std::path::Path,
-    config: &SecurityConfig,
-) -> Result<(), String> {
-    update_config_toml(path, |doc| {
-        // Preserve the panel-unmanaged field from any existing [ssrf] table.
-        let strip_auth = doc
-            .get("ssrf")
-            .and_then(|v| v.as_table())
-            .and_then(|t| t.get("strip_auth_on_cross_origin"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+fn apply_ssrf_config_to_document(doc: &mut toml::Table, config: &SecurityConfig) {
+    // Preserve the panel-unmanaged field from any existing [ssrf] table.
+    let strip_auth = doc
+        .get("ssrf")
+        .and_then(|v| v.as_table())
+        .and_then(|t| t.get("strip_auth_on_cross_origin"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
 
-        // Drop the legacy nested [security.ssrf] table — the runtime never read it.
-        if let Some(toml::Value::Table(sec_table)) = doc.get_mut("security") {
-            sec_table.remove("ssrf");
-        }
+    // Drop the legacy nested [security.ssrf] table — the runtime never read it.
+    if let Some(toml::Value::Table(sec_table)) = doc.get_mut("security") {
+        sec_table.remove("ssrf");
+    }
 
-        let ssrf = doc
-            .entry("ssrf".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    let ssrf = doc
+        .entry("ssrf".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
 
-        if let toml::Value::Table(ssrf_table) = ssrf {
-            ssrf_table.insert(
-                "enabled".to_string(),
-                toml::Value::Boolean(config.ssrf_enabled),
-            );
-            ssrf_table.insert(
-                "allow_private_network".to_string(),
-                toml::Value::Boolean(config.ssrf_allow_private_network),
-            );
-            ssrf_table.insert(
-                "max_redirects".to_string(),
-                toml::Value::Integer(i64::from(config.ssrf_max_redirects)),
-            );
-            ssrf_table.insert(
-                "allowed_hosts".to_string(),
-                toml::Value::Array(
-                    config
-                        .ssrf_allowed_hosts
-                        .iter()
-                        .map(|s| toml::Value::String(s.clone()))
-                        .collect(),
-                ),
-            );
-            ssrf_table.insert(
-                "blocked_hosts".to_string(),
-                toml::Value::Array(
-                    config
-                        .ssrf_blocked_hosts
-                        .iter()
-                        .map(|s| toml::Value::String(s.clone()))
-                        .collect(),
-                ),
-            );
-            ssrf_table.insert(
-                "strip_auth_on_cross_origin".to_string(),
-                toml::Value::Boolean(strip_auth),
-            );
-        }
-
-        Ok(())
-    })
+    if let toml::Value::Table(ssrf_table) = ssrf {
+        ssrf_table.insert(
+            "enabled".to_string(),
+            toml::Value::Boolean(config.ssrf_enabled),
+        );
+        ssrf_table.insert(
+            "allow_private_network".to_string(),
+            toml::Value::Boolean(config.ssrf_allow_private_network),
+        );
+        ssrf_table.insert(
+            "max_redirects".to_string(),
+            toml::Value::Integer(i64::from(config.ssrf_max_redirects)),
+        );
+        ssrf_table.insert(
+            "allowed_hosts".to_string(),
+            toml::Value::Array(
+                config
+                    .ssrf_allowed_hosts
+                    .iter()
+                    .map(|s| toml::Value::String(s.clone()))
+                    .collect(),
+            ),
+        );
+        ssrf_table.insert(
+            "blocked_hosts".to_string(),
+            toml::Value::Array(
+                config
+                    .ssrf_blocked_hosts
+                    .iter()
+                    .map(|s| toml::Value::String(s.clone()))
+                    .collect(),
+            ),
+        );
+        ssrf_table.insert(
+            "strip_auth_on_cross_origin".to_string(),
+            toml::Value::Boolean(strip_auth),
+        );
+    }
 }
 
 /// Write shell security settings to the canonical flat `[security]` section
 /// (`crate::config::types::ShellSecurityConfig`). Any legacy nested
 /// `[security.shell]` sub-table is removed.
-pub(super) fn write_shell_security_to_toml(
-    path: &std::path::Path,
-    shell_security: &ShellSecurityConfig,
-) -> Result<(), String> {
-    update_config_toml(path, |doc| {
-        let pattern_array = |patterns: &[CustomRiskPattern]| -> Vec<toml::Value> {
-            patterns
-                .iter()
-                .map(|p| {
-                    let mut table = toml::Table::new();
-                    table.insert(
-                        "pattern".to_string(),
-                        toml::Value::String(p.pattern.clone()),
-                    );
-                    if let Some(ref reason) = p.reason {
-                        table.insert("reason".to_string(), toml::Value::String(reason.clone()));
-                    }
-                    toml::Value::Table(table)
-                })
-                .collect()
-        };
-
-        let security = doc
-            .entry("security".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-
-        if let toml::Value::Table(sec_table) = security {
-            // Remove the legacy nested table — the runtime reads [security] flat.
-            sec_table.remove("shell");
-
-            sec_table.insert(
-                "enable_custom_patterns".to_string(),
-                toml::Value::Boolean(shell_security.enable_custom_patterns),
-            );
-
-            for (key, patterns) in [
-                ("custom_blocked", &shell_security.custom_blocked),
-                ("custom_danger", &shell_security.custom_danger),
-            ] {
-                let arr = pattern_array(patterns);
-                if !arr.is_empty() {
-                    sec_table.insert(key.to_string(), toml::Value::Array(arr));
-                } else {
-                    sec_table.remove(key);
+fn apply_shell_security_to_document(doc: &mut toml::Table, shell_security: &ShellSecurityConfig) {
+    let pattern_array = |patterns: &[CustomRiskPattern]| -> Vec<toml::Value> {
+        patterns
+            .iter()
+            .map(|p| {
+                let mut table = toml::Table::new();
+                table.insert(
+                    "pattern".to_string(),
+                    toml::Value::String(p.pattern.clone()),
+                );
+                if let Some(ref reason) = p.reason {
+                    table.insert("reason".to_string(), toml::Value::String(reason.clone()));
                 }
-            }
-            // custom_safe was a no-op control (the sandbox hook never honored a
-            // Safe verdict); strip any stale value left by older versions.
-            sec_table.remove("custom_safe");
-        }
+                toml::Value::Table(table)
+            })
+            .collect()
+    };
 
-        Ok(())
-    })
+    let security = doc
+        .entry("security".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+
+    if let toml::Value::Table(sec_table) = security {
+        // Remove the legacy nested table — the runtime reads [security] flat.
+        sec_table.remove("shell");
+
+        sec_table.insert(
+            "enable_custom_patterns".to_string(),
+            toml::Value::Boolean(shell_security.enable_custom_patterns),
+        );
+
+        for (key, patterns) in [
+            ("custom_blocked", &shell_security.custom_blocked),
+            ("custom_danger", &shell_security.custom_danger),
+        ] {
+            let arr = pattern_array(patterns);
+            if !arr.is_empty() {
+                sec_table.insert(key.to_string(), toml::Value::Array(arr));
+            } else {
+                sec_table.remove(key);
+            }
+        }
+        // custom_safe was a no-op control (the sandbox hook never honored a
+        // Safe verdict); strip any stale value left by older versions.
+        sec_table.remove("custom_safe");
+    }
 }
 
 /// Write custom PII rules to [[`privacy.custom_rules`]] section.
-pub(super) fn write_custom_pii_rules_to_toml(
-    path: &std::path::Path,
-    rules: &[CustomPiiRule],
-) -> Result<(), String> {
-    update_config_toml(path, |doc| {
-        let privacy = doc
-            .entry("privacy".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+fn apply_custom_pii_rules_to_document(doc: &mut toml::Table, rules: &[CustomPiiRule]) {
+    let privacy = doc
+        .entry("privacy".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
 
-        if let toml::Value::Table(priv_table) = privacy {
-            let rules_arr: Vec<toml::Value> = rules
-                .iter()
-                .map(|r| {
-                    let mut table = toml::Table::new();
-                    table.insert("name".to_string(), toml::Value::String(r.name.clone()));
-                    table.insert(
-                        "pattern".to_string(),
-                        toml::Value::String(r.pattern.clone()),
-                    );
-                    table.insert(
-                        "placeholder".to_string(),
-                        toml::Value::String(r.placeholder.clone()),
-                    );
-                    table.insert(
-                        "severity".to_string(),
-                        toml::Value::String(
-                            match r.severity {
-                                CustomPiiSeverity::Low => "low",
-                                CustomPiiSeverity::Medium => "medium",
-                                CustomPiiSeverity::High => "high",
-                                CustomPiiSeverity::Critical => "critical",
-                            }
-                            .to_string(),
-                        ),
-                    );
-                    table.insert(
-                        "action".to_string(),
-                        toml::Value::String(
-                            match r.action {
-                                PiiAction::Block => "block",
-                                PiiAction::Warn => "warn",
-                                PiiAction::Off => "off",
-                            }
-                            .to_string(),
-                        ),
-                    );
-                    toml::Value::Table(table)
-                })
-                .collect();
+    if let toml::Value::Table(priv_table) = privacy {
+        let rules_arr: Vec<toml::Value> = rules
+            .iter()
+            .map(|r| {
+                let mut table = toml::Table::new();
+                table.insert("name".to_string(), toml::Value::String(r.name.clone()));
+                table.insert(
+                    "pattern".to_string(),
+                    toml::Value::String(r.pattern.clone()),
+                );
+                table.insert(
+                    "placeholder".to_string(),
+                    toml::Value::String(r.placeholder.clone()),
+                );
+                table.insert(
+                    "severity".to_string(),
+                    toml::Value::String(
+                        match r.severity {
+                            CustomPiiSeverity::Low => "low",
+                            CustomPiiSeverity::Medium => "medium",
+                            CustomPiiSeverity::High => "high",
+                            CustomPiiSeverity::Critical => "critical",
+                        }
+                        .to_string(),
+                    ),
+                );
+                table.insert(
+                    "action".to_string(),
+                    toml::Value::String(
+                        match r.action {
+                            PiiAction::Block => "block",
+                            PiiAction::Warn => "warn",
+                            PiiAction::Off => "off",
+                        }
+                        .to_string(),
+                    ),
+                );
+                toml::Value::Table(table)
+            })
+            .collect();
 
-            if !rules_arr.is_empty() {
-                priv_table.insert("custom_rules".to_string(), toml::Value::Array(rules_arr));
-            } else {
-                priv_table.remove("custom_rules");
-            }
+        if !rules_arr.is_empty() {
+            priv_table.insert("custom_rules".to_string(), toml::Value::Array(rules_arr));
+        } else {
+            priv_table.remove("custom_rules");
         }
-
-        Ok(())
-    })
+    }
 }
 
 /// Write secret protection to [`secrets_config`] section.
-pub(super) fn write_secrets_protection_to_toml(
-    path: &std::path::Path,
-    secrets: &SecretsProtectionConfig,
-) -> Result<(), String> {
-    update_config_toml(path, |doc| {
-        let secrets_config = doc
-            .entry("secrets_config".to_string())
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+fn apply_secrets_protection_to_document(doc: &mut toml::Table, secrets: &SecretsProtectionConfig) {
+    let secrets_config = doc
+        .entry("secrets_config".to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
 
-        if let toml::Value::Table(sec_table) = secrets_config {
-            let mut vkeys = toml::Table::new();
-            for entry in &secrets.virtual_keys {
-                vkeys.insert(
-                    entry.alias.clone(),
-                    toml::Value::String(entry.secret_name.clone()),
-                );
-            }
-            if !vkeys.is_empty() {
-                sec_table.insert("virtual_keys".to_string(), toml::Value::Table(vkeys));
-            } else {
-                sec_table.remove("virtual_keys");
-            }
-
-            let patterns: Vec<toml::Value> = secrets
-                .custom_leak_patterns
-                .iter()
-                .map(|p| {
-                    let mut table = toml::Table::new();
-                    table.insert("name".to_string(), toml::Value::String(p.name.clone()));
-                    table.insert(
-                        "pattern".to_string(),
-                        toml::Value::String(p.pattern.clone()),
-                    );
-                    toml::Value::Table(table)
-                })
-                .collect();
-
-            if !patterns.is_empty() {
-                sec_table.insert(
-                    "custom_leak_patterns".to_string(),
-                    toml::Value::Array(patterns),
-                );
-            } else {
-                sec_table.remove("custom_leak_patterns");
-            }
+    if let toml::Value::Table(sec_table) = secrets_config {
+        let mut vkeys = toml::Table::new();
+        for entry in &secrets.virtual_keys {
+            vkeys.insert(
+                entry.alias.clone(),
+                toml::Value::String(entry.secret_name.clone()),
+            );
+        }
+        if !vkeys.is_empty() {
+            sec_table.insert("virtual_keys".to_string(), toml::Value::Table(vkeys));
+        } else {
+            sec_table.remove("virtual_keys");
         }
 
-        Ok(())
+        let patterns: Vec<toml::Value> = secrets
+            .custom_leak_patterns
+            .iter()
+            .map(|p| {
+                let mut table = toml::Table::new();
+                table.insert("name".to_string(), toml::Value::String(p.name.clone()));
+                table.insert(
+                    "pattern".to_string(),
+                    toml::Value::String(p.pattern.clone()),
+                );
+                toml::Value::Table(table)
+            })
+            .collect();
+
+        if !patterns.is_empty() {
+            sec_table.insert(
+                "custom_leak_patterns".to_string(),
+                toml::Value::Array(patterns),
+            );
+        } else {
+            sec_table.remove("custom_leak_patterns");
+        }
+    }
+}
+
+pub(super) fn update_security_config_toml(
+    path: &Path,
+    incoming: &SecurityConfig,
+) -> Result<bool, String> {
+    update_config_toml(path, |doc| {
+        let current_host =
+            gateway_host_from_document(doc).unwrap_or_else(|| "127.0.0.1".to_string());
+        let new_host = if incoming.network_access.matches_bind_address(&current_host) {
+            current_host.clone()
+        } else {
+            incoming.network_access.to_bind_address().to_string()
+        };
+        let current_ssrf = ssrf_config_from_document(doc);
+        let current_shell = shell_security_from_document(doc);
+        let current_custom_pii_rules = custom_pii_rules_from_document(doc);
+        let current_secrets = secrets_protection_from_document(doc);
+        let current_sandbox = super::rate_limit::sandbox_rate_limit_from_document(doc);
+        let shell_security = &incoming.shell_security;
+        let custom_pii_rules = &incoming.custom_pii_rules;
+        let secrets = &incoming.secrets_protection;
+        let sandbox = &incoming.sandbox_rate_limit;
+
+        let host_changed = current_host != new_host;
+        let needs_restart = current_ssrf
+            != (
+                incoming.ssrf_enabled,
+                incoming.ssrf_allow_private_network,
+                incoming.ssrf_max_redirects,
+                incoming.ssrf_allowed_hosts.clone(),
+                incoming.ssrf_blocked_hosts.clone(),
+            )
+            || current_shell != *shell_security
+            || current_secrets != *secrets
+            || current_sandbox != *sandbox
+            || current_custom_pii_rules.as_slice() != incoming.custom_pii_rules.as_slice()
+            || host_changed;
+
+        super::rate_limit::apply_sandbox_rate_limit_to_document(doc, sandbox)?;
+        apply_gateway_host_to_document(doc, &new_host);
+        apply_ssrf_config_to_document(doc, incoming);
+        apply_shell_security_to_document(doc, shell_security);
+        apply_custom_pii_rules_to_document(doc, custom_pii_rules);
+        apply_secrets_protection_to_document(doc, secrets);
+        Ok(needs_restart)
     })
 }
 
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
-    use crate::gateway::handlers::security_config::rate_limit::write_sandbox_rate_limit_to_toml;
+    use crate::gateway::handlers::security_config::rate_limit::apply_sandbox_rate_limit_to_document;
     use crate::gateway::handlers::security_config::rate_limit::SandboxRateLimitConfigSchema;
+
+    fn write_ssrf_config_to_toml(path: &Path, config: &SecurityConfig) -> Result<(), String> {
+        update_config_toml(path, |doc| {
+            apply_ssrf_config_to_document(doc, config);
+            Ok(())
+        })
+    }
 
     fn settings() -> SecurityConfig {
         serde_json::from_value(serde_json::json!({})).unwrap()
@@ -671,7 +663,10 @@ mod persistence_tests {
             serde_json::from_value(serde_json::json!({})).unwrap();
         config.read.window_secs = u64::MAX;
         assert!(
-            write_sandbox_rate_limit_to_toml(&path, &config).is_err(),
+            update_config_toml(&path, |doc| apply_sandbox_rate_limit_to_document(
+                doc, &config
+            ))
+            .is_err(),
             "a window that does not fit a TOML integer must be rejected"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);

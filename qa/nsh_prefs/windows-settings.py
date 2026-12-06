@@ -383,6 +383,7 @@ def main():
                                 stop(child)
                 if args.web:
                     fixture = {'origin': f'https://127.0.0.1:{port}', 'out': str(out), 'baseline': args.baseline,
+                               'configPath': str(aleph / 'config.toml'),
                                'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                                'ticket': s2.pairing_ticket(args.server, root, env)}
                     if args.web_benchmark:

@@ -283,6 +283,69 @@ async function effects(page, out, drain, report) {
   receipts.push('three progressive speeds and Core complete delivery on the same streamed response');
 }
 
+async function verifyPolicySecurityEffects(page, fixture, drain, receipts) {
+  const savePolicies = button(page, 'Save tool permissions');
+  await route(page, 'policies');
+  await wait(savePolicies);
+  assert.equal(await savePolicies.isDisabled(), true);
+  const defaultText = await page.getByText(/^Default tool permission:/).textContent();
+  const defaultPermission = defaultText?.split(':').at(-1)?.trim();
+  assert(defaultPermission && ['allow', 'ask', 'deny'].includes(defaultPermission));
+  const toolButtons = await page.getByRole('button').allTextContents();
+  const toolName = toolButtons.map(label => label.trim().match(/^(\S+) (allow|ask|deny)$/)?.[1])
+    .find(name => name && !['Default', 'Tier', 'Mode'].includes(name));
+  assert(toolName, 'the live Core exposes at least one tool permission');
+  const alternative = defaultPermission === 'allow' ? 'ask' : 'allow';
+  await click(text(page, `${toolName} ${alternative}`));
+  await click(text(page, `${toolName} ${defaultPermission}`));
+  assert.equal(await savePolicies.isDisabled(), true);
+  await click(text(page, `${toolName} ${alternative}`));
+  assert.equal(await savePolicies.isEnabled(), true);
+  await click(button(page, 'Reset tool permission draft'));
+  assert.equal(await savePolicies.isDisabled(), true);
+  const group = page.getByRole('button', { name: / group permission$/ }).first();
+  await click(group);
+  await click(savePolicies);
+  await wait(text(page, 'Policies saved.'));
+  assert.equal(await savePolicies.isDisabled(), true);
+  await click(group);
+  await click(savePolicies);
+  await wait(text(page, 'Policies saved.'));
+  receipts.push(`operator ${toolName} inherit normalization, Reset and two live Core group actions with read-back`);
+
+  const saveSecurity = button(page, 'Save security settings');
+  const redirects = page.locator("xpath=//*[normalize-space(text())='Maximum redirects']/following::input[1]");
+  const pii = page.locator("xpath=//*[normalize-space(text())='Custom PII rules']/following::*[self::input or self::textarea][1]");
+  await route(page, 'security');
+  await wait(saveSecurity);
+  assert.equal(await saveSecurity.isDisabled(), true);
+  const originalRedirects = await redirects.inputValue();
+  await redirects.fill('4');
+  await click(button(page, 'Reset security draft'));
+  assert.equal(await redirects.inputValue(), originalRedirects);
+  await redirects.fill(originalRedirects === '4' ? '3' : '4');
+  await click(saveSecurity);
+  await wait(page.getByText(/^Security settings saved/).first());
+  assert.equal(await saveSecurity.isDisabled(), true);
+
+  drain();
+  const beforeInvalid = await fs.readFile(fixture.configPath, 'utf8');
+  await pii.fill(JSON.stringify([{ name: 'qa-invalid', pattern: '(' }]));
+  await click(saveSecurity);
+  await wait(page.getByText(/Invalid regex pattern\(s\)/i).last());
+  assert.equal(drain().includes('security_config.update'), true);
+  assert.equal(await fs.readFile(fixture.configPath, 'utf8'), beforeInvalid);
+  const rule = [{ name: 'qa-ticket', pattern: 'TICKET-[0-9]+', placeholder: '[TICKET]', severity: 'medium', action: 'warn' }];
+  await pii.fill(JSON.stringify(rule, null, 2));
+  await click(saveSecurity);
+  await wait(text(page, 'Security settings saved. Restart the Gateway to apply all changes.'));
+  assert.match(await pii.inputValue(), /TICKET-\[0-9\]\+/);
+  assert.match(await fs.readFile(fixture.configPath, 'utf8'), /TICKET-\[0-9\]\+/);
+  assert.equal(await saveSecurity.isDisabled(), true);
+  await page.screenshot({ path: path.join(fixture.out, 'web-policy-security-effects.png') });
+  receipts.push('security Reset, one-snapshot save with PII restart notice, Core-regex rejection without a partial write and Core TOML/read-back verification');
+}
+
 async function checkMember(browser, base, ticket, receipts) {
   const member = await browser.newPage({ viewport: { width: 1100, height: 760 }, locale: 'en-US' });
   try {
@@ -343,8 +406,12 @@ async function run(filename) {
       await checkMemoryExport(page, drain, report.effects);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await effects(page, fixture.out, drain, report);
+      await verifyPolicySecurityEffects(page, fixture, drain, report.effects);
     }
     console.log(`PASS Web 7 paired visits to each route, ${report.effects.length} live checks`);
+  } catch (error) {
+    console.error('Panel body at failure:\n' + (await page.locator('body').innerText()).slice(-4000));
+    throw error;
   } finally {
     await page.screenshot({ path: path.join(fixture.out, 'web-last.png') }).catch(() => {});
     await browser.close();
