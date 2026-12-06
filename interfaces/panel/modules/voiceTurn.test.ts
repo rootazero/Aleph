@@ -43,6 +43,7 @@ function fixture({ delayAbort = false } = {}) {
     navigateSection: () => false,
     intent: () => null,
     rememberChat: () => false,
+    moveChatComposer: () => {},
     chatComposer: () => null,
     rememberChatComposer: () => {},
     acquireChatSend: () => null,

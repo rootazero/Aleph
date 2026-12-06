@@ -251,12 +251,22 @@ export function Chat(props: {
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
+  let observedSession = sessionKey();
+  let observedComposer = sdk.chatComposer(observedSession);
+  if (observedComposer) {
+    draft.set(observedComposer.text);
+    attachments.replace(observedComposer.files as DraftFile[]);
+  }
   effect(() => {
-    const retained = sdk.chatComposer(sessionKey());
-    if (retained) {
+    const key = sessionKey();
+    const retained = sdk.chatComposer(key);
+    // Session changes restore explicitly; a refusal only merges the live draft.
+    if (key === observedSession && retained && retained !== observedComposer) {
       draft.set(retained.text);
-      attachments.replace(retained.files as DraftFile[]);
+      attachments.restoreSubmitted(retained.files as DraftFile[]);
     }
+    observedSession = key;
+    observedComposer = retained;
   });
   effect(() => {
     sdk.rememberChatComposer(sessionKey(), { text: draft(), files: attachments.files() });

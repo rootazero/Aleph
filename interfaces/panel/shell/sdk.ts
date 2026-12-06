@@ -92,6 +92,7 @@ export type ShellAccess = {
   intent(key: string): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
   /** The composer kept for `sessionKey` on this live connection, if any. */
+  moveChatComposer(from: string | null, to: string): void;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
   observationPosition(module: string): ObservationPosition | null;
@@ -499,6 +500,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
         if (!current()) throw new Error("disposed");
         if (typeof result?.session_key !== "string" || !result.session_key ||
             typeof result.run_id !== "string" || !result.run_id) throw new Error("Invalid chat.send acknowledgement");
+        if (lease && !params.session_key) shell.moveChatComposer(null, result.session_key);
         outcome = "accepted";
         return result;
       } catch (failure) {
