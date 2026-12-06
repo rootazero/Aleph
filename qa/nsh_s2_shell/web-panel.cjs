@@ -26,6 +26,7 @@ async function layoutEntries(page) {
 }
 
 function recordRpcFrames(page, prefix, requests) {
+  const prefixes = Array.isArray(prefix) ? prefix : [prefix];
   const frames = [];
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/v1/ws') return;
@@ -37,7 +38,7 @@ function recordRpcFrames(page, prefix, requests) {
     };
     socket.on('framesent', ({ payload }) => {
       const request = decode(payload);
-      if (!request.method.startsWith(prefix)) return;
+      if (!prefixes.some((current) => request.method?.startsWith(current))) return;
       requests?.push(request);
       pending.set(request.id, request);
     });
@@ -2185,32 +2186,37 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
 }
 
 async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
-  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings', {
-    reload: legacyWidth !== undefined, legacyWidth,
+  const route = await openSettingsBookmark(page, 'skills', 'Refresh skill status', {
+    reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
   const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
-  await page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true }).click();
+  const detail = page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true });
+  if (!(await detail.isVisible())) await page.getByRole('button', { name: 'Refresh skill status', exact: true }).click();
+  await detail.click();
   await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
   await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
+  const activation = frames.find(({ request }) => request.method === 'capabilities.settings.set');
+  const item = activation?.response?.result?.item;
+  assert.equal(activation?.request.params.id, 'skill:s5-persona-check');
+  assert.equal(activation?.request.params.enabled, false);
+  assert.ok(activation?.request.params.revision, 'The Panel did not send the current revision');
+  assert.equal(item?.configured_enabled, false);
+  assert.notEqual(item?.revision, activation.request.params.revision);
+
   await page.getByRole('button', { name: 'Set skill scope standalone', exact: true }).click();
   await page.getByText('Scope: standalone', { exact: true }).waitFor();
-  await page.getByText('Skill settings confirmed.', { exact: true }).waitFor();
   const updates = frames.filter(({ request }) => request.method === 'skills.update');
-  const keys = updates.map(({ request }) => request.params.idempotency_key);
-  for (const key of keys) assert.match(key, /^[0-9a-f-]{36}$/i);
-  assert.equal(new Set(keys).size, updates.length);
-  assert.deepEqual(updates.map(({ request }) => {
-    const { idempotency_key, ...params } = request.params;
-    return params;
-  }), [
-    { skill_id: 's5-persona-check', enabled: false },
-    { skill_id: 's5-persona-check', scope: 'standalone' },
-  ]);
-  const saved = frames.at(-1).response.result.skills.find((skill) => skill.id === 's5-persona-check');
+  assert.equal(updates.length, 1, 'Scope uses skills.update and activation uses the Capability method');
+  const { idempotency_key, ...params } = updates[0].request.params;
+  assert.match(idempotency_key, /^[0-9a-f-]{36}$/i);
+  assert.deepEqual(params, { skill_id: 's5-persona-check', scope: 'standalone' });
+  const saved = updates[0].response.result.skill;
   assert.equal(saved.disabled, true);
   assert.equal(saved.scope, 'standalone');
   await page.screenshot({ path: shot('skill-settings-narrow') });
-  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, ...viewport, route });
+  const reads = frames.filter(({ request }) => ['skills.status', 'skills.refresh'].includes(request.method));
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope,
+    activation: activation.response.result.outcome, catalogReads: reads.length, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
@@ -2392,7 +2398,8 @@ async function run(fixturePath) {
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
-    const skillSettingsFrames = fixture.skill_settings ? recordRpcFrames(page, 'skills.') : null;
+    const skillSettingsFrames = fixture.skill_settings
+      ? recordRpcFrames(page, ['skills.', 'capabilities.settings.']) : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
     const memoryCapabilityFrames = fixture.memory_settings ? recordRpcFrames(page, 'capabilities.settings.') : null;
     const verifyMemory = (page, frames, step, shot, width) =>
@@ -2860,6 +2867,7 @@ async function run(fixturePath) {
     const moveUp = page.getByLabel('Move Capabilities up');
     await moveUp.waitFor();
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
+    // Once Capabilities reaches the first position, the move control is disabled.
     for (let position = 1; position < menuSize && await moveUp.isEnabled(); position += 1) {
       await moveUp.click();
     }

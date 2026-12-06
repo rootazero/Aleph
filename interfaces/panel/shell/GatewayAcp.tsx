@@ -331,7 +331,7 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
         : t("ACP is currently stopped. Restart the Gateway to enable it.", "ACP 当前已停用。重启 Gateway 后启用。")}</Text>
     </If>
     <If when={capabilityModel?.notice()?.id === "acp:native" && (!pendingRestart() || capabilityModel?.notice()?.failed)}>
-      <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{capabilityModel?.notice()?.text}</Text>
+      <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{capabilityModel?.notice()?.text(props.chinese())}</Text>
     </If>
     <If when={capabilityModel?.loadError() && !capabilityModel.unsupported()}>
       <Text class="text-sm text-destructive">{capabilityModel?.loadError()}</Text>

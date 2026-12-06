@@ -129,9 +129,9 @@ impl CatalogCache {
         evicted
     }
 
-    pub(super) fn remove(&mut self, scope: &VisibilityScope) {
+    pub(super) fn remove(&mut self, scope: &VisibilityScope) -> bool {
         self.order.retain(|item| item != scope);
-        self.by_scope.remove(scope);
+        self.by_scope.remove(scope).is_some()
     }
 
     pub(super) fn clear(&mut self) {

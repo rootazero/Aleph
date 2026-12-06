@@ -26,8 +26,8 @@ use crate::{
 
 use super::types::{McpManagerConfig, McpManagerEvent, McpServerInfo, McpServerStatusDetail};
 use super::{
-    provider_definitions::DefinitionOwner, provider_manager::ProviderManager, McpBinding,
-    McpPersistentConfig,
+    provider_definitions::DefinitionOwner, provider_management::PersistedDefinitions,
+    provider_manager::ProviderManager, McpBinding, McpPersistentConfig,
 };
 use crate::error::{AlephError, Result};
 
@@ -334,6 +334,14 @@ impl McpManagerHandle {
             .collect();
         configs.sort_by(|left, right| left.id.cmp(&right.id));
         Ok(configs)
+    }
+
+    pub(crate) async fn get_server_config(&self, id: &str) -> Option<McpManagerConfig> {
+        self.provider.config.lock().await.servers.get(id).cloned()
+    }
+
+    pub(crate) async fn lock_persisted_definitions(&self) -> PersistedDefinitions<'_> {
+        self.provider.lock_persisted_definitions().await
     }
 
     /// Get detailed status for a specific server

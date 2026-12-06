@@ -2,12 +2,10 @@
 // bindings. Which key a command gets — defaults, the user's overrides,
 // conflicts, invalid text — is decided in Rust (`PanelModel.resolveBindings`,
 // `shared_ui_logic::prefs::commands`); this file binds the outcome.
-import { keymap } from "nsh";
+import { keymap, type KeyEvent } from "nsh";
 import { PanelModel } from "aleph/panel";
 import type { CommandSpec } from "./sdk";
 import type { PanelView } from "./view";
-
-export type Command = CommandSpec & { group: "shell" | "menu" | "module" };
 
 // The shape `PanelModel.resolveBindings` returns (`src/lib.rs`).
 export type ResolvedKey = {
@@ -21,6 +19,46 @@ export type ResolvedKey = {
 // in a browser on one. Rust needs the same answer to normalise keystrokes.
 export const APPLE = keymap.label("mod+k").includes("⌘");
 
+const PHYSICAL_KEYS: Record<string, string> = {
+  Backquote: "`", Minus: "minus", Equal: "plus", BracketLeft: "[", BracketRight: "]", Backslash: "\\",
+  Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/", Space: "space",
+};
+const LOGICAL_KEYS: Record<string, string> = {
+  " ": "space", "+": "plus", "=": "plus", "-": "minus",
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+};
+
+export function recordedChord(event: KeyEvent, apple: boolean): string | null {
+  const { key, code, modifiers, repeat } = event;
+  if (repeat || modifiers.altGraph || /^(Control|Alt|AltGraph|Shift|Meta|Super|OS)$/i.test(key)) return null;
+  const physical = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(code);
+  const base = physical ? (physical[1] ?? physical[2]).toLowerCase()
+    : PHYSICAL_KEYS[code] ?? LOGICAL_KEYS[key] ?? key.toLowerCase();
+  const keys = [];
+  if (modifiers.control) keys.push(apple ? "ctrl" : "mod");
+  if (modifiers.platform) keys.push(apple ? "mod" : "cmd");
+  if (modifiers.alt) keys.push("alt");
+  if (modifiers.shift) keys.push("shift");
+  const chord = [...keys, base].join("+");
+  return PanelModel.normalizeKeystroke(chord, apple) === null ? null : chord;
+}
+
+export type BindingProblem = "invalid" | { conflict: string } | { reserved: string };
+
+export function validateBinding(id: string, text: string, resolved: ResolvedKey[]): BindingProblem | null {
+  const key = PanelModel.normalizeKeystroke(text, APPLE);
+  if (key === null) return "invalid";
+  const owner = resolved.find((entry) => entry.id !== id && entry.key === key && !entry.problem);
+  if (owner) return { conflict: owner.id };
+  try {
+    const unbind = keymap.bind(key, () => {});
+    unbind();
+    return null;
+  } catch (error) {
+    return { reserved: (error as Error).message };
+  }
+}
+
 const SLOT_SHORTCUTS = 9;
 
 /**
@@ -29,19 +67,21 @@ const SLOT_SHORTCUTS = 9;
  */
 export function shellCommands(
   actions: {
-    palette(): void;
+    focusFilter(): void;
     settings(): void;
     toggleScheme(): void;
     reconnect(): void;
     openSlot(index: number): void;
   },
   web: boolean,
-): Command[] {
-  const commands: Command[] = [
-    { id: "shell.palette", label: "Command palette", keywords: ["search"], defaultKey: "mod+k", run: actions.palette, group: "shell" },
-    { id: "shell.settings", label: "Settings", keywords: ["preferences"], defaultKey: "mod+,", run: actions.settings, group: "shell" },
-    { id: "shell.scheme", label: "Toggle light and dark", keywords: ["theme", "mode"], run: actions.toggleScheme, group: "shell" },
-    { id: "shell.reconnect", label: "Reconnect to Aleph", keywords: ["connect"], run: actions.reconnect, group: "shell" },
+  chinese: boolean,
+): CommandSpec[] {
+  const commands: CommandSpec[] = [
+    // Keep the key used by existing device preferences.
+    { id: "shell.palette", label: chinese ? "聚焦过滤框" : "Focus filter", defaultKey: "mod+k", run: actions.focusFilter },
+    { id: "shell.settings", label: "Settings", defaultKey: "mod+,", run: actions.settings },
+    { id: "shell.scheme", label: "Toggle light and dark", run: actions.toggleScheme },
+    { id: "shell.reconnect", label: "Reconnect to Aleph", run: actions.reconnect },
   ];
   for (let index = 0; index < SLOT_SHORTCUTS; index += 1) {
     commands.push({
@@ -49,26 +89,24 @@ export function shellCommands(
       label: `Open menu entry ${index + 1}`,
       defaultKey: web ? undefined : `mod+${index + 1}`,
       run: () => actions.openSlot(index),
-      group: "shell",
     });
   }
   return commands;
 }
 
 /** One "Open X" per live menu entry, community tabs included. */
-export function menuCommands(view: PanelView | null, open: (key: string) => void): Command[] {
+export function menuCommands(view: PanelView | null, open: (key: string) => void): CommandSpec[] {
   if (!view) return [];
   return view.slots
     .filter((slot) => slot.state === "live")
     .map((slot) => {
       const label = view.tabs.find((tab) => tab.key === slot.key)?.label ?? slot.key;
-      return { id: `open:${slot.key}`, label: `Open ${label}`, keywords: [slot.key], run: () => open(slot.key), group: "menu" as const };
+      return { id: `open:${slot.key}`, label: `Open ${label}`, run: () => open(slot.key) };
     });
 }
 
-/** Each command's key for the stored preferences. */
-/** What key resolution needs of a command: no callback. */
-export type KeyedCommand = Pick<Command, "id" | "label" | "defaultKey">;
+/** What key resolution needs of a command. */
+export type KeyedCommand = Pick<CommandSpec, "id" | "label" | "defaultKey">;
 
 export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedKey[] {
   const listed = commands.map((command) => ({ id: command.id, defaultKey: command.defaultKey ?? null }));
@@ -80,7 +118,7 @@ export function resolveKeys(commands: KeyedCommand[], stored: string): ResolvedK
  * key the platform reserves (⌘Q) throws, and only that command loses its key.
  * `failures` maps such a command to the platform's message.
  */
-export function bindCommands(commands: Command[], resolved: ResolvedKey[]): { unbind(): void; failures: Map<string, string> } {
+export function bindCommands(commands: CommandSpec[], resolved: ResolvedKey[]): { unbind(): void; failures: Map<string, string> } {
   const byId = new Map(commands.map((command) => [command.id, command]));
   const unbinders: (() => void)[] = [];
   const failures = new Map<string, string>();

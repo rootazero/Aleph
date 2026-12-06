@@ -22,7 +22,7 @@
 //! difference a type, not a convention a renderer has to remember — every
 //! surface prints `—` plus the reason, never a zero.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -631,14 +631,38 @@ pub async fn build_report_now(
     mcp: Option<&crate::mcp::manager::McpManagerHandle>,
 ) -> ExtensionUsageReport {
     let inventory = collect_inventory(mcp).await;
-    let usage = tokio::task::spawn_blocking(|| {
+    build_report(&inventory, &load_usage_snapshot().await, Utc::now())
+}
+
+/// Summarize the MCP definitions already read by the Settings handler.
+pub(crate) async fn summarize_mcp<'a>(
+    servers: impl Iterator<Item = (&'a str, &'a str, bool)>,
+) -> Vec<aleph_protocol::extension_usage::UsageSummary> {
+    let usage = load_usage_snapshot().await;
+    let now = Utc::now();
+    servers
+        .map(|(id, name, enabled)| {
+            let origin = usage.get(&UsageOrigin::mcp_key(id));
+            aleph_protocol::extension_usage::UsageSummary::from(&entry_from_origin(
+                ExtensionKind::Mcp,
+                id,
+                name,
+                enabled,
+                origin,
+                now,
+            ))
+        })
+        .collect()
+}
+
+async fn load_usage_snapshot() -> HashMap<String, OriginUsage> {
+    tokio::task::spawn_blocking(|| {
         ToolUsageStore::default_path()
             .map(|s| s.snapshot())
             .unwrap_or_default()
     })
     .await
-    .unwrap_or_default();
-    build_report(&inventory, &usage, Utc::now())
+    .unwrap_or_default()
 }
 
 #[cfg(test)]

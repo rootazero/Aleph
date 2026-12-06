@@ -21,12 +21,93 @@ pub(super) fn bind(shared: &Arc<Shared>) {
 }
 
 pub(crate) struct PreparedSave {
-    shared: Arc<Shared>,
-    client: Arc<AlephClient>,
+    scope: SaveScope,
     params: ReadChunkParams,
     source: ArtifactSource,
     filename: String,
     size: u64,
+}
+
+pub(crate) struct SaveScope {
+    shared: Arc<Shared>,
+    client: Arc<AlephClient>,
+}
+
+impl SaveScope {
+    pub(crate) fn open(binding: &str) -> Result<Self, String> {
+        let binding = uuid::Uuid::parse_str(binding).map_err(|_| "The desktop Panel has stopped")?;
+        let shared = SURFACE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .upgrade()
+            .filter(|shared| shared.artifact_binding == binding)
+            .ok_or("The desktop Panel has stopped")?;
+        let client = shared
+            .link()
+            .client
+            .clone()
+            .ok_or("Connect to the Gateway before saving a file")?;
+        Ok(Self { shared, client })
+    }
+
+    fn ensure_current(&self, link: &super::Link) -> Result<(), String> {
+        if link.closed
+            || !link
+                .client
+                .as_ref()
+                .is_some_and(|client| Arc::ptr_eq(client, &self.client))
+        {
+            return Err("The desktop connection changed while saving the file".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn save_export(self, destination: PathBuf, content: Vec<u8>) -> Result<(), String> {
+        let runtime = self.shared.runtime.clone();
+        let job = runtime.spawn(async move {
+            self.ensure_current(&self.shared.link())?;
+            let (mut file, pending) = PendingFile::open(destination).await?;
+            file.write_all(&content).await.map_err(file_error)?;
+            file.sync_all().await.map_err(file_error)?;
+            drop(file);
+            let link = self.shared.link();
+            self.ensure_current(&link)?;
+            pending.commit()
+        });
+        let _cancel = Cancel(job.abort_handle());
+        job.await.map_err(|_| "The desktop connection ended")?
+    }
+}
+
+struct PendingFile {
+    destination: PathBuf,
+    temporary: tempfile::TempPath,
+    replace: bool,
+}
+
+impl PendingFile {
+    async fn open(destination: PathBuf) -> Result<(tokio::fs::File, Self), String> {
+        let parent = destination
+            .parent()
+            .filter(|_| destination.is_absolute() && destination.file_name().is_some())
+            .ok_or("Choose a file to save")?;
+        let replace = tokio::fs::try_exists(&destination)
+            .await
+            .map_err(file_error)?;
+        let (file, temporary) = tempfile::NamedTempFile::new_in(parent)
+            .map_err(file_error)?
+            .into_parts();
+        Ok((tokio::fs::File::from_std(file), Self { destination, temporary, replace }))
+    }
+
+    fn commit(self) -> Result<(), String> {
+        if self.replace {
+            self.temporary.persist(&self.destination)
+        } else {
+            self.temporary.persist_noclobber(&self.destination)
+        }
+        .map_err(|error| file_error(error.error))
+    }
 }
 
 pub(crate) async fn prepare(
@@ -35,30 +116,18 @@ pub(crate) async fn prepare(
     id: String,
     source: ArtifactSource,
 ) -> Result<PreparedSave, String> {
-    let binding = uuid::Uuid::parse_str(binding).map_err(|_| "The desktop Panel has stopped")?;
-    let shared = SURFACE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .upgrade()
-        .filter(|shared| shared.artifact_binding == binding)
-        .ok_or("The desktop Panel has stopped")?;
-    let client = shared
-        .link()
-        .client
-        .clone()
-        .ok_or("Connect to the Gateway before saving a file")?;
+    let scope = SaveScope::open(binding)?;
     let params = ReadChunkParams {
         session_key,
         id,
         offset: 0,
     };
-    let runtime = shared.runtime.clone();
+    let runtime = scope.shared.runtime.clone();
     let job = runtime.spawn(async move {
-        let first = read_chunk(&client, &params, source).await?;
+        let first = read_chunk(&scope.client, &params, source).await?;
         checked_data(&first, 0, first.size)?;
         Ok(PreparedSave {
-            shared,
-            client,
+            scope,
             params,
             source,
             filename: first.filename,
@@ -85,28 +154,18 @@ impl PreparedSave {
     }
 
     pub(crate) async fn save(self, destination: PathBuf) -> Result<(), String> {
-        let runtime = self.shared.runtime.clone();
+        let runtime = self.scope.shared.runtime.clone();
         let job = runtime.spawn(self.write(destination));
         let _cancel = Cancel(job.abort_handle());
         job.await.map_err(|_| "The desktop connection ended")?
     }
 
     async fn write(mut self, destination: PathBuf) -> Result<(), String> {
-        let parent = destination
-            .parent()
-            .filter(|_| destination.is_absolute() && destination.file_name().is_some())
-            .ok_or("Choose a file to save the artifact")?;
-        let replace = tokio::fs::try_exists(&destination)
-            .await
-            .map_err(file_error)?;
-        self.ensure_current(&self.shared.link())?;
-        let (file, temporary) = tempfile::NamedTempFile::new_in(parent)
-            .map_err(file_error)?
-            .into_parts();
-        let mut file = tokio::fs::File::from_std(file);
+        self.scope.ensure_current(&self.scope.shared.link())?;
+        let (mut file, pending) = PendingFile::open(destination).await?;
         loop {
-            self.ensure_current(&self.shared.link())?;
-            let chunk = read_chunk(&self.client, &self.params, self.source).await?;
+            self.scope.ensure_current(&self.scope.shared.link())?;
+            let chunk = read_chunk(&self.scope.client, &self.params, self.source).await?;
             let bytes = checked_data(&chunk, self.params.offset, self.size)?;
             file.write_all(&bytes).await.map_err(file_error)?;
             self.params.offset += bytes.len() as u64;
@@ -117,26 +176,9 @@ impl PreparedSave {
         file.sync_all().await.map_err(file_error)?;
         drop(file);
 
-        let link = self.shared.link();
-        self.ensure_current(&link)?;
-        if replace {
-            temporary.persist(&destination)
-        } else {
-            temporary.persist_noclobber(&destination)
-        }
-        .map_err(|error| file_error(error.error))
-    }
-
-    fn ensure_current(&self, link: &super::Link) -> Result<(), String> {
-        if link.closed
-            || !link
-                .client
-                .as_ref()
-                .is_some_and(|client| Arc::ptr_eq(client, &self.client))
-        {
-            return Err("The desktop connection changed while saving the artifact".into());
-        }
-        Ok(())
+        let link = self.scope.shared.link();
+        self.scope.ensure_current(&link)?;
+        pending.commit()
     }
 }
 

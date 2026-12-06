@@ -58,14 +58,13 @@ export type PanelRoute =
   | { module: "aleph:agents" | "aleph:chat" | "aleph:sessions" | "aleph:teams" | "aleph:terminal" };
 
 /**
- * A command in the palette, with an optional default key. Module commands
+ * An action with an optional default shortcut. Module commands
  * get the tab key as an id prefix (`aleph:chat/stop`), so two modules cannot
  * claim one id.
  */
 export type CommandSpec = {
   id: string;
   label: string;
-  keywords?: string[];
   defaultKey?: string;
   run(): void;
 };
@@ -87,7 +86,7 @@ export type ShellAccess = {
   dismissChatSendUnknown(): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
   onEvent(listener: (event: PanelEvent) => void): () => void;
-  /** Add a command to the palette and shortcuts; the answer removes it. */
+  /** Register a shortcut action and return its cleanup. */
   registerCommand(spec: CommandSpec): () => void;
 };
 

@@ -29,14 +29,36 @@ export async function capabilitySettings(sdk: PanelSdk): Promise<CapabilitySetti
   return result.items;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isCapabilitySetting(value: unknown): value is CapabilitySetting {
+  if (!isRecord(value)) return false;
+  return typeof value.id === "string" && typeof value.kind === "string" &&
+    typeof value.category === "string" && typeof value.label === "string" &&
+    typeof value.origin === "string" && (value.scope === undefined || typeof value.scope === "string") &&
+    Array.isArray(value.aliases) && value.aliases.every((alias) => typeof alias === "string") &&
+    typeof value.configured_enabled === "boolean" && typeof value.effective_enabled === "boolean" &&
+    typeof value.runtime_state === "string" &&
+    (value.blocked_reason === undefined || typeof value.blocked_reason === "string") &&
+    typeof value.editable === "boolean" && typeof value.revision === "string";
+}
+
 export async function setCapabilitySetting(
   sdk: PanelSdk, item: CapabilitySetting, enabled: boolean,
 ): Promise<CapabilitySettingReceipt> {
   const result = await sdk.invoke("capabilities.settings.set", {
     id: item.id, enabled, revision: item.revision, idempotency_key: newIdempotencyKey(),
-  }) as CapabilitySettingReceipt;
-  if (result?.item?.id !== item.id || !result.outcome) throw new Error("Gateway returned an unreadable capability receipt.");
-  return result;
+  }) as unknown;
+  const outcomes = ["applied", "restart_required", "apply_failed", "unchanged"];
+  if (!isRecord(result) || !isCapabilitySetting(result.item) || result.item.id !== item.id ||
+    typeof result.outcome !== "string" || !outcomes.includes(result.outcome) ||
+    (result.outcome !== "apply_failed" && result.item.configured_enabled !== enabled) ||
+    (result.message !== undefined && typeof result.message !== "string")) {
+    throw new Error("Gateway returned an unreadable capability receipt.");
+  }
+  return result as CapabilitySettingReceipt;
 }
 
 export function capabilityRevisionConflict(error: unknown): boolean {
@@ -44,11 +66,12 @@ export function capabilityRevisionConflict(error: unknown): boolean {
   return "kind" in error.data && error.data.kind === "revision_conflict";
 }
 
-export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt): string {
+export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt, chinese = false): string {
+  if (receipt.message) return receipt.message;
   switch (receipt.outcome) {
-    case "applied": return receipt.message ?? "Saved.";
-    case "unchanged": return receipt.message ?? "Already saved.";
-    case "restart_required": return receipt.message ?? "Saved. Restart the Gateway to apply this change.";
-    case "apply_failed": return receipt.message ?? "Saved. The Gateway could not apply this change.";
+    case "applied": return chinese ? "已保存。" : "Saved.";
+    case "unchanged": return chinese ? "已是当前设置。" : "Already saved.";
+    case "restart_required": return chinese ? "已保存。重启网关后生效。" : "Saved. Restart the Gateway to apply this change.";
+    case "apply_failed": return chinese ? "已保存。网关暂时无法应用此变更。" : "Saved. The Gateway could not apply this change.";
   }
 }

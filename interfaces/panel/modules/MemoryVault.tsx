@@ -15,11 +15,16 @@ export function MemoryVault(props: {
   sdk: PanelSdk;
   refreshGeneration: () => number;
   editing: () => boolean;
+  agentId: () => string | null;
+  onChangeAgent: (id: string) => void;
   onSelect: (address: { agent_id: string; node_id: string }, name: string) => void;
   onChangePartition: () => void;
 }) {
   const agents = signal<Agent[] | null>(null);
-  const agentId = signal<string | null>(null);
+  const agentId = () => {
+    const id = props.agentId();
+    return agents()?.some((agent) => agent.id === id) ? id : null;
+  };
   const page = signal<Page | RawPage | null>(null);
   const collection = signal<Collection>("notes");
   const rawRecord = signal<RawRecord | null>(null);
@@ -78,8 +83,7 @@ export function MemoryVault(props: {
   function choose(id: string) {
     choosing.set(false);
     if (agentId() === id && page()) return;
-    if (agentId() !== id) props.onChangePartition();
-    agentId.set(id);
+    if (props.agentId() !== id) props.onChangeAgent(id);
     void loadPage(id, 0);
   }
 
@@ -108,7 +112,8 @@ export function MemoryVault(props: {
       if (!current(generation)) return;
       if (!Array.isArray(reply?.agents)) throw new Error("Invalid Agent list response.");
       agents.set(reply.agents);
-      const initial = reply.agents.find((agent) => agent.is_default) ?? reply.agents[0];
+      const initial = reply.agents.find((agent) => agent.id === props.agentId())
+        ?? reply.agents.find((agent) => agent.is_default) ?? reply.agents[0];
       if (initial) choose(initial.id);
     } catch {
       if (current(generation)) error.set("Unable to read Agents.");
