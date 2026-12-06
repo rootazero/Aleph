@@ -160,7 +160,7 @@ impl Lane {
             // teams.usage is a read-only token aggregation over task_traces.
             // The `.usage` suffix isn't in the Query heuristic; keep it out of
             // Mutate so it isn't idempotency-guarded for nothing.
-            "teams.usage" => Some(Self::Query),
+            "teams.usage" | "teams.task.trace" => Some(Self::Query),
             // projects.workspace.read is a pure read of one file under a room
             // bound directory. Its `.read` suffix matches no Query token, so
             // without this line it lands in Mutate and gets idempotency-guarded

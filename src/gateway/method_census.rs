@@ -453,6 +453,7 @@ pub(crate) mod tests {
         ("teams.chat.send", Class::Open),
         ("teams.chat.thread", Class::Open),
         ("teams.create", Class::Open),
+        ("teams.create_from_template", Class::Open),
         ("teams.create_task", Class::Open),
         ("teams.delete", Class::Open),
         ("teams.disband", Class::Open),

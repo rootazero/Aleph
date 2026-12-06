@@ -195,6 +195,10 @@ pub(super) const V1_METHODS: &[&str] = &[
     "exec.grants.list",
     "exec.grant.revoke",
     "teams.list",
+    "teams.list_templates",
+    "teams.create_from_template",
+    "teams.disband",
+    "teams.delete",
     "teams.chat.history",
     "teams.chat.send",
     "teams.chat.cancel",
@@ -203,14 +207,21 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.rename",
     "teams.list_tasks",
     "teams.create_task",
+    "teams.update_task",
     "teams.task.pause",
     "teams.task.resume",
+    "teams.task.retry",
+    "teams.task.skip",
+    "teams.workflow.approve_step",
+    "teams.workflow.reject_step",
     "teams.list_task_runs",
     "teams.list_task_comments",
     "teams.add_task_comment",
     "teams.list_task_events",
     "teams.task.get",
+    "teams.task.trace",
     "teams.task.journal.get",
+    "teams.task.journal.list",
     "goal.list",
     "loop.list",
     "loop.wakeup.manage",
@@ -425,6 +436,44 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
 
 #[cfg(test)]
 #[test]
+fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
+    use crate::gateway::protocol::JsonRpcRequest;
+
+    for method in [
+        "teams.list_templates",
+        "teams.create_from_template",
+        "teams.disband",
+        "teams.delete",
+        "teams.update_task",
+        "teams.task.retry",
+        "teams.task.skip",
+        "teams.workflow.approve_step",
+        "teams.workflow.reject_step",
+        "teams.task.trace",
+        "teams.task.journal.list",
+    ] {
+        assert!(
+            v1_request_mounted(&JsonRpcRequest::notification(method, None)),
+            "{method}"
+        );
+    }
+    for method in ["tools.invoke", "teams.create", "teams.unsupported"] {
+        assert!(
+            !v1_request_mounted(&JsonRpcRequest::notification(method, None)),
+            "{method}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_team_changed_notification_is_admitted_after_shared_event_checks() {
+    let wire = serde_json::json!({"topic":"team.changed", "data":{"team_id":"t1"}}).to_string();
+    assert!(v1_event_admitted(&wire, true));
+}
+
+#[cfg(test)]
+#[test]
 fn v1_mounts_the_operator_capability_settings_methods() {
     use crate::gateway::protocol::JsonRpcRequest;
     use aleph_protocol::capability_settings::{LIST_METHOD, SET_METHOD};
@@ -584,6 +633,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
     crate::capability::group::TOPIC,
     "cron.job.changed",
+    "team.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
