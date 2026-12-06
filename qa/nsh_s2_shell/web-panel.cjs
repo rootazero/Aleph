@@ -1470,6 +1470,30 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     const preview = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text');
     assert.deepEqual(preview?.request.params, { session_key: sessionKey, id: row.id });
     assert.equal(preview?.response?.result?.content, fixture.text);
+    const closeWorkspace = page.getByRole('button', { name: 'Close conversation files', exact: true });
+    const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+    const pane = page.getByRole('region', { name: 'Conversation files', exact: true });
+    const openWorkspace = page.getByRole('button', { name: 'Open conversation files', exact: true });
+    assert.equal(await composer.isVisible(), false);
+    await page.setViewportSize({ width: 1320, height: 844 });
+    await composer.waitFor();
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
+    const resetWidth = page.getByRole('button', { name: 'Reset workspace width', exact: true });
+    await resetWidth.waitFor();
+    const beforeResize = (await pane.boundingBox()).width;
+    await resetWidth.focus();
+    await resetWidth.press('ArrowLeft');
+    await page.waitForFunction(({ selector, width }) =>
+      document.querySelector(selector)?.getBoundingClientRect().width > width,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    const afterResize = (await pane.boundingBox()).width;
+    await resetWidth.click();
+    await page.waitForFunction(({ selector, width }) =>
+      Math.abs(document.querySelector(selector)?.getBoundingClientRect().width - width) < 1,
+      { selector: '[role="region"][aria-label="Conversation files"]', width: beforeResize });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await composer.waitFor({ state: 'hidden' });
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
     await page.screenshot({ path: shot('chat-conversation-file-preview') });
     await page.getByText('Back to files', { exact: true }).click();
     const [download, response] = await Promise.all([
@@ -1554,9 +1578,12 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await png.waitFor({ state: 'hidden' });
     const jpeg = await verifyRaster(fixture.jpeg.name, 'image/jpeg', fixture.jpeg.data);
     await page.screenshot({ path: shot('chat-conversation-jpeg-preview') });
-    await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
+    await closeWorkspace.click();
     await jpeg.waitFor({ state: 'hidden' });
-    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length,
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open conversation files');
+    await openWorkspace.waitFor();
+    step('chat_conversation_files', { narrowWidth: 390, wideWidth: 1320, sessionKey, rows: rows.length,
+      workspaceWidth: { beforeResize, afterResize },
       markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
     artifactAddress = { session_key: sessionKey, id: row.id };
   }

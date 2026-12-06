@@ -43,6 +43,23 @@ pub struct PanelPrefs {
     pub keybindings: BTreeMap<String, Binding>,
     #[serde(rename = "diffViewMode", deserialize_with = "restore_diff_mode")]
     pub diff_view_mode: DiffViewMode,
+    #[serde(rename = "workspaceWidth", deserialize_with = "restore_workspace_width")]
+    pub workspace_width: Option<u32>,
+}
+
+/// A stored width can survive a change in the available window size.
+pub fn valid_workspace_width(width: u32) -> Option<u32> {
+    (width >= 280).then_some(width)
+}
+
+fn restore_workspace_width<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .and_then(|number| u32::try_from(number).ok())
+        .and_then(valid_workspace_width))
 }
 
 fn restore_diff_mode<'de, D: serde::Deserializer<'de>>(
@@ -62,6 +79,7 @@ impl Default for PanelPrefs {
             appearance: Appearance::default(),
             keybindings: BTreeMap::new(),
             diff_view_mode: DiffViewMode::default(),
+            workspace_width: None,
         }
     }
 }
@@ -167,6 +185,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn workspace_width_restores_valid_legacy_fields_without_losing_neighbors() {
+        for (field, expected) in [
+            ("", None),
+            (r#", "workspaceWidth": 384"#, Some(384)),
+            (r#", "workspaceWidth": 100"#, None),
+            (r#", "workspaceWidth": -1"#, None),
+            (r#", "workspaceWidth": "wide""#, None),
+        ] {
+            let stored = format!(
+                r#"{{"version":1,"appearance":{{"mode":"dark"}},"keybindings":{{"chat.new":"cleared"}}{field}}}"#
+            );
+            let restored = restore(Some(&stored));
+            assert_eq!(restored.repair, None);
+            assert_eq!(restored.prefs.workspace_width, expected);
+            let encoded: serde_json::Value = serde_json::from_str(&restored.prefs.to_json()).unwrap();
+            assert_eq!(encoded["appearance"]["mode"], "dark");
+            assert_eq!(encoded["keybindings"]["chat.new"], "cleared");
+        }
+    }
+
+    #[test]
+    fn workspace_width_roundtrip_and_reset_preserves_other_preferences() {
+        let mut prefs = PanelPrefs::default();
+        prefs.appearance.mode = ThemeMode::Dark;
+        prefs.workspace_width = Some(420);
+        let restored = restore(Some(&prefs.to_json())).prefs;
+        assert_eq!(restored.workspace_width, Some(420));
+        let mut reset = restored;
+        reset.workspace_width = None;
+        assert_eq!(restore(Some(&reset.to_json())).prefs.appearance.mode, ThemeMode::Dark);
+        assert_eq!(restore(Some(&reset.to_json())).prefs.workspace_width, None);
+    }
+
+    #[test]
     fn diff_mode_restore_preserves_existing_preferences() {
         for (field, expected) in [
             ("", "auto"),
@@ -259,11 +311,12 @@ mod tests {
         assert!(set_appearance(&mut prefs, "accent", "ocean"));
         assert!(set_appearance(&mut prefs, "fontScale", "large"));
         assert!(set_appearance(&mut prefs, "mode", "dark"));
+        assert!(set_appearance(&mut prefs, "material", "liquid"));
         assert_eq!(prefs.appearance.accent, Accent::Ocean);
         assert_eq!(prefs.appearance.font_scale, FontScale::Large);
         assert_eq!(prefs.appearance.mode, ThemeMode::Dark);
         let before = prefs.clone();
-        assert!(!set_appearance(&mut prefs, "material", "liquid"));
+        assert!(!set_appearance(&mut prefs, "material", "unknown"));
         assert!(!set_appearance(&mut prefs, "accent", "plaid"));
         assert_eq!(prefs, before);
     }

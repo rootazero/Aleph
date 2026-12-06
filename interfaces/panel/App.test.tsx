@@ -1236,12 +1236,21 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
     "aleph.connection": () => ({ ...CONNECTED, browser_origin: "https://aleph.test" }),
   } } });
   await app.press("label:Open Chat");
+  await app.setViewport(1320, 844);
   await app.waitFor("Open Canvas library");
   await app.press("Open Canvas library");
   await app.waitFor("label:Open canvas HTML fixture");
   await app.press("label:Open canvas HTML fixture");
   await app.waitFor("Open Canvas HTML in browser");
   expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
+  const canvasReads = rpcCalls(app, "canvas.get");
+  await app.press("label:Close Canvas library");
+  await app.press("Open Canvas library");
+  await app.setViewport(390, 844);
+  await app.waitFor("Open Canvas HTML in browser");
+  await app.setViewport(1320, 844);
+  await app.waitFor("Open Canvas HTML in browser");
+  expect(rpcCalls(app, "canvas.get")).toBe(canvasReads);
   expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
   expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
@@ -4393,6 +4402,7 @@ test("Chat Design captures stay in the originating draft and send through image 
     },
   });
   const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) });
+  await app.setViewport(1320, 844);
   const openPreview = async () => {
     await app.press("Prototype preview");
     await app.waitFor("Open preview 1");
@@ -5051,11 +5061,20 @@ test("conversation file previews render Markdown and preserve literal text", asy
     },
   });
   const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
   await app.press("label:Open conversation files");
+  await app.waitFor("label:Preview release.md");
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(app.shows("label:Message")).toBe(true);
   await app.press("label:Preview release.md");
   await app.waitFor("Release notes");
   await app.waitFor("Ready for review.");
   expect(app.shows("Preview truncated.")).toBe(true);
+  await app.setViewport(390, 844);
+  await app.waitFor("Ready for review.");
+  expect(app.shows("label:Message")).toBe(false);
+  await app.setViewport(1320, 844);
+  await app.waitFor("label:Message");
   await app.press("Back to files");
   await app.press("label:Preview literal.txt");
   await app.waitFor("text:" + content);
@@ -5063,6 +5082,9 @@ test("conversation file previews render Markdown and preserve literal text", asy
   expect(rpcParams(app, "artifacts.read_text")).toEqual([
     { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
   ]);
+  await app.press("label:Close conversation files");
+  await app.waitFor("label:Open conversation files");
+  expect(app.shows("text:" + content)).toBe(false);
 });
 
 test("project chat reopens its bound workspace and opens a published document on demand", async () => {
@@ -6288,6 +6310,20 @@ test("mod+k opens the palette and opens a menu entry", async () => {
   await app.keyboard.press("enter");
   await app.waitFor("Release notes");
   await app.waitFor("label:Command search", { state: "gone" });
+});
+
+test("a Chinese shortcuts bookmark edits and reads back a device binding", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "general_config.get": () => ({ language: "zh-CN" }) }),
+    "aleph.initialRoute": () => ({ settings: "shortcuts" }),
+  } } });
+  await app.waitFor("label:设置 Settings 的快捷键");
+  await app.type("label:设置 Settings 的快捷键", "mod+j");
+  await app.submit("label:设置 Settings 的快捷键");
+  await app.waitFor("Ctrl+J");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toEqual({ key: "mod+j" });
+  await app.press("label:清除 Settings 的快捷键");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBe("cleared");
 });
 
 test("a rebound shortcut fires", async () => {
