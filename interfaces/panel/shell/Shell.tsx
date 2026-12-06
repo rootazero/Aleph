@@ -420,14 +420,6 @@ export function Shell() {
         chatComposers.set(key, { ...state, files, revision });
       } else chatComposers.delete(key);
     },
-    settleChatAttachments(sessionKey, files, restore) {
-      const key = `${generation()}#${sessionKey ?? ""}`;
-      const current = chatComposers.get(key);
-      if (!current) return;
-      const fileIds = new Set(files.map((file) => String(file.id)));
-      const remaining = current.files.filter((file) => !fileIds.has(String((file as { id: number }).id)));
-      chatComposers.set(key, { ...current, files: restore ? [...current.files] : remaining });
-    },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;
     },
