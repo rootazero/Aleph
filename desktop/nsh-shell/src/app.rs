@@ -124,6 +124,12 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
             }
         },
     };
+    #[cfg(all(
+        feature = "tsx-panel",
+        feature = "embedded-core",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    crate::panel_surface::install_local_service(switch.service.clone());
     let window = current_window();
     #[cfg(feature = "tsx-panel")]
     if crate::panel_surface::registered() {
