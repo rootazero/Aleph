@@ -1539,6 +1539,14 @@ Panel advertises Teams when both `teams.list` and `teams.list_tasks` have real h
 
 [RPC registration](../../src/gateway/handlers/mod.rs) · [Discovery handler](../../src/gateway/handlers/capabilities.rs) · [Capability facade](../../src/capability/zahir_facade.rs) · [Tool projection host](../../src/capability/projection_host.rs)
 
+### Teams workspace / 团队工作台
+
+Desktop IPC 和 Web 共用 V1 方法表。目录与生命周期使用 `teams.list_templates`、`teams.create_from_template`、`teams.disband` 和 `teams.delete`。模板创建接收 `{template, team_name, goal?, idempotency_key}` 并返回 `{team_id}`，沿用固定 `team_from_template` Capability 的授权、策略和执行记录。模型供应商尚未配置时，工具仍使用已初始化的团队与任务存储。 / Desktop IPC and Web share the V1 method table. The directory and lifecycle use `teams.list_templates`, `teams.create_from_template`, `teams.disband` and `teams.delete`. Template creation accepts `{template, team_name, goal?, idempotency_key}` and returns `{team_id}` through the fixed Capability's authorization, policy and execution journal. The tool uses the initialized team and task stores before a model provider is configured.
+
+任务写入使用 `teams.update_task`、`teams.task.{pause,resume,retry,skip}` 与 `teams.workflow.{approve_step,reject_step}`。Panel 写入附带 V1 幂等键。Web Gateway 可通过 `gateway.require_idempotency_key` 强制校验。回放读取 `teams.task.trace` 和 `teams.task.journal.list`，Core 检查资源可见性。V1 `team.changed` 仅提示客户端重新读取已授权团队目录，事件载荷为空。任务事件 `team.<id>.task.*` 仍按团队接收权限准入。 / Task writes use `teams.update_task`, `teams.task.{pause,resume,retry,skip}` and `teams.workflow.{approve_step,reject_step}`. The Panel supplies V1 idempotency keys for writes. The Web Gateway can require them through `gateway.require_idempotency_key`. Replay uses `teams.task.trace` and `teams.task.journal.list` with Core resource authorization. V1 `team.changed` carries an empty payload and prompts clients to refresh their authorized directory. Task events under `team.<id>.task.*` are admitted using team access.
+
+[V1 admission](../../src/gateway/server/connection/mod.rs) · [Template Capability adapter](../../src/gateway/handlers/tools_invoke.rs) · [Task observation](../../src/gateway/handlers/observation.rs)
+
 ### Current source-owned Generic Gateway capability read/lease slice / 当前源所有 Generic Gateway capability read/lease 切片（2026-10-30）
 
 The current source-private Bound slice adds an asynchronous read model over the existing `ChannelRegistry` authority. `describe_bound_capabilities`, `list_bound_capabilities`, and `project_bound_capabilities` derive a single source publication cut from existing bound entries; `resolve_bound_capability` captures source evidence, validates provider and ownership outside source locks, and revalidates the source cut before returning the existing `BoundChannelCapture` as a read lease. The implementation is in `src/gateway/channel_registry/capability.rs` and does not introduce a second registry, descriptor catalog, capture authority, `CapabilityBackend`, or universal `ZahirFacade` mount.
