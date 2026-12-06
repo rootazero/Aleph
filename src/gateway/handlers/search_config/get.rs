@@ -26,19 +26,16 @@ pub async fn handle_get(
     let pii_scrub_credit_card = cfg.privacy.bank_card != PiiAction::Off;
 
     if let Some(search) = &cfg.search {
-        let backends: Vec<SearchBackendDto> = search
+        let mut backends: Vec<SearchBackendDto> = search
             .backends
             .iter()
             .map(|(name, backend)| {
-                let has_api_key = resolve_api_key(name, &vault).is_some();
-                tracing::info!(
-                    backend = %name,
-                    has_key = has_api_key,
-                    "search_config.get: resolved API key presence"
-                );
+                let has_api_key =
+                    resolve_api_key(name, &vault).is_some() || backend.api_key.is_some();
                 // Security (3def857c6): report presence only, never echo the secret.
                 SearchBackendDto {
                     name: name.clone(),
+                    provider_type: Some(backend.provider_type.clone()),
                     api_key: None,
                     base_url: backend.base_url.clone(),
                     engine_id: backend.engine_id.clone(),
@@ -49,7 +46,9 @@ pub async fn handle_get(
                 }
             })
             .collect();
+        backends.sort_unstable_by(|left, right| left.name.cmp(&right.name));
         let dto = SearchConfigDto {
+            supports_patch_v1: true,
             enabled: search.enabled,
             default_provider: search.default_provider.clone(),
             max_results: search.max_results as u64,
@@ -73,6 +72,7 @@ pub async fn handle_get(
         // No search provider active by default — but PII toggles still reflect
         // the canonical `[privacy]` config so the page is truthful.
         let dto = SearchConfigDto {
+            supports_patch_v1: true,
             enabled: false,
             default_provider: String::new(),
             max_results: 5,

@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
-use crate::gateway::handlers::remove_from_chain;
 use crate::gateway::handlers::search_config::dto::vault_key;
+use crate::gateway::handlers::{fetch_config::invalidate_shared_firecrawl, remove_from_chain};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::Arc;
@@ -27,8 +27,9 @@ pub async fn handle_delete_backend(
 
     {
         let mut cfg = config.write().await;
+        let mut next = cfg.clone();
 
-        let Some(search) = &mut cfg.search else {
+        let Some(search) = &mut next.search else {
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
@@ -67,13 +68,18 @@ pub async fn handle_delete_backend(
         // failed save must not destroy the stored secret while the backend
         // entry still references it (the backend would come back without a
         // usable key).
-        if let Err(e) = cfg.save_incremental(&["search"]).map_err(|e| e.to_string()) {
+        let mut sections = vec!["search"];
+        if params.name == "firecrawl" && invalidate_shared_firecrawl(&mut next) {
+            sections.push("fetch");
+        }
+        if let Err(e) = next.save_incremental(&sections) {
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
                 format!("Failed to save config: {e}"),
             );
         }
+        *cfg = next;
 
         // Delete API key from vault
         if let Err(e) = vault.delete_secret(&vault_key(&params.name)) {

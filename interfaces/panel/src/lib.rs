@@ -669,6 +669,11 @@ impl PanelModel {
                     "name": preset.name,
                     "label": preset.display_name,
                     "defaultBaseUrl": preset.default_base_url,
+                    "needsApiKey": preset.needs_api_key,
+                    "needsBaseUrl": preset.needs_base_url,
+                    "needsEngineId": preset.needs_engine_id,
+                    "supportsEngines": preset.supports_engines,
+                    "apiKeyPlaceholder": preset.api_key_placeholder,
                 })
             })
             .collect();
