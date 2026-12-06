@@ -51,6 +51,32 @@ const FONT_SCALE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 const FONT_SCALE_ERROR: &str = "font scale must be a number from 0.5 to 3";
 
 static LOCAL_SOCKET: OnceLock<Option<OsString>> = OnceLock::new();
+#[cfg(all(
+    feature = "embedded-core",
+    any(target_os = "linux", target_os = "macos")
+))]
+static LOCAL_RESTART: OnceLock<crate::local_restart::LocalRestart> = OnceLock::new();
+
+#[cfg(all(
+    feature = "embedded-core",
+    any(target_os = "linux", target_os = "macos")
+))]
+pub(crate) fn install_local_service(service: crate::local_service::LocalService) {
+    let _ = LOCAL_RESTART.set(crate::local_restart::LocalRestart::new(service));
+}
+
+fn bind_local_restart(host: &panel_host::Handle) {
+    #[cfg(all(
+        feature = "embedded-core",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    host.bind_local_restart(LOCAL_RESTART.get().cloned());
+    #[cfg(not(all(
+        feature = "embedded-core",
+        any(target_os = "linux", target_os = "macos")
+    )))]
+    host.bind_unavailable_local_restart();
+}
 static LIVE: AtomicBool = AtomicBool::new(false);
 // Queued UI effects can only apply to the surface that accepted them.
 static SURFACE_NUMBER: AtomicU64 = AtomicU64::new(0);
