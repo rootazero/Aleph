@@ -312,6 +312,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     },
     sendOwnedChat(params) {
       if (voiceBinding === undefined || !voiceActive() || disposing) throw new Error("Voice connection unavailable");
+      if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
+        throw new Error("Voice send does not match the selected project room");
+      }
       const lane = ownedChatLane(shell, voiceBinding);
       if (lane.waiting) throw new Error("Voice Chat already has a waiting send");
       let sendParams: Record<string, unknown> | undefined = { ...params, run_only: true };

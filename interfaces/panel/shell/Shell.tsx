@@ -884,7 +884,6 @@ export function Shell() {
     showSidebar: chatSidebarOpen,
     toggleSidebar: () => chatSidebarOpen.update((open) => !open),
     openAlerts: () => showPhoneOverlay("alerts"),
-    voiceAvailable: () => view()?.tabs.some((tab) => tab.key === "aleph:voice" && tab.status === "enabled" && tab.renderer === "tsx") ?? false,
     setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content),
   };
   const currentSidebarLabel = () => {
@@ -1115,6 +1114,7 @@ function ModuleSlot(props: {
       <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
     </View>;
   }
+  const voiceAvailable = () => props.tabs.some((item) => item.key === "aleph:voice" && item.status === "enabled" && item.renderer === "tsx");
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
     ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
     : content;
@@ -1127,7 +1127,7 @@ function ModuleSlot(props: {
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
-        diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
+        voiceAvailable={voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} rememberTeam={props.rememberTeam} canvasRoute={() => {
         const route = props.route();
@@ -1146,7 +1146,7 @@ function ModuleSlot(props: {
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
-          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode}
+          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;

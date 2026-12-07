@@ -10946,7 +10946,7 @@ test("desktop composer action buttons open selectable menus above the toolbar", 
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{ provider: "fixture", model: "fast", provider_label: "Fixture", model_label: "Fast" }] }),
     "config.get_tool_permissions": () => ({
-      modes: [{ id: "work" }], session_tiers: [{ id: "ask" }],
+      mode: "chat", modes: [{ id: "work" }, { id: "future-mode" }], session_tiers: [{ id: "ask" }],
       think_levels: [{ id: "high" }], memory_modes: [{ id: "off" }],
     }),
   });
@@ -10970,6 +10970,8 @@ test("desktop composer action buttons open selectable menus above the toolbar", 
     if (choice === "label:Mode Work") {
       expect(app.shows("Multi-step work with the standard tool set.")).toBe(true);
       expect(app.shows("Execution permissions govern approvals. Mode changes apply from the next turn.")).toBe(true);
+      expect(app.shows("Use default · Chat")).toBe(true);
+      expect(app.shows("label:Mode future-mode")).toBe(true);
     }
     const item = app.layout(choice)!;
     expect(app.layout(trigger)).toEqual(anchor);
@@ -10983,6 +10985,18 @@ test("desktop composer action buttons open selectable menus above the toolbar", 
     message: "Choose settings and send this attachment", mode: "work", exec_tier: "ask", thinking: "high", memory: "off",
     attachments: [{ name: "fixture.txt", mime_type: "text/plain", data: "QUI=" }],
   });
+});
+
+test("desktop composer keeps its draft and send action when the window narrows", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this compact draft");
+  await app.setViewport(390, 768);
+  expect(app.value("label:Message")).toBe("Keep this compact draft");
+  const send = app.layout("label:Send")!;
+  expect(send.x >= 0 && send.x + send.width <= 390).toBe(true);
+  await app.press("label:Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this compact draft" });
 });
 
 test("desktop composer opens existing voice controls without taking the chat draft", async () => {
@@ -11010,6 +11024,69 @@ test("desktop composer opens existing voice controls without taking the chat dra
   expect(app.shows("label:Start voice conversation")).toBe(false);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]?.message).toBe("Keep this draft");
+});
+
+for (const activation of ["existing", "new", "hold"]) test(`desktop composer dictation uses ${activation === "new" ? "the Core-assigned session" : activation === "hold" ? "hold and release in the selected session" : "the selected session"}`, async () => {
+  const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };
+  let captureId = "";
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([voiceTab]),
+    "voice.status": () => ({ enabled: true, state: "Ready" }),
+    "voice.turn.capture": (params) => {
+      captureId = (params as { capture_id: string }).capture_id;
+      return { capture_id: captureId, limit_reached: false };
+    },
+    "voice.turn.capture_ready": () => ({ ready: true }),
+    "voice.turn.transcribe": () => ({ text: "A voice message" }),
+  });
+  const voiceHandlers = { ...handlers,
+    "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
+    "aleph.voice.availability": () => ({ capture: true, playback: true, capture_transport: "desktop" }),
+  };
+  const app = await openChat(voiceHandlers);
+  if (activation === "new") await app.press("label:Start new conversation");
+  await app.type("label:Message", "Keep this draft");
+  if (activation === "hold") {
+    await app.dragAndHold("label:Voice conversation", { x: 0, y: 0 }, { hold: 600 });
+    await app.waitUntil(() => rpcCalls(app, "voice.turn.capture") === 1);
+    expect(rpcCalls(app, "chat.send")).toBe(0);
+    await app.drop();
+  } else {
+    await app.press("label:Voice conversation");
+    await app.press("Record voice message");
+  }
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  const request = rpcParams(app, "chat.send")[0];
+  expect(request).toMatchObject({ message: "A voice message", voice_input: true, run_only: true, idempotency_key: captureId });
+  expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
+  await app.waitFor("A voice message");
+  expect(app.value("label:Message")).toBe("Keep this draft");
+});
+
+test("desktop composer exports and confirms clearing history without losing its draft", async () => {
+  let cleared = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: cleared ? [] : [
+      { role: "assistant", content: "Earlier answer", timestamp: "t0" },
+    ], active_run: null }),
+    "session.export_html": () => ({ filename: "conversation.md" }),
+    "chat.clear": () => { cleared = true; return { session_key: "s-1", cleared }; },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep this draft");
+  await app.press("label:Conversation actions");
+  await app.press("label:Export Markdown");
+  await app.waitFor("Exported conversation.md");
+  expect(rpcParams(app, "session.export_html")[0]).toMatchObject({ session_key: "s-1", format: "markdown" });
+  await app.press("label:Conversation actions");
+  await app.press("label:Clear conversation history");
+  expect(rpcCalls(app, "chat.clear")).toBe(0);
+  await app.press("Confirm clear");
+  await app.waitUntil(() => !app.shows("Earlier answer"));
+  expect(rpcParams(app, "chat.clear")).toEqual([{ session_key: "s-1" }]);
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this draft" });
 });
 
 test("desktop composer selects an authorized project before leaving chat", async () => {
