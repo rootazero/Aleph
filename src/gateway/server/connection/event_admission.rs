@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
     is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_frame_admitted, visibility_payload, wall_admits,
+    ui_display_admits_connection, v1_event_wire, visibility_payload, wall_admits,
     ConnectionContext,
 };
 
@@ -411,34 +411,7 @@ impl V1EventFeed {
             EventVerdict::Send(wire) => (wire, false),
             EventVerdict::ToolPresentation(wire) => (wire, true),
         };
-        let frame = serde_json::from_str::<Value>(&wire).ok()?;
-        if !v1_frame_admitted(&frame, ctx.session_store.is_some()) {
-            return None;
-        }
-        // Presence producers carry connection IDs for legacy subscribers. V1
-        // exposes only the event kind and producer timestamp to operators.
-        let (topic, payload) = super::extract_topic_and_data(&frame);
-        let wire = if matches!(topic, "presence.joined" | "presence.left") {
-            if payload
-                .and_then(|data| data.get("conn_id"))
-                .and_then(Value::as_str)
-                == Some(self.conn_id.as_str())
-            {
-                return None;
-            }
-            let mut data = serde_json::json!({});
-            if let Some(timestamp) = frame.pointer("/params/timestamp") {
-                data["timestamp"] = timestamp.clone();
-            }
-            let params = serde_json::json!({"topic": topic, "data": data});
-            serde_json::to_string(&aleph_protocol::JsonRpcRequest::notification(
-                aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
-                Some(params),
-            ))
-            .expect("presence notification is serializable")
-        } else {
-            wire
-        };
+        let wire = v1_event_wire(wire, ctx.session_store.is_some(), &self.conn_id)?;
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.

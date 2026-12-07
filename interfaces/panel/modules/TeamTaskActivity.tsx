@@ -37,7 +37,8 @@ function formatTaskTime(seconds: number) {
   return new Date(seconds * 1000).toLocaleString();
 }
 
-export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId: string }) {
+export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId: string; chinese: () => boolean }) {
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const activity = signal<Activity | null>(null);
   const loading = signal(false);
   const error = signal<string | null>(null);
@@ -105,9 +106,9 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
         draft.set("");
-        error.set("This task is no longer available.");
+        error.set(t("This task is no longer available.", "此任务已不可用。"));
       } else {
-        error.set("Unable to read task activity.");
+        error.set(t("Unable to read task activity.", "无法读取任务活动。"));
       }
     } finally {
       if (current()) loading.set(false);
@@ -139,7 +140,7 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
         activity.set(null);
         draft.set("");
-        error.set("This task is no longer available.");
+        error.set(t("This task is no longer available.", "此任务已不可用。"));
       } else {
         postError.set(true);
       }
@@ -151,64 +152,64 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
   void load();
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3 p-2">
-      <Button class="self-start" disabled={loading() || posting()} onPress={() => void load()}><Text>Refresh task activity</Text></Button>
-      <If when={loading()}><Text class="text-muted-foreground">Loading task activity…</Text></If>
+      <Button class="self-start" disabled={loading() || posting()} onPress={() => void load()}><Text>{t("Refresh task activity", "刷新任务活动")}</Text></Button>
+      <If when={loading()}><Text class="text-muted-foreground">{t("Loading task activity…", "正在加载任务活动…")}</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={activity()}>{(data) => <View class="gap-3">
         <If when={data().task}>{(task) => <View class="gap-1 border-b border-border pb-2">
           <If when={task().description}><Text class="text-foreground">{task().description}</Text></If>
-          <Text class="text-muted-foreground">Owner · {task().owner ?? "Unassigned"}</Text>
-          <Text class="text-muted-foreground">Priority · {task().priority}</Text>
-          <Text class="text-muted-foreground">Created · {formatTaskTime(task().created_at)}</Text>
-          <If when={task().started_at !== null}><Text class="text-muted-foreground">Started · {formatTaskTime(task().started_at ?? 0)}</Text></If>
-          <If when={task().completed_at !== null}><Text class="text-muted-foreground">Completed · {formatTaskTime(task().completed_at ?? 0)}</Text></If>
-          <If when={task().dependency_count > 0}><Text class="text-muted-foreground">Dependencies · {task().dependency_count}</Text></If>
+          <Text class="text-muted-foreground">{t("Owner", "负责人")} · {task().owner ?? t("Unassigned", "未分配")}</Text>
+          <Text class="text-muted-foreground">{t("Priority", "优先级")} · {task().priority}</Text>
+          <Text class="text-muted-foreground">{t("Created", "创建时间")} · {formatTaskTime(task().created_at)}</Text>
+          <If when={task().started_at !== null}><Text class="text-muted-foreground">{t("Started", "开始时间")} · {formatTaskTime(task().started_at ?? 0)}</Text></If>
+          <If when={task().completed_at !== null}><Text class="text-muted-foreground">{t("Completed", "完成时间")} · {formatTaskTime(task().completed_at ?? 0)}</Text></If>
+          <If when={task().dependency_count > 0}><Text class="text-muted-foreground">{t("Dependencies", "依赖")} · {task().dependency_count}</Text></If>
           <If when={task().result}>
-            <Text class="font-semibold text-foreground">Result</Text>
+            <Text class="font-semibold text-foreground">{t("Result", "结果")}</Text>
             <Text class="text-foreground">{task().result}</Text>
           </If>
         </View>}</If>
         <If when={data().journal}>{(journal) => <View class="gap-1 border-b border-border pb-2">
-          <Text class="font-semibold text-foreground">Exit journal</Text>
+          <Text class="font-semibold text-foreground">{t("Exit journal", "退出日志")}</Text>
           <Text class="text-muted-foreground">{journal().agent_id}</Text>
           <Text class="text-foreground">{journal().summary}</Text>
           <If when={journal().confidence !== null}>
-            <Text class="text-muted-foreground">Confidence {journal().confidence}%</Text>
+            <Text class="text-muted-foreground">{t("Confidence", "置信度")} {journal().confidence}%</Text>
           </If>
           <If when={journal().decisions.length > 0}>
-            <Text class="font-semibold text-foreground">Decisions</Text>
+            <Text class="font-semibold text-foreground">{t("Decisions", "决策")}</Text>
             <Text class="text-foreground">{journal().decisions.join("\n")}</Text>
           </If>
           <If when={journal().next_steps.length > 0}>
-            <Text class="font-semibold text-foreground">Next steps</Text>
+            <Text class="font-semibold text-foreground">{t("Next steps", "后续步骤")}</Text>
             <Text class="text-foreground">{journal().next_steps.join("\n")}</Text>
           </If>
           <If when={journal().artifacts_ref.length > 0}>
-            <Text class="font-semibold text-foreground">Artifact references</Text>
+            <Text class="font-semibold text-foreground">{t("Artifact references", "产物引用")}</Text>
             <Text class="text-foreground">{journal().artifacts_ref.join("\n")}</Text>
           </If>
         </View>}</If>
-        <Text class="font-semibold text-foreground">Runs</Text>
-        <If when={data().runs.length === 0}><Text class="text-muted-foreground">No runs.</Text></If>
+        <Text class="font-semibold text-foreground">{t("Runs", "运行记录")}</Text>
+        <If when={data().runs.length === 0}><Text class="text-muted-foreground">{t("No runs.", "暂无运行记录。")}</Text></If>
         <Each of={data().runs} key={(run) => run.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
           <Text class="text-foreground">{row().agent_id} · {row().status.replaceAll("_", " ")}</Text>
           <If when={row().summary}><Text class="text-muted-foreground">{row().summary}</Text></If>
           <If when={row().error}><Text class="text-destructive">{row().error}</Text></If>
         </View>}</Each>
-        <Text class="font-semibold text-foreground">Comments</Text>
-        <If when={data().comments.length === 0}><Text class="text-muted-foreground">No comments.</Text></If>
+        <Text class="font-semibold text-foreground">{t("Comments", "评论")}</Text>
+        <If when={data().comments.length === 0}><Text class="text-muted-foreground">{t("No comments.", "暂无评论。")}</Text></If>
         <Each of={data().comments} key={(comment) => comment.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
           <Text class="text-muted-foreground">{row().author}</Text>
           <Text class="text-foreground">{row().body}</Text>
         </View>}</Each>
-        <Input accessibilityLabel="Task comment" placeholder="Write a comment" multiline
+        <Input accessibilityLabel={t("Task comment", "任务评论")} placeholder={t("Write a comment", "撰写评论")} multiline
           value={draft()} onChange={({ value }) => draft.set(value)} disabled={posting()} />
         <Button class="self-start" disabled={posting() || postError() || !draft().trim()} onPress={() => void postComment()}>
-          <Text>{posting() ? "Posting…" : "Post comment"}</Text>
+          <Text>{posting() ? t("Posting…", "正在发布…") : t("Post comment", "发布评论")}</Text>
         </Button>
-        <If when={postError()}><Text class="text-destructive">Unable to confirm the comment. Refresh task activity before posting again.</Text></If>
-        <Text class="font-semibold text-foreground">Recent events</Text>
-        <If when={data().events.length === 0}><Text class="text-muted-foreground">No events.</Text></If>
+        <If when={postError()}><Text class="text-destructive">{t("Unable to confirm the comment. Refresh task activity before posting again.", "无法确认评论已发布。请刷新任务活动后再试。")}</Text></If>
+        <Text class="font-semibold text-foreground">{t("Recent events", "最近事件")}</Text>
+        <If when={data().events.length === 0}><Text class="text-muted-foreground">{t("No events.", "暂无事件。")}</Text></If>
         <Each of={data().events} key={(event) => event.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
           <Text class="text-foreground">{row().event_type.replaceAll("_", " ")} · {row().agent_id}</Text>
           <Text class="text-muted-foreground">{row().timestamp}</Text>

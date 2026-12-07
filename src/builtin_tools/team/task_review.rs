@@ -48,8 +48,36 @@ pub struct GroundingEvidence {
     pub note: Option<String>,
 }
 
+impl GroundingEvidence {
+    pub(crate) fn validate(&self) -> std::result::Result<(), String> {
+        if !grounding_kind_valid(&self.kind) {
+            return Err(format!(
+                "grounding.kind '{}' invalid — must be one of exit_code | numeric | line_count",
+                self.kind
+            ));
+        }
+        if self.source.trim().is_empty() || self.value.trim().is_empty() {
+            return Err("grounding.source and grounding.value must be non-empty".into());
+        }
+        Ok(())
+    }
+
+    /// Keep evidence visible through the existing task trace and comment API.
+    pub(crate) fn audit_comment(&self) -> String {
+        let mut line = format!(
+            "[grounding] kind={} source={} value={}",
+            self.kind, self.source, self.value
+        );
+        if let Some(note) = &self.note {
+            line.push_str(" note=");
+            line.push_str(note);
+        }
+        line
+    }
+}
+
 /// Closed grounding vocabulary — aligned with the loop_graph anchor truth set.
-pub(crate) fn grounding_kind_valid(kind: &str) -> bool {
+fn grounding_kind_valid(kind: &str) -> bool {
     matches!(kind, "exit_code" | "numeric" | "line_count")
 }
 
@@ -237,14 +265,10 @@ impl AlephTool for TaskReviewTool {
             });
         }
 
-        if let Some(g) = &args.grounding {
-            if !grounding_kind_valid(&g.kind) {
-                return Err(AlephError::tool(format!(
-                    "task_review: grounding.kind '{}' invalid — must be one of \
-                     exit_code | numeric | line_count",
-                    g.kind
-                )));
-            }
+        if let Some(grounding) = &args.grounding {
+            grounding
+                .validate()
+                .map_err(|error| AlephError::tool(format!("task_review: {error}")))?;
         }
         if needs_grounding_bounce(args.decision, &task.metadata, args.grounding.is_some()) {
             return Ok(TaskReviewOutput {
@@ -299,23 +323,10 @@ impl AlephTool for TaskReviewTool {
                 .add_task_comment(&args.task_id, &self.actor(), fb)
                 .await;
         }
-        if let Some(g) = &args.grounding {
-            // Durable, migration-free evidence trail: ride the task-comment
-            // channel so auditors / loop-auditor can later verify the review
-            // touched reality.
-            let line = format!(
-                "[grounding] kind={} source={} value={}{}",
-                g.kind,
-                g.source,
-                g.value,
-                g.note
-                    .as_deref()
-                    .map(|n| format!(" note={n}"))
-                    .unwrap_or_default()
-            );
+        if let Some(grounding) = &args.grounding {
             let _ = self
                 .coord_store
-                .add_task_comment(&args.task_id, &self.actor(), &line)
+                .add_task_comment(&args.task_id, &self.actor(), &grounding.audit_comment())
                 .await;
         }
 

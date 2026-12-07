@@ -79,7 +79,7 @@ def fixture_port():
 
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
-                 cron_enabled=False, preview_bookmarks=False, *, tls_enabled=True):
+                 cron_enabled=False, preview_bookmarks=False, *, tls_enabled=True, require_idempotency_key=False):
     web_path = '' if panel_web_dir is None else (
         f'panel_web_root = true\npanel_web_dir = {json.dumps(str(panel_web_dir))}\n'
     )
@@ -87,6 +87,7 @@ def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy
 host = "127.0.0.1"
 port = {port}
 {web_path}panel_web_preview_bookmarks = {str(preview_bookmarks).lower()}
+require_idempotency_key = {str(require_idempotency_key).lower()}
 [gateway.tls]
 enabled = {str(tls_enabled and not reverse_proxy).lower()}
 [gateway.trusted_proxy]
@@ -362,7 +363,7 @@ def seed_scheduled_run(database, job_id):
                    (job_id, started_at, started_at + 23, started_at))
 
 
-def seed_observation(aleph, task_activity=False):
+def seed_observation(aleph, task_activity=False, *, review=False):
     data = aleph / 'data'
     with sqlite3.connect(data / 'teams.db') as teams:
         teams.executemany('''INSERT INTO teams
@@ -403,6 +404,13 @@ def seed_observation(aleph, task_activity=False):
                 ('s4-visible-task', 'Recorded the release decision'),
                 ('s4-other-task', 'Private exit journal'),
             ])
+        if review:
+            tasks.execute('''INSERT INTO coord_tasks (id, team_id, subject, status, metadata, created_at)
+                VALUES ('s5-review-task', 's4-owned', 'S5 review measurement', 'waiting_review', ?, 1)''',
+                (json.dumps({'require_grounding': True}),))
+            tasks.execute('''INSERT INTO coord_task_runs
+                (id, task_id, agent_id, started_at, ended_at, status)
+                VALUES ('s5-review-run', 's5-review-task', 's5-reviewer', 1, 2, 'completed')''')
     return str(coord)
 
 
@@ -670,7 +678,8 @@ def receipt(args):
                      or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs or args.dashboard,
-                     preview_bookmarks=args.preview_bookmarks or args.dashboard)
+                     preview_bookmarks=args.preview_bookmarks or args.dashboard,
+                     require_idempotency_key=args.teams_workspace)
         if args.dashboard:
             # The combined smoke test opens several fresh WebSockets within one auth window.
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
@@ -984,8 +993,11 @@ verified = true'''), encoding='utf-8')
                     'conversation_files': args.conversation_files,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
-                    'observation_db': (seed_observation(aleph, args.team_task_activity)
-                                       if args.observation or args.team_details or args.team_task_activity else None),
+                    'observation_db': (seed_observation(aleph, args.team_task_activity or args.teams_workspace,
+                                                        review=args.teams_workspace)
+                                       if args.observation or args.team_details or args.team_task_activity or args.teams_workspace or args.teams_board_profile else None),
+                    'teams_workspace': args.teams_workspace,
+                    'teams_board_profile': args.teams_board_profile,
                     'observe_tasks': args.observation,
                     'team_details': args.team_details,
                     'team_task_activity': args.team_task_activity,
@@ -1000,6 +1012,13 @@ verified = true'''), encoding='utf-8')
                 )
                 (out / 'web.log').write_text(web.stdout + web.stderr, encoding='utf-8')
                 require(web.returncode == 0, 'web driver failed; see web.log')
+                if args.teams_workspace:
+                    with sqlite3.connect(fixture['observation_db']) as db:
+                        status = db.execute("SELECT status FROM coord_tasks WHERE id = 's5-review-task'").fetchone()
+                        evidence = db.execute("SELECT body FROM coord_task_comments WHERE task_id = 's5-review-task'").fetchall()
+                    require(status == ('completed',), 'Grounded approval did not persist')
+                    require(('[grounding] kind=exit_code source=Release fixture verification value=0',) in evidence,
+                            'Approval evidence was not recorded in the task trace')
                 if args.scheduled_job_toggle or args.scheduled_job_action:
                     with sqlite3.connect(cron_db) as db:
                         row = db.execute('SELECT enabled, data FROM cron_jobs WHERE id = ?',
@@ -1311,6 +1330,8 @@ def main():
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
     parser.add_argument('--team-details', action='store_true', help='verify the admitted team roster and separate task read')
     parser.add_argument('--team-task-activity', action='store_true', help='verify scoped task runs, comments, and events')
+    parser.add_argument('--teams-workspace', action='store_true', help='verify Teams navigation and persisted Gateway operations')
+    parser.add_argument('--teams-board-profile', action='store_true', help='measure common Teams board reads through the browser')
     parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')

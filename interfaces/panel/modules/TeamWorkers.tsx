@@ -14,8 +14,10 @@ type Worker = {
 };
 const workerKey = (worker: Worker) => JSON.stringify([worker.harness_id, worker.cwd, worker.session_name]);
 
-export function TeamWorkers(props: { sdk: PanelSdk }) {
+export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const { sdk } = props;
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const states = { dormant: "休眠", idle: "空闲", busy: "运行中", error: "错误" };
   const workers = signal<Worker[]>([]);
   const pending = signal(false);
   const error = signal<string | null>(null);
@@ -41,8 +43,8 @@ export function TeamWorkers(props: { sdk: PanelSdk }) {
       if (!active()) return;
       workers.set([]);
       error.set(cause instanceof RpcError && cause.code === -32000
-        ? "ACP Workers require administrator permission."
-        : "ACP worker status is unavailable.");
+        ? t("ACP Workers require administrator permission.", "ACP Worker 需要管理员权限。")
+        : t("ACP worker status is unavailable.", "无法读取 ACP Worker 状态。"));
     } finally {
       if (active()) {
         pending.set(false);
@@ -70,7 +72,7 @@ export function TeamWorkers(props: { sdk: PanelSdk }) {
     } catch {
       if (active()) {
         workers.set([]);
-        error.set("The Gateway did not confirm the action. Refresh ACP workers before trying again.");
+        error.set(t("The Gateway did not confirm the action. Refresh ACP workers before trying again.", "Gateway 未确认操作。请刷新 ACP Worker 后重试。"));
       }
       return;
     } finally {
@@ -88,25 +90,25 @@ export function TeamWorkers(props: { sdk: PanelSdk }) {
 
   return <View class="flex-1 gap-3">
     <View class="flex-row flex-wrap gap-2 items-center">
-      <Button disabled={pending()} onPress={() => void refresh()}><Text>Refresh ACP workers</Text></Button>
+      <Button disabled={pending()} onPress={() => void refresh()}><Text>{t("Refresh ACP workers", "刷新 ACP Worker")}</Text></Button>
     </View>
     <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
     <List each={workers()} keyExtractor={workerKey} class="flex-1"
-      empty={<If when={!error()}><Text class="text-muted-foreground">{pending() ? "Loading ACP workers…" : "No ACP workers."}</Text></If>}>
+      empty={<If when={!error()}><Text class="text-muted-foreground">{pending() ? t("Loading ACP workers…", "正在读取 ACP Worker…") : t("No ACP workers.", "暂无 ACP Worker。")}</Text></If>}>
       {(row) => <View class="gap-2 p-3">
         <Text class="text-foreground">{row().harness_id}{row().session_name ? ` · ${row().session_name}` : ""}</Text>
         <Text class="text-sm text-muted-foreground">{row().cwd}</Text>
-        <Text>{row().state}</Text>
-        <If when={row().state !== "dormant"}><Text>{row().alive ? "Online" : "Offline"}</Text></If>
+        <Text>{t(row().state, states[row().state])}</Text>
+        <If when={row().state !== "dormant"}><Text>{row().alive ? t("Online", "在线") : t("Offline", "离线")}</Text></If>
         <If when={row().acp_session_id}><Text class="text-sm text-muted-foreground">{row().acp_session_id}</Text></If>
         <If when={row().load_error}><Text class="text-destructive">{row().load_error}</Text></If>
         <View class="flex-row flex-wrap gap-2">
-          <Button disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")}><Text>Cancel turn</Text></Button>
+          <Button disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")}><Text>{t("Cancel turn", "取消当前运行")}</Text></Button>
           <If when={confirmation() === workerKey(row())} else={
-            <Button disabled={pending()} onPress={() => confirmation.set(workerKey(row()))}><Text>Shut down</Text></Button>
+            <Button disabled={pending()} onPress={() => confirmation.set(workerKey(row()))}><Text>{t("Shut down", "关闭")}</Text></Button>
           }>
-            <Button disabled={pending()} onPress={() => void act(workerKey(row()), "shutdown")}><Text>Confirm shut down</Text></Button>
-            <Button onPress={() => confirmation.set(null)}><Text>Keep worker</Text></Button>
+            <Button disabled={pending()} onPress={() => void act(workerKey(row()), "shutdown")}><Text>{t("Confirm shut down", "确认关闭")}</Text></Button>
+            <Button onPress={() => confirmation.set(null)}><Text>{t("Keep worker", "保留 Worker")}</Text></Button>
           </If>
         </View>
       </View>}

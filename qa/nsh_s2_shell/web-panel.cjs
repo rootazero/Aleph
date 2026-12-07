@@ -489,12 +489,248 @@ async function verifyRawMemory(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function openTeamsPage(page, name) {
+  const pages = page.getByRole('button', { name: 'Team pages', exact: true });
+  if (await pages.isVisible()) await pages.click();
+  await page.getByRole('button', { name, exact: true }).click();
+}
+
+async function profileTeamsBoard(page, frames, step) {
+  const samples = [];
+  const boardReads = () => frames.filter(({ request }) => request.method === 'teams.list_tasks' && request.params.observation);
+  const start = performance.now();
+  await page.getByLabel('Open Teams', { exact: true }).click();
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  const openMs = performance.now() - start;
+  assert.equal(boardReads().length, 1);
+  const snapshot = boardReads()[0];
+  assert.equal(snapshot.response.result.observation.tasks[0].id, 's4-visible-task');
+  for (let index = 0; index < 30; index += 1) {
+    const before = boardReads().length;
+    const started = performance.now();
+    await page.getByText('Refresh tasks', { exact: true }).click();
+    const deadline = started + 5000;
+    while (boardReads().length === before && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(boardReads().length, before + 1);
+    const reply = boardReads().at(-1);
+    assert.equal(reply.response.result.observation.status, 'unchanged');
+    samples.push({ elapsedMs: performance.now() - started, bytes: reply.bytes });
+  }
+  step('teams_board_profile', { width: page.viewportSize().width, snapshotBytes: snapshot.bytes, openMs, samples });
+}
+
+async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
+  const width = page.viewportSize().width;
+  const text = (value) => page.getByText(value, { exact: true });
+  const calls = (method) => frames.filter(({ request }) => request.method === method);
+  const result = (method) => {
+    const response = calls(method).at(-1)?.response;
+    assert.ok(response, `missing ${method} response`);
+    assert.equal(response.error, undefined, JSON.stringify(response.error));
+    return response.result;
+  };
+  await page.getByLabel('Open Teams', { exact: true }).click();
+  await page.getByLabel('Details for S4 Release', { exact: true }).click();
+  await text('Task summary').waitFor();
+  await text('Pending 1 · Waiting review 1').waitFor();
+  assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
+  await page.screenshot({ path: shot(`teams-overview-${width}`) });
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).click();
+  await text('Release checklist approved').waitFor();
+  const taskDetails = page.getByLabel('Task details', { exact: true });
+  await taskDetails.getByText('Pause task', { exact: true }).click();
+  await taskDetails.getByText('Resume task', { exact: true }).waitFor();
+  assert.deepEqual(result('teams.task.pause'), { status: 'paused' });
+  await taskDetails.getByText('Resume task', { exact: true }).click();
+  await taskDetails.getByText('Pause task', { exact: true }).waitFor();
+  assert.deepEqual(result('teams.task.resume'), { status: 'pending' });
+  for (const method of ['teams.task.pause', 'teams.task.resume']) {
+    const { task_id, idempotency_key } = calls(method)[0].request.params;
+    assert.equal(task_id, 's4-visible-task');
+    assert.match(idempotency_key, /^[0-9a-f-]{36}$/);
+  }
+  const note = 'Ready to publish after the workspace check';
+  await taskDetails.getByLabel('Task comment', { exact: true }).fill(`  ${note}  `);
+  await taskDetails.getByRole('button', { name: 'Post comment', exact: true }).click();
+  await taskDetails.getByText(note, { exact: true }).waitFor();
+  const { comment } = result('teams.add_task_comment');
+  assert.equal(comment.body, note);
+  assert.match(calls('teams.add_task_comment')[0].request.params.idempotency_key, /^[0-9a-f-]{36}$/);
+  await text('Back to tasks').click();
+  await page.screenshot({ path: shot(`teams-kanban-${width}`) });
+
+  const [blankEvidence, dispatcherClaim] = await invokePairedV1(page, [
+    ['teams.workflow.approve_step', { task_id: 's5-review-task', grounding: { kind: 'exit_code', source: '  ', value: '' },
+      idempotency_key: 's5-block-blank-grounding' }],
+    ['teams.update_task', { task_id: 's4-visible-task', status: 'in_progress', metadata: { managed_by: 'dispatcher' },
+      idempotency_key: 's5-block-forged-claim' }],
+  ]);
+  assert.equal(blankEvidence.error?.code, -32602);
+  assert.match(blankEvidence.error.message, /must be non-empty/);
+  assert.equal(dispatcherClaim.error?.code, -32602);
+  assert.match(dispatcherClaim.error.message, /cannot change dispatcher ownership/);
+
+  await page.getByRole('button', { name: 'Waiting review · 1', exact: true }).click();
+  await page.getByLabel('Open task S5 review measurement', { exact: true }).click();
+  await taskDetails.getByText('Approve task', { exact: true }).click();
+  const approval = page.getByRole('alertdialog', { name: 'Approve task' });
+  const confirmApproval = approval.getByRole('button', { name: 'Approve task', exact: true });
+  assert.equal(await confirmApproval.isEnabled(), false);
+  await approval.getByLabel('Evidence type', { exact: true }).click();
+  await page.getByRole('option', { name: 'Exit code', exact: true }).click();
+  await approval.getByLabel('Evidence source', { exact: true }).fill('Release fixture verification');
+  await approval.getByLabel('Measured result', { exact: true }).fill('0');
+  await confirmApproval.focus();
+  await page.keyboard.press('Enter');
+  await approval.waitFor({ state: 'hidden' });
+  await taskDetails.getByText('Completed', { exact: true }).waitFor();
+  await text('Back to tasks').click();
+  await text('Completed · 1').waitFor();
+  assert.deepEqual(result('teams.workflow.approve_step'), { status: 'completed' });
+
+  const taskTitle = 'Review the rollout notes';
+  await page.getByRole('button', { name: 'All statuses', exact: true }).click();
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
+  await page.getByLabel('Task title', { exact: true }).fill(`  ${taskTitle}  `);
+  await page.getByLabel('Task description', { exact: true }).fill('Cross-check the release summary.');
+  await page.getByLabel('Task owner', { exact: true }).fill('s5-reviewer');
+  await page.getByRole('radio', { name: 'High', exact: true }).click();
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await page.getByLabel(`Open task ${taskTitle}`, { exact: true }).waitFor();
+  const { task: createdTask } = result('teams.create_task');
+  assert.equal(createdTask.subject, taskTitle);
+  assert.equal(createdTask.owner, 's5-reviewer');
+  assert.equal(createdTask.priority, 'high');
+  assert.match(calls('teams.create_task')[0].request.params.idempotency_key, /^[0-9a-f-]{36}$/);
+
+  await openTeamsPage(page, 'Plan');
+  await page.getByLabel('Open plan task S4 publish notes', { exact: true }).waitFor();
+  await page.screenshot({ path: shot(`teams-plan-${width}`) });
+  await openTeamsPage(page, 'Replay');
+  await page.getByLabel('Replay task S4 publish notes', { exact: true }).click();
+  await text('Ready for the release review').waitFor();
+  const comments = result('teams.task.trace').comments;
+  assert.ok(comments.some(({ id }) => id === 's5-comment'));
+  assert.ok(comments.some(({ id, body }) => id === comment.id && body === note));
+  assert.equal(result('teams.task.journal.list').journals[0].task_id, 's4-visible-task');
+  await page.screenshot({ path: shot(`teams-replay-${width}`) });
+  await openTeamsPage(page, 'ACP Workers');
+  await text('Refresh ACP workers').waitFor();
+  await page.screenshot({ path: shot(`teams-workers-${width}`) });
+
+  await openTeamsPage(page, 'Overview');
+  await text('Create from template').click();
+  await page.getByLabel('Team template', { exact: true }).click();
+  await page.getByRole('option', { name: 'code-review', exact: true }).click();
+  const name = 'S5 template lifecycle';
+  await page.getByLabel('New team name', { exact: true }).fill(name);
+  await page.getByLabel('Team goal', { exact: true }).fill('Review the isolated release fixture');
+  await text('Create team').click();
+  const creationDeadline = performance.now() + 15_000;
+  while (calls('teams.create_from_template').length === 0 && performance.now() < creationDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const { team_id: teamId } = result('teams.create_from_template');
+  assert.ok(teamId);
+  const openCreated = page.getByLabel(`Open team ${name}`, { exact: true });
+  await openCreated.waitFor();
+  assert.ok(result('teams.list_templates').templates.some(({ name }) => name === 'code-review'));
+  const creation = calls('teams.create_from_template')[0].request.params;
+  assert.deepEqual(creation, {
+    template: 'code-review', team_name: name, goal: 'Review the isolated release fixture',
+    idempotency_key: creation.idempotency_key,
+  });
+  const [repeatedCreate] = await invokePairedV1(page, [['teams.create_from_template', creation]]);
+  assert.deepEqual(repeatedCreate.result, { team_id: teamId });
+  const directory = page.getByTestId('team-workspace-content');
+  for (const verb of ['Disband', 'Delete']) {
+    const name = `${verb} team`;
+    const method = `teams.${verb.toLowerCase()}`;
+    const openConfirmation = directory.getByRole('button', { name, exact: true });
+    await openConfirmation.click();
+    const confirmation = page.getByRole('alertdialog', { name });
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    assert.equal(calls(method).length, 0);
+    await openConfirmation.click();
+    await confirmation.getByRole('button', { name, exact: true }).click();
+    await confirmation.waitFor({ state: 'hidden' });
+    if (verb === 'Disband') await directory.getByRole('button', { name: 'Delete team', exact: true }).waitFor();
+    else await openCreated.waitFor({ state: 'detached' });
+    assert.deepEqual(result(method), { success: true });
+    const { team_id, idempotency_key } = calls(method)[0].request.params;
+    assert.equal(team_id, teamId);
+    assert.match(idempotency_key, /^[0-9a-f-]{36}$/);
+  }
+  assert.match(calls('teams.create_from_template')[0].request.params.idempotency_key, /^[0-9a-f-]{36}$/);
+  assert.ok(!result('teams.list').teams.some(({ id }) => id === teamId));
+  assert.ok(teamChanges.length > 0, 'missing team directory invalidation');
+  assert.ok(teamChanges.every((data) => data && Object.keys(data).length === 0), 'team invalidation carried resource metadata');
+  step('teams_workspace', { width, teamId, directoryInvalidations: teamChanges.length, frames: frames.map(({ request, response, bytes }) => ({
+    method: request.method, bytes, error: response.error?.code,
+  })) });
+
+  const denied = await invokePairedV1(page, [
+    ['teams.task.trace', { task_id: 's4-other-task' }],
+    ['teams.task.journal.list', { team_id: 's4-foreign' }],
+    ['teams.task.skip', { task_id: 's4-visible-task' }],
+    ['tools.invoke', {}],
+  ]);
+  assert.deepEqual(denied.map(({ error }) => error?.code), [-32009, -32009, -32030, -32601]);
+  assert.ok(denied.every(({ result }) => result === undefined));
+  assert.doesNotMatch(JSON.stringify(denied), /Private task description|Private exit journal/);
+  step('teams_v1_boundaries', { width, codes: denied.map(({ error }) => error.code) });
+}
+
+async function invokePairedV1(page, requests) {
+  return page.evaluate((calls) => new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
+    socket.binaryType = 'arraybuffer';
+    const timer = setTimeout(() => finish(new Error('Paired Protocol v1 requests timed out')), 5000);
+    const responses = [];
+    let requestId = 1;
+    function finish(error) {
+      clearTimeout(timer);
+      socket.close();
+      if (error) reject(error);
+      else resolve(responses);
+    }
+    function send(id, method, params) {
+      const payload = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      const frame = new Uint8Array(payload.length + 4);
+      new DataView(frame.buffer).setUint32(0, payload.length);
+      frame.set(payload, 4);
+      socket.send(frame);
+    }
+    socket.onerror = () => finish(new Error('Paired Protocol v1 socket failed'));
+    socket.onopen = () => send(1, 'system.hello', {
+      protocol: { major: 1, minor: 0 },
+      client: { name: 'aleph-panel', version: '0.1.0', platform: 'web', ui_runtime: 'nsh' },
+      features: [],
+    });
+    socket.onmessage = ({ data }) => {
+      const response = JSON.parse(new TextDecoder().decode(new Uint8Array(data).subarray(4)));
+      if (response.id !== requestId) return;
+      if (requestId === 1) {
+        if (response.error) return finish(new Error('Paired Protocol v1 handshake failed'));
+      } else {
+        responses.push(response);
+      }
+      if (responses.length === calls.length) return finish();
+      requestId += 1;
+      send(requestId, ...calls[responses.length]);
+    };
+  }), requests);
+}
+
 async function verifyTeamDetails(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Teams', { exact: true }).click();
-  await page.getByLabel('Open team S4 Release', { exact: true }).click();
-  await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('Team details', { exact: true }).click();
+  await page.getByLabel('Details for S4 Release', { exact: true }).click();
   await page.getByText('Coordinate the release fixture', { exact: true }).waitFor();
   await page.getByText('s5-reviewer', { exact: true }).waitFor();
   const reads = frames.filter(({ request }) => request.method === 'teams.get');
@@ -504,9 +740,9 @@ async function verifyTeamDetails(page, frames, step, shot) {
     [['s5-reviewer', 'reviewer']]);
   assert.equal(Object.hasOwn(reads[0].response.result, 'tasks'), false);
   await page.screenshot({ path: shot('team-details-narrow') });
-  await page.getByText('Show tasks', { exact: true }).click();
-  await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('All teams', { exact: true }).click();
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  await openTeamsPage(page, 'Overview');
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
@@ -531,42 +767,7 @@ async function verifyTeamTaskActivity(page, fixture, frames, step, shot) {
     created_at: 1, started_at: null, completed_at: null,
   } });
   assert.equal(await page.getByText('Private task description', { exact: true }).count(), 0);
-  const denied = await page.evaluate(() => new Promise((resolve, reject) => {
-    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
-    socket.binaryType = 'arraybuffer';
-    const timer = setTimeout(() => finish(new Error('Task detail authorization check timed out')), 5000);
-    const responses = [];
-    function finish(error) {
-      clearTimeout(timer);
-      socket.close();
-      if (error) reject(error);
-      else resolve(responses);
-    }
-    function send(id, method, params) {
-      const payload = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
-      const frame = new Uint8Array(payload.length + 4);
-      new DataView(frame.buffer).setUint32(0, payload.length);
-      frame.set(payload, 4);
-      socket.send(frame);
-    }
-    socket.onerror = () => finish(new Error('Task detail authorization socket failed'));
-    socket.onopen = () => send(1, 'system.hello', {
-      protocol: { major: 1, minor: 0 },
-      client: { name: 'aleph-panel', version: '0.1.0', platform: 'web', ui_runtime: 'nsh' },
-      features: [],
-    });
-    socket.onmessage = ({ data }) => {
-      const response = JSON.parse(new TextDecoder().decode(new Uint8Array(data).subarray(4)));
-      if (response.id === 1) {
-        if (response.error) return finish(new Error('Task detail authorization handshake failed'));
-        send(2, 'teams.task.get', { task_id: 's4-other-task' });
-        return;
-      }
-      if (response.id !== 2) return;
-      responses.push(response);
-      finish();
-    };
-  }));
+  const denied = await invokePairedV1(page, [['teams.task.get', { task_id: 's4-other-task' }]]);
   assert.equal(denied[0].error?.code, -32009);
   assert.equal(denied[0].result, undefined);
   assert.equal(JSON.stringify(denied[0]).includes('Private task description'), false);
@@ -727,7 +928,7 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).with_name('teams.db')) as db:
 `, fixture.observation_db], { encoding: 'utf8' }));
   assert.deepEqual(teamRows, [['s4-foreign', 'S4 Private'], ['s4-owned', renamed]]);
   await page.screenshot({ path: shot('team-renamed-narrow') });
-  await page.getByText('All teams', { exact: true }).click();
+  await openTeamsPage(page, 'Overview');
   await page.getByLabel(`Open team ${renamed}`, { exact: true }).waitFor();
   step('team_rename', { teamId: 's4-owned', teamName: renamed, narrowWidth: 390, persisted: true, listed: true });
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -738,7 +939,7 @@ async function verifyObservation(page, fixture, frames, step, shot) {
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('pending', { exact: true }).waitFor();
+  await page.getByText('Pending · 1', { exact: true }).waitFor();
   assert.equal(await page.getByText('S4 Private', { exact: true }).count(), 0);
   await page.screenshot({ path: shot('observation-baseline') });
 
@@ -752,15 +953,15 @@ with sqlite3.connect(sys.argv[1]) as db:
   }
   writeFixture(1, 'completed');
   await page.getByText('Refresh tasks', { exact: true }).click();
-  await page.getByText('completed', { exact: true }).waitFor();
+  await page.getByText('Completed · 1', { exact: true }).waitFor();
   writeFixture(257, 'paused');
   await page.getByText('Refresh tasks', { exact: true }).click();
-  await page.getByText('paused', { exact: true }).waitFor();
+  await page.getByText('Paused · 1', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 720 });
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
   await page.screenshot({ path: shot('observation-recovered-narrow') });
   await page.setViewportSize({ width: 1100, height: 720 });
-  await page.getByText('All teams', { exact: true }).click();
+  await openTeamsPage(page, 'Overview');
   await page.getByLabel('Open team S4 Release', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
 
@@ -2697,6 +2898,7 @@ async function run(fixturePath) {
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
+    const teamChanges = fixture.teams_workspace ? recordTopicFrames(page, 'team.changed') : [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.') : [];
     const vaultFrames = fixture.nebula === 'normal' || fixture.memory_raw ? recordRpcFrames(page, 'memory.') : [];
     page.on('console', (message) => {
@@ -2782,6 +2984,12 @@ async function run(fixturePath) {
       if (await home.isVisible()) await home.click();
     }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
+    if (fixture.teams_workspace || fixture.teams_board_profile) {
+      if (fixture.teams_board_profile) await profileTeamsBoard(page, observationFrames, step);
+      else await verifyTeamsWorkspace(page, observationFrames, teamChanges, step, shot);
+      report.ok = true;
+      return;
+    }
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
     if (fixture.preview_bookmarks && fixture.dashboard) {
       await verifyRuntimeBookmark(page, dashboardFrames.runtimes, step);

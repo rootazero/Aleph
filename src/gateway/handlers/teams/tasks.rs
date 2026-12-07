@@ -134,9 +134,10 @@ pub async fn handle_update_task(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        return resp;
-    }
+    let current = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+        Ok(task) => task,
+        Err(response) => return response,
+    };
 
     use crate::agents::swarm::tasks::{CoordTaskStatus, CoordTaskUpdate};
 
@@ -161,35 +162,36 @@ pub async fn handle_update_task(
         );
     }
 
-    // Metadata is a shallow merge-patch, not a wholesale replace — the store
-    // writes the column verbatim, and a raw panel/LLM patch would wipe the
-    // dispatcher control keys (`managed_by`, `max_retries`, `timeout_secs`,
-    // review/retry markers), silently dropping the task out of scheduling.
-    // Same single-source merge the `task_update` tool uses.
-    let metadata = match params.metadata.clone() {
-        Some(patch) => match coord_store.get_task(&params.task_id).await {
-            Ok(existing) => {
-                let existing = existing
-                    .map(|t| t.metadata)
-                    .unwrap_or(serde_json::Value::Null);
-                // Boundary merge: the task author is pinned (round 11) — see merge_boundary_metadata_patch.
-                Some(crate::agents::swarm::tasks::merge_boundary_metadata_patch(
-                    &existing, patch,
-                ))
-            }
-            Err(e) => {
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!(
-                        "Failed to read task '{}' for metadata merge: {e}",
-                        params.task_id
-                    ),
-                )
-            }
-        },
-        None => None,
-    };
+    use crate::teams::dispatcher::{is_dispatcher_managed, MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
+
+    let dispatcher_managed = is_dispatcher_managed(&current);
+    if status == Some(CoordTaskStatus::InProgress) && dispatcher_managed {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Dispatcher-managed tasks are started by the scheduler",
+        );
+    }
+
+    // Updating ordinary metadata must preserve scheduler ownership. Letting a
+    // client attach or remove the marker would let it bypass the scheduler's
+    // atomic claim, even through a separate metadata-only request.
+    let metadata = params.metadata.map(|patch| {
+        crate::agents::swarm::tasks::merge_boundary_metadata_patch(&current.metadata, patch)
+    });
+    if metadata.as_ref().is_some_and(|updated| {
+        let managed = updated
+            .get(MANAGED_BY_KEY)
+            .and_then(serde_json::Value::as_str)
+            == Some(MANAGED_BY_DISPATCHER);
+        managed != dispatcher_managed
+    }) {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Task updates cannot change dispatcher ownership",
+        );
+    }
 
     let update = CoordTaskUpdate {
         status,
