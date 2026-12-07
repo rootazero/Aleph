@@ -25,7 +25,7 @@
 - 项目快速切换、成员撤销及重连。旧房间结果无法打开新房间或提交新会话。 / Rapid project switches, revocation and reconnect must not let an old room result open or submit to a new room.
 - 团队、记忆与 Agent 路径的可见性。恢复导航时仍按当前作用域取数。 / Restored Team, Memory and Agent paths still read the active scope.
 
-## 1. 固定基线与历史入口 / Pin baseline and entries
+## Task 1. 固定基线与历史入口 / Pin baseline and entries
 
 文件 / Files `docs/reference/FEATURE_LOCATOR.md`, `docs/reference/NSH_PANEL_ROUND_TWO.md`, `qa/nsh_prefs/README.md`, `qa/nsh_s2_shell/README.md`.
 
@@ -33,7 +33,7 @@
 - [ ] 以旧 `app.rs`、`appearance.rs` 和组件入口核对 Teams、Memory、Agents、Projects 和 Chat。记录可复用方法、缺口和现行回放。 / Map historical routes to current capabilities and replays, with unknowns marked for replay.
 - [ ] 打包并保留可用于同机重放的工作树起点，记录环境和夹具。 / Preserve baseline packages, environment and fixtures for paired replays.
 
-## 2. 统一交互原语与窗格 / Share controls and panes
+## Task 2. 统一交互原语与窗格 / Share controls and panes
 
 文件 / Files `interfaces/panel/shell/panelLook.tsx`, `interfaces/panel/shell/PanelChrome.tsx`, `interfaces/panel/shell/SettingsControls.tsx`, `interfaces/panel/shell/SettingsSelect.tsx`, `interfaces/panel/shell/WorkspacePane.tsx`, `interfaces/panel/shell/ChatSidebar.tsx`, `interfaces/panel/shell/Sidebar.tsx`, `shared/ui_logic/src/prefs/appearance.rs`, `interfaces/panel/App.test.tsx`.
 
@@ -41,7 +41,7 @@
 - [ ] `PanelHeader`、`PanelTabs` 和 `NavigationRow` 保留可访问名称，近邻的图标和选中状态从同一角色派生。把手使用 NSH `handleThumbClass`，沿用现有键盘调整。 / Connect navigation roles, labelled controls and the native resize grip.
 - [ ] 在小屏/最大字号、菜单展开、输入禁用和确认取消的回放验证焦点、语义、输入数据。保留现有 NSH 和 Web 测试。 / Exercise compact and large type, keyboard focus, disabled fields, menu state and confirm/cancel behavior.
 
-## 3. 光学聊天与弹簧 / Optical chat and springs
+## Task 3. 光学聊天与弹簧 / Optical chat and springs
 
 文件 / Files `interfaces/panel/modules/Chat.tsx`, `interfaces/panel/modules/chat/{ContextVial,ContextSheet,ThoughtReader}.tsx`, `interfaces/panel/modules/chat/vialSurface.test.ts`, `interfaces/panel/shell/panelLook.tsx`.
 
@@ -49,7 +49,7 @@
 - [ ] 复用 `createVialSurface()` 与 `vialLevel`。验证 512,000、未知、零、超额、快速增减及减少动态效果。2 秒上限及卸载释放由回放或现有测试验证。 / Verify the real capacity cases, rapid level changes, reduced motion, two-second frame limit and disposal.
 - [ ] 运行 `nsh test interfaces/panel --filter Context`、聊天动效回放与双宿主截图。 / Run focused context tests, the motion replay and screenshots on both hosts.
 
-## 4. 恢复项目内嵌房间 / Restore the inline project room
+## Task 4. 恢复项目内嵌房间 / Restore the inline project room
 
 文件 / Files `interfaces/panel/modules/{Projects,ProjectWorkspace,Chat}.tsx`, `interfaces/panel/shell/{Shell.tsx,sdk.ts}`, `interfaces/panel/App.test.tsx`.
 
@@ -57,7 +57,7 @@
 - [ ] 把现有聊天控制器作为项目内嵌子页使用。由 `Shell` 通过现有挂载规则提供有效的聊天 SDK，按选中项目和房间销毁。项目目录、工作区、成员、频道和返回路径沿用现役入口。 / Share the live Chat controller with a valid Shell-owned Chat SDK, scoped to the active project room.
 - [ ] 运行 `nsh test interfaces/panel --filter project`，用同一项目的两个成员与一个域外账号回放认领、历史、发送、切回及授权撤销。 / Replay the room with authorized members and an out-of-scope account.
 
-## 5. 推进其余入口 / Migrate other workbench entries
+## Task 5. 推进其余入口 / Migrate other workbench entries
 
 文件 / Files `interfaces/panel/modules/{Agents,Teams,TeamDetails,MemoryNebula,MemoryVault,ScheduledJobEditor,Overview}.tsx` 与审计定位的控件调用。 / Apply to control call sites confirmed by the entry audit.
 
@@ -65,7 +65,7 @@
 - [ ] 逐项回放 Team 计划、工作器、任务与结果，Memory 图谱、来源与纠正，Agent 文件与技能。仅补上已证实的断点。 / Replay those historical paths and fix evidenced gaps using existing scoped methods.
 - [ ] 验证窄屏返回、Web 书签、键盘、焦点、Core 回读和取消不写入。清理被替换的局部样式。 / Check compact return, bookmarks, keyboard, focus, Core readback and cancelled writes, then remove replaced styles.
 
-## 6. 实机对比及参考索引 / Replay, measure and update references
+## Task 6. 实机对比及参考索引 / Replay, measure and update references
 
 文件 / Files `docs/reference/{FEATURE_LOCATOR,NSH_PANEL_ROUND_TWO,DESKTOP_SHELL}.md` 与变更涉及的参考页。 / Update affected reference pages.
 
