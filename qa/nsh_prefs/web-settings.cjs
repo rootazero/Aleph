@@ -333,6 +333,9 @@ async function measureModels(page, fixture, readCalls, report) {
       if (section === 'providers' || section === 'generation-providers' ||
           (section === 'embedding-providers' && !fixture.modelBaseline)) await entry.click();
       if (workload.edit) await text(page, workload.edit).click();
+      if (workload.legacyEdit && await text(page, workload.legacyEdit).isVisible()) {
+        await text(page, workload.legacyEdit).click();
+      }
       await wait(field);
     };
     await reset();

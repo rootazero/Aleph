@@ -125,7 +125,7 @@ MODEL_SAVES = {
                                 receipt='Reranking settings saved.'),
     'embedding-providers': dict(field='Embedding provider models', baselineField='Embedding models',
                                 save='Save embedding provider', receipt='Embedding provider saved.',
-                                edit='Edit embedding provider', value='fixture-embedding-'),
+                                legacyEdit='Edit embedding provider', value='fixture-embedding-'),
 }
 
 
@@ -226,6 +226,8 @@ def native_models(args, desktop, gateway, pages, config_path, report):
                     press(ax, pid, *options)
                 if 'edit' in workload:
                     press(ax, pid, workload['edit'])
+                if workload.get('legacyEdit') in labels(ax, pid):
+                    press(ax, pid, workload['legacyEdit'])
                 if index == 0:
                     wait_label(ax, pid, field)
                     report['screenshots'].append(str(capture(desktop, pid, f'model-{section}-detail')))
