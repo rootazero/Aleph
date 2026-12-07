@@ -2197,6 +2197,7 @@ test("Settings confirms the active embedding provider against the current Core d
   await app.press("label:Settings page: Embedding");
   await app.waitFor("label:Primary embedder · Active · Verified · Enabled");
   expect(app.enabled("Delete Primary embedder embedding provider")).toBe(false);
+  await app.waitFor("Switch to another provider before deleting the active provider.");
   await app.press("label:Unverified embedder · Not verified · Enabled");
   expect(app.enabled("label:Set Unverified embedder as active embedding provider")).toBe(false);
   await app.waitFor("Verify the connection before activating.");
@@ -2209,6 +2210,7 @@ test("Settings confirms the active embedding provider against the current Core d
   await app.waitFor("Active embedding provider saved.");
   expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
+  await app.waitFor("label:Secondary embedder · Active · Verified · Enabled");
   await app.press("label:Primary embedder · Verified · Enabled");
   await app.waitFor("label:Set Primary embedder as active embedding provider");
   await app.press("Re-embed memories");
@@ -2218,43 +2220,133 @@ test("Settings confirms the active embedding provider against the current Core d
   expect(rpcCalls(app, "embedding_providers.setActive")).toBe(1);
 });
 
-test("embedding presets keep configured instances, draft controls and custom add in one workspace", async () => {
+test("embedding presets group saved instances and keep preset and custom add available", async () => {
   const provider = { id: "one", name: "First", preset: "open_ai", api_base: "https://embedding.test/v1",
     models: ["fixture-model"], dimensions: 3, enabled: true, is_active: true, verified: true, has_api_key: true };
+  let providers = [provider, { ...provider, id: "two", name: "Second", is_active: false, enabled: false, verified: false },
+    { ...provider, id: "legacy", name: "Legacy", preset: "retired", is_active: false },
+    { ...provider, id: "other", name: "Other", preset: "custom", is_active: false }];
   const app = await openPanel({ host: { handlers: gateway({
-    "embedding_providers.presets": () => [{ preset: "open_ai", id: "one", name: "OpenAI",
+    "embedding_providers.presets": () => [{ preset: "open_ai", id: "new-openai", name: "OpenAI",
       api_base: provider.api_base, model: provider.models[0], dimensions: provider.dimensions }],
-    "embedding_providers.list": () => [provider, { ...provider, id: "two", name: "Second", is_active: false },
-      { ...provider, id: "other", name: "Other", preset: "custom", is_active: false }],
-    "embedding_providers.test": () => ({ success: true }),
+    "embedding_providers.list": () => providers,
+    "embedding_providers.add": (params) => {
+      const { config } = params as { config: typeof provider };
+      providers = [...providers, { ...config, is_active: false, verified: false, has_api_key: false }];
+      return { success: true };
+    },
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.waitFor("label:First · Active · Verified · Enabled");
-  await app.waitFor("label:Second · Verified · Enabled");
-  await app.waitFor("label:Other · Verified · Enabled");
+  const first = "First · Active · Verified · Enabled";
+  const second = "Second · Not verified · Disabled";
+  await app.waitFor(`label:${first}`);
+  await app.waitFor("label:OpenAI");
+  expect(app.accessibility("label:OpenAI")?.children.filter(({ role }) => role === "button").map(({ label }) => label))
+    .toEqual([first, second, "Add OpenAI embedding provider"]);
+  expect(app.accessibility("label:Custom and other providers")?.children.filter(({ role }) => role === "button").map(({ label }) => label))
+    .toEqual(["Legacy · Verified · Enabled", "Other · Verified · Enabled", "Add custom embedding provider"]);
+  await app.press(`label:${second}`);
+  expect(app.value("label:Embedding provider id")).toBe("two");
+  await app.press(`label:${first}`);
+  expect(app.value("label:Embedding provider id")).toBe("one");
   await app.press("label:Add OpenAI embedding provider");
   await app.waitFor("New OpenAI embedding provider");
-  expect(app.value("label:Embedding provider id")).toBe("one");
+  expect(app.value("label:Embedding provider id")).toBe("new-openai");
+  expect(app.value("label:Embedding API base URL")).toBe(provider.api_base);
   expect(app.value("label:Embedding provider models")).toBe("fixture-model");
+  expect(app.value("label:Embedding dimensions")).toBe("3");
   expect(app.accessibility("label:Embedding provider enabled")?.role).toBe("switch");
   await app.press("label:Embedding provider enabled");
-  await app.press("Add custom embedding provider");
-  await app.waitFor("Discard unsaved changes?");
-  await app.press("Discard changes");
+  expect(rpcCalls(app, "embedding_providers.add")).toBe(0);
+  await app.press("Save embedding provider");
+  await app.waitFor("Embedding provider saved.");
+  await app.waitFor("label:OpenAI · Not verified · Disabled");
+  await app.press("label:Add custom embedding provider");
   await app.waitFor("New custom embedding provider");
   expect(app.value("label:Embedding provider id")).toBe("");
-  expect(rpcCalls(app, "embedding_providers.add")).toBe(0);
-  await app.press("Cancel embedding provider edit");
-  await app.press("label:Second · Verified · Enabled");
+  expect(app.value("label:Embedding API base URL")).toBe("");
+});
+
+test("Embedding tests saved settings by id and keeps draft verification separate", async () => {
+  const row = { id: "fixture", name: "Fixture", preset: "custom", api_base: "https://embedding.test/v1",
+    models: ["fixture-embedding", "fallback"], dimensions: 4, enabled: true, verified: false, is_active: false,
+    has_api_key: true, batch_size: 12, timeout_ms: 9000, max_input_chars: 300 };
+  let verified = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.list": () => [{ ...row, verified }],
+    "embedding_providers.presets": () => [],
+    "embedding_providers.test": (params) => {
+      const { id, config } = params as { id?: string; config?: { api_base: string } };
+      if (id) {
+        verified = true;
+        return { success: true };
+      }
+      if (config?.api_base === "https://denied.test/v1") return new FixtureRefusal("Fixture refusal");
+      if (config?.api_base === "https://error.test/v1") return { success: false, message: "The provider refused the request" };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.press("label:Fixture · Not verified · Enabled");
+  expect(app.value("label:Embedding API key")).toBe("");
+  expect(app.value("label:Embedding provider models")).toBe("fixture-embedding, fallback");
   await app.press("Test embedding provider connection");
   await app.waitFor("Connection test succeeded.");
-  expect(rpcParams(app, "embedding_providers.test")).toEqual([{ id: "two" }]);
-  await app.clear("label:Embedding provider models");
-  await app.type("label:Embedding provider models", "different-model");
+  await app.waitFor("label:Fixture · Verified · Enabled");
+  const setActive = "label:Set Fixture as active embedding provider";
+  expect(app.enabled(setActive)).toBe(true);
+  await app.clear("label:Embedding API base URL");
+  await app.type("label:Embedding API base URL", "https://embedding.test/draft");
+  expect(app.enabled(setActive)).toBe(false);
   await app.press("Test embedding provider connection");
   await app.waitFor("Draft connection test succeeded.");
-  expect(rpcParams(app, "embedding_providers.test")[1]).toMatchObject({ config: { id: "two", models: ["different-model"] } });
+  expect(rpcParams(app, "embedding_providers.test")).toEqual([{ id: "fixture" }, { config: {
+    id: "fixture", name: "Fixture", preset: "custom", api_base: "https://embedding.test/draft",
+    models: ["fixture-embedding", "fallback"], dimensions: 4, enabled: true, batch_size: 12, timeout_ms: 9000, max_input_chars: 300,
+  } }]);
+  await app.clear("label:Embedding API base URL");
+  await app.type("label:Embedding API base URL", "https://denied.test/v1");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("Embedding provider settings require administrator permission.");
+  expect(app.shows("Fixture refusal")).toBe(false);
+  await app.clear("label:Embedding API base URL");
+  await app.type("label:Embedding API base URL", "https://error.test/v1");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("Connection test failed. The provider refused the request");
+  expect(rpcCalls(app, "embedding_providers.update")).toBe(0);
+});
+
+test("Embedding protects an inline edit when switching providers and going Back", async () => {
+  const row = { id: "first", name: "First", preset: "unavailable", api_base: "https://saved.test/v1",
+    models: ["fixture-embedding"], dimensions: 4, enabled: true, verified: true, is_active: true, has_api_key: false };
+  const app = await openPanel({ platform: "web", width: 1320, height: 844, host: { handlers: {
+    ...gateway({
+      "embedding_providers.list": () => [row, { ...row, id: "second", name: "Second", is_active: false }],
+      "embedding_providers.presets": () => new FixtureRefusal("Preset directory unavailable", -32601),
+    }),
+    "aleph.initialRoute": () => ({ settings: "embedding-providers" }),
+  } } });
+  const first = "label:First · Active · Verified · Enabled";
+  const second = "label:Second · Verified · Enabled";
+  await app.waitFor("Could not load provider presets.");
+  await app.press(first);
+  await app.clear("label:Embedding API base URL");
+  await app.type("label:Embedding API base URL", "https://draft.test/v1");
+  await app.press(second);
+  await app.press("Keep editing");
+  expect(app.value("label:Embedding API base URL")).toBe("https://draft.test/v1");
+  expect(app.accessibility(first)?.selected).toBe(true);
+  await app.setViewport(390, 844);
+  await app.press("Back to embedding providers");
+  await app.press("Discard changes");
+  await app.waitFor(first);
+  expect(app.accessibility(first)?.selected).toBe(true);
+  expect(app.shows("label:Embedding API base URL")).toBe(false);
+  expect(app.shows("Re-embed memories")).toBe(true);
+  await app.press(first);
+  expect(app.value("label:Embedding API base URL")).toBe("https://saved.test/v1");
   expect(rpcCalls(app, "embedding_providers.update")).toBe(0);
 });
 
