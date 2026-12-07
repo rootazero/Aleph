@@ -1,4 +1,5 @@
-import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, signal, Text, View } from "nsh";
+import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { Dialog } from "nsh/base";
 import { PaneFrame } from "../shell/PanelChrome";
 import { PanelAction, PanelInput, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_PAGE_BODY } from "../shell/panelLook";
@@ -24,7 +25,12 @@ type Observation =
 
 type TaskWrite = { task: TeamTask; action: TaskAction; key: string; comment: string; grounding?: ReviewGrounding; phase: "confirm" | "pending" | "failed" };
 
-export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam?: TeamSummary }) {
+export function Teams(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  scopedTeam?: TeamSummary;
+  setSidebarContent?: SetWorkbenchSidebarContent;
+}) {
   const sdk = props.sdk;
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const teams = signal<TeamSummary[] | null>(null);
@@ -328,25 +334,33 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
   const actionLabel = (action: TaskAction) => TASK_ACTIONS[action][props.chinese() ? "zh" : "en"];
   const showDetails = (teamId: string) => { expandedId.set(teamId); showPage("overview"); };
 
-  return <View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
+  const sidebar = () => !props.scopedTeam && horizontalSizeClass() !== "compact" && props.setSidebarContent;
+  const navigation = (embedded = false) => <TeamNavigation teams={teams()} team={selected()} page={page()}
+    chinese={props.chinese} wide={wide()} embedded={embedded} scoped={!!props.scopedTeam} onPage={showPage}
+    onTeam={(team) => {
+      open(team);
+      if (page() === "overview" || page() === "workers") showPage("kanban");
+      else navigationOpen.set(false);
+    }} />;
+  effect(() => {
+    const publish = sidebar();
+    if (!publish) return;
+    publish(() => navigation(true));
+    return () => publish(null);
+  });
+
+  return <View class={!sidebar() && wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
     testID="teams-workspace" onLayout={({ bounds }) => width.set(bounds.size.width)}>
-    <If when={wide() || navigationOpen()}>
-      <TeamNavigation teams={teams()} team={selected()} page={page()} chinese={props.chinese} wide={wide()}
-        scoped={!!props.scopedTeam} onPage={showPage} onTeam={(team) => {
-          open(team);
-          if (page() === "overview" || page() === "workers") showPage("kanban");
-          else navigationOpen.set(false);
-        }} />
-    </If>
-    <If when={!wide() && navigationOpen()}>
+    <If when={!sidebar() && (wide() || navigationOpen())}>{navigation()}</If>
+    <If when={!sidebar() && !wide() && navigationOpen()}>
       <PanelAction class="m-2 self-start" onPress={() => navigationOpen.set(false)}>
         <Text>{t(`Back to ${teamPageTitle(page(), false)}`, `返回${teamPageTitle(page(), true)}`)}</Text>
       </PanelAction>
     </If>
-    <If when={wide() || !navigationOpen()}>
+    <If when={sidebar() || wide() || !navigationOpen()}>
       <PaneFrame role="page" class={PANEL_PAGE_BODY} testID="team-workspace-content">
         <View class="shrink-0 flex-row flex-wrap items-center gap-2">
-          <If when={!wide()}><PanelAction testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{t("Team pages", "团队页面")}</Text></PanelAction></If>
+          <If when={!sidebar() && !wide()}><PanelAction testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{t("Team pages", "团队页面")}</Text></PanelAction></If>
           <Text class="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">
             {teamPageTitle(page(), props.chinese())}
             {selectedName() && (props.scopedTeam || page() !== "overview" && page() !== "workers") ? ` · ${selectedName()}` : ""}

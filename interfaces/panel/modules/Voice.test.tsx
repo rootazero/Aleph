@@ -97,8 +97,8 @@ function fixture({ declared = true, available = true, deferSynthesis = false } =
 
 async function openVoice(host: ReturnType<typeof fixture>) {
   const app = await host.openPanel();
-  await app.waitFor("label:Open Voice");
-  await app.press("label:Open Voice");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Voice");
   expect(host.captured).toEqual([]);
   return app;
 }
@@ -111,7 +111,8 @@ test("Voice is mounted only from a Core declaration; host unavailability does no
   const absent = fixture({ declared: false });
   const overview = await absent.openPanel();
   await overview.waitFor("Gateway: healthy");
-  expect(overview.count("label:Open Voice")).toBe(0);
+  await overview.press("label:Chat tools and pages");
+  expect(overview.count("label:More: Voice")).toBe(0);
   overview.dispose();
 
   const unavailable = fixture({ available: false });
@@ -194,7 +195,8 @@ test("Voice hide and module removal stop their owned run, without auto-start on 
 
   await app.press(START);
   await app.waitUntil(() => host.activeRuns.has("voice-run-2"));
-  await app.press("label:Open Overview");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Overview");
   await app.waitFor("Gateway: healthy");
   await app.waitUntil(() => host.activeRuns.size === 0);
   await app.host.send("aleph.event", terminal("voice-run-2"));

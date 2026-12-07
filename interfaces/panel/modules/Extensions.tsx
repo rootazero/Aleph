@@ -1,9 +1,20 @@
-import { cleanup, List, signal, Text, View } from "nsh";
+import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
+import { NavigationRow } from "../shell/PanelChrome";
+import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { RpcError, HOST_UNAVAILABLE, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type SchemaField = { title?: string; description?: string; default?: string };
+const CATALOG_CATEGORIES = [
+  ["featured", "Featured", "推荐"], ["all", "All", "全部"],
+  ["search", "Search", "搜索"], ["developer", "Developer", "开发"], ["data", "Data", "数据"],
+  ["productivity", "Productivity", "效率"], ["writing", "Writing", "写作"],
+  ["communication", "Communication", "沟通"], ["knowledge", "Knowledge", "知识"],
+  ["files", "Files", "文件"], ["design", "Design", "设计"], ["automation", "Automation", "自动化"],
+  ["finance", "Finance", "金融"], ["utilities", "Utilities", "实用工具"], ["other", "Other", "其他"],
+] as const;
+type CatalogCategory = (typeof CATALOG_CATEGORIES)[number][0];
 type Extension = {
   id: string;
   name: string;
@@ -11,6 +22,7 @@ type Extension = {
   kind: string;
   version?: string;
   source_label?: string;
+  trust_tier?: string;
   enabled: boolean;
   installed: boolean;
   update_available: boolean;
@@ -94,7 +106,14 @@ type InstallResult = Partial<Disclosure> & {
   verify?: { ok?: boolean; detail?: string; error?: string };
 };
 
-export function Extensions(props: { sdk: PanelSdk }) {
+export function Extensions(props: {
+  sdk: PanelSdk;
+  chinese?: () => boolean;
+  setSidebarContent?: SetWorkbenchSidebarContent;
+  backToChat?: () => void;
+}) {
+  const label = (en: string, zh: string) => props.chinese?.() ? zh : en;
+  const compact = () => horizontalSizeClass() === "compact";
   const installed = signal<Extension[]>([]);
   const provider = signal<ProviderStatus | null>(null);
   const installedError = signal<string | null>(null);
@@ -115,8 +134,14 @@ export function Extensions(props: { sdk: PanelSdk }) {
   };
   const action = signal(actionStore.action);
   const catalog = signal<Extension[]>([]);
+  const category = signal<CatalogCategory>("featured");
+  const catalogQuery = signal("");
   const showCatalog = signal(false);
   const query = signal("");
+  const visibleCatalog = () => category() === "featured" && !catalogQuery()
+    ? catalog().filter(({ trust_tier }) => trust_tier === "official" || trust_tier === "verified")
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" })).slice(0, 3)
+    : catalog();
   const extensionsPending = signal(false);
   const providerReadPending = signal(false);
   const providerBusy = () => providerReadPending() || action()?.phase === "pending";
@@ -189,10 +214,26 @@ export function Extensions(props: { sdk: PanelSdk }) {
     if (!providerBusy()) void refreshProvider();
   }
 
+  function openCatalog(next: CatalogCategory) {
+    if (extensionsPending() || !active()) return;
+    if (category() !== next) catalog.set([]);
+    remove.set(null);
+    category.set(next);
+    showCatalog.set(true);
+    void performExtension(readCatalog);
+  }
+
   async function readCatalog() {
+    const selected = category();
+    const search = query().trim();
     try {
-      const result = await props.sdk.invoke("extensions.catalog", { query: query().trim() }) as { extensions: Extension[] };
+      const result = await props.sdk.invoke("extensions.catalog", {
+        query: search,
+        ...((selected === "featured" || selected === "all") ? {} : { category: selected }),
+      }) as { extensions: Extension[] };
       if (!active()) return;
+      if (!Array.isArray(result?.extensions)) throw new Error("Core returned an invalid extension catalog.");
+      catalogQuery.set(search);
       catalog.set(result.extensions);
       catalogError.set(null);
     } catch (failure) {
@@ -341,6 +382,24 @@ export function Extensions(props: { sdk: PanelSdk }) {
   void refreshProvider();
   void performExtension(refreshInstalled);
 
+  const sidebarActive = () => Boolean(props.setSidebarContent) && !compact();
+  const facets = (sidebar: boolean) => CATALOG_CATEGORIES.map(([key, en, zh]) => (
+    <NavigationRow label={label(en, zh)} selected={showCatalog() && category() === key}
+      disabled={extensionsPending() || Boolean(review())} onPress={() => openCatalog(key)}
+      class={sidebar ? "w-full" : "shrink-0"}>
+      <Text class="text-sm text-sidebar-foreground">{label(en, zh)}</Text>
+    </NavigationRow>
+  ));
+  effect(() => {
+    const publish = props.setSidebarContent;
+    if (!publish || !sidebarActive()) return;
+    publish(() => <View role="navigation" accessibilityLabel={label("Extension catalog navigation", "扩展目录导航")} class="min-h-0 flex-1 gap-2 p-3">
+      <Button class="shrink-0" disabled={extensionsPending()} onPress={props.backToChat}><Text>{label("Back to Chat", "返回聊天")}</Text></Button>
+      <Scroll class="flex-1" scrollbar><View class="gap-1">{facets(true)}</View></Scroll>
+    </View>);
+    return () => publish(null);
+  });
+
   return (
     <View class="flex-1 gap-3">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -408,19 +467,20 @@ export function Extensions(props: { sdk: PanelSdk }) {
       <If when={!review()}>
         <View class="flex-row flex-wrap gap-2">
           <Button disabled={extensionsPending()} onPress={() => { showCatalog.set(false); remove.set(null); }}><Text>Installed extensions</Text></Button>
-          <Button disabled={extensionsPending()} onPress={() => {
-            remove.set(null);
-            showCatalog.set(true);
-            void performExtension(readCatalog);
-          }}><Text>Browse catalog</Text></Button>
+          <Button disabled={extensionsPending()} onPress={() => openCatalog("all")}><Text>Browse catalog</Text></Button>
         </View>
+        <If when={props.backToChat && !sidebarActive()}>
+          <Scroll horizontal scrollbar style={{ flexGrow: 0 }} accessibilityLabel={label("Extension catalog navigation", "扩展目录导航")}>
+            <View class="flex-row gap-1">{facets(false)}</View>
+          </Scroll>
+        </If>
         <If when={showCatalog()}>
           <View class="flex-row gap-2">
             <Input class="flex-1" accessibilityLabel="Search extension catalog" value={query()} onChange={({ value }) => query.set(value)} />
             <Button disabled={extensionsPending()} onPress={() => void performExtension(readCatalog)}><Text>Search</Text></Button>
           </View>
           <If when={catalogError()}>{(message) => <Text class="text-destructive">Extension catalog unavailable · {message()}</Text>}</If>
-          <List each={catalog()} keyExtractor={entry => entry.id} class="flex-1"
+          <List each={visibleCatalog()} keyExtractor={entry => entry.id} class="flex-1"
             empty={<Text class="text-muted-foreground">No catalog matches</Text>}>
             {(entry) => (
               <View class="gap-1 pb-3">

@@ -1,6 +1,7 @@
-import { cleanup, effect, horizontalSizeClass, platform, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
-import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
+import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
+import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { LocalRestartButton, type LocalRestart } from "../shell/localRestart";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_DIVIDER, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { Density } from "../shell/prefs";
@@ -160,6 +161,7 @@ function OverviewHome(props: {
 export function Overview(props: {
   sdk: PanelSdk;
   route?: () => PanelRoute | null;
+  setSidebarContent?: SetWorkbenchSidebarContent;
   chinese: () => boolean;
   density: () => Density;
   traceAlertCount: () => number;
@@ -199,31 +201,45 @@ export function Overview(props: {
   }
   effect(() => { if (page() === "trace") props.clearTraceAlerts(); });
 
+  const navigation = (workbench: boolean) => (
+    <View role="navigation" accessibilityLabel={props.chinese() ? "概览导航" : "Overview navigation"}
+      class={`min-h-0 ${workbench ? "flex-1" : `${PANEL_NAVIGATION} ${compact() ? "w-full" : "w-52"}`}`}>
+      <Scroll class="flex-1" scrollbar>
+        <View class="gap-1 p-3">
+          <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "概览" : "Dashboard"}</Text>
+          <Each of={SECTIONS} key={(item) => item.key}>
+            {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
+              density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
+              <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
+              <If when={item().key === "trace" && props.traceAlertCount() > 0}>
+                <Text class="text-xs font-semibold text-destructive">{props.traceAlertCount()}</Text>
+              </If>
+            </NavigationRow>}
+          </Each>
+        </View>
+      </Scroll>
+      <View class={workbench ? "px-1" : `gap-1 border-t ${PANEL_DIVIDER} px-3 py-2`}>
+        <If when={!workbench}>
+          <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "已连接" : "Connected"}</Text>
+        </If>
+        <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint}</Text>
+      </View>
+    </View>
+  );
+  const extensionSidebar = signal<(() => JSX.Element) | null>(null);
+  const setExtensionSidebar: SetWorkbenchSidebarContent = (render) => extensionSidebar.set(render);
+  effect(() => {
+    const publish = props.setSidebarContent;
+    if (!publish || compact()) return;
+    publish(() => <If when={page() === "extensions"} else={navigation(true)}>
+      <If when={extensionSidebar()}>{(render) => render()()}</If>
+    </If>);
+    return () => publish(null);
+  });
+
   return (
     <View class="min-h-0 flex-1 flex-row">
-      <If when={!compact() || menu()}>
-        <PaneFrame role="navigation" label={props.chinese() ? "概览导航" : "Overview navigation"}
-          class={compact() ? "w-full" : "w-52"}>
-          <Scroll class="flex-1" scrollbar>
-            <View class="gap-1 p-3">
-              <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "概览" : "Dashboard"}</Text>
-              <Each of={SECTIONS} key={(item) => item.key}>
-                {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
-                  density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
-                  <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
-                  <If when={item().key === "trace" && props.traceAlertCount() > 0}>
-                    <Text class="text-xs font-semibold text-destructive">{props.traceAlertCount()}</Text>
-                  </If>
-                </NavigationRow>}
-              </Each>
-            </View>
-          </Scroll>
-          <View class={`gap-1 border-t ${PANEL_DIVIDER} px-3 py-2`}>
-            <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "已连接" : "Connected"}</Text>
-            <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint}</Text>
-          </View>
-        </PaneFrame>
-      </If>
+      <If when={page() !== "extensions" && (compact() ? menu() : !props.setSidebarContent)}>{() => navigation(false)}</If>
       <If when={!menu()}>
         <PaneFrame role="page">
           <If when={compact()}>
@@ -239,7 +255,9 @@ export function Overview(props: {
           <If when={page() === "jobs" || page() === "tasks"}><Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} /></If>
           <If when={page() === "heartbeat"}><Heartbeat sdk={sdk} /></If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} contextAgentId={activeLandingAgent() ?? undefined} /></If>
-          <If when={page() === "extensions"}><Extensions sdk={sdk} /></If>
+          <If when={page() === "extensions"}><Extensions sdk={sdk} chinese={props.chinese}
+            setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}
+            backToChat={() => { sdk.navigate("aleph:chat"); }} /></If>
           <If when={page() === "usage"}><UsageMetrics sdk={sdk} /></If>
           <If when={page() === "logs"}><GatewayLogs sdk={sdk} /></If>
           <If when={page() === "subagents"}><Subagents sdk={sdk} /></If>

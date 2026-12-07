@@ -1456,6 +1456,29 @@ impl ProjectStore {
             return Err(ProjectError::AlreadyExists(target));
         }
         std::fs::create_dir_all(&target)?;
+        self.register_blank(&target, trimmed)
+    }
+
+    /// Create a single child at a target already checked against the filesystem scope.
+    pub(crate) fn create_scoped_blank(
+        &self,
+        target: &Path,
+        name: &str,
+    ) -> Result<Project, ProjectError> {
+        if name.contains('\\') {
+            return Err(ProjectError::InvalidName(name.to_string()));
+        }
+        std::fs::create_dir(target).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                ProjectError::AlreadyExists(target.to_path_buf())
+            } else {
+                err.into()
+            }
+        })?;
+        self.register_blank(target, name)
+    }
+
+    fn register_blank(&self, target: &Path, name: &str) -> Result<Project, ProjectError> {
         // The directory exists BEFORE the registration, so a registration
         // failure would leave an orphan directory on disk: the caller is told
         // the whole operation failed, and the folder is still there — ready
@@ -1463,10 +1486,9 @@ impl ProjectStore {
         // half that succeeded (best effort: `remove_dir` only removes an
         // EMPTY directory, and something may have been written into it in
         // the meantime).
-        self.add(&target, Some(trimmed.to_string()))
-            .inspect_err(|_e| {
-                let _ = std::fs::remove_dir(&target);
-            })
+        self.add(target, Some(name.to_string())).inspect_err(|_e| {
+            let _ = std::fs::remove_dir(target);
+        })
     }
 
     /// Look up the CURRENT CALLER's project bound to `path`.

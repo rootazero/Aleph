@@ -104,7 +104,7 @@ export function ChatSidebar(props: MoreModulesProps & {
             </NavigationRow>
           }>
           <Scroll class="max-h-80" scrollbar onMouseLeave={closeMenu}>
-            <MoreModules {...props}
+            <MoreModules {...props} showUnavailable
               openSettings={() => { closeMenu(); props.openSettings(); }}
               openAlerts={() => { closeMenu(); props.openAlerts(); }}
               navigate={(key) => { closeMenu(); props.navigate(key); }} />
