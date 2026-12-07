@@ -1,7 +1,7 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
+import { Button, Checkbox } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
+import { AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsSave } from "./ModelSettingsLayout";
 import { RpcError, type PanelSdk } from "./sdk";
 
 type Preset = { key: string; name: string; endpoint: string; model: string };
@@ -322,20 +322,19 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
       </View>
       <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={current().enabled} disabled={pending()}
         onChange={({ checked }) => patch({ enabled: checked })}><Text>{label("Enable reranking", "启用重排序")}</Text></Checkbox>
-      <Text>{label("Reranking endpoint", "重排序服务端点")}</Text>
-      <Input class={modelSettingsInput} accessibilityLabel={label("Reranking endpoint", "重排序服务端点")} value={current().endpoint} disabled={pending()}
+      <ModelSettingsField title={label("Reranking endpoint", "重排序服务端点")} value={current().endpoint} disabled={pending()}
         onChange={({ value }) => patch({ endpoint: value })} />
-      <Text>{label("Reranking models, comma-separated", "重排序模型，用逗号分隔")}</Text>
-      <Input class={modelSettingsInput} accessibilityLabel={label("Reranking models", "重排序模型")} value={current().models} disabled={pending()}
+      <ModelSettingsField title={label("Reranking models, comma-separated", "重排序模型，用逗号分隔")}
+        accessibilityLabel={label("Reranking models", "重排序模型")} value={current().models} disabled={pending()}
         onChange={({ value }) => patch({ models: value })} />
-      <Text>{label("Reranking timeout, in milliseconds", "重排序超时时间，单位毫秒")}</Text>
-      <Input class={modelSettingsInput} accessibilityLabel={label("Reranking timeout", "重排序超时")} value={current().timeout} disabled={pending()}
+      <ModelSettingsField title={label("Reranking timeout, in milliseconds", "重排序超时时间，单位毫秒")}
+        accessibilityLabel={label("Reranking timeout", "重排序超时")} value={current().timeout} disabled={pending()}
         onChange={({ value }) => patch({ timeout: value })} />
-      <Text>{label("Reranking weight, from 0 to 1", "重排序权重，0 到 1")}</Text>
-      <Input class={modelSettingsInput} accessibilityLabel={label("Reranking weight", "重排序权重")} value={current().weight} disabled={pending()}
+      <ModelSettingsField title={label("Reranking weight, from 0 to 1", "重排序权重，0 到 1")}
+        accessibilityLabel={label("Reranking weight", "重排序权重")} value={current().weight} disabled={pending()}
         onChange={({ value }) => patch({ weight: value })} />
-      <Text>{keyStored() ? label("API key stored in Gateway", "Gateway 已存储 API 密钥") : label("API key", "API 密钥")}</Text>
-      <Input class={modelSettingsInput} accessibilityLabel={label("Reranking API key", "重排序 API 密钥")} masked value={current().secret} disabled={pending()}
+      <ModelSettingsField title={keyStored() ? label("API key stored in Gateway", "Gateway 已存储 API 密钥") : label("API key", "API 密钥")}
+        accessibilityLabel={label("Reranking API key", "重排序 API 密钥")} masked value={current().secret} disabled={pending()}
         onChange={({ value }) => patch({ secret: value })} />
       <If when={keyStored()}><Text>{label("An API key is stored. Leave blank to keep it.", "已存储 API 密钥。留空则保留原有密钥。")}</Text></If>
       <Text>{verified() ? label("Verified", "已验证") : label("Unverified", "未验证")}</Text>

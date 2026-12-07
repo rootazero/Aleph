@@ -11,6 +11,8 @@ export function ListFilter(props: {
   inputRef?: (input: InputRef) => void;
   class?: string;
   onFirstRow?: () => void;
+  onMove?: (offset: -1 | 1) => void;
+  onEscape?: () => void;
   onSubmit?: () => void;
 }) {
   const composing = signal(false);
@@ -42,12 +44,25 @@ export function ListFilter(props: {
   if (unregister) cleanup(unregister);
 
   effect(() => {
-    if (!focused() || composing() || !hasQuery()) return;
+    if (!focused() || composing() || (!props.onEscape && !hasQuery())) return;
     return keymap.bind("escape", () => {
-      if (focused() && !composing()) props.onChange("");
+      if (!focused() || composing()) return;
+      if (props.onEscape) props.onEscape();
+      else props.onChange("");
     }, { when: "always" });
   });
-  const keys = () => platform.os === "web" && !composing() && props.onFirstRow ? ["arrowdown"] : [];
+  const keys = () => platform.os !== "web" || composing() ? []
+    : props.onMove ? ["arrowdown", "arrowup"] : props.onFirstRow ? ["arrowdown"] : [];
+  const navigate = (key: string) => {
+    if (composing()) return;
+    switch (key.toLowerCase()) {
+      case "arrowup": props.onMove?.(-1); break;
+      case "arrowdown":
+        if (props.onMove) props.onMove(1);
+        else props.onFirstRow?.();
+        break;
+    }
+  };
   return <Input
     ref={(node) => { input = node; props.inputRef?.(node); }}
     onLayout={({ bounds }) => { laidOut = bounds.size.width > 0 && bounds.size.height > 0; }}
@@ -61,11 +76,7 @@ export function ListFilter(props: {
     }}
     onCompositionChange={({ composing: active }) => compositionChanged(active)}
     captureKeys={keys()} submitBehavior="submit"
-    onKeyDown={({ key }) => {
-      if (platform.os === "web" && !composing() && key.toLowerCase() === "arrowdown") props.onFirstRow?.();
-    }}
-    onKeyPress={({ key }) => {
-      if (platform.os !== "web" && !composing() && key === "ArrowDown") props.onFirstRow?.();
-    }}
+    onKeyDown={({ key }) => { if (platform.os === "web") navigate(key); }}
+    onKeyPress={({ key }) => { if (platform.os !== "web") navigate(key); }}
     onSubmit={() => { if (!composing()) props.onSubmit?.(); }} />;
 }
