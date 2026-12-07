@@ -96,6 +96,7 @@ export function Settings(props: {
   const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
   const section = props.section();
   if (sdk && (section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+    if (section === "embedding-providers") void props.reembed.reconcile(sdk);
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>

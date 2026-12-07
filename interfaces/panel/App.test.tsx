@@ -2116,6 +2116,7 @@ test("settings embedding distinguishes a started job from completion", async () 
     models: ["embed-v1", "fallback"], dimensions: 3, enabled: false, verified: true, is_active: true, has_api_key: true,
     batch_size: 12, timeout_ms: 9000, max_input_chars: 300 }];
   let started = false;
+  let disconnected = false;
   const app = await openPanel({ host: { handlers: gateway({
     "embedding_providers.presets": () => [{ preset: "open_ai", id: "openai", name: "OpenAI",
       api_base: "https://api.openai.com/v1", model: "text-embedding-3-small", dimensions: 1536 }],
@@ -2129,12 +2130,12 @@ test("settings embedding distinguishes a started job from completion", async () 
     "embedding_providers.remove": (params) => { providers = providers.filter((row) => row.id !== (params as { id: string }).id); return { success: true }; },
     "embedding_providers.test": () => ({ success: true, message: "Connection successful" }),
     "memory.reembed": () => { started = true; return { status: "started", task_id: "job-1" }; },
+    "memory.reembed.status": () => disconnected ? new FixtureRefusal("Disconnected status fixture") : { status: "idle" },
     "memory.reembed.cancel": () => ({ status: "cancelled" }),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("label:Fixture · Active");
-  await app.press("Edit embedding provider");
+  await app.press("label:Fixture · Active · Verified · Disabled");
   await app.clear("label:Embedding provider name");
   await app.type("label:Embedding provider name", "Renamed fixture");
   await app.press("Save embedding provider");
@@ -2152,10 +2153,12 @@ test("settings embedding distinguishes a started job from completion", async () 
   await app.waitFor("Re-embedding in progress · starting");
   await app.press("Cancel memory re-embedding");
   await app.waitFor("Cancellation requested; waiting for the job to finish.");
+  expect(rpcParams(app, "memory.reembed.cancel")).toEqual([{ task_id: "job-1" }]);
   await app.host.send("aleph.event", { topic: "memory.reembed.completed", data: {
     task_id: "job-other", facts_updated: 99, facts_total: 99, errors: [],
   } });
   expect(app.shows("Re-embedding completed. 99 memories updated.")).toBe(false);
+  disconnected = true;
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("Connected");
@@ -2176,13 +2179,14 @@ test("settings embedding distinguishes a started job from completion", async () 
 
 test("Settings confirms the active embedding provider against the current Core directory", async () => {
   let current = "primary";
-  const provider = (id: string, name: string, verified = true) => ({
-    id, name, models: ["fixture-embedding"], dimensions: 4, enabled: true,
+  const provider = (id: string, name: string, verified = true, enabled = true) => ({
+    id, name, preset: "custom", api_base: "https://embedding.test/v1", models: ["fixture-embedding"], dimensions: 4, enabled,
     verified, is_active: current === id, has_api_key: id === "secondary",
   });
   const app = await openPanel({ host: { handlers: gateway({
     "embedding_providers.list": () => [provider("primary", "Primary embedder"),
-      provider("secondary", "Secondary embedder"), provider("unverified", "Unverified embedder", false)],
+      provider("secondary", "Secondary embedder"), provider("unverified", "Unverified embedder", false),
+      provider("disabled", "Disabled embedder", true, false)],
     "embedding_providers.setActive": (params) => {
       current = (params as { id: string }).id;
       return { success: true };
@@ -2191,14 +2195,21 @@ test("Settings confirms the active embedding provider against the current Core d
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.waitFor("label:Primary embedder · Active");
-  await app.press("Secondary embedder");
-  await app.waitFor("API key configured");
+  await app.waitFor("label:Primary embedder · Active · Verified · Enabled");
+  expect(app.enabled("Delete Primary embedder embedding provider")).toBe(false);
+  await app.press("label:Unverified embedder · Not verified · Enabled");
+  expect(app.enabled("label:Set Unverified embedder as active embedding provider")).toBe(false);
+  await app.waitFor("Verify the connection before activating.");
+  await app.press("label:Disabled embedder · Verified · Disabled");
+  expect(app.enabled("label:Set Disabled embedder as active embedding provider")).toBe(false);
+  await app.waitFor("Enable and save this provider before activating.");
+  await app.press("label:Secondary embedder · Verified · Enabled");
+  await app.waitFor("An API key is stored. Leave blank to keep it.");
   await app.press("label:Set Secondary embedder as active embedding provider");
   await app.waitFor("Active embedding provider saved.");
   expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
-  await app.press("Primary embedder");
+  await app.press("label:Primary embedder · Verified · Enabled");
   await app.waitFor("label:Set Primary embedder as active embedding provider");
   await app.press("Re-embed memories");
   await app.waitFor("Could not start memory re-embedding.");
@@ -2206,6 +2217,76 @@ test("Settings confirms the active embedding provider against the current Core d
   expect(rpcCalls(app, "memory.reembed")).toBe(2);
   expect(rpcCalls(app, "embedding_providers.setActive")).toBe(1);
 });
+
+test("embedding presets keep configured instances, draft controls and custom add in one workspace", async () => {
+  const provider = { id: "one", name: "First", preset: "open_ai", api_base: "https://embedding.test/v1",
+    models: ["fixture-model"], dimensions: 3, enabled: true, is_active: true, verified: true, has_api_key: true };
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.presets": () => [{ preset: "open_ai", id: "one", name: "OpenAI",
+      api_base: provider.api_base, model: provider.models[0], dimensions: provider.dimensions }],
+    "embedding_providers.list": () => [provider, { ...provider, id: "two", name: "Second", is_active: false },
+      { ...provider, id: "other", name: "Other", preset: "custom", is_active: false }],
+    "embedding_providers.test": () => ({ success: true }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.waitFor("label:First · Active · Verified · Enabled");
+  await app.waitFor("label:Second · Verified · Enabled");
+  await app.waitFor("label:Other · Verified · Enabled");
+  await app.press("label:Add OpenAI embedding provider");
+  await app.waitFor("New OpenAI embedding provider");
+  expect(app.value("label:Embedding provider id")).toBe("one");
+  expect(app.value("label:Embedding provider models")).toBe("fixture-model");
+  expect(app.accessibility("label:Embedding provider enabled")?.role).toBe("switch");
+  await app.press("label:Embedding provider enabled");
+  await app.press("Add custom embedding provider");
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Discard changes");
+  await app.waitFor("New custom embedding provider");
+  expect(app.value("label:Embedding provider id")).toBe("");
+  expect(rpcCalls(app, "embedding_providers.add")).toBe(0);
+  await app.press("Cancel embedding provider edit");
+  await app.press("label:Second · Verified · Enabled");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("Connection test succeeded.");
+  expect(rpcParams(app, "embedding_providers.test")).toEqual([{ id: "two" }]);
+  await app.clear("label:Embedding provider models");
+  await app.type("label:Embedding provider models", "different-model");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("Draft connection test succeeded.");
+  expect(rpcParams(app, "embedding_providers.test")[1]).toMatchObject({ config: { id: "two", models: ["different-model"] } });
+  expect(rpcCalls(app, "embedding_providers.update")).toBe(0);
+});
+
+test("Embedding recovers a missed terminal receipt by task id after reconnect", async () => {
+  let disconnected = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.list": () => [{ id: "primary", name: "Primary", preset: "custom", api_base: "https://embedding.test/v1",
+      models: ["embedding"], dimensions: 4, enabled: true, verified: true, is_active: true, has_api_key: false }],
+    "embedding_providers.presets": () => [],
+    "memory.reembed": () => ({ status: "started", task_id: "migration-1" }),
+    "memory.reembed.status": (params) => disconnected && (params as { task_id?: string }).task_id === "migration-1"
+      ? { status: "finished", task_id: "migration-1", outcome: { facts_updated: 2, facts_total: 5, cancelled: true, errors: [] } }
+      : { status: "idle" },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.press("Re-embed memories");
+  await app.waitFor("Re-embedding started.");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  disconnected = true;
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.waitFor("Re-embedding cancelled.");
+  expect(rpcParams(app, "memory.reembed.status").at(-1)).toEqual({ task_id: "migration-1" });
+  await app.host.send("aleph.event", { topic: "memory.reembed.progress", data: {
+    task_id: "migration-1", phase: "notes", total: 5, completed: 1, failed: 0,
+  } });
+  expect(app.shows("Re-embedding cancelled.")).toBe(true);
+});
+
 
 test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
   let timeout = 90;
