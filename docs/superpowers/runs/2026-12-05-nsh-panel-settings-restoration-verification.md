@@ -97,3 +97,19 @@ Chrome 回放了四页的窄屏中文导航、语言读回、重载提示、六�
 | 独立测试 / Standalone tests | 3 | 5,577 | 5,802 | 246 | 21 | +225 (+4.03%) |
 
 样例、录键、速度预览、连接状态和共用组件均纳入统计。源码行数增加 6.93%，未达到减半目标。 / The counts include the sample, shortcut recording, speed preview, connection state and shared controls. Source lines increased 6.93%, so the 50% reduction target was missed.
+
+## macOS 与 Chromium 路由复查 / macOS and Chromium route replay
+
+2026-12-07 在 Chat 外壳恢复分支上，用独立 Gateway 配置回放现有共享设置。macOS 宽窗验证 25 条路由、20 次热切换和 5 次冷启动。Chromium 验证宽窗与窄窗各 25 条路由、20 次热切换和 5 次冷进入。脚本还覆盖设置返回 Chat、20 次语言保存和不同宽度下的外观控件。 / On 2026-12-07 the Chat shell restoration branch replayed shared Settings against an isolated Gateway. The native macOS window covered 25 routes, 20 warm cycles, and five cold launches. Chromium covered 25 routes at each of the wide and compact sizes, 20 warm cycles, and five cold entries. The probe also exercised returning to Chat, 20 language saves, and appearance controls across viewport sizes.
+
+| 采样 / Sample | macOS 中位数 / p95，毫秒 / ms | Chromium 中位数 / p95，毫秒 / ms |
+| --- | ---: | ---: |
+| 热访设置概览 / Warm Settings overview | 202.0 / 270.0 | 14.8 / 17.3 |
+| 热访常规 / Warm General | 134.4 / 221.9 | 9.8 / 12.6 |
+| 热访外观 / Warm Appearance | 188.6 / 272.7 | 15.6 / 18.9 |
+| 热访返回 Chat / Warm return to Chat | 254.2 / 369.8 | 17.8 / 23.5 |
+| 宽窗路由 / Wide routes | 176.1 / 278.4 | 13.5 / 27.8 |
+| 窄窗路由 / Compact routes | — | 9.0 / 31.0 |
+| 冷启动至设置 / Cold entry to Settings | 1531.8 / 1676.2 | 201.8 / 275.4 |
+
+各列为本轮单版本的观测值，p95 取最近秩。macOS 计入原生辅助功能探针的输入与查询时间，Chromium 使用 Playwright。使用 [settings_routes.py](../../../qa/nsh_prefs/settings_routes.py) 的 `--desktop-only` 或 `--web-only` 复现。截图、二进制摘要和逐次回执保存在隔离工作区 `graphify-out/composer-qa/settings-desktop-current/` 与 `graphify-out/composer-qa/settings-web-current/`。 / Each column reports observations from one build, with nearest-rank p95. macOS includes native accessibility input and polling time. Chromium uses Playwright. Replay with `--desktop-only` or `--web-only`. The isolated worktree retains screenshots, binary hashes, and individual observations in the two directories listed above.
