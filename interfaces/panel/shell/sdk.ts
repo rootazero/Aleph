@@ -62,7 +62,11 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
-export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents" | "heartbeat" | "trace" | "tasks" | "extensions";
+export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"] as const;
+export type DashboardSection = (typeof DASHBOARD_SECTIONS)[number];
+export function readDashboardSection(value: unknown): DashboardSection | undefined {
+  return DASHBOARD_SECTIONS.find((section) => section === value);
+}
 export const AGENT_TABS = ["overview", "files", "skills", "channels", "teams"] as const;
 export type AgentTab = typeof AGENT_TABS[number];
 export type AgentRoute = { module: "aleph:agents" } & (

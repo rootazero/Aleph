@@ -1,7 +1,7 @@
 // Subagent trees (`subagent.tree`), one group per root session, named as the
 // Sessions list names it. A group's session opens in Sessions with that
 // conversation selected.
-import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { type PanelSdk, RpcError } from "../shell/sdk";
@@ -14,7 +14,14 @@ type Node = {
   lifecycle: string;
   tool_count: number;
   last_tool: string | null;
+  elapsed_ms: number;
+  result_preview?: string | null;
+  child_session?: string | null;
+  total_tokens?: number | null;
 };
+
+type TranscriptRow = { index: number; role: string; content: string };
+type Transcript = { kind: "loading" } | { kind: "ready"; rows: TranscriptRow[] } | { kind: "error"; message: string };
 
 type Branch = { node: Node; children: Branch[] };
 type Tree = { session: string; roots: Branch[] };
@@ -32,26 +39,92 @@ const sorts = [
   { value: "depth", label: "Depth" },
 ];
 
-function SubagentBranch(props: { branch(): Branch }) {
+function ChildTranscript(props: { sdk: PanelSdk; session: () => string }) {
+  const transcript = signal<Transcript>({ kind: "loading" });
+  let revision = 0;
+  let disposed = false;
+  cleanup(() => { disposed = true; });
+
+  async function load() {
+    const request = ++revision;
+    const session = props.session();
+    const current = () => !disposed && request === revision && props.sdk.active() && props.session() === session;
+    transcript.set({ kind: "loading" });
+    try {
+      const history = await props.sdk.invoke("chat.history", { session_key: session, limit: 50 }) as {
+        session_key?: string;
+        messages?: { role?: unknown; content?: unknown }[];
+      } | null;
+      if (!current()) return;
+      if (history?.session_key !== session || !Array.isArray(history.messages)) throw new Error("Invalid history reply");
+      const rows = history.messages.flatMap((message, index) =>
+        typeof message?.role === "string" && typeof message.content === "string" && message.content.length > 0
+          ? [{ index, role: message.role, content: message.content }]
+          : []);
+      transcript.set({ kind: "ready", rows });
+    } catch (failure) {
+      if (current()) transcript.set({ kind: "error", message: failure instanceof RpcError && failure.code === -32000
+        ? "This account cannot read the child transcript."
+        : "Child transcript could not be loaded." });
+    }
+  }
+  effect(() => { void load(); });
+  const rows = () => {
+    const value = transcript();
+    return value.kind === "ready" ? value.rows : null;
+  };
+  const error = () => {
+    const value = transcript();
+    return value.kind === "error" ? value.message : null;
+  };
+  return <View class="gap-2 border-t border-border pt-2">
+    <View class="flex-row flex-wrap items-center gap-2">
+      <Text class="font-semibold text-foreground">Child transcript</Text>
+      <Button disabled={transcript().kind === "loading"} onPress={() => void load()}><Text>Refresh transcript</Text></Button>
+    </View>
+    <If when={transcript().kind === "loading"}><Text class="text-muted-foreground">Loading child transcript…</Text></If>
+    <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+    <If when={rows()?.length === 0}><Text class="text-muted-foreground">No text in the child transcript.</Text></If>
+    <Each of={rows() ?? []} key={(row) => row.index}>{(row) => <View class="gap-1">
+      <Text class="font-semibold text-muted-foreground">{row().role}</Text>
+      <Text class="text-foreground">{row().content}</Text>
+    </View>}</Each>
+  </View>;
+}
+
+function SubagentBranch(props: { branch(): Branch; sdk: PanelSdk; selected: () => string | null; select: (node: string | null) => void }) {
   const node = () => props.branch().node;
+  const expanded = () => props.selected() === node().node_id;
   return (
     <View class="gap-2 rounded-md border border-border p-3">
-      <Text class="font-semibold text-foreground">{node().task}</Text>
+      <Button class="justify-start rounded p-1 active:bg-muted" accessibilityLabel={`${expanded() ? "Hide" : "Show"} subagent details · ${node().task}`}
+        onPress={() => props.select(expanded() ? null : node().node_id)}>
+        <Text class="font-semibold text-foreground">{node().task}</Text>
+      </Button>
       <Text class="text-muted-foreground">{node().lifecycle.replaceAll("_", " ")} · {node().tool_count} tool calls</Text>
       <If when={node().model}>{(model) => <Text class="text-muted-foreground">{model()}</Text>}</If>
       <If when={node().last_tool}>{(tool) => <Text class="text-muted-foreground">Latest tool · {tool()}</Text>}</If>
+      <If when={expanded()}>
+        <Text class="text-muted-foreground">Elapsed · {node().elapsed_ms} ms</Text>
+        <If when={node().total_tokens != null}><Text class="text-muted-foreground">{node().total_tokens} tokens</Text></If>
+        <If when={node().result_preview}>{(preview) => <Text class="text-foreground">{preview()}</Text>}</If>
+        <If when={node().child_session} else={<Text class="text-muted-foreground">No child session was recorded.</Text>}>
+          {(session) => <ChildTranscript sdk={props.sdk} session={session} />}
+        </If>
+      </If>
       <Each of={props.branch().children} key={(child) => child.node.node_id}>
-        {(child) => <SubagentBranch branch={child} />}
+        {(child) => <SubagentBranch branch={child} sdk={props.sdk} selected={props.selected} select={props.select} />}
       </Each>
     </View>
   );
 }
 
-export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
+export function Subagents(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const nodes = signal<unknown[] | null>(null);
   const sort = signal("status");
   const filter = signal("all");
+  const selected = signal<string | null>(null);
   const snapshot = computed(() => {
     const current = nodes();
     return current === null ? null : PanelModel.subagentTrees(current, sort(), filter()) as Tree[] | null;
@@ -128,7 +201,6 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
   return (
     <View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
         <Button onPress={() => void refresh()}><Text>Refresh subagents</Text></Button>
       </View>
       <Text class="font-semibold text-foreground">Subagents</Text>
@@ -164,7 +236,7 @@ export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
                 <Text class="font-semibold text-foreground">{sessionName(tree().session)}</Text>
               </Button>
               <Each of={tree().roots} key={(root) => root.node.node_id}>
-                {(root) => <SubagentBranch branch={root} />}
+                {(root) => <SubagentBranch branch={root} sdk={sdk} selected={selected} select={selected.set} />}
               </Each>
             </View>}
           </Each>

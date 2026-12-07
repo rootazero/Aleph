@@ -1,183 +1,62 @@
-import { batch, cleanup, computed, horizontalSizeClass, List, Scroll, signal, Text, View, type GestureResponderEvent, type ViewRef } from "nsh";
+import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
-import { NavigationRow, PANEL_CARD, PANEL_FIELD, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
+import { PaneFrame } from "../shell/PanelChrome";
+import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type ObservationPosition, type PanelSdk } from "../shell/sdk";
+import { TeamBoard } from "./TeamBoard";
 import { TeamDetails } from "./TeamDetails";
+import { TeamDirectory } from "./TeamDirectory";
 import { TeamHistory } from "./TeamHistory";
+import { TeamNavigation, teamPageTitle, type TeamPage, type TeamSummary } from "./TeamNavigation";
 import { TeamTaskActivity } from "./TeamTaskActivity";
 import { TeamTaskCreate } from "./TeamTaskCreate";
 import { TeamWorkers } from "./TeamWorkers";
 import { newIdempotencyKey } from "./chatIdempotency";
+import { createTeamTaskReader, needsGrounding, performTaskAction, TASK_ACTIONS, taskActions, taskStatusLabel, type ReviewGrounding, type TaskAction, type TeamTask } from "./teamTasks";
 
 const BOARD_CHECK_MS = 10_000;
 
-type Team = { id: string; name: string };
-type Task = { id: string; subject: string; status: string; owner?: string | null };
-
-const TASK_ACTIONS = {
-  start: { method: "teams.update_task", status: "in_progress", label: "Start task", zh: "开始任务" },
-  complete: { method: "teams.update_task", status: "completed", label: "Complete task", zh: "完成任务" },
-  fail: { method: "teams.update_task", status: "failed", label: "Fail task", zh: "标记失败" },
-  cancel: { method: "teams.update_task", status: "cancelled", label: "Cancel task", zh: "取消任务" },
-  pause: { method: "teams.task.pause", status: "paused", label: "Pause task", zh: "暂停任务" },
-  resume: { method: "teams.task.resume", status: "pending", label: "Resume task", zh: "恢复任务" },
-  skip: { method: "teams.task.skip", status: "skipped", label: "Skip task", zh: "跳过任务" },
-  retry: { method: "teams.task.retry", status: "pending", label: "Retry task", zh: "重试任务" },
-  approve: { method: "teams.workflow.approve_step", status: "completed", label: "Approve task", zh: "批准任务" },
-  reject: { method: "teams.workflow.reject_step", status: "failed", label: "Reject task", zh: "驳回任务" },
-} as const;
-
-type TaskAction = keyof typeof TASK_ACTIONS;
-const CONFIRM_DROP = new Set<TaskAction>(["complete", "fail", "cancel", "skip", "reject"]);
-
-const ACTIONS_BY_STATUS: Readonly<Record<string, readonly TaskAction[]>> = {
-  pending: ["start", "pause", "skip", "cancel"],
-  blocked: ["pause", "skip", "cancel"],
-  unsatisfiable: ["pause", "skip", "cancel"],
-  in_progress: ["complete", "fail", "cancel"],
-  waiting_review: ["approve", "reject", "skip", "cancel"],
-  paused: ["resume", "cancel"],
-  failed: ["retry"],
-};
-
-function taskActions(status: string): readonly TaskAction[] {
-  return Object.hasOwn(ACTIONS_BY_STATUS, status) ? ACTIONS_BY_STATUS[status] : [];
-}
-
-const BOARD_COLUMNS = [
-  "pending", "blocked", "in_progress", "waiting_review", "paused", "completed", "skipped", "failed", "cancelled",
-];
-
-const STATUS_LABELS: Readonly<Record<string, string>> = {
-  pending: "待处理", blocked: "受阻", unsatisfiable: "依赖无法满足", in_progress: "进行中",
-  waiting_review: "待审核", paused: "已暂停", completed: "已完成", failed: "失败",
-  skipped: "已跳过", cancelled: "已取消",
-};
 type Observation =
-  | { status: "snapshot"; cursor: string; tasks: Task[]; truncated: boolean }
+  | { status: "snapshot"; cursor: string; tasks: TeamTask[]; truncated: boolean }
   | { status: "unchanged"; cursor: string }
   | { status: "resync_required" | "unavailable" };
 
-export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam?: Team }) {
+type TaskWrite = { task: TeamTask; action: TaskAction; key: string; comment: string; grounding?: ReviewGrounding; phase: "confirm" | "pending" | "failed" };
+
+export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam?: TeamSummary }) {
   const sdk = props.sdk;
-  const teams = signal<Team[] | null>(null);
-  const selected = signal<Team | null>(null);
-  const selectedName = signal("");
-  const showingDetails = signal(false);
-  const history = signal<"plan" | "replay" | null>(null);
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const teams = signal<TeamSummary[] | null>(null);
+  const selected = signal<TeamSummary | null>(null);
+  const scopedName = signal(props.scopedTeam?.name ?? "");
+  const selectedName = () => props.scopedTeam ? scopedName() : teams()?.find(({ id }) => id === selected()?.id)?.name ?? selected()?.name ?? "";
+  const page = signal<TeamPage>(props.scopedTeam ? "kanban" : "overview");
+  const expandedId = signal<string | null>(null);
+  const navigationOpen = signal(false);
+  const width = signal<number | null>(null);
+  const boardWide = () => horizontalSizeClass() !== "compact" && (width() ?? (props.scopedTeam ? 0 : 640)) >= 640;
+  const wide = () => !props.scopedTeam && boardWide();
   const creatingTask = signal(false);
-  const directoryPage = signal<"overview" | "workers">("overview");
   const activeTaskId = signal<string | null>(null);
-  const tasks = signal<Task[] | null>(null);
-  const search = signal("");
-  const statusFilter = signal<string | null>(null);
-  const tr = (en: string, zh: string) => props.chinese() ? zh : en;
-  const statusLabel = (status: string) => tr(status.replaceAll("_", " "),
-    Object.hasOwn(STATUS_LABELS, status) ? STATUS_LABELS[status] : status);
-  const visibleTasks = computed(() => {
-    const query = search().trim().toLowerCase();
-    const status = statusFilter();
-    return (tasks() ?? []).filter((task) => (!status || task.status === status)
-      && (!query || task.subject.toLowerCase().includes(query) || task.owner?.toLowerCase().includes(query)));
-  });
-  const taskColumns = computed(() => {
-    const columns = new Map<string, Task[]>(BOARD_COLUMNS.map((status) => [status, []]));
-    for (const task of visibleTasks()) {
-      const status = task.status === "unsatisfiable" ? "blocked" : task.status;
-      const column = columns.get(status);
-      if (column) column.push(task);
-      else columns.set(status, [task]);
-    }
-    return [...columns];
-  });
-  const emptyTasks = () => tasks()?.length
-    ? tr("No matching tasks", "没有匹配的任务")
-    : tasks() ? tr("No tasks", "暂无任务") : error() ?? tr("Loading tasks…", "正在加载任务…");
-
-  const columnRefs = new Map<string, ViewRef>();
-  const dragging = signal<string | null>(null);
-  const dropConfirmation = signal<{ task: Task; action: TaskAction } | null>(null);
-  let boardRef: ViewRef;
-  let drag: { task: Task; team: Team | null; x: number; y: number } | null = null;
-
-  function clearDrag() {
-    drag = null;
-    dragging.set(null);
-  }
-
-  async function releaseTask(event: GestureResponderEvent) {
-    const started = drag;
-    const board = boardRef;
-    const { pageX: x, pageY: y } = event;
-    dragging.set(null);
-    if (!started || !board || Math.hypot(x - started.x, y - started.y) < 8) {
-      clearDrag();
-      return;
-    }
-    const contains = (rect: Awaited<ReturnType<ViewRef["measure"]>>) => rect &&
-      x >= rect.pagePosition.x && x < rect.pagePosition.x + rect.bounds.size.width &&
-      y >= rect.pagePosition.y && y < rect.pagePosition.y + rect.bounds.size.height;
-    const current = () => drag === started && boardRef === board && sdk.active() &&
-      horizontalSizeClass() !== "compact" && selected() === started.team && !activeTaskId() && !changingTask();
-    try {
-      if (!contains(await board.measure()) || !current()) return;
-      const columns = taskColumns();
-      const matches = await Promise.all(taskActions(started.task.status).map(async (action) => {
-        const status = TASK_ACTIONS[action].status;
-        if (!columns.some(([columnStatus]) => columnStatus === status)) return;
-        const column = columnRefs.get(status);
-        return column && contains(await column.measure()) && columnRefs.get(status) === column ? action : undefined;
-      }));
-      if (!current() || taskColumns() !== columns) return;
-      const task = tasks()?.find((row) => row.id === started.task.id);
-      const action = matches.find((match) => match !== undefined);
-      if (!action || task?.status !== started.task.status) return;
-      if (CONFIRM_DROP.has(action)) dropConfirmation.set({ task, action });
-      else void changeTaskStatus(task, action);
-    } catch {
-      // A column can unmount while the host measures its bounds.
-    } finally {
-      if (drag === started) clearDrag();
-    }
-  }
-
-  function taskRow(task: () => Task, wide = false) {
-    const row = <NavigationRow label={`Open task ${task().subject}`} onPress={() => selectTask(task().id)}>
-      <View class="min-w-0 flex-1 gap-1">
-        <Text class="text-sm text-foreground">{task().subject}</Text>
-        <Text class="text-sm text-muted-foreground">{statusLabel(task().status)}</Text>
-      </View>
-    </NavigationRow>;
-    if (!wide) return row;
-    return <View class={`flex-row items-center rounded-(--radius) ${dragging() === task().id ? "bg-muted" : ""}`}>
-      <View class="min-w-0 flex-1">{row}</View>
-      <If when={taskActions(task().status).length > 0}>
-        <View accessible accessibilityLabel={tr(`Drag task ${task().subject}`, `拖动任务 ${task().subject}`)}
-          class="shrink-0 rounded px-2 py-2 hover:bg-muted"
-          onStartShouldSetResponder={() => !changingTask() && !dropConfirmation()}
-          onResponderGrant={(event) => {
-            drag = { task: task(), team: selected(), x: event.pageX, y: event.pageY };
-            dragging.set(task().id);
-            return true;
-          }}
-          onResponderRelease={(event) => { void releaseTask(event); }}
-          onResponderTerminate={clearDrag}>
-          <Text class="text-sm text-muted-foreground">⠿</Text>
-        </View>
-      </If>
-    </View>;
-  }
+  const compactTasks = signal<TeamTask[] | null>(null);
+  const fullTasks = signal<TeamTask[] | null>(null);
+  const taskReader = createTeamTaskReader(sdk);
+  const fullMode = signal(false);
+  const fullError = signal(false);
+  const tasks = () => fullMode() ? fullTasks() : compactTasks();
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
-  const taskMutation = signal<{ taskId: string; action: TaskAction; key: string } | null>(null);
-  const changingTask = signal(false);
-  const taskError = signal<string | null>(null);
+  const taskWrite = signal<TaskWrite | null>(null);
+  const busy = () => taskWrite()?.phase === "pending";
   const truncated = signal(false);
-  const error = signal<string | null>(null);
+  const directoryError = signal<string | null>(null);
+  const boardError = signal<string | null>(null);
   let directoryGeneration = 0;
   let boardGeneration = 0;
+  let fullGeneration = 0;
+  let createdTeamId: string | undefined;
   let reading = false;
-  let pending = false;
+  let pendingRead = false;
   let checking: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let localPosition: ObservationPosition | null = null;
@@ -188,118 +67,117 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
     else sdk.rememberObservation(position);
   };
 
-  function open(team: Team | null) {
-    if (selected()?.id === team?.id) return;
+  function open(team: TeamSummary | null) {
+    const previous = selected();
+    if (previous?.id === team?.id) return;
+    if (previous) taskReader.invalidate(previous.id);
+    boardGeneration += 1;
+    fullGeneration += 1;
+    clearTimeout(checking);
     batch(() => {
       selected.set(team);
-      selectedName.set(team?.name ?? "");
-      showingDetails.set(false);
-      history.set(null);
       creatingTask.set(false);
-      selectTask(null);
-      search.set("");
-      statusFilter.set(null);
-      tasks.set(null);
+      activeTaskId.set(null);
+      taskWrite.set(null);
+      compactTasks.set(null);
+      fullTasks.set(null);
+      fullMode.set(false);
+      fullError.set(false);
       truncated.set(false);
-      error.set(null);
+      boardError.set(null);
     });
     if (!team || observationPosition()?.target !== team.id) rememberObservation(null);
-    clearTimeout(checking);
-    if (team) void loadBoard();
+    if (page() === "kanban") void loadBoard();
   }
 
-  function selectTask(taskId: string | null) {
-    clearDrag();
-    dropConfirmation.set(null);
-    batch(() => {
-      activeTaskId.set(taskId);
-      taskMutation.set(null);
-      changingTask.set(false);
-      taskError.set(null);
-    });
-  }
-
-  async function changeTaskStatus(task: Task, action: TaskAction) {
-    const currentTask = tasks()?.find((row) => row.id === task.id);
-    if (currentTask?.status !== task.status || !active() || changingTask() || !taskActions(task.status).includes(action)) return;
-    const attempted = taskMutation();
-    const request = attempted?.taskId === task.id && attempted.action === action
-      ? attempted : { taskId: task.id, action, key: newIdempotencyKey() };
-    taskMutation.set(request);
-    changingTask.set(true);
-    taskError.set(null);
-    const team = selected();
-    const current = () => active() && selected() === team && taskMutation() === request;
-    try {
-      const { method, status } = TASK_ACTIONS[action];
-      const params = { task_id: request.taskId, idempotency_key: request.key };
-      const reply = await sdk.invoke(method, method === "teams.update_task" ? { ...params, status } : params) as {
-        status?: unknown;
-        task?: { id?: unknown; status?: unknown };
-      };
-      if (!current()) return;
-      const valid = method === "teams.update_task"
-        ? reply?.task?.id === request.taskId && reply.task.status === status
-        : reply?.status === status || (action === "resume" && reply?.status === "waiting_review");
-      if (!valid) throw new Error("Invalid task status response.");
-      taskMutation.set(null);
-      boardGeneration += 1;
-      rememberObservation(null);
-    } catch (failure) {
-      if (!current()) return;
-      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
-        boardGeneration += 1;
-        rememberObservation(null);
-        batch(() => {
-          selectTask(null);
-          tasks.set(null);
-        });
-      } else {
-        changingTask.set(false);
-        taskError.set(tr("Task status change could not be confirmed.", "无法确认任务状态是否已更改。"));
+  function showPage(next: TeamPage) {
+    if (page() !== next) {
+      creatingTask.set(false);
+      activeTaskId.set(null);
+      if (!busy()) taskWrite.set(null);
+      clearTimeout(checking);
+      page.set(next);
+      if (next === "kanban") {
+        void loadBoard();
+        if (fullMode()) void loadFullBoard();
       }
-    } finally {
-      if (active() && selected() === team) void loadBoard();
+    }
+    navigationOpen.set(false);
+  }
+
+  function openBoard(team: TeamSummary) {
+    open(team);
+    showPage("kanban");
+  }
+
+  function renameTeam(id: string, name: string) {
+    const rows = teams();
+    if (rows) teams.set(rows.map((row) => row.id === id ? { ...row, name } : row));
+    else if (selected()?.id === id) scopedName.set(name);
+  }
+
+  function unavailable(id = selected()?.id) {
+    const message = t("This team is no longer available.", "此团队已不可用。");
+    if (id) taskReader.invalidate(id);
+    if (id === selected()?.id) {
+      open(null);
+      if (!props.scopedTeam) showPage("overview");
+      boardError.set(message);
+    }
+    if (expandedId() === id) expandedId.set(null);
+    if (!props.scopedTeam) {
+      directoryGeneration += 1;
+      teams.set(teams()?.filter((team) => team.id !== id) ?? null);
+      directoryError.set(message);
     }
   }
 
-  function unavailable() {
-    directoryGeneration += 1;
-    batch(() => {
-      open(null);
-      teams.set(null);
-      error.set("This team is no longer available.");
-    });
-  }
-
-  async function loadTeams() {
+  async function loadTeams(createdId?: string) {
+    if (createdId) createdTeamId = createdId;
     const generation = ++directoryGeneration;
     const current = () => active() && generation === directoryGeneration;
     try {
-      const reply = await sdk.invoke("teams.list") as { teams?: Team[] };
+      const reply = await sdk.invoke("teams.list") as { teams?: TeamSummary[] };
       if (!current()) return;
       if (!Array.isArray(reply?.teams)) throw new Error("Unable to read teams.");
-      teams.set(reply.teams);
-      error.set(null);
+      const rows = reply.teams;
+      const chosen = selected();
       const remembered = sdk.observationPosition();
-      if (remembered) {
-        const team = reply.teams.find((item) => item.id === remembered.target);
-        if (team) open(team);
-        else sdk.rememberObservation(null);
-      }
+      const created = createdTeamId ? rows.find(({ id }) => id === createdTeamId) : undefined;
+      createdTeamId = undefined;
+      batch(() => {
+        teams.set(rows);
+        directoryError.set(null);
+        if (chosen && !rows.some(({ id }) => id === chosen.id)) unavailable(chosen.id);
+        if (expandedId() && !rows.some(({ id }) => id === expandedId())) expandedId.set(null);
+        if (created) {
+          open(created);
+          expandedId.set(created.id);
+          showPage("overview");
+        } else if (!chosen && remembered) {
+          const team = rows.find(({ id }) => id === remembered.target);
+          if (team) openBoard(team);
+          else rememberObservation(null);
+        }
+      });
     } catch {
-      if (!current()) return;
-      teams.set(null);
-      error.set("Unable to read teams.");
+      if (current()) directoryError.set(t("Unable to read teams.", "无法读取团队。"));
     }
+  }
+
+  function reconcileTasks() {
+    if (activeTaskId() && !activeTask()) activeTaskId.set(null);
+    const attempted = taskWrite();
+    if (attempted?.phase === "failed" && !tasks()?.some((task) => task.id === attempted.task.id &&
+        taskActions(task).includes(attempted.action))) taskWrite.set(null);
   }
 
   async function loadBoard() {
     const team = selected();
-    if (!team || !active()) return;
+    if (!team || !active() || page() !== "kanban") return;
     clearTimeout(checking);
     if (reading) {
-      pending = true;
+      pendingRead = true;
       return;
     }
     reading = true;
@@ -309,72 +187,132 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
     const cursor = position?.target === team.id ? position.cursor : null;
     const read = async (after: string | null) => {
       const reply = await sdk.invoke("teams.list_tasks", {
-        team_id: team.id,
-        observation: after ? { cursor: after } : {},
+        team_id: team.id, observation: after ? { cursor: after } : {},
       }) as { observation?: Observation };
       return reply?.observation;
     };
     try {
       let board = await read(cursor);
       if (!current()) return;
-      if (cursor && (board?.status === "resync_required" || (board?.status === "unchanged" && tasks() === null))) {
+      if (cursor && (board?.status === "resync_required" || (board?.status === "unchanged" && compactTasks() === null))) {
         rememberObservation(null);
-        tasks.set(null);
+        compactTasks.set(null);
         board = await read(null);
         if (!current()) return;
       }
-      if (board?.status !== "snapshot" && board?.status !== "unchanged") {
+      if ((board?.status !== "snapshot" && board?.status !== "unchanged") || typeof board.cursor !== "string" || !board.cursor ||
+          (board.status === "snapshot" ? !Array.isArray(board.tasks) : compactTasks() === null)) {
         throw new Error("Task observation is unavailable.");
-      }
-      if (typeof board.cursor !== "string" || !board.cursor ||
-          (board.status === "snapshot" ? !Array.isArray(board.tasks) : tasks() === null)) {
-        throw new Error("Unable to read task status.");
       }
       rememberObservation({ target: team.id, cursor: board.cursor });
       batch(() => {
         if (board.status === "snapshot") {
-          tasks.set(board.tasks);
+          compactTasks.set(board.tasks);
           truncated.set(board.truncated);
-          if (activeTaskId() && !activeTask()) selectTask(null);
-          const attempted = taskMutation();
-          const task = attempted && board.tasks.find((row) => row.id === attempted.taskId);
-          if (!attempted || !task) changingTask.set(false);
-          if (attempted && task && !changingTask() && !taskActions(task.status).includes(attempted.action)) {
-            taskMutation.set(null);
-            taskError.set(null);
-          }
+          if (!fullMode()) reconcileTasks();
         }
-        error.set(null);
+        boardError.set(null);
       });
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
-        unavailable();
+        unavailable(team.id);
         return;
       }
-      sdk.rememberObservation(null);
+      rememberObservation(null);
       batch(() => {
-        tasks.set(null);
+        compactTasks.set(null);
         truncated.set(false);
-        error.set("Unable to read task status.");
+        boardError.set(t("Unable to read task status.", "无法读取任务状态。"));
       });
     } finally {
       reading = false;
-      if (pending) {
-        pending = false;
-        if (active()) void loadBoard();
-      } else if (current()) {
+      if (pendingRead) {
+        pendingRead = false;
+        void loadBoard();
+      } else if (current() && page() === "kanban") {
         checking = setTimeout(() => void loadBoard(), BOARD_CHECK_MS);
       }
     }
   }
 
-  const stopTeamEvents = sdk.on("team.", (event) => {
+  async function loadFullBoard() {
     const team = selected();
-    if (team && event.topic.startsWith(`team.${team.id}.task.`)) void loadBoard();
+    if (!team || !active() || !fullMode()) return;
+    const generation = ++fullGeneration;
+    const current = () => active() && selected() === team && fullMode() && generation === fullGeneration;
+    fullError.set(false);
+    try {
+      const rows = await taskReader.read(team.id);
+      if (!current()) return;
+      fullTasks.set(rows);
+      reconcileTasks();
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) unavailable(team.id);
+      else fullError.set(true);
+    }
+  }
+
+  function refreshTasks() {
+    const team = selected();
+    if (team) taskReader.invalidate(team.id);
+    void loadBoard();
+    if (fullMode()) void loadFullBoard();
+  }
+
+  async function writeTask(request: TaskWrite) {
+    const team = selected();
+    if (!team || !active() || busy() || !tasks()?.some((task) => task.id === request.task.id &&
+        taskActions(task).includes(request.action))) return;
+    const attempt: TaskWrite = { ...request, phase: "pending" };
+    taskWrite.set(attempt);
+    const current = () => active() && selected() === team && taskWrite() === attempt;
+    try {
+      await performTaskAction(sdk, attempt.task.id, attempt.action, attempt.key, attempt.comment.trim(), attempt.grounding && {
+        kind: attempt.grounding.kind, source: attempt.grounding.source.trim(), value: attempt.grounding.value.trim(),
+      });
+      if (!current()) return;
+      taskWrite.set(null);
+      boardGeneration += 1;
+      rememberObservation(null);
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+        if (activeTaskId() === attempt.task.id) activeTaskId.set(null);
+        taskWrite.set(null);
+        boardGeneration += 1;
+        rememberObservation(null);
+      } else taskWrite.set({ ...attempt, phase: "failed" });
+    } finally {
+      if (active() && selected() === team) refreshTasks();
+    }
+  }
+
+  function requestAction(id: string, action: TaskAction) {
+    const task = tasks()?.find((row) => row.id === id);
+    if (!task || busy() || !taskActions(task).includes(action)) return;
+    const previous = taskWrite();
+    if (previous?.phase === "failed" && previous.task.id === id && previous.action === action) {
+      void writeTask(previous);
+      return;
+    }
+    const request: TaskWrite = { task, action, key: newIdempotencyKey(), comment: "", phase: "confirm",
+      ...(action === "approve" && needsGrounding(task) ? { grounding: { kind: "", source: "", value: "" } } : {}),
+    };
+    if (TASK_ACTIONS[action].confirm) taskWrite.set(request);
+    else void writeTask(request);
+  }
+
+  const stopTeamEvents = sdk.on("team.", (event) => {
+    if (event.topic === "team.changed" && !props.scopedTeam) void loadTeams();
+    const team = selected();
+    if (team && event.topic.startsWith(`team.${team.id}.task.`)) refreshTasks();
+    const expanded = expandedId();
+    if (expanded && expanded !== team?.id && event.topic.startsWith(`team.${expanded}.task.`)) taskReader.invalidate(expanded);
   });
   const stopConnectionEvents = sdk.on("connection.", (event) => {
-    if (event.topic === "connection.stale" || event.topic === "connection.warning") void loadBoard();
+    if (event.topic === "connection.stale" || event.topic === "connection.warning") refreshTasks();
   });
   cleanup(() => {
     disposed = true;
@@ -385,147 +323,137 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
   if (props.scopedTeam) open(props.scopedTeam);
   else void loadTeams();
 
-  return (
-    <View class={PANEL_PAGE_BODY}>
-      <If when={selected()} else={
-        <>
-          <PanelTabs label={props.chinese() ? "团队页面" : "Team pages"} selected={directoryPage()} select={directoryPage.set} items={[
-            { key: "overview", label: props.chinese() ? "概览" : "Overview" },
-            { key: "workers", label: props.chinese() ? "ACP 执行器" : "ACP Workers" },
-          ]} />
-          <If when={directoryPage() === "workers"} else={
-          <View class="flex-1 gap-2">
-            <Button class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
-            <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
-              empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
-              {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
-                <Text class="text-foreground">{team().name}</Text>
-              </Button>}
-            </List>
-          </View>
-        }>
-            <TeamWorkers sdk={sdk} />
-          </If>
-        </>
-      }>
-        {(team) => <View class="flex-1 gap-3">
-          <If when={creatingTask()} else={
-            <View class="flex-1 gap-3">
-              <View class="flex-row flex-wrap items-center gap-2">
-                  <If when={!props.scopedTeam}>
-                    <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
-                  </If>
-                <Text class="flex-1 text-foreground">{selectedName()}</Text>
-                <Button onPress={() => {
-                  selectTask(null);
-                  history.set(null);
-                  showingDetails.set(!showingDetails());
-                }}>
-                  <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
-                </Button>
-                <Each of={["plan", "replay"] as const}>{(mode) => <Button selected={history() === mode()}
-                  accessibilityState={{ selected: history() === mode() }}
-                  onPress={() => { showingDetails.set(false); selectTask(null); history.set(history() === mode() ? null : mode()); }}>
-                  <Text>{mode() === "plan" ? "Plan DAG" : "Replay"}</Text>
-                </Button>}</Each>
-                <If when={!showingDetails() && !history() && !activeTask()}>
-                  <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
-                  <If when={tasks() !== null}>
-                    <Button onPress={() => creatingTask.set(true)}><Text>New task</Text></Button>
-                  </If>
-                </If>
-              </View>
-              <If when={history()} else={<If when={showingDetails()} else={
-                <If when={activeTask()} else={<View class="flex-1 gap-2">
-                  <If when={tasks() !== null}>
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <Input class={`min-w-40 flex-1 ${PANEL_FIELD}`} value={search()}
-                        accessibilityLabel={tr("Search tasks", "搜索任务")}
-                        placeholder={tr("Search by title or owner", "按标题或负责人搜索")}
-                        onChange={({ value }) => search.set(value)} />
-                      <SettingsSelect label={tr("Task status filter", "任务状态筛选")}
-                        value={statusFilter() ?? "all"} disabled={false}
-                        items={[{ value: "all", title: tr("All statuses", "所有状态") },
-                          ...Object.keys(STATUS_LABELS).map((status) => ({ value: status, title: statusLabel(status) }))]}
-                        onChange={(value) => statusFilter.set(value === "all" ? null : value)} />
-                    </View>
-                  </If>
-                  <If when={truncated()}><Text class="text-muted-foreground">{tr("Showing a limited task list.", "仅显示部分任务。")}</Text></If>
-                  <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-                  <If when={horizontalSizeClass() !== "compact" && visibleTasks().length > 0} else={
-                    <List each={visibleTasks()} keyExtractor={(task) => task.id} class="flex-1"
-                      empty={<Text class="text-muted-foreground">{emptyTasks()}</Text>}>
-                      {(task) => taskRow(task)}
-                    </List>
-                  }>
-                    <Scroll ref={(ref) => { boardRef = ref; }} horizontal scrollbar class="flex-1">
-                      <View class="h-full flex-row gap-2 pb-2">
-                        <Each of={taskColumns()} key={([status]) => status}>
-                          {(column) => <View testID={`task-column-${column()[0]}`}
-                            ref={(ref) => { columnRefs.set(column()[0], ref); }} class={`${PANEL_CARD} w-48 gap-2 p-2`}>
-                            <Text class="font-semibold text-foreground">{`${statusLabel(column()[0])} · ${column()[1].length}`}</Text>
-                            <If when={column()[1].length > 0}>
-                              <List each={column()[1]} keyExtractor={(task) => task.id} class="flex-1">
-                                {(task) => taskRow(task, true)}
-                              </List>
-                            </If>
-                          </View>}
-                        </Each>
-                      </View>
-                    </Scroll>
-                  </If>
-                  <If when={dropConfirmation()}>{(drop) =>
-                    <Dialog open role="alertdialog" accessibilityLabel={tr("Review task move", "检查任务移动")}
-                      onOpenChange={({ open }) => { if (!open) dropConfirmation.set(null); }}>
-                      <View class={`${PANEL_CARD} max-w-sm gap-3 p-4`}>
-                        <Text class="font-medium text-foreground">{tr(TASK_ACTIONS[drop().action].label, TASK_ACTIONS[drop().action].zh)}</Text>
-                        <Text>{drop().task.subject}</Text>
-                        <View class="flex-row justify-end gap-2">
-                          <Button onPress={() => dropConfirmation.set(null)}><Text>{tr("Cancel task move", "取消移动任务")}</Text></Button>
-                          <Button onPress={() => {
-                            const { task, action } = drop();
-                            dropConfirmation.set(null);
-                            void changeTaskStatus(task, action);
-                          }}><Text>{tr("Confirm task move", "确认移动任务")}</Text></Button>
-                        </View>
-                      </View>
-                    </Dialog>
-                  }</If>
-                </View>}>
-                  {(task) => <View class="flex-1 gap-2">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <Button onPress={() => selectTask(null)}><Text>Back to tasks</Text></Button>
-                      <Text class="flex-1 text-foreground">{task().subject}</Text>
-                      <Text class="text-muted-foreground">{statusLabel(task().status)}</Text>
-                      <Each of={taskActions(task().status)}>{(action) =>
-                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus(task(), action())}>
-                          <Text>{tr(TASK_ACTIONS[action()].label, TASK_ACTIONS[action()].zh)}</Text>
-                        </Button>
-                      }</Each>
-                    </View>
-                    <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-                    <TeamTaskActivity sdk={sdk} teamId={team().id} taskId={task().id} />
-                  </View>}
-                </If>
-              }>
-                <TeamDetails sdk={sdk} teamId={team().id} onUnavailable={unavailable} onName={(name) => {
-                  const teamId = team().id;
-                  if (selected()?.id !== teamId) return;
-                  selectedName.set(name);
-                  teams.set(teams()?.map((row) => row.id === teamId ? { ...row, name } : row) ?? null);
-                }} />
-              </If>}>
-                {(mode) => <Each of={[mode()]} key={(value) => value}>{(value) =>
-                  <TeamHistory sdk={sdk} teamId={team().id} mode={value()} onUnavailable={unavailable} />
-                }</Each>}
+  const taskConfirmation = () => taskWrite()?.phase === "confirm" ? taskWrite() : null;
+  const taskFailure = () => taskWrite()?.phase === "failed" ? taskWrite() : null;
+  const actionLabel = (action: TaskAction) => TASK_ACTIONS[action][props.chinese() ? "zh" : "en"];
+  const showDetails = (teamId: string) => { expandedId.set(teamId); showPage("overview"); };
+
+  return <View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
+    testID="teams-workspace" onLayout={({ bounds }) => width.set(bounds.size.width)}>
+    <If when={wide() || navigationOpen()}>
+      <TeamNavigation teams={teams()} team={selected()} page={page()} chinese={props.chinese} wide={wide()}
+        scoped={!!props.scopedTeam} onPage={showPage} onTeam={(team) => {
+          open(team);
+          if (page() === "overview" || page() === "workers") showPage("kanban");
+          else navigationOpen.set(false);
+        }} />
+    </If>
+    <If when={!wide() && navigationOpen()}>
+      <Button class="m-2 self-start" onPress={() => navigationOpen.set(false)}>
+        <Text>{t(`Back to ${teamPageTitle(page(), false)}`, `返回${teamPageTitle(page(), true)}`)}</Text>
+      </Button>
+    </If>
+    <If when={wide() || !navigationOpen()}>
+      <PaneFrame role="page" class={PANEL_PAGE_BODY} testID="team-workspace-content">
+        <View class="shrink-0 flex-row flex-wrap items-center gap-2">
+          <If when={!wide()}><Button testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{t("Team pages", "团队页面")}</Text></Button></If>
+          <Text class="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">
+            {teamPageTitle(page(), props.chinese())}
+            {selectedName() && (props.scopedTeam || page() !== "overview" && page() !== "workers") ? ` · ${selectedName()}` : ""}
+          </Text>
+        </View>
+        <If when={page() === "overview" && !props.scopedTeam}>
+          <TeamDirectory sdk={sdk} teams={teams()} chinese={props.chinese} expandedId={expandedId()} error={directoryError()}
+            onToggle={(team) => expandedId.set(expandedId() === team.id ? null : team.id)} onOpen={openBoard} onName={renameTeam}
+            onUnavailable={unavailable} onRefresh={(id) => { void loadTeams(id); }} readTasks={taskReader.read} />
+        </If>
+        <If when={page() === "workers"}><TeamWorkers sdk={sdk} chinese={props.chinese} /></If>
+        <If when={page() !== "workers" && (page() !== "overview" || !!props.scopedTeam)}>
+          <If when={selected()} else={<Text class="text-muted-foreground">{boardError() ?? t("Choose a team to continue.", "请选择团队。")}</Text>}>
+            {(team) => <Each of={[team()]} key={(row) => row.id}>{(row) => <View class="min-h-0 flex-1 gap-3">
+              <If when={page() === "overview"}>
+                <TeamDetails sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
+                  onName={(name) => renameTeam(row().id, name)} onChanged={refreshTasks} />
               </If>
-            </View>
-          }>
-            <TeamTaskCreate sdk={sdk} teamId={team().id} onUnavailable={unavailable}
-              onClose={() => { creatingTask.set(false); void loadBoard(); }} />
+              <If when={page() === "plan" || page() === "replay"}>
+                <Each of={[page() as "plan" | "replay"]} key={(mode) => mode}>{(mode) =>
+                  <TeamHistory sdk={sdk} teamId={row().id} mode={mode()} chinese={props.chinese} wide={wide}
+                    readTasks={() => taskReader.read(row().id)} invalidate={() => taskReader.invalidate(row().id)}
+                    onUnavailable={() => unavailable(row().id)} />
+                }</Each>
+              </If>
+              <If when={page() === "kanban"}>
+                <If when={creatingTask()} else={<>
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <Button onPress={() => showDetails(row().id)}><Text>{t("Team details", "团队详情")}</Text></Button>
+                    <Button onPress={refreshTasks}><Text>{t("Refresh tasks", "刷新任务")}</Text></Button>
+                    <If when={tasks() !== null && row().status !== "disbanded"}>
+                      <Button onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{t("New task", "新建任务")}</Text></Button>
+                    </If>
+                  </View>
+                  <If when={taskFailure()}>{(failed) => <View class="flex-row flex-wrap items-center gap-2">
+                    <Text class="text-destructive">{t("Task status change could not be confirmed.", "无法确认任务状态已变更。")}</Text>
+                    <Button onPress={() => void writeTask(failed())}><Text>{t("Retry task change", "重试任务变更")}</Text></Button>
+                  </View>}</If>
+                  <If when={truncated() || fullMode()}><View class="flex-row flex-wrap items-center gap-2">
+                    <Text class="text-muted-foreground">{fullMode() ? t("Full task list", "完整任务列表") : t("Showing a limited task list.", "当前显示部分任务。")}</Text>
+                    <Button onPress={() => { fullMode.set(!fullMode()); if (fullMode()) void loadFullBoard(); else reconcileTasks(); }}>
+                      <Text>{fullMode() ? t("Show recent tasks", "显示最近任务") : t("Load all tasks", "加载全部任务")}</Text>
+                    </Button>
+                  </View></If>
+                  <If when={fullError()}><Text class="text-destructive">{t("Unable to read the full task list.", "无法读取完整任务列表。")}</Text></If>
+                  <If when={tasks() === null && !fullError()}><Text class="text-muted-foreground">
+                    {boardError() ?? t("Loading tasks…", "正在加载任务…")}
+                  </Text></If>
+                  <View class={boardWide() ? "min-h-0 flex-1 flex-row gap-2" : "min-h-0 flex-1 gap-2"}>
+                    <If when={tasks() !== null && (boardWide() || !activeTask())}>
+                      <TeamBoard tasks={tasks() ?? []} chinese={props.chinese} wide={boardWide()} busy={busy()}
+                        onOpen={activeTaskId.set} onAction={requestAction} />
+                    </If>
+                    <If when={activeTask()}>{(task) => <PaneFrame role="detail" detailEdge={boardWide() ? "left" : "none"}
+                      label={t("Task details", "任务详情")} class={boardWide() ? "w-72 gap-2 pl-2" : "flex-1 gap-2"}>
+                      <View class="flex-row flex-wrap items-center gap-2">
+                        <Button onPress={() => activeTaskId.set(null)}><Text>{t("Back to tasks", "返回任务")}</Text></Button>
+                        <Text class="text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+                      </View>
+                      <Text class="text-base font-semibold text-foreground">{task().subject}</Text>
+                      <View class="flex-row flex-wrap gap-1">
+                        <Each of={taskActions(task())} key={(action) => action}>{(action) => <Button disabled={busy()}
+                          onPress={() => requestAction(task().id, action())}><Text>{actionLabel(action())}</Text></Button>}</Each>
+                      </View>
+                      <Each of={[task().id]} key={(id) => id}>{(id) => <TeamTaskActivity sdk={sdk} chinese={props.chinese} teamId={row().id} taskId={id()} />}</Each>
+                    </PaneFrame>}</If>
+                  </View>
+                </>}>
+                  <TeamTaskCreate sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
+                    onClose={() => { creatingTask.set(false); refreshTasks(); }} />
+                </If>
+              </If>
+            </View>}</Each>}
           </If>
-        </View>}
-      </If>
-    </View>
-  );
+        </If>
+      </PaneFrame>
+    </If>
+    <If when={taskConfirmation()}>{(request) => <Dialog open role="alertdialog" animation="none" class={PANEL_DIALOG_FRAME}
+      backdropClass="bg-black/40" closeOnBackdropPress={false} accessibilityLabel={actionLabel(request().action)}
+      onCancel={() => taskWrite.set(null)} onOpenChange={({ open }) => { if (!open && taskWrite()?.phase === "confirm") taskWrite.set(null); }}>
+      <View class={PANEL_DIALOG_BODY}>
+        <Text class="text-lg font-semibold text-foreground">{actionLabel(request().action)}</Text>
+        <Text class="text-foreground">{request().task.subject}</Text>
+        <If when={request().action === "reject" || request().action === "approve"}>
+          <Input class={PANEL_FIELD} accessibilityLabel={t("Review comment", "审核意见")} value={request().comment}
+            placeholder={t("Comment (optional)", "意见（可选）")} onChange={({ value }) => taskWrite.set({ ...request(), comment: value })} multiline />
+        </If>
+        <If when={request().grounding}>{(evidence) => <View class="gap-2">
+          <Text>{t("Approval requires a measured result.", "批准前需填写实测结果。")}</Text>
+          <SettingsSelect label={t("Evidence type", "证据类型")} placeholder={t("Select evidence type", "选择证据类型")}
+            value={evidence().kind || null} disabled={false} items={[
+              { value: "exit_code", title: t("Exit code", "退出码") },
+              { value: "numeric", title: t("Numeric measurement", "数值测量") },
+              { value: "line_count", title: t("Line count", "行数") },
+            ]} onChange={(kind) => taskWrite.set({ ...request(), grounding: { ...evidence(), kind: kind ?? "" } })} />
+          <Input class={PANEL_FIELD} accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
+            value={evidence().source} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), source: value } })} />
+          <Input class={PANEL_FIELD} accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
+            value={evidence().value} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), value } })} />
+        </View>}</If>
+        <View class="flex-row flex-wrap justify-end gap-2">
+          <Button onPress={() => taskWrite.set(null)}><Text>{t("Keep task status", "保留任务状态")}</Text></Button>
+          <Button testID="confirm-task-action" disabled={!!request().grounding &&
+            !(request().grounding?.kind && request().grounding?.source.trim() && request().grounding?.value.trim())}
+            onPress={() => void writeTask(request())}><Text>{actionLabel(request().action)}</Text></Button>
+        </View>
+      </View>
+    </Dialog>}</If>
+  </View>;
 }

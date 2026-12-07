@@ -10,6 +10,8 @@ export const PANEL_FIELD = "rounded-(--radius) border border-input bg-background
 export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 text-foreground hover:bg-accent focus-visible:border-ring disabled:opacity-40";
 export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-card";
+export const PANEL_DIALOG_FRAME = "h-full w-full items-center justify-center p-4";
+export const PANEL_DIALOG_BODY = `${PANEL_CARD} max-h-full w-full max-w-lg gap-3 bg-background p-4`;
 export const PANEL_POPOVER = "rounded-(--radius) border border-border bg-popover shadow-lg";
 
 export function PanelHeader(props: { title: string; children?: JSX.Element }) {

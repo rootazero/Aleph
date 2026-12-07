@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
     is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_event_admitted, visibility_payload, wall_admits,
+    ui_display_admits_connection, v1_event_wire, visibility_payload, wall_admits,
     ConnectionContext,
 };
 
@@ -227,6 +227,7 @@ async fn admit_with_presentation(
             };
         if admits
             && (deleted_ownership.is_some()
+                || matches!(topic, "presence.joined" | "presence.left")
                 || presenting_tool
                 || topic == THOUGHT_TRANSLATION_TOPIC
                 || matches!(
@@ -410,9 +411,7 @@ impl V1EventFeed {
             EventVerdict::Send(wire) => (wire, false),
             EventVerdict::ToolPresentation(wire) => (wire, true),
         };
-        if !v1_event_admitted(&wire, ctx.session_store.is_some()) {
-            return None;
-        }
+        let wire = v1_event_wire(wire, ctx.session_store.is_some(), &self.conn_id)?;
         // A frame the client cannot accept is one lost frame on a live
         // connection: say so (the client marks its view stale and refetches)
         // and keep serving. Same shape bounds the receiver enforces.
@@ -451,7 +450,9 @@ mod tests {
     use crate::gateway::middleware::MiddlewareChain;
     use crate::gateway::rate_limiter::RateLimiter;
     use crate::gateway::router::SessionKey;
-    use crate::gateway::server::connection::{ConnectionContext, ConnectionState};
+    use crate::gateway::server::connection::{
+        v1_event_admitted, ConnectionContext, ConnectionState,
+    };
     use crate::gateway::server::GatewayServer;
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
     use crate::gateway::session_store::SessionStore;
@@ -585,7 +586,7 @@ mod tests {
         for store in [Some(fixture.store.clone()), None] {
             fixture.ctx.session_store = store;
             for frame in &frames {
-                assert!(super::v1_event_admitted(
+                assert!(v1_event_admitted(
                     &frame.to_string(),
                     fixture.ctx.session_store.is_some()
                 ));
@@ -751,6 +752,56 @@ mod tests {
         let event = alice.admit(&fixture.ctx, Ok(frame.clone())).await;
         assert!(matches!(event, Some(V1Event::Send(wire)) if wire == frame));
         assert!(bob.admit(&fixture.ctx, Ok(frame)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn v1_presence_is_operator_only_and_omits_connection_identity() {
+        use super::{V1Event, V1EventFeed};
+        use aleph_protocol::system_hello::Feature;
+
+        let fixture = fixture(false);
+        {
+            let mut connections = fixture.ctx.connections.write().await;
+            let mut operator = member("operator");
+            operator.caller_role = "operator".into();
+            operator.permissions = crate::gateway::event_scope::scope_for_role("operator");
+            connections.insert("operator".into(), operator);
+        }
+        let subscribe = |id: &str| {
+            V1EventFeed::subscribe(
+                &fixture.ctx,
+                id.into(),
+                Some(format!("device-{id}")),
+                64 * 1024,
+                &[Feature::LiveEvents],
+            )
+        };
+        let mut operator = subscribe("operator");
+        let mut member = subscribe("alice");
+        for topic in ["presence.joined", "presence.left"] {
+            fixture
+                .ctx
+                .event_bus
+                .publish_json(&crate::gateway::event_bus::TopicEvent::new(
+                    topic,
+                    json!({"conn_id": "another-connection", "secret": "never-on-v1"}),
+                ))
+                .unwrap();
+            let operator_frame = operator.receiver.recv().await.unwrap();
+            let member_frame = member.receiver.recv().await.unwrap();
+            let Some(V1Event::Send(wire)) = operator.admit(&fixture.ctx, Ok(operator_frame)).await
+            else {
+                panic!("operator must receive {topic}");
+            };
+            let sent: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(sent["method"], "event");
+            assert_eq!(sent["params"]["topic"], topic);
+            assert!(sent["params"]["data"]["timestamp"].as_u64().is_some());
+            assert!(sent["params"].get("timestamp").is_none());
+            assert!(!wire.contains("another-connection"));
+            assert!(!wire.contains("never-on-v1"));
+            assert!(member.admit(&fixture.ctx, Ok(member_frame)).await.is_none());
+        }
     }
 
     #[tokio::test]

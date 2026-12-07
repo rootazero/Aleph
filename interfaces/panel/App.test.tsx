@@ -92,14 +92,14 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
       ? { error: { code: -32000, message: "Permission denied" } }
       : base["aleph.rpc"](call),
   } } });
-  await app.waitFor("Runtimes");
-  await app.press("Back to Overview");
+  await app.waitFor("Rescan runtimes");
+  await app.press("label:Open overview home");
   await app.waitFor("Gateway: healthy");
-  await app.press("Open Gateway logs");
+  await app.press("label:Open Gateway logs");
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").map((call) => call.data))
     .toEqual([{ section: "overview" }, { section: "logs" }]);
   await app.host.send("aleph.route.changed", { section: "runtimes" });
-  await app.waitFor("Runtimes");
+  await app.waitFor("Rescan runtimes");
   await app.host.send("aleph.route.changed", null);
   await app.waitFor("Gateway: healthy");
   await app.host.send("aleph.route.changed", { section: "overview" });
@@ -108,6 +108,72 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
   await app.waitFor("Gateway logs require administrator permission.");
   await app.host.send("aleph.route.changed", { section: "subagents" });
   await app.waitFor("No subagents in visible sessions.");
+});
+
+test("compact Dashboard index opens the menu and its overview bookmark opens home", async () => {
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway(), "aleph.initialRoute": () => ({ section: "dashboard" }),
+  } } });
+  await app.waitFor("Scheduled Tasks");
+  expect(rpcCalls(app, "health")).toBe(0);
+  await app.press("label:Open overview home");
+  await app.waitFor("Gateway: healthy");
+  await app.press("Back to Overview");
+  await app.waitFor("Scheduled Tasks");
+  expect(app.texts()).not.toContain("Gateway: healthy");
+  await app.host.send("aleph.route.changed", { section: "overview" });
+  await app.waitFor("Gateway: healthy");
+  await app.host.send("aleph.route.changed", { section: "dashboard" });
+  await app.waitFor("Scheduled Tasks");
+});
+
+test("Dashboard shows a real zero and only records admitted activity topics", async () => {
+  const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => ({ active_total: 0 }) }) } });
+  await app.waitFor("Active tasks");
+  await app.waitFor("0");
+  await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { content: "Private stream chunk" } });
+  await app.host.send("aleph.event", { topic: "presence.joined", data: { timestamp: 1755000000000 } });
+  await app.waitFor("A client connected");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "fixture-run" } });
+  await app.waitFor("Agent run completed");
+  expect(app.shows("Private stream chunk")).toBe(false);
+  await app.press("Clear activity");
+  await app.waitFor("No recent activity");
+  expect(rpcCalls(app, "chat.clear")).toBe(0);
+  await app.press("View all logs");
+  await app.waitFor("Gateway logs");
+  expect(rpcCalls(app, "activity.stats")).toBe(1);
+});
+
+test("Dashboard distinguishes forbidden activity reads from a task count", async () => {
+  const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => new FixtureRefusal("Permission denied") }) } });
+  await app.waitFor("Administrator access required");
+  expect(app.shows("0")).toBe(false);
+});
+
+test("Gateway restart uses confirmation and retains status through disconnect", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.localRestartStatus": () => ({ available: true, state: "idle" }),
+    "aleph.localRestart": () => ({ available: false, state: "restarting" }),
+  } } });
+  await app.waitFor("Restart Gateway");
+  await app.press("Restart Gateway");
+  await app.press("Cancel");
+  expect(app.host.calls().filter((call) => call.name === "aleph.localRestart").length).toBe(0);
+  await app.press("Restart Gateway");
+  await app.press("Confirm Gateway restart");
+  await app.waitFor("Restarting Gateway…");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  expect(app.shows("Restarting Gateway…")).toBe(true);
+  await app.host.send("aleph.localRestart.changed", { available: false, state: "failed", message: "Port no longer owned" });
+  await app.waitFor("Gateway restart failed.");
+  await app.waitFor("Port no longer owned");
+  expect(app.host.calls().filter((call) => call.name === "aleph.localRestart").length).toBe(1);
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("Gateway restart failed.")).toBe(true);
 });
 
 test("opens the overview with the gateway's health", async () => {
@@ -147,7 +213,7 @@ test("Gateway logs bookmark waits for pairing and clears old logs across identit
     finishOldLog();
     await refresh;
   }
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   expect(app.shows("First identity log")).toBe(false);
   expect(app.shows("Late first identity log")).toBe(false);
   expect(rpcCalls(app, "daemon.logs")).toBe(2);
@@ -217,10 +283,13 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
     "runtimes.list": () => ({ runtimes: [runtime] }),
     "runtimes.refresh": () => ({ runtimes: [{ ...runtime, status: "ready", version: "fixture-runtime-v2" }] }),
   }) } });
+  await app.waitFor("Scheduled Tasks");
+  await app.press("label:Open overview home");
   await app.waitFor("Version · fixture-version");
   await app.waitFor("5 facts · 2 memories");
   expect(app.shows("Gateway: healthy")).toBe(true);
-  await app.press("Open runtimes");
+  await app.press("Back to Overview");
+  await app.press("label:Open runtimes");
   await app.waitFor("fixture-runtime");
   await app.waitFor("Missing");
   await app.press("Rescan runtimes");
@@ -228,7 +297,7 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   expect(app.shows("Missing")).toBe(false);
   expect(rpcCalls(app, "runtimes.refresh")).toBe(1);
   await app.press("Back to Overview");
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("Scheduled Tasks");
 });
 
 test("Runtimes consumes install progress and reloads the resolved inventory", async () => {
@@ -241,7 +310,7 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open runtimes");
+  await app.press("label:Open runtimes");
   await app.waitFor("Install git");
   await app.press("Install git");
   await app.waitFor("Installing git…");
@@ -312,23 +381,23 @@ test("Overview localizes system metrics and scheduled activity", async () => {
   await app.waitFor("网关系统");
   await app.waitFor("定时任务活动");
   await app.waitFor("label:Review，从旧到新：成功");
-  await app.press("text:打开定时任务");
-  await app.waitFor("label:会话唤醒页签");
+  await app.press("label:计划任务");
+  await app.waitFor("label:Session wakeups tab");
 });
 
 test("Overview shows recent Gateway activity only for the current visit", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
-  await app.waitFor("No recent activity.");
+  await app.waitFor("No recent activity");
   await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { text: "Fixture stream data" } });
-  expect(app.shows("No recent activity.")).toBe(true);
+  expect(app.shows("No recent activity")).toBe(true);
   await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: "fixture-private-id" } });
   await app.waitFor("Project updated");
   expect(app.shows("fixture-private-id")).toBe(false);
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("Session wakeups tab");
   await app.host.send("aleph.event", { topic: "projects.changed", data: {} });
-  await app.press("Back to Overview");
-  await app.waitFor("No recent activity.");
+  await app.press("label:Open overview home");
+  await app.waitFor("No recent activity");
   expect(app.shows("Project updated")).toBe(false);
 });
 
@@ -363,7 +432,7 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("Release notes · Disabled");
   const previousRunReads = rpcCalls(app, "cron.runs");
   await app.press("label:Open scheduled job Release notes");
@@ -374,6 +443,7 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("Alert target · Webhook");
   expect(app.shows("text:https://example.test/private")).toBe(false);
   await app.waitFor("Delivery · Not requested");
+  await app.waitFor("text:✓");
   await app.waitFor("23 ms");
   expect(rpcCalls(app, "cron.runs")).toBe(previousRunReads + 1);
   await app.press("Enable scheduled job");
@@ -411,7 +481,7 @@ test("Scheduled job notifications refresh the current job and defer reads while 
   }) } });
   const notify = () => app.host.send("aleph.event", { topic: "cron.job.changed", data: { job_id: job.id } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("Original reminder · Disabled");
   await app.press("label:Open scheduled job Original reminder");
   await app.waitFor("1200 ms");
@@ -458,7 +528,7 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.waitFor("No scheduled jobs.");
   await app.press("New scheduled job");
   await app.type("label:Job name", "One time QA");
@@ -521,7 +591,7 @@ test("session wakeups create edit pause resume stop and open", async () => {
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("No session wakeups.");
   await app.waitUntil(() => sessionQueries.length === 1);
@@ -587,7 +657,7 @@ test("session wakeups resnapshot on commit and reconnect", async () => {
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("Release notes · active");
   const before = rpcCalls(app, "loop.list");
@@ -599,7 +669,7 @@ test("session wakeups resnapshot on commit and reconnect", async () => {
   await app.host.send("aleph.connection", { state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("Gateway: healthy");
-  await app.press("Open scheduled jobs");
+  await app.press("label:Open scheduled jobs");
   await app.press("label:Session wakeups tab");
   await app.waitFor("Release notes · paused");
   expect(rpcCalls(app, "loop.list")).toBeGreaterThan(before + 1);
@@ -620,7 +690,7 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("Check nested work");
   // A session missing from `sessions.list` keeps its key as the group's name.
   expect(app.shows("text:agent:main:qa")).toBe(true);
@@ -648,6 +718,34 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   expect(rpcCalls(app, "subagent.tree")).toBe(3);
 });
 
+test("Dashboard subagent transcripts load only on selection and show the Core's authorization result", async () => {
+  const root = { node_id: "root", task: "Inspect primary session", root_session: "agent:main:qa",
+    child_session: "agent:main:subagent:qa", lifecycle: "completed", tool_count: 0,
+    started_at_ms: 1, elapsed_ms: 60, depth: 1, total_tokens: 80 };
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "subagent.tree": () => ({ nodes: [root] }),
+    "chat.history": (params) => {
+      expect(params).toEqual({ session_key: root.child_session, limit: 50 });
+      if (++reads > 1) return new FixtureRefusal("Forbidden");
+      return { session_key: root.child_session, messages: [{ role: "assistant", content: "Scoped child reply" }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open subagents");
+  await app.waitFor(root.task);
+  expect(reads).toBe(0);
+  await app.press("label:Show subagent details · Inspect primary session");
+  await app.waitFor("Scoped child reply");
+  await app.waitFor("80 tokens");
+  await app.press("label:Hide subagent details · Inspect primary session");
+  expect(app.shows("Scoped child reply")).toBe(false);
+  await app.press("label:Show subagent details · Inspect primary session");
+  await app.waitFor("This account cannot read the child transcript.");
+  expect(app.shows("Scoped child reply")).toBe(false);
+  expect(reads).toBe(2);
+});
+
 test("Dashboard subagents open Sessions with the subagents' conversation selected", async () => {
   const node = {
     node_id: "root", parent_id: null, task: "Draft the changelog", root_session: "s-2",
@@ -661,7 +759,7 @@ test("Dashboard subagents open Sessions with the subagents' conversation selecte
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor(node.task);
   await app.waitFor("Build notes");
   expect(app.shows("s-2")).toBe(false);
@@ -691,7 +789,7 @@ test("Dashboard subagents name a conversation renamed in Sessions by its new tit
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("label:Show Build notes in Sessions");
   await app.press("label:Show Build notes in Sessions");
   await app.press("label:Rename Build notes");
@@ -701,7 +799,7 @@ test("Dashboard subagents name a conversation renamed in Sessions by its new tit
   await app.waitFor("label:Open chat Ship notes");
   // Back on Overview, the subagents' group goes by the new title at once.
   await app.press("label:Open Overview");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("label:Show Ship notes in Sessions");
   expect(app.shows("Build notes")).toBe(false);
 });
@@ -720,7 +818,7 @@ test("Dashboard subagents follow a rename made in another window while open", as
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open subagents");
+  await app.press("label:Open subagents");
   await app.waitFor("label:Show Build notes in Sessions");
   const listReads = rpcCalls(app, "sessions.list");
 
@@ -800,7 +898,7 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
     }),
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.waitFor("1 / 4 slots in use");
   await app.waitFor("Shared · 3 / 8");
   await app.waitFor("Desktop reserve · 1 / 2");
@@ -829,7 +927,7 @@ const queuedSessions = (perSession: { session_key: string; depth: number }[], se
 test("Dashboard usage opens Sessions with the queued conversation selected once", async () => {
   const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-2", depth: 2 }]) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.press("label:Show s-2 in Sessions");
   await app.waitFor("label:Open chat Build notes");
   expect(app.accessibility("label:Open chat Build notes")?.selected).toBe(true);
@@ -845,7 +943,7 @@ test("Dashboard usage scrolls a long Sessions list to the queued conversation", 
   const many = Array.from({ length: 60 }, (_, index) => ({ key: `s-${index + 1}`, label: `Notes ${index + 1}`, message_count: 1 }));
   const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-55", depth: 1 }], many) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.press("label:Show s-55 in Sessions");
   await app.waitFor("label:Open chat Notes 55");
   const row = app.layout("label:Open chat Notes 55");
@@ -857,7 +955,7 @@ test("Dashboard usage scrolls a long Sessions list to the queued conversation", 
 test("Dashboard usage says when a queued conversation is not in Sessions", async () => {
   const app = await openPanel({ host: { handlers: queuedSessions([{ session_key: "s-gone", depth: 1 }]) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.press("label:Show s-gone in Sessions");
   await app.waitFor("That conversation is no longer in your sessions.");
   expect(app.accessibility("label:Open chat Release notes")?.selected).toBe(false);
@@ -875,8 +973,9 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
     },
   }) } });
   await app.waitFor("Gateway: healthy");
-  await app.press("Open usage");
+  await app.press("label:Open usage");
   await app.waitFor("agent-one");
+  await app.waitFor("Input · 382 (65%)");
   await app.press("Review");
   await app.waitFor("agent-two");
   expect(app.shows("agent-one")).toBe(false);
@@ -885,6 +984,37 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   await app.waitFor("No visible teams.");
   expect(app.shows("agent-two")).toBe(false);
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
+});
+
+test("the compact Overview home bookmark survives a Web reconnect", async () => {
+  let routeReads = 0;
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => { routeReads++; return { section: "overview" }; },
+  } } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Reconnect Gateway");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "connecting" });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Gateway: healthy");
+  await app.waitFor("Back to Overview");
+  expect(routeReads).toBe(2);
+});
+
+test("the Overview rail counts distinct failing trace runs and clears when opened", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  const ended = (run_id: string, outcome: string) => app.host.send("aleph.event", {
+    topic: "stream.agent_trace", data: { run_id, seq: 12, event: { kind: "session_completed", outcome } },
+  });
+  await ended("one", "failed");
+  await ended("one", "failed");
+  await ended("two", "hit_limit");
+  await ended("three", "completed");
+  await app.waitFor("text:2");
+  await app.press("label:Open Agent Trace");
+  await app.waitFor("Waiting for agent trace events…");
+  expect(app.shows("text:2")).toBe(false);
 });
 
 test("an ordinary Web entry preserves the saved active tab", async () => {
@@ -4033,7 +4163,7 @@ test("a host without text size says so", async () => {
 
 test("a compact window keeps a rail of initials", async () => {
   const app = await openPanel({ host: { handlers: gateway() }, width: 390 });
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   await app.waitFor("label:Open Sessions");
   expect(app.texts()).not.toContain("Sessions");
   await app.press("label:Open Sessions");
@@ -4462,7 +4592,7 @@ test("Web Settings bookmarks render only their matching shared section", async (
   await app.host.send("aleph.route.changed", { settings: "all" });
   await app.waitFor("label:Settings overview");
   await app.host.send("aleph.route.changed", null);
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   expect(app.shows("Appearance")).toBe(false);
 });
 
@@ -6573,26 +6703,40 @@ test("Agent settings update only edited fields and confirm them through Core", a
   expect(app.texts()).not.toContain("Agent settings saved");
 });
 
-test("Teams plan shows dependency layers and opens their task details", async () => {
+async function openTeamsPage(app: Awaited<ReturnType<typeof openPanel>>, page: string) {
+  if (app.shows("id:team-pages-button")) await app.press("id:team-pages-button");
+  await app.press(`label:${page}`);
+}
+
+test("Teams plan reads past the board limit and shows dependency layers and faults", async () => {
   const tasks = [
     { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
     { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+    ...Array.from({ length: 253 }, (_, index) => ({
+      id: `fixture-${index}`, team_id: "team-1", subject: `Fixture task ${index}`, status: "completed", dependencies: [], created_at: index + 3,
+    })),
+    { id: "orphan", team_id: "team-1", subject: "Orphan", status: "blocked", dependencies: ["missing"], created_at: 256 },
+    { id: "cycle", team_id: "team-1", subject: "Cycle", status: "blocked", dependencies: ["cycle"], created_at: 257 },
   ];
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
-      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: true, tasks: tasks.slice(0, 256) } } : { tasks },
     "teams.list_task_runs": () => ({ runs: [] }),
     "teams.list_task_comments": () => ({ comments: [] }),
     "teams.list_task_events": () => ({ events: [] }),
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press("Plan DAG");
+  await app.waitFor("Load all tasks");
+  await openTeamsPage(app, "Plan");
   await app.waitFor("Layer 1");
   await app.waitFor("Layer 2");
   await app.waitFor("Review release → Publish release");
+  await app.waitFor("Missing task missing → Orphan");
+  await app.waitFor("Dependency cycle or blocked by a cycle");
+  await app.waitFor("label:Open plan task Cycle");
   expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
   await app.press("label:Open plan task Publish release");
   await app.waitFor("No runs.");
@@ -6622,7 +6766,7 @@ test("Teams replay marks journals and refreshes the selected activity only for i
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press("Replay");
+  await openTeamsPage(app, "Replay");
   await app.waitFor("Journal recorded");
   expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
   await app.press("label:Replay task Ship notes");
@@ -6662,19 +6806,15 @@ test("Teams plan discards late team reads and clears denied content before retry
   const app = await openPanel({ host: { handlers } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  const opening = app.press("Plan DAG");
+  const opening = openTeamsPage(app, "Plan");
   try {
     await app.waitUntil(() => finish !== undefined);
     await app.waitFor("Loading plan…");
-    const directory = app.press("All teams");
-    await app.waitFor("label:Open team Other");
-    const other = app.press("label:Open team Other");
-    await app.waitFor("Plan DAG");
-    const otherPlan = app.press("Plan DAG");
+    const other = openTeamsPage(app, "Select team Other");
     await app.waitFor("No tasks");
     held = false;
     finish({ tasks });
-    await Promise.all([directory, other, otherPlan]);
+    await other;
   } finally {
     held = false;
     finish?.({ tasks });
@@ -6683,9 +6823,7 @@ test("Teams plan discards late team reads and clears denied content before retry
   await app.press("Refresh plan");
   await app.waitFor("No tasks");
   expect(app.shows("Private plan")).toBe(false);
-  await app.press("All teams");
-  await app.press("label:Open team Release");
-  await app.press("Plan DAG");
+  await openTeamsPage(app, "Select team Release");
   await app.waitFor("Private plan");
   denied = true;
   await app.press("Refresh plan");
@@ -6694,11 +6832,11 @@ test("Teams plan discards late team reads and clears denied content before retry
   denied = false;
   await app.press("Refresh teams");
   await app.press("label:Open team Release");
-  await app.press("Plan DAG");
+  await openTeamsPage(app, "Plan");
   await app.waitFor("Private plan");
 });
 
-for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
+for (const view of ["Plan", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
   let declarations: unknown[] = [TEAMS_TAB];
   let finish!: (value: unknown) => void;
   let hold = false;
@@ -6713,7 +6851,7 @@ for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn c
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press(view);
+  await openTeamsPage(app, view);
   await app.waitFor("Private audit");
   hold = true;
   const refreshing = app.press(view === "Replay" ? "Refresh replay" : "Refresh plan");
@@ -6735,7 +6873,7 @@ for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn c
   await app.host.send("aleph.connection", CONNECTED);
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press(view);
+  await openTeamsPage(app, view);
   await app.waitFor("Private audit");
 });
 
@@ -6756,11 +6894,11 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   await app.press("label:Open Teams");
   await app.waitFor("label:Open team Release");
   await app.press("label:Open team Release");
-  await app.waitFor("pending");
+  await app.waitFor("Pending · 1");
   await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
   expect(rpcParams(app, "teams.list_tasks").length).toBe(1);
   await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
-  await app.waitFor("completed");
+  await app.waitFor("Completed · 1");
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("Ship notes");
@@ -6848,7 +6986,6 @@ test("Teams renames the selected team and reads back the canonical name", async 
   expect(writes).toHaveLength(2);
   expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
   expect(writes[1]).toEqual(writes[0]);
-  await app.press("All teams");
   await app.waitFor("label:Open team Release readiness");
 });
 
@@ -6878,8 +7015,9 @@ test("Teams filters an observed board and confirms a task transition from Core",
   await app.press("label:Open task Ship notes");
   await app.press("Start task");
   await app.waitFor("Complete task");
-  expect(app.shows("Pause task")).toBe(false);
+  expect(app.shows("Pause task")).toBe(true);
   await app.press("Complete task");
+  await app.press("id:confirm-task-action");
   await app.waitUntil(() => !app.shows("Complete task"));
   expect(rpcParams(app, "teams.update_task").map(({ status }) => status)).toEqual(["in_progress", "completed"]);
 });
@@ -6898,10 +7036,10 @@ test("Teams groups the scoped task board by status on wide screens", async () =>
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.waitFor("blocked · 2");
+  await app.waitFor("Blocked · 2");
   await app.type("label:Search tasks", "fonts");
-  await app.waitFor("blocked · 1");
-  await app.waitFor("paused · 0");
+  await app.waitFor("Blocked · 1");
+  await app.waitFor("Paused · 0");
   await app.press("label:Open task Waiting for fonts");
   await app.waitFor("Pause task");
 });
@@ -6937,32 +7075,107 @@ test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   expect(resume[0].idempotency_key === pause[0].idempotency_key).toBe(false);
 });
 
-test("Teams Workers distinguishes dormant associations and asks Core to shut down", async () => {
+test("Teams shares drag and keyboard task transitions with confirmation and read-back", async () => {
+  let status = "pending";
+  const task = () => ({ id: "drag-task", subject: "Move this task", status });
+  const app = await openPanel({ width: 1440, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: `cut-${status}`, truncated: false, tasks: [task()] } }),
+    "teams.update_task": (params) => {
+      expect((params as { task_id: string }).task_id).toBe("drag-task");
+      expect(typeof (params as { idempotency_key: string }).idempotency_key).toBe("string");
+      status = (params as { status: string }).status;
+      return { task: task() };
+    },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("id:drag-team-task-drag-task");
+  const moveTo = async (column: string) => {
+    const start = app.layout("id:drag-team-task-drag-task")!;
+    const target = app.layout(`id:team-column-${column}`)!;
+    expect(target.clipped).toBe(false);
+    await app.drag("id:drag-team-task-drag-task", {
+      x: target.x + target.width / 2 - start.x - start.width / 2,
+      y: target.y + 24 - start.y - start.height / 2,
+    });
+  };
+  await moveTo("blocked");
+  expect(rpcCalls(app, "teams.update_task")).toBe(0);
+  await moveTo("in_progress");
+  await app.waitFor("In progress · 1");
+  expect(rpcParams(app, "teams.update_task").map((params) => params.status)).toEqual(["in_progress"]);
+  await app.press("Complete task");
+  await app.press("Keep task status");
+  expect(rpcCalls(app, "teams.update_task")).toBe(1);
+  await app.press("Complete task");
+  await app.press("id:confirm-task-action");
+  await app.waitFor("Completed · 1");
+  expect(rpcParams(app, "teams.update_task").map((params) => params.status)).toEqual(["in_progress", "completed"]);
+});
+
+test("Teams delegates managed starts to Core and sends measured approval evidence", async () => {
+  const app = await openPanel({ width: 1440, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [
+      { id: "managed", subject: "Scheduled work", status: "pending", dispatcher_managed: true },
+      { id: "review", subject: "Review output", status: "waiting_review", require_grounding: true },
+    ] } }),
+    "teams.workflow.approve_step": () => ({ status: "completed" }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("Starts when scheduled");
+  expect(app.shows("Start task")).toBe(false);
+  await app.press("Approve task");
+  await app.waitFor("Approval requires a measured result.");
+  expect(rpcCalls(app, "teams.workflow.approve_step")).toBe(0);
+  await app.press("label:Evidence type");
+  await app.press("role:option[Exit code]");
+  await app.type("label:Evidence source", "  check release output  ");
+  await app.type("label:Measured result", "0");
+  await app.press("id:confirm-task-action");
+  const [write] = rpcParams(app, "teams.workflow.approve_step");
+  expect(write?.task_id).toBe("review");
+  expect(write?.grounding).toEqual({ kind: "exit_code", source: "check release output", value: "0" });
+  expect(typeof write?.idempotency_key).toBe("string");
+});
+
+test("Teams Workers cancels live work and shuts down dormant associations", async () => {
   const worker = { harness_id: "fixture-harness", cwd: "/workspace", session_name: "saved", state: "dormant", alive: false };
+  const address = { harness: "fixture-harness", cwd: "/workspace", session_name: "saved" };
   let rows = [worker];
   const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [] }),
     "acp.sessions.list": () => rows,
+    "acp.sessions.cancel": () => { rows = [{ ...worker, state: "idle", alive: true }]; return { success: true }; },
     "acp.sessions.shutdown": () => { rows = []; return { success: true }; },
   }) } });
   await app.press("label:Open Teams");
-  await app.press("ACP Workers");
+  await openTeamsPage(app, "ACP Workers");
   await app.waitFor("dormant");
   expect(app.shows("Offline")).toBe(false);
   expect(rpcCalls(app, "acp.sessions.cancel")).toBe(0);
   rows = [{ ...worker, state: "busy", alive: true }];
   await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
   await app.waitFor("Online");
+  await app.press("Cancel turn");
+  await app.waitFor("idle");
+  const cancel = rpcParams(app, "acp.sessions.cancel")[0];
+  expect(cancel).toMatchObject(address);
+  expect(cancel.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
   rows = [worker];
   await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
   await app.waitFor("dormant");
   await app.press("Shut down");
   await app.press("Confirm shut down");
   await app.waitFor("No ACP workers.");
-  expect(rpcParams(app, "acp.sessions.shutdown")[0]).toMatchObject({
-    harness: "fixture-harness", cwd: "/workspace", session_name: "saved",
-  });
+  const shutdown = rpcParams(app, "acp.sessions.shutdown")[0];
+  expect(shutdown).toMatchObject(address);
+  expect(shutdown.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 
 test("Team details display the admitted roster and clear the board on denial", async () => {
@@ -6992,7 +7205,7 @@ test("Team details display the admitted roster and clear the board on denial", a
   await app.press("Team details");
   await app.waitFor("Coordinate releases");
   await app.waitFor("qa-agent");
-  await app.press("Show tasks");
+  await openTeamsPage(app, "Kanban");
   await app.waitFor("Ship notes");
   await app.press("Team details");
   await app.waitFor("qa-agent");
@@ -7871,7 +8084,7 @@ test("Nebula discovery is not carried across connection identities", async () =>
   declarations = [];
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
   await app.waitFor("label:Open Memory Nebula", { state: "gone" });
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   expect(rpcCalls(app, "graph.query")).toBe(1);
 });
 

@@ -107,6 +107,7 @@ pub(super) mod web_v1;
 pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "system.info",
+    "activity.stats",
     "memory.stats",
     aleph_protocol::capability_settings::LIST_METHOD,
     aleph_protocol::capability_settings::SET_METHOD,
@@ -196,20 +197,23 @@ pub(super) const V1_METHODS: &[&str] = &[
     "exec.grants.list",
     "exec.grant.revoke",
     "teams.list",
+    "teams.list_templates",
+    "teams.create_from_template",
+    "teams.disband",
+    "teams.delete",
     "teams.chat.history",
     "teams.chat.send",
     "teams.chat.cancel",
     "teams.usage",
     "teams.get",
     "teams.rename",
-    "teams.disband",
     "teams.list_tasks",
     "teams.create_task",
     "teams.update_task",
     "teams.task.pause",
     "teams.task.resume",
-    "teams.task.skip",
     "teams.task.retry",
+    "teams.task.skip",
     "teams.workflow.approve_step",
     "teams.workflow.reject_step",
     "teams.list_task_runs",
@@ -217,7 +221,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.add_task_comment",
     "teams.list_task_events",
     "teams.task.get",
+    "teams.task.trace",
     "teams.task.journal.get",
+    "teams.task.journal.list",
     "goal.list",
     "loop.list",
     "loop.wakeup.manage",
@@ -339,7 +345,6 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_SEARCH_METHOD,
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
-    "memory.delete",
     "chat.history",
     "canvas.list",
     "canvas.get",
@@ -459,6 +464,61 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
         }
         method => v1_mounted(method),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn activity_stats_is_a_v1_operator_query() {
+    assert!(v1_mounted("activity.stats"));
+    assert!(crate::gateway::method_admin::method_requires_admin(
+        "activity.stats"
+    ));
+    assert_eq!(
+        crate::gateway::lane::Lane::for_method("activity.stats"),
+        crate::gateway::lane::Lane::Query
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
+    use crate::gateway::protocol::JsonRpcRequest;
+
+    for method in [
+        "teams.list_templates",
+        "teams.create_from_template",
+        "teams.disband",
+        "teams.delete",
+        "teams.update_task",
+        "teams.task.retry",
+        "teams.task.skip",
+        "teams.workflow.approve_step",
+        "teams.workflow.reject_step",
+        "teams.task.trace",
+        "teams.task.journal.list",
+    ] {
+        assert!(v1_mounted(method), "{method}");
+    }
+    for method in ["tools.invoke", "teams.create", "teams.unsupported"] {
+        assert!(
+            !v1_request_mounted(&JsonRpcRequest::notification(method, None)),
+            "{method}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_team_changed_projects_a_directory_invalidation() {
+    let wire = serde_json::json!({"topic":"team.changed", "data":{"team_id":"t1"}}).to_string();
+    let projected =
+        v1_event_wire(wire, true, "fixture-viewer").expect("team invalidation is mounted");
+    let frame: serde_json::Value = serde_json::from_str(&projected).unwrap();
+    assert_eq!(frame["method"], "event");
+    assert_eq!(
+        frame["params"],
+        serde_json::json!({"topic":"team.changed", "data":{}})
+    );
 }
 
 #[cfg(test)]
@@ -657,6 +717,8 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::artifact::TOPIC,
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
     crate::capability::group::TOPIC,
+    "presence.joined",
+    "presence.left",
     "cron.job.changed",
     "projects.changed",
     "loop.wakeup.changed",
@@ -691,52 +753,89 @@ fn visibility_payload<'a>(
 /// nothing it cannot name.
 ///
 /// [`admit_event`]: event_admission::admit_event
+#[cfg(test)]
 pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
     serde_json::from_str::<serde_json::Value>(wire)
         .ok()
-        .is_some_and(|frame| {
-            let (topic, data) = extract_topic_and_data(&frame);
-            if topic == "tools.changed" {
-                return data
-                    .and_then(|payload| payload.get("scope"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("skills");
+        .is_some_and(|frame| v1_frame_admitted(&frame, has_session_store))
+}
+
+fn v1_frame_admitted(frame: &serde_json::Value, has_session_store: bool) -> bool {
+    let (topic, data) = extract_topic_and_data(frame);
+    if topic == "tools.changed" {
+        return data
+            .and_then(|payload| payload.get("scope"))
+            .and_then(serde_json::Value::as_str)
+            == Some("skills");
+    }
+    if topic == "stream.agent_trace" {
+        return has_session_store
+            && matches!(
+                crate::gateway::event_visibility::session_identity_of(
+                    topic,
+                    visibility_payload(frame, data),
+                ),
+                crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
+                    if !id.is_empty()
+            );
+    }
+    V1_EVENT_TOPICS.contains(&topic)
+        || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(|(team_id, kind)| {
+            use aleph_protocol::team_topic::TeamTopicKind;
+            match kind {
+                TeamTopicKind::Message | TeamTopicKind::System | TeamTopicKind::Fanout => true,
+                TeamTopicKind::Task => matches!(
+                    &topic["team.".len() + team_id.len() + ".task.".len()..],
+                    "created"
+                        | "updated"
+                        | "completed"
+                        | "failed"
+                        | "cancelled"
+                        | "waiting_review"
+                        | "skipped"
+                        | "paused"
+                ),
+                TeamTopicKind::Activity => false,
             }
-            if topic == "stream.agent_trace" {
-                return has_session_store
-                    && matches!(
-                        crate::gateway::event_visibility::session_identity_of(
-                            topic,
-                            visibility_payload(&frame, data),
-                        ),
-                        crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
-                            if !id.is_empty()
-                    );
-            }
-            V1_EVENT_TOPICS.contains(&topic)
-                || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(
-                    |(team_id, kind)| {
-                        use aleph_protocol::team_topic::TeamTopicKind;
-                        match kind {
-                            TeamTopicKind::Message
-                            | TeamTopicKind::System
-                            | TeamTopicKind::Fanout => true,
-                            TeamTopicKind::Task => matches!(
-                                &topic["team.".len() + team_id.len() + ".task.".len()..],
-                                "created"
-                                    | "updated"
-                                    | "completed"
-                                    | "failed"
-                                    | "cancelled"
-                                    | "waiting_review"
-                                    | "skipped"
-                                    | "paused"
-                            ),
-                            TeamTopicKind::Activity => false,
-                        }
-                    },
-                )
         })
+}
+
+fn v1_event_wire(wire: String, has_session_store: bool, conn_id: &str) -> Option<String> {
+    let frame = serde_json::from_str::<serde_json::Value>(&wire).ok()?;
+    let (topic, payload) = extract_topic_and_data(&frame);
+    if topic == "team.changed" {
+        // Each client re-reads its authorized team directory.
+        let params = serde_json::json!({"topic": topic, "data": {}});
+        return serde_json::to_string(&JsonRpcRequest::notification(
+            aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+            Some(params),
+        ))
+        .ok();
+    }
+    if !v1_frame_admitted(&frame, has_session_store) {
+        return None;
+    }
+    if !matches!(topic, "presence.joined" | "presence.left") {
+        return Some(wire);
+    }
+    // Presence producers include connection IDs for legacy subscribers.
+    if payload
+        .and_then(|data| data.get("conn_id"))
+        .and_then(serde_json::Value::as_str)
+        == Some(conn_id)
+    {
+        return None;
+    }
+    let mut data = serde_json::json!({});
+    if let Some(timestamp) = frame.pointer("/params/timestamp") {
+        data["timestamp"] = timestamp.clone();
+    }
+    let params = serde_json::json!({"topic": topic, "data": data});
+    serde_json::to_string(&JsonRpcRequest::notification(
+        aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+        Some(params),
+    ))
+    .ok()
 }
 
 // Bring every helper used by the orchestrator into this module's scope.

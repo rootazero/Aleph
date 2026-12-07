@@ -8,7 +8,7 @@ type Level = (typeof LEVELS)[number];
 type Limit = (typeof LIMITS)[number];
 type LogTail = { logs: string[]; file?: string | null };
 
-export function GatewayLogs(props: { sdk: PanelSdk; onClose: () => void }) {
+export function GatewayLogs(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const level = signal<Level>("All");
   const limit = signal<Limit>(100);
@@ -46,7 +46,6 @@ export function GatewayLogs(props: { sdk: PanelSdk; onClose: () => void }) {
   void load();
   return <View class="flex-1 gap-3 p-4">
     <View class="flex-row flex-wrap gap-2">
-      <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
       <Button onPress={() => void load()} disabled={loading()}><Text>Refresh Gateway logs</Text></Button>
     </View>
     <Text class="font-semibold text-foreground">Gateway logs</Text>

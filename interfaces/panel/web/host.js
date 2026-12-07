@@ -25,6 +25,7 @@
 
 const SUBPROTOCOL = "aleph.protocol.v1";
 const DASHBOARD_ROUTES = new Map([
+  ["#/dashboard", "dashboard"],
   ["#/dashboard/overview", "overview"],
   ["#/dashboard/runtimes", "runtimes"],
   ["#/dashboard/cron", "jobs"],

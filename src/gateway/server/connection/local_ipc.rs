@@ -235,6 +235,7 @@ async fn serve_peer(
         _ = stop.cancelled() => Ok(()),
         result = async {
             send(&mut write, &serialize(&hello)?).await?;
+            cleanup::join_v1_presence(&ctx, &id, None, "desktop");
             // Ordinary jobs own their slot through write acknowledgment. One
             // live event and one control reply have independent slots.
             // Ordinary replies, capture controls, turn cancel and one event.

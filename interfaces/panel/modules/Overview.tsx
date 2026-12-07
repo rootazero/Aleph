@@ -1,20 +1,58 @@
-import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, horizontalSizeClass, platform, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { PANEL_CARD, PANEL_DIVIDER, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
-import type { DashboardSection, PanelRoute, PanelSdk } from "../shell/sdk";
+import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
+import { LocalRestartButton, type LocalRestart } from "../shell/localRestart";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_DIVIDER, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
+import type { Density } from "../shell/prefs";
+import { readDashboardSection, type DashboardSection, type PanelRoute, type PanelSdk } from "../shell/sdk";
 import { AgentTrace } from "./AgentTrace";
-import { Extensions } from "./Extensions";
+import { DashboardActivity } from "./DashboardActivity";
 import { DashboardMetrics } from "./DashboardMetrics";
-import { MemoryExport } from "./MemoryExport";
+import { Extensions } from "./Extensions";
 import { GatewayLogs } from "./GatewayLogs";
+import { Heartbeat } from "./Heartbeat";
+import { MemoryExport } from "./MemoryExport";
 import { Runtimes } from "./Runtimes";
 import { readScheduledJobs, readScheduledRuns, ScheduledJobs, scheduledJobError, type ScheduledRun } from "./ScheduledJobs";
 import { SessionWakeups } from "./SessionWakeups";
-import { Heartbeat } from "./Heartbeat";
 import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
-type Health = { status?: string };
+const SECTIONS = [
+  { key: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
+  { key: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
+  { key: "subagents", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
+  { key: "jobs", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
+  { key: "logs", en: "Server Logs", zh: "服务日志", action: "Open Gateway logs" },
+  { key: "runtimes", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
+  { key: "usage", en: "Usage", zh: "用量", action: "Open usage" },
+] as const;
+
+function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null }) {
+  const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
+  // Consume the landing agent once, including across Cron subtab remounts.
+  let landingAgent = props.initialAgentId();
+  const takeLandingAgent = () => {
+    const agent = landingAgent;
+    landingAgent = null;
+    return agent;
+  };
+  return (
+    <View class="min-h-0 flex-1">
+      <View class={`border-b ${PANEL_DIVIDER} px-3`}>
+        <PanelTabs label={props.chinese() ? "计划任务" : "Tasks"} selected={tab()} select={tab.set} items={[
+          { key: "cron", label: "Cron" },
+          { key: "wakeups", label: props.chinese() ? "会话唤醒" : "Session wakeups", accessibilityLabel: "Session wakeups tab" },
+          { key: "heartbeat", label: "Heartbeat" },
+        ]} />
+      </View>
+      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} initialAgentId={takeLandingAgent} /></If>
+      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} /></If>
+      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} /></If>
+    </View>
+  );
+}
+
 type ScheduledTrend = { id: string; name: string; runs: ScheduledRun[] | null };
 
 function activityColor(status: string): string {
@@ -93,169 +131,120 @@ function ScheduledActivity(props: { sdk: PanelSdk; chinese: () => boolean }) {
   </View>;
 }
 
-const recentActivityLabels = new Map([
-  ["projects.changed", { zh: "项目已更新", en: "Project updated" }],
-  ["cron.job.changed", { zh: "定时任务已更新", en: "Scheduled job updated" }],
-  ["loop.wakeup.changed", { zh: "会话唤醒已更新", en: "Session wakeup updated" }],
-]);
+function OverviewHome(props: {
+  sdk: PanelSdk; chinese: () => boolean; open: (next: DashboardSection) => void;
+  restart: LocalRestart; reconnect: () => void;
+}) {
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
 
-function RecentActivity(props: { sdk: PanelSdk; chinese: () => boolean }) {
-  const entries = signal<{ id: number; label: { zh: string; en: string }; time: string }[]>([]);
-  let nextId = 0;
-  // Use events already delivered by Core to this connection, without exposing payloads.
-  cleanup(props.sdk.on("", (event) => {
-    const label = recentActivityLabels.get(event.topic);
-    if (!label) return;
-    const entry = { id: ++nextId, label, time: new Date().toISOString().slice(11, 19) };
-    entries.set([entry, ...entries().slice(0, 7)]);
-  }));
-  return <View class={`${PANEL_CARD} gap-2 p-3`}>
-    <Text class="font-semibold text-foreground">{props.chinese() ? "最近活动" : "Recent activity"}</Text>
-    <If when={entries().length === 0}>
-      <Text class="text-muted-foreground">{props.chinese() ? "暂无近期活动。" : "No recent activity."}</Text>
-    </If>
-    <Each of={entries()} key={(entry) => entry.id}>
-      {(entry) => <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="text-sm text-foreground">{props.chinese() ? entry().label.zh : entry().label.en}</Text>
-        <Text class="text-sm text-muted-foreground">{entry().time} UTC</Text>
-      </View>}
-    </Each>
-  </View>;
-}
-
-function Tasks(props: { sdk: PanelSdk; onClose: () => void; chinese: () => boolean; initialAgentId?: () => string | null }) {
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
-  const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
-  // The landing agent is consumed here, so a Cron subtab switch cannot restore it.
-  let landingAgent = props.initialAgentId?.() ?? null;
-  const takeLandingAgent = () => {
-    const agent = landingAgent;
-    landingAgent = null;
-    return agent;
-  };
   return (
-    <View class="flex-1">
-      <View class={`border-b ${PANEL_DIVIDER} px-3`}>
-        <PanelTabs label={label("任务", "Tasks")} selected={tab()} select={tab.set} items={[
-          { key: "cron", label: label("定时任务", "Cron") },
-          { key: "wakeups", label: label("会话唤醒", "Session wakeups"), accessibilityLabel: label("会话唤醒页签", "Session wakeups tab") },
-          { key: "heartbeat", label: label("心跳", "Heartbeat") },
-        ]} />
+    <Scroll class="flex-1" scrollbar>
+      <View class={PANEL_PAGE_BODY}>
+        <DashboardMetrics sdk={props.sdk} chinese={props.chinese}
+          afterInitialRead={() => <ScheduledActivity sdk={props.sdk} chinese={props.chinese} />} />
+        <DashboardActivity sdk={props.sdk} chinese={props.chinese} openLogs={() => props.open("logs")} />
+        <View class="flex-row flex-wrap items-start gap-2">
+          <If when={platform.os === "web"}>
+            <Button class={PANEL_CONTROL} onPress={props.reconnect}><Text>{t("Reconnect Gateway", "重新连接 Gateway")}</Text></Button>
+          </If>
+          <LocalRestartButton restart={props.restart} chinese={props.chinese} />
+          <MemoryExport sdk={props.sdk} chinese={props.chinese} />
+          <Button class={PANEL_CONTROL} onPress={() => props.open("heartbeat")}><Text>{t("Open Heartbeat", "打开 Heartbeat")}</Text></Button>
+          <Button class={PANEL_CONTROL} onPress={() => props.open("extensions")}><Text>{t("Open Extensions", "打开扩展")}</Text></Button>
+        </View>
       </View>
-      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} onClose={props.onClose} initialAgentId={takeLandingAgent} /></If>
-      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} onClose={props.onClose} /></If>
-      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} onClose={props.onClose} /></If>
-    </View>
+    </Scroll>
   );
 }
 
-export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null; chinese: () => boolean }) {
+export function Overview(props: {
+  sdk: PanelSdk;
+  route?: () => PanelRoute | null;
+  chinese: () => boolean;
+  density: () => Density;
+  traceAlertCount: () => number;
+  clearTraceAlerts: () => void;
+  restart: LocalRestart;
+  reconnect: () => void;
+}) {
   const { sdk } = props;
-  const label = (zh: string, en: string) => props.chinese() ? zh : en;
-  const health = signal<Health | null>(null);
-  const latency = signal<number | null>(null);
-  const unreachable = signal(false);
-  const gatewayStatus = () => {
-    const status = health()?.status;
-    if (status) return status === "healthy" ? label("正常", status) : status;
-    return unreachable() ? label("无法连接", "unreachable") : label("正在检查…", "checking…");
+  const readRoute = (): DashboardSection => {
+    const route = props.route?.();
+    return route && "section" in route ? route.section : "dashboard";
   };
-  const route = props.route?.();
-  // A landing intent is read even when a route accessor exists, and it wins over
-  // the route the workspace was already on.
   const landing = sdk.intent();
-  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"];
-  const landingSection = typeof landing?.section === "string" && sections.includes(landing.section as DashboardSection)
-    ? landing.section as DashboardSection : null;
+  const landingSection = readDashboardSection(landing?.section);
   const landingAgent = signal(typeof landing?.agent_id === "string" ? landing.agent_id : null);
-  const requested = landingSection ?? (route && "section" in route ? route.section : null);
-  const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
-  const section = signal<DashboardSection>(initialSection);
-  // The landing agent belongs to the section that asked for it, and to no other.
+  const initialRoute = readRoute();
+  const section = signal<DashboardSection>(landingSection ?? initialRoute);
+  const compact = () => horizontalSizeClass() === "compact";
+  const menu = () => compact() && section() === "dashboard";
+  const page = () => section() === "dashboard" && !compact() ? "overview" : section();
   const activeLandingAgent = () => section() === landingSection ? landingAgent() : null;
-  const openSection = (next: DashboardSection) => {
-    section.set(next);
-    // The landing agent only belongs to the workspace that was asked for.
+  const open = (next: DashboardSection) => {
     landingAgent.set(null);
+    section.set(next);
     sdk.navigateSection(next);
   };
-  const closeSection = () => openSection("overview");
-  let routeApplied = landingSection === null;
-  effect(() => {
-    if (!props.route) return;
-    const current = props.route();
-    const next = current && "section" in current ? current.section : "overview";
-    if (!routeApplied) {
-      // The requested section is applied before the old route can overwrite it.
-      routeApplied = true;
-      return;
-    }
-    // A browser history change is an exit too: the agent never reaches another section.
-    if (next !== landingSection) landingAgent.set(null);
-    section.set(next);
-  });
-  let read = 0;
-  cleanup(() => { read += 1; });
-
-  async function refresh() {
-    const request = ++read;
-    const started = Date.now();
-    try {
-      const result = await sdk.invoke("health") as Health;
-      if (request !== read || !sdk.active()) return;
-      health.set(result);
-      latency.set(Date.now() - started);
-      unreachable.set(false);
-    } catch {
-      if (request !== read || !sdk.active()) return;
-      health.set(null);
-      latency.set(null);
-      unreachable.set(true);
-    }
+  if (props.route) {
+    let firstRead = true;
+    effect(() => {
+      const next = readRoute();
+      const openingLanding = firstRead && landingSection !== undefined && next === initialRoute;
+      firstRead = false;
+      if (openingLanding) return;
+      if (next !== landingSection) landingAgent.set(null);
+      section.set(next);
+    });
   }
-
-  const unsubscribe = sdk.subscribe((state) => {
-    if (state.state === "connected") void refresh();
-  });
-  cleanup(unsubscribe);
-  void refresh();
+  effect(() => { if (page() === "trace") props.clearTraceAlerts(); });
 
   return (
-    <View class="flex-1">
-      <If when={section() === "overview"}>
-        <Scroll class="flex-1" scrollbar>
-          <View class={PANEL_PAGE_BODY}>
-            <View class="gap-1">
-              <Text class="text-foreground">{label("网关：", "Gateway: ")}{gatewayStatus()}</Text>
-              <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
-              <If when={latency() !== null}><Text class="text-muted-foreground">{label("网关往返延时", "Gateway round trip")} · {latency()} ms</Text></If>
+    <View class="min-h-0 flex-1 flex-row">
+      <If when={!compact() || menu()}>
+        <PaneFrame role="navigation" label={props.chinese() ? "概览导航" : "Overview navigation"}
+          class={compact() ? "w-full" : "w-52"}>
+          <Scroll class="flex-1" scrollbar>
+            <View class="gap-1 p-3">
+              <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "概览" : "Dashboard"}</Text>
+              <Each of={SECTIONS} key={(item) => item.key}>
+                {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
+                  density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
+                  <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
+                  <If when={item().key === "trace" && props.traceAlertCount() > 0}>
+                    <Text class="text-xs font-semibold text-destructive">{props.traceAlertCount()}</Text>
+                  </If>
+                </NavigationRow>}
+              </Each>
             </View>
-            <DashboardMetrics sdk={sdk} chinese={props.chinese}
-              afterInitialRead={() => <ScheduledActivity sdk={sdk} chinese={props.chinese} />} />
-            <RecentActivity sdk={sdk} chinese={props.chinese} />
-            <MemoryExport sdk={sdk} chinese={props.chinese} />
-            <View class="flex-row flex-wrap gap-2">
-              <Button onPress={() => openSection("runtimes")}><Text>{label("打开运行时", "Open runtimes")}</Text></Button>
-              <Button onPress={() => openSection("jobs")}><Text>{label("打开定时任务", "Open scheduled jobs")}</Text></Button>
-              <Button onPress={() => openSection("heartbeat")}><Text>{label("打开心跳", "Open Heartbeat")}</Text></Button>
-              <Button onPress={() => openSection("trace")}><Text>{label("打开智能体追踪", "Open Agent Trace")}</Text></Button>
-              <Button onPress={() => openSection("extensions")}><Text>{label("打开扩展", "Open Extensions")}</Text></Button>
-              <Button onPress={() => openSection("usage")}><Text>{label("打开用量", "Open usage")}</Text></Button>
-              <Button onPress={() => openSection("logs")}><Text>{label("打开网关日志", "Open Gateway logs")}</Text></Button>
-              <Button onPress={() => openSection("subagents")}><Text>{label("打开子智能体", "Open subagents")}</Text></Button>
-            </View>
+          </Scroll>
+          <View class={`gap-1 border-t ${PANEL_DIVIDER} px-3 py-2`}>
+            <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "已连接" : "Connected"}</Text>
+            <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint}</Text>
           </View>
-        </Scroll>
+        </PaneFrame>
       </If>
-      <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "jobs"}><Tasks sdk={sdk} onClose={closeSection} chinese={props.chinese} initialAgentId={activeLandingAgent} /></If>
-      <If when={section() === "tasks"}><Tasks sdk={sdk} onClose={closeSection} chinese={props.chinese} /></If>
-      <If when={section() === "heartbeat"}><Heartbeat sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "trace"}><AgentTrace sdk={sdk} onClose={closeSection} contextAgentId={activeLandingAgent() ?? undefined} /></If>
-      <If when={section() === "extensions"}><Extensions sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "logs"}><GatewayLogs sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "subagents"}><Subagents sdk={sdk} onClose={closeSection} /></If>
+      <If when={!menu()}>
+        <PaneFrame role="page">
+          <If when={compact()}>
+            <View class={`shrink-0 border-b ${PANEL_DIVIDER} px-3 py-1`}>
+              <Button class={PANEL_CONTROL} onPress={() => open("dashboard")}>
+                <Text>{props.chinese() ? "返回概览菜单" : "Back to Overview"}</Text>
+              </Button>
+            </View>
+          </If>
+          <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}
+            restart={props.restart} reconnect={props.reconnect} /></If>
+          <If when={page() === "runtimes"}><Runtimes sdk={sdk} /></If>
+          <If when={page() === "jobs" || page() === "tasks"}><Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} /></If>
+          <If when={page() === "heartbeat"}><Heartbeat sdk={sdk} /></If>
+          <If when={page() === "trace"}><AgentTrace sdk={sdk} contextAgentId={activeLandingAgent() ?? undefined} /></If>
+          <If when={page() === "extensions"}><Extensions sdk={sdk} /></If>
+          <If when={page() === "usage"}><UsageMetrics sdk={sdk} /></If>
+          <If when={page() === "logs"}><GatewayLogs sdk={sdk} /></If>
+          <If when={page() === "subagents"}><Subagents sdk={sdk} /></If>
+        </PaneFrame>
+      </If>
     </View>
   );
 }
