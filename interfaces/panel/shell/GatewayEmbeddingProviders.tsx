@@ -300,7 +300,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
   const subtitle = (model: string, dimensions: number) => `${model} · ${dimensions} ${label("dimensions", "维")}`;
   const configuredRow = (row: () => EmbeddingProvider) => <ProviderDirectoryRow
     title={row().name} subtitle={subtitle(row().models[0] ?? "", row().dimensions)} color={presetColors[row().preset]}
-    badge={row().is_active ? label("Active", "默认") : undefined} secondaryBadge={row().verified ? label("Verified", "已验证") : undefined}
+    badge={row().is_active ? label("Active", "默认") : undefined} verifiedBadge={row().verified ? label("Verified", "已验证") : undefined}
     selected={row().id === selectedId()} disabled={busy()} onPress={() => select(row())} />;
   const displayProvider = (id: string | null | undefined) => id ? byId().get(id)?.name ?? id : label("None", "无");
   const reembedCard = () => <ReembedCard reembed={props.reembed} sdk={sdk} label={label}
@@ -351,8 +351,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
           : label(`Add ${value().name}`, `添加 ${value().name}`))}</Text>
         <If when={selected()}>{row => <View class="flex-row flex-wrap items-center gap-2">
           <Text class="text-sm text-muted-foreground">{row().id}</Text>
-          <If when={row().is_active}><ProviderBadge text={label("Default", "默认")} /></If>
-          <If when={row().verified}><ProviderBadge text={label("Verified", "已验证")} /></If>
+          <ProviderBadge label={row().is_active ? label("Default", "默认") : undefined} />
+          <ProviderBadge label={row().verified ? label("Verified", "已验证") : undefined} verified />
         </View>}</If>
       </View>
       <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">

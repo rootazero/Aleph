@@ -14,28 +14,15 @@
 use serde_json::json;
 use tracing::{error, info};
 
+use crate::config::reload_impact::ReloadImpact;
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
-#[cfg(test)]
-use crate::memory::rerank::RerankProviderType;
-use crate::memory::rerank::{self, RerankConfig};
+use crate::memory::rerank::provider::{provider_name, vault_key};
+use crate::memory::rerank::{self, RerankConfig, RerankProviderType};
 use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
-
-/// Build vault key for a rerank provider (consistent with other modules: prefix:name)
-fn vault_key(provider_name: &str) -> String {
-    format!("rerank:{provider_name}")
-}
-
-/// Get provider name as lowercase string
-fn provider_name(provider: &rerank::RerankProviderType) -> String {
-    serde_json::to_value(provider)
-        .ok()
-        .and_then(|v| v.as_str().map(String::from))
-        .unwrap_or_else(|| "jina".to_string())
-}
 
 /// Resolve API key from vault for a rerank provider
 fn resolve_api_key(provider_name: &str, vault: &SharedTokenManager) -> Option<String> {
@@ -109,6 +96,7 @@ pub async fn handle_update(
         None => return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing params"),
     };
 
+    let sets_custom_name = params.get("custom_name").is_some();
     let mut rerank_config: RerankConfig = match serde_json::from_value(params) {
         Ok(c) => c,
         Err(e) => {
@@ -121,9 +109,19 @@ pub async fn handle_update(
     };
 
     let name = provider_name(&rerank_config.provider);
-    {
+    let reload_impact = {
         let mut cfg = config.write().await;
         let mut previous = cfg.memory.rerank.clone();
+        if rerank_config.provider == RerankProviderType::Vllm {
+            if !sets_custom_name && previous.provider == RerankProviderType::Vllm {
+                rerank_config.custom_name = previous.custom_name.clone();
+            }
+        } else {
+            rerank_config.custom_name = None;
+        }
+        if let Some(custom_name) = &mut rerank_config.custom_name {
+            *custom_name = custom_name.trim().to_owned();
+        }
         previous.api_key = effective_api_key(&previous, &vault);
         let submitted_api_key = rerank_config.api_key.trim();
         let mut next_identity = rerank_config.clone();
@@ -140,8 +138,11 @@ pub async fn handle_update(
             }
         }
         rerank_config.api_key = String::new();
-        rerank_config.verified =
-            previous.verified && same_connection_identity(&previous, &next_identity);
+        let same_connection = same_connection_identity(&previous, &next_identity);
+        rerank_config.verified = previous.verified && same_connection;
+        let runtime_changed = !same_connection
+            || previous.enabled != rerank_config.enabled
+            || previous.rerank_weight != rerank_config.rerank_weight;
         let mut candidate = cfg.clone();
         candidate.memory.rerank = rerank_config;
 
@@ -153,7 +154,11 @@ pub async fn handle_update(
             );
         }
         *cfg = candidate;
-    }
+        runtime_changed.then(|| {
+            let impact = ReloadImpact::classify("memory.rerank");
+            impact.wire(impact.user_hint_zh())
+        })
+    };
 
     // Broadcast event
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
@@ -164,7 +169,10 @@ pub async fn handle_update(
     let _ = event_bus.publish_gateway_event(&event);
 
     info!("Rerank config updated via RPC");
-    JsonRpcResponse::success(request.id, json!({ "success": true }))
+    JsonRpcResponse::success(
+        request.id,
+        json!({ "success": true, "reload_impact": reload_impact }),
+    )
 }
 
 /// Handle `rerank_config.test` request
@@ -435,7 +443,7 @@ mod tests {
         tokio::sync::oneshot::Sender<()>,
         tokio::task::JoinHandle<()>,
     ) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -445,9 +453,26 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.expect("accept rerank probe");
-            let mut request = vec![0_u8; 8192];
-            let read = socket.read(&mut request).await.expect("read rerank probe");
-            assert!(read > 0, "rerank probe sent an empty request");
+            let mut request = BufReader::new(&mut socket);
+            let mut line = String::new();
+            let mut bearer = None;
+            loop {
+                line.clear();
+                let size = request
+                    .read_line(&mut line)
+                    .await
+                    .expect("read rerank probe headers");
+                assert!(size > 0, "rerank probe ended before sending all headers");
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("authorization") {
+                        bearer = Some(value.trim().to_owned());
+                    }
+                }
+            }
+            assert_eq!(bearer.as_deref(), Some("Bearer initial-key"));
             let _ = request_tx.send(());
             let _ = release_rx.await;
             let body = r#"{"results":[{"index":0,"relevance_score":1.0}]}"#;
@@ -591,11 +616,18 @@ mod tests {
         // the existing Vault credential and preserves verification.
         let mut params = rerank_test_params("http://127.0.0.1:18080");
         params["rerank_weight"] = json!(0.9);
+        params["custom_name"] = json!("  Local reranker  ");
         let update = JsonRpcRequest::with_id("rerank_config.update", Some(params), json!(1));
         let response =
             handle_update(update, config.clone(), event_bus.clone(), vault.clone()).await;
         assert!(response.is_success(), "update failed: {:?}", response.error);
+        assert_eq!(response.result.unwrap()["reload_impact"]["kind"], "restart");
         assert!(config.read().await.memory.rerank.verified);
+        let saved = Config::load_from_file(home.path().join("config.toml")).unwrap();
+        assert_eq!(
+            saved.memory.rerank.custom_name.as_deref(),
+            Some("Local reranker")
+        );
 
         for (field, value) in [
             ("api_base", json!("http://127.0.0.1:18081")),
@@ -622,7 +654,21 @@ mod tests {
                 !config.read().await.memory.rerank.verified,
                 "{field} must invalidate verification"
             );
+            assert_eq!(
+                config.read().await.memory.rerank.custom_name.as_deref(),
+                Some("Local reranker")
+            );
         }
+
+        let mut params = rerank_test_params("http://127.0.0.1:18081");
+        params["custom_name"] = serde_json::Value::Null;
+        let update = JsonRpcRequest::with_id("rerank_config.update", Some(params), json!(1));
+        assert!(handle_update(update, config.clone(), event_bus, vault)
+            .await
+            .is_success());
+        assert_eq!(config.read().await.memory.rerank.custom_name, None);
+        let saved = Config::load_from_file(home.path().join("config.toml")).unwrap();
+        assert_eq!(saved.memory.rerank.custom_name, None);
 
         match previous_home {
             // SAFETY: restoring the prior value while ALEPH_HOME_TEST_GUARD is held.

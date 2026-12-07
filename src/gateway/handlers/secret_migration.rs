@@ -238,8 +238,10 @@ fn migrate_rerank(cfg: &mut Config, vault: &SharedTokenManager) -> usize {
     if rerank.api_key.is_empty() {
         return 0;
     }
-    let provider_name = format!("{:?}", rerank.provider).to_lowercase();
-    let vault_key = format!("rerank:{provider_name}");
+    use crate::memory::rerank::provider::{provider_name, vault_key};
+
+    let provider_name = provider_name(&rerank.provider);
+    let vault_key = vault_key(&provider_name);
     match vault.store_secret(&vault_key, &rerank.api_key) {
         Ok(_) => {
             tracing::info!(provider = %provider_name, "Migrated rerank api_key to vault");

@@ -1,6 +1,6 @@
 //! vLLM-compatible reranking provider
 //!
-//! No authentication header. Same body format as Jina.
+//! Authentication is optional. A configured API key is sent as a bearer token.
 //! API format: `{model, query, documents, top_n}` → `results[].{index, relevance_score}`
 
 use async_trait::async_trait;
@@ -132,11 +132,14 @@ impl RerankProvider for VllmRerankProvider {
             top_n,
         };
 
-        // vLLM does not require authentication headers
-        let resp = self
-            .client
-            .post(self.api_url())
-            .json(&body)
+        let request = self.client.post(self.api_url()).json(&body);
+        let token = self.config.api_key.trim();
+        let request = if token.is_empty() {
+            request
+        } else {
+            request.bearer_auth(token)
+        };
+        let resp = request
             .send()
             .await
             .map_err(|e| AlephError::network(format!("vLLM rerank request failed: {e}")))?;
