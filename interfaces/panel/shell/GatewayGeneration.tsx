@@ -39,9 +39,12 @@ const sameItems = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((item, index) => item === right[index]);
 
 function speechEndpoint(type: string, endpoint: string) {
-  // The OpenAI-compatible voice adapter completes bases the same way as the Core URL resolver.
-  if (!["openai_tts", "tts", "local"].includes(type.trim().toLowerCase())) return null;
-  const base = endpoint.trim().replace(/\/+$/, "");
+  const adapter = type.trim().toLowerCase();
+  const configured = endpoint.trim();
+  if (adapter === "local") return `${(configured || "http://127.0.0.1:8000/v1").replace(/\/+$/, "")}/audio/speech`;
+  // The OpenAI TTS adapter completes bases with the Core URL resolver.
+  if (adapter !== "openai_tts" && adapter !== "tts") return null;
+  const base = (configured || "https://api.openai.com").replace(/\/+$/, "");
   if (!/^https?:\/\/[^/]+/.test(base)) return null;
   const address = base.replace(/^https?:\/\//, "");
   if (address.endsWith("/v1")) return `${base.slice(0, -3)}/v1/audio/speech`;
@@ -137,13 +140,13 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   function storedConnection(current: Draft) {
     const stored = current.row?.config;
     return !!stored && !current.key.trim() && current.type.trim() === stored.provider_type &&
-      optional(current.endpoint) === (stored.base_url ?? null);
+      optional(current.endpoint) === (stored.base_url ?? null) && sameItems(modelNames(current.models), stored.models);
   }
 
   function hasStoredVoiceSource(current: Draft) {
     const stored = current.row?.config;
     return modality() === "speech" && !!stored && storedConnection(current) &&
-      optional(current.voicesEndpoint) === (stored.voices_url ?? null) && sameItems(modelNames(current.models), stored.models);
+      optional(current.voicesEndpoint) === (stored.voices_url ?? null);
   }
 
   function clearVoices() {

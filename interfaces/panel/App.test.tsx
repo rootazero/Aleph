@@ -2082,7 +2082,7 @@ test("generation settings keep modality defaults and stored fields", async () =>
   const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
     config: { provider_type: "openai_tts", base_url: "https://speech.test/v1", models: ["voice-1"], enabled: true,
       capabilities: ["speech", "audio"], verified: true, timeout_seconds: 700,
-      defaults: { voice: "alloy", speed: 1, language: "en", format: "wav", custom_option: 2 } } };
+      defaults: { voice: "alloy", speed: 1, language: "en", format: "wav", quality: "high" } } };
   let active = "Cloud transcription";
   const transcribers = ["Cloud transcription", "Local transcription"];
   const rows = () => [speech, ...transcribers.map((name) => ({ name, generation_type: "transcription",
@@ -2149,7 +2149,7 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.waitFor("Generation provider saved.");
   expect((savedSpeech as { capabilities: string[] }).capabilities).toEqual(["speech", "audio"]);
   expect((savedSpeech as { timeout_seconds: number }).timeout_seconds).toBe(700);
-  expect((savedSpeech as { defaults: unknown }).defaults).toEqual({ voice: "new-voice", speed: 1, language: "en", format: "wav", custom_option: 2 });
+  expect((savedSpeech as { defaults: unknown }).defaults).toEqual({ voice: "new-voice", speed: 1, language: "en", format: "wav", quality: "high" });
   expect(Object.hasOwn(savedSpeech as object, "api_key")).toBe(false);
   await app.press("Automatic generation timeout");
   await app.press("label:Speech output format");
@@ -2188,16 +2188,28 @@ test("generation probes isolate draft credentials and update failed saved verifi
   expect(app.shows("Discard unsaved changes?")).toBe(false);
   await app.press("label:Image");
   await app.press("label:Fixture");
-  await app.clear("label:Generation API base URL");
-  await app.type("label:Generation API base URL", "https://draft.test/v1");
+  saved.config.verified = true;
+  await app.clear("label:Generation models");
+  await app.type("label:Generation models", "different-model");
   await app.press("Test generation connection");
   await app.waitFor("Enter an API key to test this draft connection.");
   expect(probes.length).toBe(1);
   await app.type("label:Generation API key", "fixture-draft-key");
   await app.press("Test generation connection");
   await app.waitFor("Generation connection test succeeded.");
-  expect(probes[1]).toEqual({ provider_type: "openai", base_url: "https://draft.test/v1", api_key: "fixture-draft-key" });
-  expect(saved.config.verified).toBe(false);
+  expect(probes[1]).toEqual({ provider_type: "openai", base_url: "https://saved.test/v1", api_key: "fixture-draft-key" });
+  expect(saved.config.verified).toBe(true);
+  await app.clear("label:Generation API key");
+  await app.clear("label:Generation API base URL");
+  await app.type("label:Generation API base URL", "https://draft.test/v1");
+  await app.press("Test generation connection");
+  await app.waitFor("Enter an API key to test this draft connection.");
+  expect(probes.length).toBe(2);
+  await app.type("label:Generation API key", "fixture-draft-key");
+  await app.press("Test generation connection");
+  await app.waitFor("Generation connection test succeeded.");
+  expect(probes[2]).toEqual({ provider_type: "openai", base_url: "https://draft.test/v1", api_key: "fixture-draft-key" });
+  expect(saved.config.verified).toBe(true);
   await app.press("label:Video");
   await app.waitFor("Discard unsaved changes?");
 });
