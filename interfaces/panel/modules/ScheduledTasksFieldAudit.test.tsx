@@ -9,7 +9,7 @@ const OVERVIEW_LAYOUT = JSON.stringify({
 });
 
 function gateway(answers: Record<string, (params: unknown) => unknown> = {}) {
-  const methods = {
+  const methods: Record<string, (params: unknown) => unknown> = {
     health: () => ({ status: "healthy" }),
     "general_config.get": () => ({ language: null }),
     "sessions.list": () => ({ sessions: [], count: 0 }),
@@ -24,7 +24,7 @@ function gateway(answers: Record<string, (params: unknown) => unknown> = {}) {
     "aleph.navigate": () => ({ result: null }),
     "aleph.pair": () => ({ result: null }),
     "aleph.rpc": async (call: { method: string; params: unknown }) => {
-      const answer = methods[call.method as keyof typeof methods];
+      const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       return { result: await answer(call.params) };
     },

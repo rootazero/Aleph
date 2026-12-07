@@ -86,7 +86,7 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
   const sessionsHidden = signal(false);
   let selectionRevision = 0;
   let disposed = false;
-  let readingSlots = false;
+  let slotRefresh: Promise<void> | null = null;
   let slotsDirty = false;
   const current = () => !disposed && sdk.active();
 
@@ -152,13 +152,13 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
     }
   }
 
-  async function refreshSlots() {
+  function refreshSlots() {
     if (!current()) return;
-    if (readingSlots) {
-      slotsDirty = true;
-      return;
-    }
-    readingSlots = true;
+    slotsDirty = true;
+    return slotRefresh ??= readSlots();
+  }
+
+  async function readSlots() {
     try {
       do {
         slotsDirty = false;
@@ -169,7 +169,7 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
         runError.set(metrics === null);
       } while (slotsDirty);
     } finally {
-      readingSlots = false;
+      slotRefresh = null;
     }
   }
 
