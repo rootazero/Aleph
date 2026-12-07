@@ -1771,22 +1771,22 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.press("label:Settings");
   const overviewReads = rpcCalls(app, "providers.list");
   await app.press("label:Settings page: Model providers");
-  await app.waitFor("label:Primary provider · Default");
-  await app.press("Secondary provider");
-  await app.waitFor("API key configured");
-  await app.press("Set default provider");
+  await app.waitFor("label:Primary provider · Default · Verified");
+  await app.press("label:Secondary provider · Verified");
+  await app.waitFor("A key is on file.");
+  await app.press("Set Default");
   await app.waitFor("Default provider saved.");
   expect(rpcParams(app, "providers.setDefault")).toEqual([{ name: "Secondary provider" }]);
   expect(rpcCalls(app, "providers.list") - overviewReads).toBe(2);
   expect(rpcCalls(app, "providers.get")).toBe(2);
   await app.press("Back to model providers");
-  await app.waitFor("label:Secondary provider · Default");
+  await app.waitFor("label:Secondary provider · Default · Verified");
 });
 
 test("settings providers confirms CRUD and preserves a masked secret", async () => {
   const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
     models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number;
-    top_p: number; top_k: number; model_defs: { id: string; compat: { vendor_behavior_profile: string } }[] }>();
+    top_p: number; top_k?: number; model_defs: { id: string; max_output_tokens?: number; compat: { vendor_behavior_profile: string } }[] }>();
   const calls: { method: string; params: unknown }[] = [];
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [...current.values()] }),
@@ -1804,10 +1804,12 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
     },
     "providers.update": (params) => {
       calls.push({ method: "providers.update", params });
-      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string; top_p: number } };
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string;
+        top_p: number; clear_sampling?: string[]; model_defs?: NonNullable<ReturnType<typeof current.get>>["model_defs"] } };
       const prior = current.get(name)!;
       current.set(name, { ...prior, enabled: config.enabled, models: config.models, top_p: config.top_p,
-        has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
+        top_k: config.clear_sampling?.includes("top_k") ? undefined : prior.top_k,
+        model_defs: config.model_defs ?? prior.model_defs, has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
       return { ok: true };
     },
     "providers.delete": (params) => {
@@ -1824,11 +1826,10 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Model providers");
-  await app.waitFor("CONFIGURED PROVIDERS");
-  await app.press("Add model provider");
-  await app.press("Browse provider presets");
+  await app.waitFor("No configured providers.");
   await app.type("label:Filter provider presets", "source-alias");
-  await app.press("Fixture preset");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Setup Fixture preset");
   expect(rpcCalls(app, "providers.create")).toBe(0);
   expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
   await app.press("label:Choose provider protocol");
@@ -1838,14 +1839,30 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.waitFor("Model provider saved.");
   expect(current.get("custom")?.has_api_key).toBe(true);
   expect(current.get("custom")?.provider_type).toBe("openai-responses");
-  await app.press("Edit model provider");
   expect(app.value("label:Provider API key")).toBe("");
+  await app.press("label:Remove model-v1");
+  await app.type("label:Provider models", "model-v2");
+  await app.press("Add model");
+  await app.type("label:Provider models", "model-v1");
+  await app.press("Add model");
+  await app.press("label:Move model-v1 up");
+  await app.press("label:Move model-v1 down");
+  await app.type("label:Provider models", "uncommitted-model");
+  await app.press("label:Back to model providers");
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  expect(app.value("label:Provider models")).toBe("uncommitted-model");
   await app.clear("label:Provider models");
-  await app.type("label:Provider models", "model-v2, model-v1");
-  await app.press("Advanced provider settings");
   expect(app.value("label:Top P")).toBe("0.75");
   await app.clear("label:Top P");
   await app.type("label:Top P", "0.8");
+  await app.clear("label:Top K");
+  await app.type("label:Max Output Tokens", "0");
+  await app.press("Save model provider");
+  await app.waitFor("Invalid Max Output Tokens in model override.");
+  expect(rpcCalls(app, "providers.update")).toBe(0);
+  await app.clear("label:Max Output Tokens");
+  await app.type("label:Max Output Tokens", "16000");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
   const update = calls.find((call) => call.method === "providers.update")!.params as { config: Record<string, unknown> };
@@ -1854,18 +1871,60 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   expect(update.config.timeout_seconds).toBe(42);
   expect(update.config.max_tokens).toBe(400);
   expect(update.config.top_p).toBe(0.8);
-  expect(update.config.top_k).toBe(20);
+  expect(update.config.top_k).toBeUndefined();
+  expect(update.config.clear_sampling).toEqual(["top_k"]);
+  expect(current.get("custom")?.top_k).toBeUndefined();
   expect(update.config.models).toEqual(["model-v2", "model-v1"]);
-  expect(current.get("custom")?.model_defs[0].compat.vendor_behavior_profile).toBe("vendor-fixture");
+  expect(current.get("custom")?.model_defs[0]).toEqual({
+    id: "model-v1", max_output_tokens: 16000, compat: { vendor_behavior_profile: "vendor-fixture" },
+  });
   expect(current.get("custom")?.has_api_key).toBe(true);
-  await app.press("Test model provider connection");
-  await app.waitFor("Connection test succeeded.");
+  await app.press("Test Connection");
+  await app.waitFor("Connection successful");
   await app.press("Refresh provider model catalog");
-  await app.waitFor("Discovered models · model-v3");
-  await app.press("Delete model provider");
+  await app.waitFor("Provider model catalog refreshed.");
+  expect(app.shows("model-v3")).toBe(true);
+  await app.press("Delete");
   await app.press("Confirm provider deletion");
   await app.waitFor("Model provider deleted.");
   expect(current.has("custom")).toBe(false);
+});
+
+test("settings providers reloads subscription state and keeps the saved model order", async () => {
+  let connected = false;
+  let models = ["codex-a", "codex-b"];
+  const account = () => ({ name: "openai-codex", provider_type: "codex", models, timeout_seconds: 42,
+    enabled: true, verified: connected, has_api_key: false, is_default: false });
+  const app = await openPanel({ host: { handlers: gateway({
+    "providers.catalog": () => ({ items: [{ id: "codex", display_name: "Codex subscription", protocol: "codex",
+      auth_kind: "oauth", aliases: ["openai-codex"], default_model: "codex-a", base_url: "", discoverable: false }] }),
+    "providers.list": () => ({ providers: connected ? [account()] : [] }),
+    "providers.get": () => ({ provider: account() }),
+    "providers.oauthStatus": () => ({ connected, expires_in_seconds: connected ? 3900 : undefined }),
+    "providers.oauthLogin": () => { connected = true; return { ok: true }; },
+    "providers.oauthLogout": () => { connected = false; return { ok: true }; },
+    "providers.update": (params) => {
+      models = (params as { config: { models: string[] } }).config.models;
+      return { ok: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Model providers");
+  await app.waitFor("label:Codex subscription");
+  await app.press("label:Codex subscription");
+  await app.waitFor("Not connected");
+  await app.press("Login with ChatGPT");
+  await app.waitFor("Expires in 1h 5m");
+  expect(rpcParams(app, "providers.oauthLogin")).toEqual([{ provider: "codex" }]);
+  expect(app.shows("label:Provider API key")).toBe(false);
+  expect(app.shows("Refresh provider model catalog")).toBe(false);
+  await app.press("label:Move codex-b up");
+  await app.press("Save model provider");
+  await app.waitFor("Model provider saved.");
+  expect(models).toEqual(["codex-b", "codex-a"]);
+  await app.press("Logout");
+  await app.waitFor("Not connected");
+  expect(rpcParams(app, "providers.oauthLogout")).toEqual([{ provider: "codex" }]);
 });
 
 test("generation settings keep modality defaults and stored fields", async () => {
@@ -4268,8 +4327,7 @@ test("model settings narrow detail preserves its route and dirty input", async (
     "aleph.initialRoute": () => ({ settings: "providers" }),
     "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
   } } });
-  await app.press("fixture · Default");
-  await app.press("Edit model provider");
+  await app.press("label:fixture · Default · Verified");
   await app.clear("label:Provider base URL");
   await app.type("label:Provider base URL", "https://draft.test/v1");
   await app.press("Back to model providers");
@@ -4282,12 +4340,12 @@ test("model settings narrow detail preserves its route and dirty input", async (
   expect(app.shows("Refresh model providers")).toBe(false);
   await app.press("Back to model providers");
   await app.press("Discard changes");
-  await app.waitFor("fixture · Default");
+  await app.waitFor("label:fixture · Default · Verified");
   expect(app.shows("label:Provider base URL")).toBe(false);
   expect(navigations).toEqual([]);
   await app.host.send("aleph.route.changed", { settings: "appearance" });
   await app.waitFor("Appearance");
-  expect(app.shows("fixture · Default")).toBe(false);
+  expect(app.shows("label:fixture · Default · Verified")).toBe(false);
 });
 
 test("Web built-in commands show metadata and save a revision-bound switch", async () => {

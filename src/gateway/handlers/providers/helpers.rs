@@ -6,7 +6,7 @@ use crate::gateway::security::SharedTokenManager;
 use crate::providers::presets::get_merged_preset;
 
 use aleph_protocol::providers::{
-    CostTierJson, ModelCompatJson, ModelCostJson, ModelDefJson, ModelInputJson,
+    CostTierJson, ModelCompatJson, ModelCostJson, ModelDefJson, ModelInputJson, SamplingParameter,
     ThinkingLevelMapJson,
 };
 
@@ -243,12 +243,12 @@ pub(super) fn build_provider_config_for_persistence(
     cfg.max_tokens = params.max_tokens;
     cfg.context_window = params.context_window;
     cfg.temperature = params.temperature;
-    // An absent sampling value preserves the stored value for older clients.
-    if let Some(v) = params.top_p {
-        cfg.top_p = Some(v);
+    // Older clients preserve sampling values by omitting both fields.
+    if params.top_p.is_some() || params.clear_sampling.contains(&SamplingParameter::TopP) {
+        cfg.top_p = params.top_p;
     }
-    if let Some(v) = params.top_k {
-        cfg.top_k = Some(v);
+    if params.top_k.is_some() || params.clear_sampling.contains(&SamplingParameter::TopK) {
+        cfg.top_k = params.top_k;
     }
     // New provider-level knobs (added for feat/per-model-params-core). Each is
     // guarded by `is_some()` so an absent DTO field preserves the prior value

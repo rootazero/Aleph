@@ -1,6 +1,8 @@
-import { Scroll, Text, View, type JSX } from "nsh";
-import { Button } from "nsh/base";
+import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { Button, type InputProps } from "nsh/base";
+import { ListFilter } from "./ListFilter";
 import { PANEL_CONTENT, PANEL_CONTROL, PANEL_FIELD, PANEL_HEADING, PANEL_NAVIGATION } from "./panelLook";
+import { SettingsButton, SettingsInput } from "./SettingsControls";
 
 export const modelSettingsInput = `${PANEL_FIELD} disabled:opacity-40`;
 export const modelSettingsButton = PANEL_CONTROL;
@@ -69,29 +71,99 @@ export function ProviderDirectoryRow(props: {
   color?: string;
   mark?: string;
   badge?: string;
+  defaultBadge?: string;
+  verifiedBadge?: string;
+  chevron?: boolean;
   selected?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
-  return <Button accessibilityLabel={props.badge ? `${props.title} · ${props.badge}` : props.title}
+  return <Button accessibilityLabel={[props.title, props.defaultBadge, props.verifiedBadge, props.badge].filter(Boolean).join(" · ")}
     accessibilityState={{ selected: props.selected ?? false }} disabled={props.disabled} onPress={props.onPress}
-    class={`w-full justify-start rounded-(--radius) border p-3 ${props.selected ? "border-primary bg-sidebar-accent" : "border-border bg-card"}`}>
+    class={`w-full justify-start rounded-(--radius) border p-3 focus-visible:border-ring ${props.selected ? "border-primary bg-sidebar-accent" : "border-border bg-card hover:bg-muted"}`}>
     <View class="min-w-0 flex-1 flex-row items-center gap-3">
-      <View class="size-8 shrink-0 items-center justify-center rounded-(--radius) bg-secondary"
+      <View class="relative size-8 shrink-0 items-center justify-center rounded-(--radius) bg-secondary"
         style={{ backgroundColor: props.color || undefined }}>
         <Text class={props.color ? "text-sm font-semibold text-white" : "text-sm font-semibold text-secondary-foreground"}>
           {props.mark || props.title.slice(0, 1).toUpperCase()}
         </Text>
+        <If when={props.verifiedBadge}>
+          <View class="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-card bg-emerald-600" accessibilityElementsHidden />
+        </If>
       </View>
       <View class="min-w-0 flex-1 gap-1">
-        <Text class="text-sm font-medium text-foreground">{props.title}</Text>
-        <If when={props.subtitle}><Text class="text-xs text-muted-foreground">{props.subtitle}</Text></If>
+        <View class="flex-row flex-wrap items-center gap-1.5">
+          <Text class="min-w-0 truncate text-sm font-medium text-foreground">{props.title}</Text>
+          <If when={props.defaultBadge}><ProviderStatusBadge label={props.defaultBadge!} tone="primary" /></If>
+          <If when={props.verifiedBadge}><ProviderStatusBadge label={props.verifiedBadge!} tone="success" /></If>
+          <If when={props.badge}><ProviderStatusBadge label={props.badge!} tone="neutral" /></If>
+        </View>
+        <If when={props.subtitle}><Text class="truncate text-xs text-muted-foreground">{props.subtitle}</Text></If>
       </View>
-      <If when={props.badge}>
-        <Text class="rounded-full bg-secondary px-2 py-1 text-xs text-secondary-foreground">{props.badge}</Text>
-      </If>
+      <If when={props.chevron}><Text class="shrink-0 text-muted-foreground" accessibilityElementsHidden>›</Text></If>
     </View>
   </Button>;
+}
+
+function ProviderStatusBadge(props: { label: string; tone: "primary" | "success" | "neutral" }) {
+  const colors = () => ({ primary: "bg-primary/10 text-primary", success: "bg-emerald-500/15 text-foreground",
+    neutral: "bg-secondary text-secondary-foreground" })[props.tone];
+  return <Text class={`shrink-0 rounded-full px-2 py-0.5 text-xs ${colors()}`}>{props.label}</Text>;
+}
+
+export function ModelSettingsField(props: Pick<InputProps, "value" | "placeholder" | "disabled" | "masked" | "onChange" | "onSubmit"> & {
+  title: string;
+  accessibilityLabel?: string;
+  children?: JSX.Element;
+}) {
+  return <View class="min-w-0 gap-1">
+    <Text class="text-sm font-medium text-foreground">{props.title}</Text>
+    <SettingsInput accessibilityLabel={props.accessibilityLabel ?? props.title} value={props.value}
+      placeholder={props.placeholder} disabled={props.disabled} masked={props.masked}
+      onChange={props.onChange} onSubmit={props.onSubmit} />
+    {props.children}
+  </View>;
+}
+
+export function ProviderPresetPicker<Entry extends object>(props: {
+  expanded: boolean;
+  disabled?: boolean;
+  title: string;
+  filterLabel: string;
+  emptyLabel: string;
+  offer: (query: string) => readonly Entry[];
+  identify: (entry: Entry) => string;
+  select: (entry: Entry) => void;
+  render: (entry: () => Entry, select: () => void, highlighted: () => boolean) => JSX.Element;
+  toggle: () => void;
+}) {
+  return <View class="gap-2">
+    <SettingsButton label={props.title} disabled={props.disabled} onPress={props.toggle} />
+    <If when={props.expanded}>{() => {
+      const query = signal("");
+      const highlighted = signal(0);
+      const rows = computed(() => props.offer(query()));
+      const currentIndex = () => Math.min(highlighted(), Math.max(rows().length - 1, 0));
+      const refs = new WeakMap<Entry, ViewRef>();
+      const choose = (row: Entry) => { if (!props.disabled) props.select(row); };
+      return <View class="gap-2">
+        <ListFilter label={props.filterLabel} value={query}
+          onChange={(value) => { query.set(value); highlighted.set(0); }}
+          onEscape={() => { if (!props.disabled) props.toggle(); }}
+          onMove={(offset) => {
+            const index = Math.max(0, Math.min(currentIndex() + offset, rows().length - 1));
+            highlighted.set(index);
+            const row = rows()[index];
+            if (row) refs.get(row)?.reveal({ vertical: "nearest", animated: false });
+          }}
+          onSubmit={() => { const row = rows()[currentIndex()]; if (row !== undefined) choose(row); }} />
+        <If when={!rows().length}><Text class="text-sm text-muted-foreground">{props.emptyLabel}</Text></If>
+        <Each of={rows()} key={props.identify}>{(row, index) => <View ref={(ref) => refs.set(row(), ref)}>
+          {props.render(row, () => choose(row()), () => index() === currentIndex())}
+        </View>}</Each>
+      </View>;
+    }}</If>
+  </View>;
 }
 
 export function ProviderSectionTitle(props: { children: JSX.Element }) {
