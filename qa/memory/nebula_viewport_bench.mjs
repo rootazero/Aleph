@@ -3,10 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
-const baseline = "673504549d2d49912beb8cf693c05491c3e692bc";
+const { values } = parseArgs({ options: { baseline: { type: "string", default: "673504549d2d49912beb8cf693c05491c3e692bc" } } });
 const source = "interfaces/panel/modules/nebulaViewport.ts";
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const baseline = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", `${values.baseline}^{commit}`], { cwd: root, encoding: "utf8" }).trim();
 const candidate = await import(pathToFileURL(join(root, source)).href);
 const temp = mkdtempSync(join(tmpdir(), "nebula-viewport-"));
 const width = 1000;
@@ -61,7 +63,7 @@ try {
   const sizes = [100, 500].map((nodes) => {
     const graph = fixture(nodes);
     const runs = {
-      baseline: { render: buildFrame(reference, graph, false), durations: [], edgeTotal: 0, nodeTotal: 0 },
+      baseline: { render: buildFrame(reference, graph, typeof reference.projectScene === "function"), durations: [], edgeTotal: 0, nodeTotal: 0 },
       candidate: { render: buildFrame(candidate, graph, true), durations: [], edgeTotal: 0, nodeTotal: 0 },
     };
     let clockStepMs = Infinity;

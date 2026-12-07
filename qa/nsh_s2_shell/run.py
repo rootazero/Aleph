@@ -8,7 +8,7 @@ the Gateway, the shell and the browser all run against a temporary root.
 
 import argparse
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import hashlib
 import json
 import os
@@ -164,7 +164,7 @@ def seed_nebula(aleph, dense):
 def seed_session_history(aleph, *, index, with_preview=False):
     rows = [(f'agent:main:main:s{100 + number}', number) for number in range(22)]
     if index:
-        with sqlite3.connect(aleph / 'metadata.db') as db:
+        with closing(sqlite3.connect(aleph / 'metadata.db')) as db, db:
             db.executemany('''INSERT INTO sessions
                 (session_id, agent_id, started_at, transcript_path, tool_outputs_path,
                  message_count, tool_call_count, compression_status, created_at, updated_at)
@@ -237,7 +237,7 @@ def seed_panel_filter_sessions(aleph, count):
 def seed_raw_memory(aleph):
     rows = [('main__u-owner', f'Owner raw record {index:02d}', index) for index in range(21)]
     rows += [('main', 'Organization raw fixture', 21), ('main__u-s5-foreign', 'Foreign raw fixture', 22)]
-    with sqlite3.connect(aleph / 'metadata.db') as db:
+    with closing(sqlite3.connect(aleph / 'metadata.db')) as db, db:
         for partition, body, index in rows:
             record_id = f's5-raw-{index:02d}'
             file_id = f'81465d04-df46-46dc-9cd2-{index:012d}'
@@ -288,7 +288,7 @@ def seed_write_decisions(aleph):
         ('s5-decision-rejected', 'main__u-owner', 'add', 'over_budget', 'S5 refused preference', 1700000101),
         ('s5-decision-foreign', 'main__u-s5-foreign', 'add', 'written', 'S5 foreign preference', 1700000102),
     ]
-    with sqlite3.connect(aleph / 'metadata.db') as db:
+    with closing(sqlite3.connect(aleph / 'metadata.db')) as db, db:
         db.executemany('''INSERT INTO memory_write_decisions
             (id, agent_id, action, reason, subject, created_at) VALUES (?, ?, ?, ?, ?, ?)''', rows)
 
@@ -300,7 +300,7 @@ def seed_curated_memory(aleph):
     ):
         agent = aleph / 'agents' / partition
         agent.mkdir(parents=True, exist_ok=True)
-        (agent / 'MEMORY.md').write_text(body, encoding='utf-8')
+        (agent / 'MEMORY.md').write_text(body, encoding='utf-8', newline='\n')
 
 
 def seed_project_directory(aleph, with_workspace):
@@ -860,7 +860,8 @@ verified = true'''), encoding='utf-8')
             proxy = None
             try:
                 if desktop is None:
-                    gateway.start('memory.sock' if args.memory_raw and sys.platform == 'darwin' else None)
+                    gateway.start('memory.sock' if args.memory_raw and sys.platform == 'darwin' else None,
+                                  graceful_shutdown=os.name == 'nt')
                     report['desktop'] = 'not run (web-only)'
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view,
