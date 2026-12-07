@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
-import { PANEL_CARD, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_FIELD } from "../shell/panelLook";
+import { Dialog } from "nsh/base";
+import { PanelAction, PanelInput, PANEL_CARD, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import type { PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
@@ -76,7 +76,7 @@ function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClos
       <If when={loading()}><Text class="text-muted-foreground">{t("Loading templates…", "正在加载模板…")}</Text></If>
       <If when={loadFailed()}>
         <Text class="text-destructive">{t("Unable to load team templates.", "无法读取团队模板。")}</Text>
-        <Button onPress={() => void load()}><Text>{t("Retry templates", "重试读取模板")}</Text></Button>
+        <PanelAction onPress={() => void load()}><Text>{t("Retry templates", "重试读取模板")}</Text></PanelAction>
       </If>
       <If when={!loading() && !loadFailed() && !templates().length}>
         <Text class="text-muted-foreground">{t("No team templates", "暂无团队模板")}</Text>
@@ -89,16 +89,16 @@ function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClos
         <Text class="text-sm text-muted-foreground">{t(`Lead ${entry().leader_id} · ${entry().member_count} members · ${entry().task_count} tasks`,
           `组长 ${entry().leader_id} · ${entry().member_count} 名成员 · ${entry().task_count} 项任务`)}</Text>
       </View>}</If>
-      <Input class={PANEL_FIELD} accessibilityLabel={t("New team name", "新团队名称")} placeholder={t("Team name", "团队名称")}
+      <PanelInput accessibilityLabel={t("New team name", "新团队名称")} placeholder={t("Team name", "团队名称")}
         value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
-      <Input class={PANEL_FIELD} accessibilityLabel={t("Team goal", "团队目标")} placeholder={picked()?.default_goal || t("Goal (optional)", "目标（可选）")}
+      <PanelInput accessibilityLabel={t("Team goal", "团队目标")} placeholder={picked()?.default_goal || t("Goal (optional)", "目标（可选）")}
         value={goal()} onChange={({ value }) => goal.set(value)} disabled={locked()} multiline />
       <If when={failed()}><Text class="text-destructive">{t("Team creation could not be confirmed.", "无法确认团队已创建。")}</Text></If>
       <View class="flex-row flex-wrap justify-end gap-2">
-        <Button onPress={close} disabled={sending()}><Text>{t("Close", "关闭")}</Text></Button>
-        <Button onPress={() => void create()} disabled={sending() || !picked() || !name().trim()}>
+        <PanelAction onPress={close} disabled={sending()}><Text>{t("Close", "关闭")}</Text></PanelAction>
+        <PanelAction onPress={() => void create()} disabled={sending() || !picked() || !name().trim()}>
           <Text>{failed() ? t("Retry creation", "重试创建") : t("Create team", "创建团队")}</Text>
-        </Button>
+        </PanelAction>
       </View>
     </View>
   </Dialog>;
@@ -163,8 +163,8 @@ export function TeamDirectory(props: {
       <If when={props.teams}><Text class="grow shrink-0 text-sm text-muted-foreground">
         {t(`${activeCount()} active · ${disbandedCount()} disbanded`, `${activeCount()} 个活跃 · ${disbandedCount()} 个已解散`)}
       </Text></If>
-      <Button onPress={() => props.onRefresh()}><Text>{t("Refresh teams", "刷新团队")}</Text></Button>
-      <Button onPress={() => creating.set(true)}><Text>{t("Create from template", "从模板创建")}</Text></Button>
+      <PanelAction onPress={() => props.onRefresh()}><Text>{t("Refresh teams", "刷新团队")}</Text></PanelAction>
+      <PanelAction onPress={() => creating.set(true)}><Text>{t("Create from template", "从模板创建")}</Text></PanelAction>
     </View>
     <Scroll class="min-h-0 flex-1" scrollbar>
       <View class="gap-2">
@@ -173,14 +173,14 @@ export function TeamDirectory(props: {
         <If when={props.teams?.length === 0}><Text class="text-muted-foreground">{t("No teams", "暂无团队")}</Text></If>
         <Each of={props.teams ?? []} key={(team) => team.id}>{(row) => <View class={`${PANEL_CARD} gap-2 p-3`}>
           <View class="flex-row flex-wrap items-center gap-2">
-            <Button class="min-w-0 flex-1 justify-start" accessibilityLabel={t(`Details for ${row().name}`, `${row().name} 的详情`)}
+            <PanelAction class="min-w-0 flex-1 justify-start" accessibilityLabel={t(`Details for ${row().name}`, `${row().name} 的详情`)}
               accessibilityState={{ expanded: props.expandedId === row().id }} onPress={() => props.onToggle(row())}>
               <Text class="truncate font-semibold text-foreground">{row().name}</Text>
-            </Button>
+            </PanelAction>
             <Text class="text-sm text-muted-foreground">{row().status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}</Text>
-            <Button accessibilityLabel={t(`Open team ${row().name}`, `打开团队 ${row().name}`)} onPress={() => props.onOpen(row())}>
+            <PanelAction accessibilityLabel={t(`Open team ${row().name}`, `打开团队 ${row().name}`)} onPress={() => props.onOpen(row())}>
               <Text>{t("Open board", "打开看板")}</Text>
-            </Button>
+            </PanelAction>
           </View>
           <If when={props.expandedId === row().id}>
             <TeamDetails sdk={props.sdk} teamId={row().id} chinese={props.chinese} inline allowDelete

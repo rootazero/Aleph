@@ -728,6 +728,9 @@ def receipt(args):
             # Combined scenarios share the same origin and complete many reads in one window.
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
+        if args.project_chat:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[gateway.rate_limit.auth]\nmax_requests = 60\n')
         if args.nebula == 'normal' or preview_memory:
             seed_curated_memory(aleph)
         if args.project_memory:
@@ -947,6 +950,14 @@ verified = true'''), encoding='utf-8')
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-s5-download-member', 'S5 download reader fixture', 'member', 'active', 1700000000)")
                     download_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-download-member')
+                project_chat_tickets = None
+                if args.project_chat:
+                    users = ('u-s5-room-member', 'u-s5-room-outsider')
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                        db.executemany('INSERT INTO users (user_id, display_name, role, status, created_at) '
+                                       "VALUES (?, ?, 'member', 'active', 1700000000)", [(user, user) for user in users])
+                    project_chat_tickets = dict(zip(('member', 'outsider'),
+                                                    [pairing_ticket(args.server, root, env, user) for user in users]))
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 if args.agent_catalog or preview_usage:
                     seed_agent_teams(aleph)
@@ -1027,6 +1038,7 @@ verified = true'''), encoding='utf-8')
                     } if args.project_board else None,
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
+                    'project_chat_tickets': project_chat_tickets,
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'settled_thoughts_reply': fixture_provider.REPLY if args.settled_thoughts else None,

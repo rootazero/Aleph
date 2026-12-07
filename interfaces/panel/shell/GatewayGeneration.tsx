@@ -1,6 +1,6 @@
 import { signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
-import { AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
+import { AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
 import type { PanelSdk } from "./sdk";
 
 const modalities = {
@@ -392,9 +392,6 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
 }
 
 function GenerationField(props: { label: string; value: string; disabled: boolean; masked: boolean; change: (value: string) => void }) {
-  return <View class="gap-1">
-    <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-    <Input class={modelSettingsInput} accessibilityLabel={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
-      onChange={({ value }) => props.change(value)} />
-  </View>;
+  return <ModelSettingsField title={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
+    onChange={({ value }) => props.change(value)} />;
 }

@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import { Select } from "nsh/base";
-import { PANEL_FIELD, PANEL_POPOVER } from "./panelLook";
+import { panelInputClass, PANEL_POPOVER } from "./panelLook";
 
 export function SettingsSelect(props: {
   label: string;
@@ -13,7 +13,7 @@ export function SettingsSelect(props: {
   const selectedTitle = () => props.items.find(item => item.value === props.value)?.title;
   return <Select accessibilityLabel={props.label} value={props.value} items={props.items} disabled={props.disabled}
     placeholder={props.placeholder} onChange={({ value }) => props.onChange(value)}
-    trigger={<View class={`min-h-8 flex-row items-center justify-between gap-3 hover:bg-accent disabled:opacity-40 ${PANEL_FIELD}`}>
+    trigger={<View class={`flex-row items-center justify-between gap-3 hover:bg-accent ${panelInputClass()}`}>
       <Text class="text-foreground">{selectedTitle() ?? props.placeholder ?? props.label}</Text>
       <View accessibilityElementsHidden={true}><Text class="text-muted-foreground">▾</Text></View>
     </View>}

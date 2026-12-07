@@ -1,7 +1,7 @@
 import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Dialog } from "nsh/base";
 import { PaneFrame } from "../shell/PanelChrome";
-import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
+import { PanelAction, PanelInput, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type ObservationPosition, type PanelSdk } from "../shell/sdk";
 import { TeamBoard } from "./TeamBoard";
@@ -339,14 +339,14 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
         }} />
     </If>
     <If when={!wide() && navigationOpen()}>
-      <Button class="m-2 self-start" onPress={() => navigationOpen.set(false)}>
+      <PanelAction class="m-2 self-start" onPress={() => navigationOpen.set(false)}>
         <Text>{t(`Back to ${teamPageTitle(page(), false)}`, `返回${teamPageTitle(page(), true)}`)}</Text>
-      </Button>
+      </PanelAction>
     </If>
     <If when={wide() || !navigationOpen()}>
       <PaneFrame role="page" class={PANEL_PAGE_BODY} testID="team-workspace-content">
         <View class="shrink-0 flex-row flex-wrap items-center gap-2">
-          <If when={!wide()}><Button testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{t("Team pages", "团队页面")}</Text></Button></If>
+          <If when={!wide()}><PanelAction testID="team-pages-button" onPress={() => navigationOpen.set(true)}><Text>{t("Team pages", "团队页面")}</Text></PanelAction></If>
           <Text class="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">
             {teamPageTitle(page(), props.chinese())}
             {selectedName() && (props.scopedTeam || page() !== "overview" && page() !== "workers") ? ` · ${selectedName()}` : ""}
@@ -375,21 +375,21 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
               <If when={page() === "kanban"}>
                 <If when={creatingTask()} else={<>
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <Button onPress={() => showDetails(row().id)}><Text>{t("Team details", "团队详情")}</Text></Button>
-                    <Button onPress={refreshTasks}><Text>{t("Refresh tasks", "刷新任务")}</Text></Button>
+                    <PanelAction onPress={() => showDetails(row().id)}><Text>{t("Team details", "团队详情")}</Text></PanelAction>
+                    <PanelAction onPress={refreshTasks}><Text>{t("Refresh tasks", "刷新任务")}</Text></PanelAction>
                     <If when={tasks() !== null && row().status !== "disbanded"}>
-                      <Button onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{t("New task", "新建任务")}</Text></Button>
+                      <PanelAction onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{t("New task", "新建任务")}</Text></PanelAction>
                     </If>
                   </View>
                   <If when={taskFailure()}>{(failed) => <View class="flex-row flex-wrap items-center gap-2">
                     <Text class="text-destructive">{t("Task status change could not be confirmed.", "无法确认任务状态已变更。")}</Text>
-                    <Button onPress={() => void writeTask(failed())}><Text>{t("Retry task change", "重试任务变更")}</Text></Button>
+                    <PanelAction onPress={() => void writeTask(failed())}><Text>{t("Retry task change", "重试任务变更")}</Text></PanelAction>
                   </View>}</If>
                   <If when={truncated() || fullMode()}><View class="flex-row flex-wrap items-center gap-2">
                     <Text class="text-muted-foreground">{fullMode() ? t("Full task list", "完整任务列表") : t("Showing a limited task list.", "当前显示部分任务。")}</Text>
-                    <Button onPress={() => { fullMode.set(!fullMode()); if (fullMode()) void loadFullBoard(); else reconcileTasks(); }}>
+                    <PanelAction onPress={() => { fullMode.set(!fullMode()); if (fullMode()) void loadFullBoard(); else reconcileTasks(); }}>
                       <Text>{fullMode() ? t("Show recent tasks", "显示最近任务") : t("Load all tasks", "加载全部任务")}</Text>
-                    </Button>
+                    </PanelAction>
                   </View></If>
                   <If when={fullError()}><Text class="text-destructive">{t("Unable to read the full task list.", "无法读取完整任务列表。")}</Text></If>
                   <If when={tasks() === null && !fullError()}><Text class="text-muted-foreground">
@@ -403,13 +403,13 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
                     <If when={activeTask()}>{(task) => <PaneFrame role="detail" detailEdge={boardWide() ? "left" : "none"}
                       label={t("Task details", "任务详情")} class={boardWide() ? "w-72 gap-2 pl-2" : "flex-1 gap-2"}>
                       <View class="flex-row flex-wrap items-center gap-2">
-                        <Button onPress={() => activeTaskId.set(null)}><Text>{t("Back to tasks", "返回任务")}</Text></Button>
+                        <PanelAction onPress={() => activeTaskId.set(null)}><Text>{t("Back to tasks", "返回任务")}</Text></PanelAction>
                         <Text class="text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
                       </View>
                       <Text class="text-base font-semibold text-foreground">{task().subject}</Text>
                       <View class="flex-row flex-wrap gap-1">
-                        <Each of={taskActions(task())} key={(action) => action}>{(action) => <Button disabled={busy()}
-                          onPress={() => requestAction(task().id, action())}><Text>{actionLabel(action())}</Text></Button>}</Each>
+                        <Each of={taskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={busy()}
+                          onPress={() => requestAction(task().id, action())}><Text>{actionLabel(action())}</Text></PanelAction>}</Each>
                       </View>
                       <Each of={[task().id]} key={(id) => id}>{(id) => <TeamTaskActivity sdk={sdk} chinese={props.chinese} teamId={row().id} taskId={id()} />}</Each>
                     </PaneFrame>}</If>
@@ -431,7 +431,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
         <Text class="text-lg font-semibold text-foreground">{actionLabel(request().action)}</Text>
         <Text class="text-foreground">{request().task.subject}</Text>
         <If when={request().action === "reject" || request().action === "approve"}>
-          <Input class={PANEL_FIELD} accessibilityLabel={t("Review comment", "审核意见")} value={request().comment}
+          <PanelInput accessibilityLabel={t("Review comment", "审核意见")} value={request().comment}
             placeholder={t("Comment (optional)", "意见（可选）")} onChange={({ value }) => taskWrite.set({ ...request(), comment: value })} multiline />
         </If>
         <If when={request().grounding}>{(evidence) => <View class="gap-2">
@@ -442,16 +442,19 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
               { value: "numeric", title: t("Numeric measurement", "数值测量") },
               { value: "line_count", title: t("Line count", "行数") },
             ]} onChange={(kind) => taskWrite.set({ ...request(), grounding: { ...evidence(), kind: kind ?? "" } })} />
-          <Input class={PANEL_FIELD} accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
+          <PanelInput accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
             value={evidence().source} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), source: value } })} />
-          <Input class={PANEL_FIELD} accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
+          <PanelInput accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
             value={evidence().value} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), value } })} />
         </View>}</If>
         <View class="flex-row flex-wrap justify-end gap-2">
-          <Button onPress={() => taskWrite.set(null)}><Text>{t("Keep task status", "保留任务状态")}</Text></Button>
-          <Button testID="confirm-task-action" disabled={!!request().grounding &&
-            !(request().grounding?.kind && request().grounding?.source.trim() && request().grounding?.value.trim())}
-            onPress={() => void writeTask(request())}><Text>{actionLabel(request().action)}</Text></Button>
+          <PanelAction tone="quiet" onPress={() => taskWrite.set(null)}><Text>{t("Keep task status", "保留任务状态")}</Text></PanelAction>
+          <PanelAction testID="confirm-task-action" tone={request().action === "reject" ? "danger" : "primary"}
+            disabled={!!request().grounding &&
+              !(request().grounding?.kind && request().grounding?.source.trim() && request().grounding?.value.trim())}
+            onPress={() => void writeTask(request())}>
+            <Text class={request().action === "reject" ? "text-destructive" : undefined}>{actionLabel(request().action)}</Text>
+          </PanelAction>
         </View>
       </View>
     </Dialog>}</If>

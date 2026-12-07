@@ -123,31 +123,36 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
   await new Promise((resolve, reject) => endpoint.once('error', reject).listen(0, '127.0.0.1', resolve));
   try {
     const address = `http://127.0.0.1:${endpoint.address().port}`;
-    await show('providers', 'Add model provider');
-    await click('Add model provider');
+    await show('providers', 'Add Custom Provider');
+    await click('Add Custom Provider');
     await fill('Provider name', 'settings-model');
     await page.getByRole('button', { name: 'Choose provider protocol', exact: true }).click();
     await wait(page.getByRole('button', { name: 'Use OpenAI Responses protocol' }));
     await page.screenshot({ path: path.join(fixture.out, 'web-model-providers-protocol.png') });
-    await page.getByRole('button', { name: 'Use OpenAI Chat Completions protocol' }).click();
+    await page.getByRole('button', { name: 'Use OpenAI Compatible protocol' }).click();
     await fill('Provider models', 'fixture-model');
     await fill('Provider base URL', address);
     await fill('Provider API key', token);
-    await click('Save model provider');
+    const saveModel = () => page.getByRole('button', { name: 'Save model provider', exact: true }).click();
+    await saveModel();
     await wait(text(page, 'Model provider saved.'));
-    await click('Edit model provider');
-    await fill('Provider models', 'fixture-model, fallback-model');
-    await click('Save model provider');
-    await wait(text(page, 'fixture-model, fallback-model'));
-    await click('Test model provider connection');
+    await fill('Provider models', 'fallback-model');
+    await click('Add model');
+    await saveModel();
+    await wait(text(page, 'Model provider saved.'));
+    await route(page, '#/settings');
+    await show('providers', 'settings-model');
+    await page.getByRole('button', { name: /^settings-model(?: · (?:Default|Verified))*$/ }).click();
+    await wait(page.getByRole('button', { name: 'Remove fallback-model', exact: true }));
+    await click('Test Connection');
     try {
-      await wait(text(page, 'Connection test succeeded.'));
+      await wait(text(page, 'Connection successful'));
     } catch (error) {
       const messages = await page.locator('[aria-live]').allTextContents();
       throw new Error(`${error.message}\nProvider test messages: ${messages.join(' ')}`);
     }
     assert(seen.has('/v1/chat/completions'));
-    await click('Delete model provider');
+    await click('Delete');
     await click('Confirm provider deletion');
     await wait(text(page, 'Model provider deleted.'));
     receipts.push('model provider create, update, masked credential probe and deletion');
@@ -219,13 +224,13 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     await page.screenshot({ path: path.join(fixture.out, `web-policies-${locale}-compact.png`) });
     await page.setViewportSize({ width: 1100, height: 760 });
   };
-  await showPolicies('en');
+  if (!fixture.modelEffects) await showPolicies('en');
   await route(page, '#/settings/appearance');
   await page.getByLabel('Mode dark', { exact: true }).click();
   await show('general', 'Chinese');
   await click('Chinese');
   await wait(text(page, '语言已保存'));
-  await showPolicies('zh');
+  if (!fixture.modelEffects) await showPolicies('zh');
   for (const [section, heading] of [
     ['providers', 'AI 提供商'], ['generation-providers', '生成提供商'],
     ['reranking-providers', '重排序提供商'], ['embedding-providers', '嵌入提供商'],
@@ -240,6 +245,7 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
   await page.screenshot({ path: path.join(fixture.out, 'web-model-reranking-zh-dark-compact.png') });
   await page.setViewportSize({ width: 1100, height: 760 });
   receipts.push('Chinese dark model settings on all four bookmarked routes and a compact reranking detail');
+  if (fixture.modelEffects) return;
   await show('general', '英语');
   await click('英语');
   await wait(text(page, 'Language saved'));
@@ -261,6 +267,7 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     await route(reconnectPage, '#/chat');
     await wait(text(reconnectPage, 'Disconnected from Aleph'));
     await reconnectPage.getByRole('button', { name: 'Reconnect', exact: true }).click();
+    await wait(text(reconnectPage, 'Connected'));
     await route(reconnectPage, '#/settings/policies');
     await wait(text(reconnectPage, 'Settings QA standing grant'));
     receipts.push('paired Web reconnect restores the scoped standing grant list');
@@ -304,6 +311,40 @@ async function measureLanguageSaves(page, readCalls) {
   return receipts;
 }
 
+async function verifyResponsiveAppearance(page, out) {
+  const receipts = [];
+  const themes = [['light', 'Light', '浅色'], ['dark', 'Dark', '深色'], ['glass', 'Glass', '玻璃']];
+  for (const width of [1440, 1024, 768, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    for (const language of ['en', 'zh']) {
+      await route(page, '#/settings/general');
+      const choice = language === 'en' ? /^(English|英语)$/ : /^(Chinese|简体中文)$/;
+      const selected = text(page, language === 'en' ? 'English ✓' : '简体中文 ✓');
+      const languageButton = page.getByRole('button', { name: choice });
+      await wait(languageButton);
+      if (!await selected.isVisible()) await languageButton.click();
+      await wait(selected);
+      await route(page, '#/settings/appearance');
+      const largest = text(page, language === 'en' ? 'Largest ✓' : '特大 ✓');
+      const sizeButton = page.getByLabel(/^(Text size largest|文字大小 特大)$/);
+      await wait(sizeButton);
+      if (!await largest.isVisible()) await sizeButton.click();
+      await wait(largest);
+      await page.waitForFunction(() => Math.abs(parseFloat(document.documentElement.style.fontSize) - 22.4) < 0.01);
+      const fontSize = await page.evaluate(() => parseFloat(document.documentElement.style.fontSize));
+      for (const [mode, english, chinese] of themes) {
+        const label = language === 'en' ? `Mode ${mode}` : `模式 ${chinese}`;
+        const active = text(page, `${language === 'en' ? english : chinese} ✓`);
+        if (!await active.isVisible()) await page.getByLabel(label, { exact: true }).click();
+        await wait(active);
+        receipts.push({ width, language, mode, fontSize });
+        await page.screenshot({ path: path.join(out, `web-appearance-${width}-${language}-${mode}.png`) });
+      }
+    }
+  }
+  return receipts;
+}
+
 async function measureModels(page, fixture, readCalls, report) {
   report.saves = [];
   const reset = async () => {
@@ -311,7 +352,7 @@ async function measureModels(page, fixture, readCalls, report) {
     await wait(either(page, 'Settings overview', '设置概览'));
   };
   for (const [section, , , marker, load] of fixture.modelRoutes) {
-    const labels = new RegExp(`^(Edit generation provider )?${marker}( · (Active|Default))?$`);
+    const labels = new RegExp(`^(Edit generation provider )?${marker}( · (Active|Default|Verified))*$`);
     const entry = page.getByRole('button', { name: labels });
     const ready = section === 'reranking-providers' ? page.getByRole('textbox', { name: marker, exact: true })
       : page.getByText(labels).first();
@@ -335,8 +376,10 @@ async function measureModels(page, fixture, readCalls, report) {
       if (section === 'providers' || section === 'generation-providers' ||
           (section === 'embedding-providers' && !fixture.modelBaseline)) await entry.click();
       if (workload.edit) await text(page, workload.edit).click();
-      if (workload.legacyEdit && await text(page, workload.legacyEdit).isVisible()) {
-        await text(page, workload.legacyEdit).click();
+      if (workload.optionalEdit) {
+        const trigger = text(page, workload.optionalEdit);
+        await wait(field.or(trigger));
+        if (await trigger.isVisible()) await trigger.click();
       }
       await wait(field);
     };
@@ -347,7 +390,7 @@ async function measureModels(page, fixture, readCalls, report) {
       const value = workload.value ? `${workload.value}web-${index}` : String(3200 + index);
       await field.fill(value);
       report.saves.push({ section, ...await sample(
-        () => text(page, workload.save).click(), text(page, workload.receipt), readCalls,
+        () => page.getByRole('button', { name: workload.save, exact: true }).click(), text(page, workload.receipt), readCalls,
       ) });
       await reset();
       await edit();
@@ -390,7 +433,7 @@ async function run(filename) {
       await measureModels(page, fixture, readCalls, report);
       return;
     }
-    if (fixture.memberTicket) {
+    if (fixture.modelEffects || fixture.memberTicket) {
       report.effects = [];
       await verifyEffects(browser, page, base, fixture, report.effects);
       console.log(`PASS Web ${report.effects.length} live effects`);
@@ -442,6 +485,7 @@ async function run(filename) {
         await page.screenshot({ path: path.join(fixture.out, `web-settings-${width}.png`) });
         report.responsiveRoutes[width] = await verifyRoutes();
       }
+      report.responsiveAppearance = await verifyResponsiveAppearance(page, fixture.out);
     }
     console.log(`PASS Web ${report.warm.length} warm cycles, ${report.routes.length} desktop routes, and ${report.compactRoutes.length} compact routes`);
   } finally {

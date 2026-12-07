@@ -1419,6 +1419,238 @@ test("Policies Full tier requires confirmation and members cannot change presets
   expect(rpcCalls(member, policyUpdate)).toBe(0);
 });
 
+test("Terminal settings patch only the changed terminal fields and preserve a refused draft", async () => {
+  let terminal = {
+    enabled: true, font_family: "monospace", font_size_px: 14, max_sessions: 64,
+    scrollback_lines: 1000, idle_timeout_seconds: 60,
+  };
+  let refused = true;
+  const base = gateway({
+    "config.get_tool_permissions": () => ({ exec_tier: "auto", tiers: [], mode: "chat", modes: [], default: "ask" }),
+    "agents.tools_schema": () => ({ groups: [] }),
+    "config.get": (params) => {
+      expect(params).toEqual({ section: "policies.terminal" });
+      return terminal;
+    },
+    "config.patch": (params) => {
+      const { path, patch } = params as { path: string; patch: Partial<typeof terminal> };
+      expect(path).toBe("policies.terminal");
+      expect(patch).toEqual({ font_size_px: 18 });
+      if (refused) return new FixtureRefusal("Terminal settings refused");
+      terminal = { ...terminal, ...patch };
+      return { success: true };
+    },
+  });
+  const app = await openPanel({ host: { handlers: base } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  const size = "label:Terminal font size (px)";
+  const save = "label:Save terminal settings";
+  await app.waitFor(size);
+  await app.clear(size);
+  await app.type(size, "5");
+  await app.press(save);
+  await app.waitFor("Terminal font size (px) must be a whole number from 6 to 96.");
+  expect(rpcCalls(app, "config.patch")).toBe(0);
+  await app.clear(size);
+  await app.type(size, "18");
+  await app.press(save);
+  await app.waitFor("Terminal settings refused");
+  refused = false;
+  await app.press(save);
+  await app.waitFor("Terminal settings saved.");
+  expect(terminal.font_size_px).toBe(18);
+  expect(terminal.scrollback_lines).toBe(1000);
+  expect(rpcCalls(app, "config.patch")).toBe(2);
+});
+
+const terminalDeclaration = {
+  ...COMMUNITY_TAB,
+  descriptor: {
+    ...COMMUNITY_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "terminal" }, label: "Terminal", icon: "terminal",
+    entry: "shell/terminal", trust: "verified",
+  },
+  origin: "builtin", public_base: "shell/", asset_integrity: null, source_revision: 5,
+};
+
+function terminalRow(session_id: string) {
+  return { session_id, shell: `${session_id}-shell`, cwd: ".", created_at: 0, closed: false };
+}
+
+function terminalSnapshot(title: string, text: string) {
+  return { seq: 3, rows: 4, cols: 30, patch: { title, rows: [{ row: 0, runs: [{ text }] }] }, scrollback_len: 0 };
+}
+
+function openTerminal(answers: Answers, width?: number) {
+  return openPanel({ width, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "pty.resize": () => ({}),
+    ...answers,
+  }) } });
+}
+
+test("Terminal sends input edits and repeated lines once", async () => {
+  const writes: string[] = [];
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first")] }),
+    "pty.attach": () => terminalSnapshot("title-first", "screen-first"),
+    "pty.input": (params) => {
+      writes.push(atob((params as { data: string }).data));
+      return {};
+    },
+  });
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("screen-first");
+  const input = "label:Terminal input";
+  await app.type(input, "aabb");
+  expect(writes.join("")).toBe("aabb");
+  expect(app.value(input)).toBe("aabb");
+  await app.submit(input);
+  await app.type(input, "aabb");
+  await app.submit(input);
+  expect(writes.join("")).toBe("aabb\raabb\r");
+});
+
+test("Terminal route remount reconciles sessions without spawning", async () => {
+  let sessions = [terminalRow("first"), terminalRow("second")];
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions }),
+    "pty.attach": (params) => {
+      const id = (params as { session_id: string }).session_id;
+      return terminalSnapshot(`title-${id}`, `screen-${id}`);
+    },
+    "pty.close": (params) => {
+      sessions = sessions.filter((session) => session.session_id !== (params as { session_id: string }).session_id);
+      return {};
+    },
+  });
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close title-first");
+  await app.press("label:Open Overview");
+  await app.waitFor("label:Open overview home");
+  sessions = [terminalRow("second")];
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close title-second");
+  expect(app.shows("label:Close title-first")).toBe(false);
+  await app.press("label:Close title-second");
+  await app.host.send("aleph.event", { topic: "pty.exit", data: { session_id: "second" } });
+  await app.waitFor("No terminal sessions");
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+  expect(rpcCalls(app, "pty.list")).toBeGreaterThanOrEqual(2);
+});
+
+test("Terminal keeps the selected session when a previous session emits a frame", async () => {
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first"), terminalRow("second")] }),
+    "pty.attach": (params) => {
+      const id = (params as { session_id: string }).session_id;
+      return terminalSnapshot(`title-${id}`, `screen-${id}`);
+    },
+  });
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close title-first");
+  await app.press("second-shell");
+  await app.waitFor("label:Close title-second");
+  await app.host.send("aleph.event", { topic: "pty.screen", data: {
+    session_id: "first", seq: 4, rows: 4, cols: 30,
+    patch: { title: "old-frame", rows: [{ row: 0, runs: [{ text: "old-output" }] }] },
+  } });
+  expect(app.shows("label:Close title-second")).toBe(true);
+  expect(app.shows("screen-second")).toBe(true);
+  expect(app.shows("old-output")).toBe(false);
+});
+
+test("Terminal workspace keeps the selected slot across collapse and route changes", async () => {
+  const app = await openTerminal({ "pty.list": () => ({ sessions: [] }) }, 1100);
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close workspace");
+  await app.press("Artifacts");
+  await app.waitFor("No recent conversation files.");
+  await app.press("label:Close workspace");
+  await app.waitFor("Open workspace");
+  await app.press("Open workspace");
+  await app.waitFor("No recent conversation files.");
+  await app.press("label:Open Overview");
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open Terminal");
+  await app.waitFor("No recent conversation files.");
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+});
+
+test("Terminal retries an unchanged grid after a transient resize failure", async () => {
+  const grid = (params: unknown) => {
+    const { rows, cols } = params as { rows: number; cols: number };
+    return { rows, cols };
+  };
+  let attempts = 0;
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first")] }),
+    "pty.attach": () => terminalSnapshot("First", "screen-first"),
+    "pty.resize": () => {
+      if (++attempts === 1) throw new Error("Resize briefly unavailable");
+      return {};
+    },
+  }, 1100);
+  await app.press("label:Open Terminal");
+  await app.waitUntil(() => attempts >= 2);
+  const sizes = rpcParams(app, "pty.resize").map(grid);
+  expect(sizes[1]).toEqual(sizes[0]);
+  expect(app.shows("Retry resize")).toBe(false);
+});
+
+test("Terminal removes remembered team deliverables on deletion", async () => {
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "teams.list": () => ({ teams: [{ id: "release", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.get": () => ({ team: { id: "release" }, members: [] }),
+    "teams.chat.thread": () => ({ items: [{ kind: "artifact", artifact_id: "notes", title: "Release notes",
+      agent_id: "review", content: "Approved release deliverable" }] }),
+    "pty.list": () => ({ sessions: [] }),
+  });
+  const app = await openPanel({ storage: {}, width: 1440, host: { handlers } });
+  await app.press("label:Release team");
+  await app.waitFor("label:Message team");
+  await app.press("label:Aleph Hub");
+  await app.press("label:Open Terminal");
+  await app.press("Artifacts");
+  await app.press("Deliverables");
+  await app.waitFor("Approved release deliverable");
+  await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release", change: "deleted" } });
+  await app.waitFor("No recent conversation files.");
+  expect(app.shows("Approved release deliverable")).toBe(false);
+  expect(app.shows("Deliverables")).toBe(false);
+});
+
+test("Terminal workspace restores the Browser address and removes an empty binding", async () => {
+  const url = "https://aleph.test/already-open";
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "pty.list": () => ({ sessions: [] }),
+    "browser.workspace": (params) => {
+      const call = params as { action: string; command?: { action: string } };
+      if (call.command?.action === "close") return { type: "closed" };
+      const tab = { id: "browser-tab", generation: 2, url, engine: "chromium" };
+      return call.action === "list" ? { type: "tabs", tabs: [tab] } : { type: "tab", tab };
+    },
+  });
+  const app = await openPanel({ width: 1440, host: { handlers: {
+    ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
+  } } });
+  await app.press("label:Open Terminal");
+  await app.press("Browser");
+  await app.waitFor("label:Browser address");
+  expect(app.value("label:Browser address")).toBe(url);
+  await app.press("Close tab");
+  await app.waitFor("Refresh browser binding");
+  expect(app.shows("label:Browser address")).toBe(false);
+});
+
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
   let refused = true;
   let grants = [{
@@ -2111,22 +2343,22 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.press("label:Settings");
   const overviewReads = rpcCalls(app, "providers.list");
   await app.press("label:Settings page: Model providers");
-  await app.waitFor("label:Primary provider · Default");
-  await app.press("Secondary provider");
-  await app.waitFor("API key configured");
-  await app.press("Set default provider");
+  await app.waitFor("label:Primary provider · Default · Verified");
+  await app.press("label:Secondary provider · Verified");
+  await app.waitFor("A key is on file.");
+  await app.press("Set Default");
   await app.waitFor("Default provider saved.");
   expect(rpcParams(app, "providers.setDefault")).toEqual([{ name: "Secondary provider" }]);
   expect(rpcCalls(app, "providers.list") - overviewReads).toBe(2);
   expect(rpcCalls(app, "providers.get")).toBe(2);
   await app.press("Back to model providers");
-  await app.waitFor("label:Secondary provider · Default");
+  await app.waitFor("label:Secondary provider · Default · Verified");
 });
 
 test("settings providers confirms CRUD and preserves a masked secret", async () => {
   const current = new Map<string, { name: string; provider_type: string; base_url?: string; enabled: boolean; verified: boolean;
     models: string[]; has_api_key: boolean; is_default: boolean; color: string; timeout_seconds: number; max_tokens: number;
-    top_p: number; top_k: number; model_defs: { id: string; compat: { vendor_behavior_profile: string } }[] }>();
+    top_p: number; top_k?: number; model_defs: { id: string; max_output_tokens?: number; compat: { vendor_behavior_profile: string } }[] }>();
   const calls: { method: string; params: unknown }[] = [];
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [...current.values()] }),
@@ -2144,10 +2376,12 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
     },
     "providers.update": (params) => {
       calls.push({ method: "providers.update", params });
-      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string; top_p: number } };
+      const { name, config } = params as { name: string; config: { models: string[]; enabled: boolean; api_key?: string;
+        top_p: number; clear_sampling?: string[]; model_defs?: NonNullable<ReturnType<typeof current.get>>["model_defs"] } };
       const prior = current.get(name)!;
       current.set(name, { ...prior, enabled: config.enabled, models: config.models, top_p: config.top_p,
-        has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
+        top_k: config.clear_sampling?.includes("top_k") ? undefined : prior.top_k,
+        model_defs: config.model_defs ?? prior.model_defs, has_api_key: Boolean(config.api_key) || prior.has_api_key, verified: false });
       return { ok: true };
     },
     "providers.delete": (params) => {
@@ -2164,11 +2398,10 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Model providers");
-  await app.waitFor("CONFIGURED PROVIDERS");
-  await app.press("Add model provider");
-  await app.press("Browse provider presets");
+  await app.waitFor("No configured providers.");
   await app.type("label:Filter provider presets", "source-alias");
-  await app.press("Fixture preset");
+  await app.keyboard.press("Enter");
+  await app.waitFor("Setup Fixture preset");
   expect(rpcCalls(app, "providers.create")).toBe(0);
   expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
   await app.press("label:Choose provider protocol");
@@ -2178,14 +2411,30 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.waitFor("Model provider saved.");
   expect(current.get("custom")?.has_api_key).toBe(true);
   expect(current.get("custom")?.provider_type).toBe("openai-responses");
-  await app.press("Edit model provider");
   expect(app.value("label:Provider API key")).toBe("");
+  await app.press("label:Remove model-v1");
+  await app.type("label:Provider models", "model-v2");
+  await app.press("Add model");
+  await app.type("label:Provider models", "model-v1");
+  await app.press("Add model");
+  await app.press("label:Move model-v1 up");
+  await app.press("label:Move model-v1 down");
+  await app.type("label:Provider models", "uncommitted-model");
+  await app.press("label:Back to model providers");
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  expect(app.value("label:Provider models")).toBe("uncommitted-model");
   await app.clear("label:Provider models");
-  await app.type("label:Provider models", "model-v2, model-v1");
-  await app.press("Advanced provider settings");
   expect(app.value("label:Top P")).toBe("0.75");
   await app.clear("label:Top P");
   await app.type("label:Top P", "0.8");
+  await app.clear("label:Top K");
+  await app.type("label:Max Output Tokens", "0");
+  await app.press("Save model provider");
+  await app.waitFor("Invalid Max Output Tokens in model override.");
+  expect(rpcCalls(app, "providers.update")).toBe(0);
+  await app.clear("label:Max Output Tokens");
+  await app.type("label:Max Output Tokens", "16000");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
   const update = calls.find((call) => call.method === "providers.update")!.params as { config: Record<string, unknown> };
@@ -2194,18 +2443,60 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   expect(update.config.timeout_seconds).toBe(42);
   expect(update.config.max_tokens).toBe(400);
   expect(update.config.top_p).toBe(0.8);
-  expect(update.config.top_k).toBe(20);
+  expect(update.config.top_k).toBeUndefined();
+  expect(update.config.clear_sampling).toEqual(["top_k"]);
+  expect(current.get("custom")?.top_k).toBeUndefined();
   expect(update.config.models).toEqual(["model-v2", "model-v1"]);
-  expect(current.get("custom")?.model_defs[0].compat.vendor_behavior_profile).toBe("vendor-fixture");
+  expect(current.get("custom")?.model_defs[0]).toEqual({
+    id: "model-v1", max_output_tokens: 16000, compat: { vendor_behavior_profile: "vendor-fixture" },
+  });
   expect(current.get("custom")?.has_api_key).toBe(true);
-  await app.press("Test model provider connection");
-  await app.waitFor("Connection test succeeded.");
+  await app.press("Test Connection");
+  await app.waitFor("Connection successful");
   await app.press("Refresh provider model catalog");
-  await app.waitFor("Discovered models · model-v3");
-  await app.press("Delete model provider");
+  await app.waitFor("Provider model catalog refreshed.");
+  expect(app.shows("model-v3")).toBe(true);
+  await app.press("Delete");
   await app.press("Confirm provider deletion");
   await app.waitFor("Model provider deleted.");
   expect(current.has("custom")).toBe(false);
+});
+
+test("settings providers reloads subscription state and keeps the saved model order", async () => {
+  let connected = false;
+  let models = ["codex-a", "codex-b"];
+  const account = () => ({ name: "openai-codex", provider_type: "codex", models, timeout_seconds: 42,
+    enabled: true, verified: connected, has_api_key: false, is_default: false });
+  const app = await openPanel({ host: { handlers: gateway({
+    "providers.catalog": () => ({ items: [{ id: "codex", display_name: "Codex subscription", protocol: "codex",
+      auth_kind: "oauth", aliases: ["openai-codex"], default_model: "codex-a", base_url: "", discoverable: false }] }),
+    "providers.list": () => ({ providers: connected ? [account()] : [] }),
+    "providers.get": () => ({ provider: account() }),
+    "providers.oauthStatus": () => ({ connected, expires_in_seconds: connected ? 3900 : undefined }),
+    "providers.oauthLogin": () => { connected = true; return { ok: true }; },
+    "providers.oauthLogout": () => { connected = false; return { ok: true }; },
+    "providers.update": (params) => {
+      models = (params as { config: { models: string[] } }).config.models;
+      return { ok: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Model providers");
+  await app.waitFor("label:Codex subscription");
+  await app.press("label:Codex subscription");
+  await app.waitFor("Not connected");
+  await app.press("Login with ChatGPT");
+  await app.waitFor("Expires in 1h 5m");
+  expect(rpcParams(app, "providers.oauthLogin")).toEqual([{ provider: "codex" }]);
+  expect(app.shows("label:Provider API key")).toBe(false);
+  expect(app.shows("Refresh provider model catalog")).toBe(false);
+  await app.press("label:Move codex-b up");
+  await app.press("Save model provider");
+  await app.waitFor("Model provider saved.");
+  expect(models).toEqual(["codex-b", "codex-a"]);
+  await app.press("Logout");
+  await app.waitFor("Not connected");
+  expect(rpcParams(app, "providers.oauthLogout")).toEqual([{ provider: "codex" }]);
 });
 
 test("generation settings keep modality defaults and stored fields", async () => {
@@ -4732,8 +5023,7 @@ test("model settings narrow detail preserves its route and dirty input", async (
     "aleph.initialRoute": () => ({ settings: "providers" }),
     "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
   } } });
-  await app.press("fixture · Default");
-  await app.press("Edit model provider");
+  await app.press("label:fixture · Default · Verified");
   await app.clear("label:Provider base URL");
   await app.type("label:Provider base URL", "https://draft.test/v1");
   await app.press("Back to model providers");
@@ -4746,12 +5036,12 @@ test("model settings narrow detail preserves its route and dirty input", async (
   expect(app.shows("Refresh model providers")).toBe(false);
   await app.press("Back to model providers");
   await app.press("Discard changes");
-  await app.waitFor("fixture · Default");
+  await app.waitFor("label:fixture · Default · Verified");
   expect(app.shows("label:Provider base URL")).toBe(false);
   expect(navigations).toEqual([]);
   await app.host.send("aleph.route.changed", { settings: "appearance" });
   await app.waitFor("Appearance");
-  expect(app.shows("fixture · Default")).toBe(false);
+  expect(app.shows("label:fixture · Default · Verified")).toBe(false);
 });
 
 test("Web built-in commands show metadata and save a revision-bound switch", async () => {
@@ -5437,17 +5727,18 @@ test("Terminal controls follow the Gateway language", async () => {
   expect(rpcCalls(app, "pty.spawn")).toBe(0);
 });
 
-test("Opening an empty project conversation reads and sends with the claimed room", async () => {
+test("An inline project conversation retains the project and sends to the claimed room", async () => {
   const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
   const key = "agent:main:main:p-room";
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
   let persistedMode: string | null = null;
+  let visible = true;
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
-    "projects.get": () => ({ project }),
+    "projects.get": () => visible ? { project } : new FixtureRefusal("Project unavailable", -32009),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }] }),
     "commands.list": () => ({ commands: coreModeCommands("chat", "work", "code", "design") }),
@@ -5462,11 +5753,17 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.waitFor("Open project chat");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  await app.waitFor("Release project");
+  expect(app.shows("All projects")).toBe(true);
+  expect(app.shows("New conversation")).toBe(false);
+  await app.type("label:Message", "Draft in the room");
   await app.press("Back to project");
   await app.waitFor("Open project chat");
-  expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }, { id: project.id }]);
+  expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("Draft in the room");
+  await app.clear("label:Message");
   await app.type("label:Message", "/work");
   await app.submit("label:Message");
   await app.waitFor("Mode · Work");
@@ -5482,6 +5779,96 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: key } });
   await app.waitFor("Mode · Code");
   expect(rpcParams(app, "chat.history").at(-1)).toMatchObject({ session_key: key, limit: 1, room_project_id: project.id });
+  visible = false;
+  await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: project.id } });
+  await app.waitFor("This project is unavailable.");
+  expect(app.shows("label:Message")).toBe(false);
+});
+
+test("Leaving an inline project room fences a pending send acknowledgement", async () => {
+  const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const key = "agent:main:main:p-room";
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let acknowledge!: (result: unknown) => void;
+  const held = new Promise((resolve) => { acknowledge = resolve; });
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.room_session": () => ({ id: project.id, session_key: key }),
+    "chat.history": () => ({ session_key: key, messages: [], active_run: null }),
+    "chat.send": () => held,
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  const enterRoom = async () => {
+    await app.press("label:Open project Release project");
+    await app.press("Open project chat");
+    await app.waitFor("label:Message");
+  };
+  await enterRoom();
+  await app.type("label:Message", "Pending project message");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("All projects");
+    await enterRoom();
+    await app.type("label:Message", "New room draft");
+    await app.press("Send");
+    expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  } finally {
+    acknowledge({ run_id: "late-room", session_key: key, streaming: true });
+    await submitted;
+  }
+  expect(app.shows("A send may have reached Aleph. Check Sessions before sending again.")).toBe(false);
+  expect(app.shows("Pending project message")).toBe(false);
+  expect(app.value("label:Message")).toBe("New room draft");
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.history").every(({ session_key, room_project_id }) =>
+    session_key === key && room_project_id === project.id)).toBe(true);
+});
+
+test("An earlier project claim cannot replace the active inline room", async () => {
+  const project = { id: "p-a", name: "First project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], manageable: true };
+  const other = { ...project, id: "p-b", name: "Second project" };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const claim = (id: string) => ({ id, session_key: `agent:main:main:${id}` });
+  let finish = (_result: ReturnType<typeof claim>) => {};
+  const held = new Promise<ReturnType<typeof claim>>(resolve => { finish = resolve; });
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project, other] }),
+    "projects.get": (params) => ({ project: (params as { id: string }).id === project.id ? project : other }),
+    "projects.room_session": (params) => (params as { id: string }).id === project.id ? held : claim(other.id),
+    "chat.history": () => ({ session_key: claim(other.id).session_key, messages: [], active_run: null }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project First project");
+  await app.press("label:Open project First project");
+  await app.waitFor("Open project chat");
+  const firstClaim = app.press("Open project chat");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "projects.room_session") === 1);
+    await app.press("All projects");
+    await app.waitFor("label:Open project Second project");
+    await app.press("label:Open project Second project");
+    await app.waitFor("Second project");
+    await app.press("Open project chat");
+    await app.waitFor("label:Message");
+  } finally {
+    finish(claim(project.id));
+    await firstClaim;
+  }
+  await app.waitFor("Second project");
+  const histories = rpcParams(app, "chat.history");
+  expect(histories.length).toBe(1);
+  expect(histories[0]).toMatchObject({ room_project_id: other.id, session_key: claim(other.id).session_key });
+  expect(app.shows("First project")).toBe(false);
 });
 
 test("Creating a project waits for Core and refreshes the returned project", async () => {
@@ -7031,7 +7418,7 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   ]);
 });
 
-test("Teams creates an unassigned task with a stable submission key", async () => {
+test("Teams creates an assigned task with a stable submission key", async () => {
   let submitted = 0;
   let tasks: { id: string; subject: string; status: string }[] = [];
   const handlers = gateway({
@@ -7039,8 +7426,7 @@ test("Teams creates an unassigned task with a stable submission key", async () =
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: `cut-${submitted}`, truncated: false, tasks } }),
     "teams.create_task": (params) => {
-      expect(params).toMatchObject({ team_id: "team-1", subject: "Ship notes", description: "Review before release", priority: "high" });
-      expect((params as { owner?: unknown }).owner).toBeUndefined();
+      expect(params).toMatchObject({ team_id: "team-1", subject: "Ship notes", description: "Review before release", priority: "high", owner: "reviewer" });
       tasks = [{ id: "task-1", subject: "Ship notes", status: "pending" }];
       return { task: { ...tasks[0], team_id: "team-1" } };
     },
@@ -7060,6 +7446,7 @@ test("Teams creates an unassigned task with a stable submission key", async () =
   await app.press("New task");
   await app.type("label:Task title", "  Ship notes  ");
   await app.type("label:Task description", "Review before release");
+  await app.type("label:Task owner", "  reviewer  ");
   await app.press("High");
   await app.press("Create task");
   await app.waitFor("Task creation could not be confirmed.");
@@ -7069,6 +7456,39 @@ test("Teams creates an unassigned task with a stable submission key", async () =
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
   expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
+});
+
+test("Teams writes a rejection reason only after confirmation and retains it on retry", async () => {
+  const task = { id: "task-1", subject: "Ship notes", status: "waiting_review" };
+  let attempts = 0;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [task] } }),
+    "teams.workflow.reject_step": () => {
+      if (++attempts === 1) return new FixtureRefusal("Reply lost");
+      task.status = "failed";
+      return { status: task.status };
+    },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("label:Open task Ship notes");
+  await app.press("label:Open task Ship notes");
+  await app.press("Reject task");
+  await app.type("label:Review comment", "Cancelled edit");
+  await app.press("Keep task status");
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+  await app.press("Reject task");
+  await app.type("label:Review comment", "  Missing revision  ");
+  await app.press("id:confirm-task-action");
+  await app.waitFor("Task status change could not be confirmed.");
+  await app.press("Retry task change");
+  await app.waitFor("Retry task");
+  const calls = rpcParams(app, "teams.workflow.reject_step");
+  expect(calls[0]).toMatchObject({ task_id: task.id, comment: "Missing revision" });
+  expect(calls[1]).toEqual(calls[0]);
 });
 
 test("Teams renames the selected team and reads back the canonical name", async () => {
@@ -7186,6 +7606,7 @@ test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
   await app.press("label:Open task Ship notes");
+  await app.waitFor("Pause task");
   await app.press("Pause task");
   await app.waitFor("Resume task");
   const pause = rpcParams(app, "teams.task.pause");
@@ -9401,6 +9822,42 @@ test("context separates sent prompt, pre-trim skill and estimated tool results",
   expect(app.texts()).toContain("Tool results · 9 estimated tokens");
   expect(app.texts()).toContain("Provider input · Unknown");
   expect(rpcParams(app, "context.breakdown")).toEqual([{ session_key: "s-1" }]);
+});
+
+test("Context restores trigger focus and ignores replies after closing or changing conversation", async () => {
+  const replies: ((result: unknown) => void)[] = [];
+  const { handlers } = chatGateway({ "context.breakdown": () => new Promise((resolve) => { replies.push(resolve); }) });
+  const app = await openChat(handlers);
+  const result = { session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
+    messages: { tool_results: 0, reasoning: 0, other: 0 } };
+  const waitRequest = (count: number) => app.waitUntil(() => replies.length === count);
+  const close = async () => {
+    await app.press("Close Context");
+    await app.waitFor("Close Context", { state: "gone" });
+  };
+  const opened = app.press("label:Context");
+  try {
+    await waitRequest(1);
+    await close();
+    replies[0](result);
+    await opened;
+    const reopened = app.keyboard.press("enter");
+    await waitRequest(2);
+    await close();
+    replies[1](result);
+    await reopened;
+    const beforeSwitch = app.keyboard.press("enter");
+    await waitRequest(3);
+    await app.press("label:Start new conversation");
+    await app.waitFor("Close Context", { state: "gone" });
+    replies[2](result);
+    await beforeSwitch;
+  } finally {
+    for (const reply of replies) reply(result);
+    await opened;
+  }
+  expect(app.shows("Last measured request · turn 7")).toBe(false);
+  expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
 });
 
 test("assistant Markdown uses callouts and bounded Mermaid with source fallback", async () => {

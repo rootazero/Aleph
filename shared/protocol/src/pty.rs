@@ -220,12 +220,19 @@ pub struct PtySessionInfo {
     pub closed: bool,
 }
 
-/// `pty.list` — this caller's sessions, already ownership-filtered by the
-/// server. One type for the three faces that used to spell this key set
-/// independently: the gateway handler, the `terminal` tool and the Panel.
+/// Effective font settings for a terminal view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyAppearance {
+    pub font_family: String,
+    pub font_size_px: u32,
+}
+
+/// Sessions already filtered to this caller by Core.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PtyListResponse {
     pub sessions: Vec<PtySessionInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<PtyAppearance>,
 }
 
 #[cfg(test)]
@@ -284,6 +291,7 @@ mod tests {
     #[test]
     fn pty_list_response_round_trips_and_pins_its_key_set() {
         let resp = PtyListResponse {
+            appearance: None,
             sessions: vec![PtySessionInfo {
                 session_id: "s1".into(),
                 shell: "zsh".into(),

@@ -1,6 +1,8 @@
 //! NSH bindings for the shared Terminal model. The host owns RPC and input I/O.
 
-use aleph_protocol::pty::{PtyHistoryResponse, PtyScreenFrame, PTY_EXIT_TOPIC, PTY_SCREEN_TOPIC};
+use aleph_protocol::pty::{
+    PtyAppearance, PtyHistoryResponse, PtyScreenFrame, PTY_EXIT_TOPIC, PTY_SCREEN_TOPIC,
+};
 use nsh_core::{prelude::*, JsonValue};
 use serde_json::json;
 use shared_ui_logic::terminal::{
@@ -18,6 +20,7 @@ pub struct TerminalModel {
     mutation: Option<Request>,
     history: History,
     history_read: Option<HistoryRead>,
+    appearance: Option<PtyAppearance>,
 }
 
 #[class]
@@ -29,6 +32,7 @@ impl TerminalModel {
             mutation: None,
             history: History::default(),
             history_read: None,
+            appearance: None,
         }
     }
 
@@ -36,6 +40,7 @@ impl TerminalModel {
         let connection = TerminalConnection { connected, epoch };
         if connection != self.recovery.current_connection() {
             self.read = None;
+            self.appearance = None;
             self.recovery.connect(connection);
             self.invalidate_history();
         }
@@ -62,6 +67,13 @@ impl TerminalModel {
             .is_some_and(|read| read.serial() == serial)
         {
             if let Some(request) = self.read.take() {
+                if request.kind == RequestKind::List && self.recovery.accepts(&request) {
+                    if let Ok(value) = &result {
+                        self.appearance = value
+                            .get("appearance")
+                            .and_then(|appearance| serde_json::from_value(appearance.clone()).ok());
+                    }
+                }
                 self.recovery.complete(request, result, now_ms);
             }
         } else if self
@@ -214,6 +226,7 @@ impl TerminalModel {
             });
         json!({
             "tabs": tabs,
+            "appearance": self.appearance,
             "selected": self.recovery.selected_id(),
             "screen": screen,
             "connected": self.recovery.current_connection().connected,

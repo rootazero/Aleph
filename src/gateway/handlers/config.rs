@@ -704,6 +704,9 @@ pub async fn handle_get_full_config(
         }
         return JsonRpcResponse::success(req.id, json!(channels));
     }
+    if section == Some("policies.terminal") {
+        return JsonRpcResponse::success(req.id, json!(config.read().await.policies.terminal));
+    }
     let config_snapshot = config.read().await.clone();
 
     // Convert Config to JSON

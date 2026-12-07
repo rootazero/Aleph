@@ -61,6 +61,35 @@ fn provider_config_json_accepts_context_window() {
 }
 
 #[test]
+fn sampling_update_distinguishes_omission_from_clear() {
+    let mut prior = ProviderConfig::test_config("gpt-4o");
+    prior.top_p = Some(0.75);
+    prior.top_k = Some(20);
+    let presets = Default::default();
+    let build = |config| {
+        super::helpers::build_provider_config_for_persistence(
+            "custom",
+            config,
+            &presets,
+            Some(&prior),
+        )
+        .unwrap()
+    };
+    let omitted = build(ProviderConfigJson::new(vec!["gpt-4o".into()]));
+    assert_eq!((omitted.top_p, omitted.top_k), (Some(0.75), Some(20)));
+
+    let clear = serde_json::from_value(json!({
+        "enabled": true,
+        "models": ["gpt-4o"],
+        "clear_sampling": ["top_p", "top_k"],
+        "top_k": 30
+    }))
+    .unwrap();
+    let cleared = build(clear);
+    assert_eq!((cleared.top_p, cleared.top_k), (None, Some(30)));
+}
+
+#[test]
 fn provider_info_round_trips_context_window() {
     // get/list expose the window; None is omitted from the wire (skip_if).
     let info = ProviderInfo {

@@ -1,5 +1,6 @@
 import { cleanup, List, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { PanelInput } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -110,7 +111,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
     <If when={skills() !== null} else={<If when={busy()} else={
       <Button onPress={() => void load(true)}><Text>Refresh skills</Text></Button>
     }><Text class="text-muted-foreground">Loading Agent skills…</Text></If>}>
-      <Input value={filter()} onChange={({ value }) => filter.set(value)} placeholder="Find skills" accessibilityLabel="Find Agent skills" />
+      <PanelInput value={filter()} onChange={({ value }) => filter.set(value)} placeholder="Find skills" accessibilityLabel="Find Agent skills" />
       <List each={visibleSkills()} class="flex-1" keyExtractor={(skill) => skill.id}
         empty={<Text class="text-muted-foreground">No matching skills</Text>}>
         {(skill) => <View class="flex-row items-center gap-2 border-b border-border px-2 py-3">

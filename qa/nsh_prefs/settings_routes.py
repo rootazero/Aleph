@@ -117,22 +117,22 @@ MODEL_ROUTES = (
 
 # One editable field per route, using values independent of any vendor service.
 MODEL_SAVES = {
-    'providers': dict(field='Provider models', save='Save model provider', receipt='Model provider saved.',
-                      edit='Edit model provider', value='fixture-model-'),
+    'providers': dict(field='Provider base URL', save='Save model provider', receipt='Model provider saved.',
+                      optionalEdit='Edit model provider', value='http://127.0.0.1:1/fixture-'),
     'generation-providers': dict(field='Generation models', save='Save generation provider',
                                  receipt='Generation provider saved.', value='fixture-image-'),
     'reranking-providers': dict(field='Reranking timeout', save='Save reranking settings',
                                 receipt='Reranking settings saved.'),
     'embedding-providers': dict(field='Embedding provider models', baselineField='Embedding models',
                                 save='Save embedding provider', receipt='Embedding provider saved.',
-                                legacyEdit='Edit embedding provider', value='fixture-embedding-'),
+                                optionalEdit='Edit embedding provider', value='fixture-embedding-'),
 }
 
 
 def saved_model_value(config_path, section):
     config = tomllib.loads(config_path.read_text(encoding='utf-8'))
     if section == 'providers':
-        return config['providers']['Settings QA provider']['models'][0]
+        return config['providers']['Settings QA provider']['base_url']
     if section == 'generation-providers':
         return config['generation']['image_providers']['Settings QA generation']['models'][0]
     if section == 'embedding-providers':
@@ -199,7 +199,8 @@ def native_models(args, desktop, gateway, pages, config_path, report):
         wait_label(ax, pid, 'Settings page: Model providers')
         for section, _, _, marker, initial in MODEL_ROUTES:
             is_baseline = args.model_baseline
-            options = (marker, f'{marker} · Default', f'{marker} · Active', f'Edit generation provider {marker}')
+            options = (marker, f'{marker} · Default', f'{marker} · Verified', f'{marker} · Default · Verified',
+                       f'{marker} · Active', f'Edit generation provider {marker}')
 
             def open_models():
                 press(ax, pid, *titles['overview'])
@@ -226,8 +227,10 @@ def native_models(args, desktop, gateway, pages, config_path, report):
                     press(ax, pid, *options)
                 if 'edit' in workload:
                     press(ax, pid, workload['edit'])
-                if workload.get('legacyEdit') in labels(ax, pid):
-                    press(ax, pid, workload['legacyEdit'])
+                if 'optionalEdit' in workload:
+                    wait_label(ax, pid, (field, workload['optionalEdit']))
+                    if workload['optionalEdit'] in labels(ax, pid):
+                        press(ax, pid, workload['optionalEdit'])
                 if index == 0:
                     wait_label(ax, pid, field)
                     report['screenshots'].append(str(capture(desktop, pid, f'model-{section}-detail')))
@@ -235,7 +238,7 @@ def native_models(args, desktop, gateway, pages, config_path, report):
                         press(ax, pid, 'Choose provider protocol')
                         report['screenshots'].append(str(capture(desktop, pid, 'model-providers-protocol')))
                         wait_label(ax, pid, 'Use OpenAI Responses protocol')
-                        press(ax, pid, 'Use OpenAI Chat Completions protocol')
+                        press(ax, pid, 'Use OpenAI Compatible protocol', 'Use OpenAI Chat Completions protocol')
                 value = f"{workload['value']}desktop-{index}" if 'value' in workload else str(3100 + index)
                 subprocess.run([str(ax), 'replace-text', str(pid), field, value], check=True, timeout=8)
                 wait_label(ax, pid, workload['receipt'], visible=False)
@@ -359,7 +362,7 @@ def run(args):
                             'pageHeadings': {} if args.baseline else PAGE_HEADINGS,
                             'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                             'ticket': s2.pairing_ticket(args.server, root, env), 'out': str(out),
-                            'models': args.models, 'modelBaseline': args.model_baseline,
+                            'models': args.models, 'modelBaseline': args.model_baseline, 'modelEffects': args.model_effects,
                             'modelRoutes': MODEL_ROUTES, 'modelSaves': MODEL_SAVES, 'samples': args.samples,
                             'configPath': str(config_path),
                         }
@@ -387,7 +390,7 @@ def run(args):
                     elif args.desktop_effects:
                         report['desktop'] = {}
                         native_effects(args, desktop, gateway, report['desktop'])
-                    elif not args.web_only and not args.effects:
+                    elif not (args.web_only or args.effects or args.model_effects):
                         report['desktop'] = {}
                         native(args, desktop, gateway, pages, report['desktop'])
                 finally:
@@ -409,12 +412,14 @@ if __name__ == '__main__':
     mode.add_argument('--desktop-only', action='store_true')
     mode.add_argument('--web-only', action='store_true')
     mode.add_argument('--effects', action='store_true', help='run the candidate Web mutation and role checks')
+    mode.add_argument('--model-effects', action='store_true', help='replay the model settings mutations in Web')
     mode.add_argument('--desktop-effects', action='store_true', help='run candidate Desktop settings effects')
     options = parser.parse_args()
     if options.model_baseline and not options.models:
         parser.error('--model-baseline requires --models')
-    if options.baseline and (options.effects or options.desktop_effects):
-        parser.error('effect checks require the candidate build')
+    if options.effects or options.model_effects or options.desktop_effects:
+        if options.baseline or options.models:
+            parser.error('effect checks require the candidate build without --models')
     for name in ('server', 'shell', 'web', 'winlist', 'ax', 'node_modules'):
         setattr(options, name, getattr(options, name).resolve(strict=True))
     run(options)

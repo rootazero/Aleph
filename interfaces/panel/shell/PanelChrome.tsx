@@ -1,10 +1,12 @@
-import { platform, Text, View, type JSX, type ViewProps, type ViewRef } from "nsh";
+import { horizontalSizeClass, platform, Text, View, type JSX, type ViewProps, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 
 export const PANEL_NAVIGATION = "shrink-0 border-r border-sidebar-border bg-sidebar";
 export const PANEL_CONTENT = "min-w-0 flex-1 bg-background";
 export const PANEL_DIVIDER = "border-border";
+
+export const touchLayout = () => !platform.desktop || (platform.os === "web" && horizontalSizeClass() === "compact");
 
 const FRAME_CLASSES = {
   navigation: `${PANEL_NAVIGATION} min-h-0`,
@@ -45,7 +47,7 @@ export function NavigationRow(props: {
   return <Button accessibilityLabel={props.label} selected={props.selected} disabled={props.disabled}
     onPress={props.onPress} ref={props.buttonRef}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
-    class={`w-full flex-row items-center justify-start gap-2 rounded-(--radius) border border-transparent ${DENSITY_CLASSES[props.density ?? "cozy"].row} hover:bg-muted focus-visible:border-ring focus-visible:bg-muted selected:bg-sidebar-accent disabled:opacity-40 ${props.class ?? ""}`}>
+    class={`w-full flex-row items-center justify-start gap-2 rounded-(--radius) border border-transparent ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} hover:bg-muted active:bg-accent focus-visible:border-ring focus-visible:bg-muted selected:border-sidebar-border selected:bg-sidebar-accent disabled:opacity-40 ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}
   </Button>;
 }

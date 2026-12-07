@@ -1,7 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
 import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
-import { PANEL_FIELD } from "../shell/panelLook";
+import { PanelInput } from "../shell/panelLook";
 
 export type TeamSummary = { id: string; name: string; status?: string; leader_id?: string; description?: string };
 
@@ -47,7 +46,7 @@ export function TeamNavigation(props: {
     </View>
     <If when={!props.scoped}>
       <View class="min-h-0 flex-1 gap-2 border-t border-sidebar-border pt-2">
-        <Input class={PANEL_FIELD} value={query()} accessibilityLabel={t("Search teams", "搜索团队")}
+        <PanelInput value={query()} accessibilityLabel={t("Search teams", "搜索团队")}
           placeholder={t("Search teams", "搜索团队")} onChange={({ value }) => query.set(value)} />
         <Scroll class="min-h-0 flex-1" scrollbar>
           <View class="gap-0.5">

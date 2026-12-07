@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
-import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME } from "../shell/panelLook";
+import { Dialog } from "nsh/base";
+import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PanelAction, PanelInput } from "../shell/panelLook";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -118,23 +118,23 @@ export function TeamDetails(props: {
 
   void load();
   const content = <View class="gap-3 p-2">
-      <Button class="self-start" disabled={loading() || saving() || draft() !== null} onPress={() => void load()}><Text>{t("Refresh team details", "刷新团队详情")}</Text></Button>
+      <PanelAction class="self-start" disabled={loading() || saving() || draft() !== null} onPress={() => void load()}><Text>{t("Refresh team details", "刷新团队详情")}</Text></PanelAction>
       <If when={loading()}><Text class="text-muted-foreground">{t("Loading team details…", "正在加载团队详情…")}</Text></If>
       <If when={error()}><Text class="text-destructive">{t("Unable to read team details.", "无法读取团队详情。")}</Text></If>
       <If when={details()}>{(data) => <View class="gap-2">
         <Text class="font-semibold text-foreground">{data().team.name}</Text>
         <If when={draft() !== null} else={
-          <Button class="self-start" onPress={() => draft.set(data().team.name)}><Text>{t("Rename team", "重命名团队")}</Text></Button>
+          <PanelAction class="self-start" onPress={() => draft.set(data().team.name)}><Text>{t("Rename team", "重命名团队")}</Text></PanelAction>
         }>
-          <Input accessibilityLabel={t("Team name", "团队名称")} value={draft() ?? ""} disabled={saving() || renameError()}
+          <PanelInput accessibilityLabel={t("Team name", "团队名称")} value={draft() ?? ""} disabled={saving() || renameError()}
             onChange={({ value }) => draft.set(value)} />
           <View class="flex-row flex-wrap gap-2">
-            <Button disabled={saving() || !draft()?.trim() || draft()?.trim() === data().team.name} onPress={() => void rename()}>
+            <PanelAction tone="primary" disabled={saving() || !draft()?.trim() || draft()?.trim() === data().team.name} onPress={() => void rename()}>
               <Text>{renameError() ? t("Retry team rename", "重试重命名") : t("Save team name", "保存团队名称")}</Text>
-            </Button>
-            <Button disabled={saving()} onPress={() => { draft.set(null); attempt = null; renameError.set(false); }}>
+            </PanelAction>
+            <PanelAction tone="quiet" disabled={saving()} onPress={() => { draft.set(null); attempt = null; renameError.set(false); }}>
               <Text>{renameError() ? t("Close rename", "关闭重命名") : t("Cancel rename", "取消重命名")}</Text>
-            </Button>
+            </PanelAction>
           </View>
           <If when={renameError()}><Text class="text-destructive">{t("Team rename could not be confirmed.", "无法确认团队名称已变更。")}</Text></If>
         </If>
@@ -151,10 +151,10 @@ export function TeamDetails(props: {
         </Each>
         <If when={draft() === null && (data().team.status === "active" || (props.allowDelete && data().team.status === "disbanded"))}>
           <View class="flex-row flex-wrap gap-2 border-t border-border pt-2">
-            <Button disabled={saving()} onPress={() => {
+            <PanelAction tone="danger" disabled={saving()} onPress={() => {
               lifecycleError.set(false);
               lifecycle.set({ action: data().team.status === "active" ? "disband" : "delete", name: data().team.name, key: newIdempotencyKey() });
-            }}><Text>{title(data().team.status === "active" ? "disband" : "delete")}</Text></Button>
+            }}><Text>{title(data().team.status === "active" ? "disband" : "delete")}</Text></PanelAction>
           </View>
         </If>
       </View>}</If>
@@ -168,10 +168,10 @@ export function TeamDetails(props: {
             : t(`Disband ${request().name}?`, `解散 ${request().name}？`)}</Text>
           <If when={lifecycleError()}><Text class="text-destructive">{t("The team change could not be confirmed.", "无法确认团队状态已变更。")}</Text></If>
           <View class="flex-row flex-wrap justify-end gap-2">
-            <Button disabled={saving()} onPress={closeLifecycle}><Text>{t("Cancel", "取消")}</Text></Button>
-            <Button disabled={saving()} onPress={() => void changeTeam(request())}>
+            <PanelAction tone="quiet" disabled={saving()} onPress={closeLifecycle}><Text>{t("Cancel", "取消")}</Text></PanelAction>
+            <PanelAction tone="danger" disabled={saving()} onPress={() => void changeTeam(request())}>
               <Text class="text-destructive">{lifecycleError() ? t("Retry team change", "重试团队变更") : title(request().action)}</Text>
-            </Button>
+            </PanelAction>
           </View>
         </View>
       </Dialog>}</If>

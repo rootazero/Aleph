@@ -62,6 +62,7 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
+export type ProjectRoom = { room_project_id: string; session_key: string };
 export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"] as const;
 export type DashboardSection = (typeof DASHBOARD_SECTIONS)[number];
 export function readDashboardSection(value: unknown): DashboardSection | undefined {
@@ -243,8 +244,9 @@ function scopeForConnection(shell: ShellAccess, generation: number): object {
   return scope;
 }
 
-export function createSdk(key: string, generation: number, shell: ShellAccess): PanelSdk {
+export function createSdk(key: string, generation: number, shell: ShellAccess, room?: ProjectRoom): PanelSdk {
   let disposed = false;
+  let roomPosition: ObservationPosition | null = null;
   let disposing = false;
   const releases = new Set<() => void>();
   const invalidators = new Set<() => void>();
@@ -263,6 +265,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     return shell.rpc(method, params, voiceBinding);
   };
   const ownsChat = () => key === CHAT_TAB && current();
+  const ownsChatSession = (sessionKey: string | null) => ownsChat() && (!room || sessionKey === room.session_key);
   const ownsObservation = () => current() && (key === CHAT_TAB || key === TEAMS_TAB);
   // A listener registration the SDK releases on `dispose()`.
   const hold = (stop: () => void) => {
@@ -494,17 +497,19 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     navigateSection(section) {
       if (current()) shell.navigateSection(section, key);
     },
-    intent: () => current() ? shell.intent(key) : null,
-    rememberChat: (sessionKey) => ownsChat() && shell.rememberChat(sessionKey),
-    chatComposer: (sessionKey) => ownsChat() ? shell.chatComposer(sessionKey) : null,
+    intent: () => current() ? room ?? shell.intent(key) : null,
+    rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
+    chatComposer: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatComposer(sessionKey) : null,
     rememberChatComposer(sessionKey, state) {
-      if (ownsChat()) shell.rememberChatComposer(sessionKey, state);
+      if (ownsChatSession(sessionKey)) shell.rememberChatComposer(sessionKey, state);
     },
-    chatAttachmentReservations: (sessionKey) => ownsChat() ? shell.chatAttachmentReservations?.(sessionKey) ?? [] : [],
-    acquireChatSend: (sessionKey, submitted) => ownsChat() ? shell.acquireChatSend(sessionKey, submitted) : null,
-    observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
+    chatAttachmentReservations: (sessionKey) => ownsChatSession(sessionKey) ? shell.chatAttachmentReservations?.(sessionKey) ?? [] : [],
+    acquireChatSend: (sessionKey, submitted) => ownsChatSession(sessionKey) ? shell.acquireChatSend(sessionKey, submitted) : null,
+    observationPosition: () => ownsObservation() ? (room ? roomPosition : shell.observationPosition(key)) : null,
     rememberObservation(position) {
-      if (ownsObservation()) shell.rememberObservation(key, position);
+      if (!ownsObservation()) return;
+      if (room) roomPosition = position;
+      else shell.rememberObservation(key, position);
     },
     async sendChat(params, lease) {
       const legacyFinish = lease ? null : shell.beginChatSend();
@@ -513,9 +518,15 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
       let acknowledgedKey: string | undefined;
       try {
         if (!ownsChat()) throw new Error("disposed");
+        if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
+          outcome = "refused";
+          throw new Error("Chat send does not match the selected project room");
+        }
         const result = (await shell.rpc("chat.send", params)) as ChatSendAcknowledgement | null;
         if (typeof result?.session_key !== "string" || !result.session_key ||
-            typeof result.run_id !== "string" || !result.run_id) throw new Error("Invalid chat.send acknowledgement");
+            typeof result.run_id !== "string" || !result.run_id || (room && result.session_key !== room.session_key)) {
+          throw new Error("Invalid chat.send acknowledgement");
+        }
         if (lease) { outcome = "accepted"; acknowledgedKey = result.session_key; }
         if (!current()) throw new Error("disposed");
         outcome = "accepted";

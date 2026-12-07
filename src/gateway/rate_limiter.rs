@@ -564,8 +564,11 @@ pub fn scope_for_method(method: &str) -> RateLimitScope {
         // belongs here rather than in the generous default window.
         "agent.run" | "chat.send" | "session.export_html" => RateLimitScope::RpcHeavy,
 
-        // Realtime audio and native desktop browser frames are regularly polled or streamed.
-        "voice.stream.audio" | aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD => {
+        // Interactive input and viewport updates can arrive several times per second.
+        "voice.stream.audio"
+        | "pty.input"
+        | "pty.resize"
+        | aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD => {
             RateLimitScope::RpcRealtime
         }
 
@@ -765,9 +768,10 @@ mod tests {
             );
         }
 
-        // Realtime audio and browser frames share the high-rate bucket.
         for method in [
             "voice.stream.audio",
+            "pty.input",
+            "pty.resize",
             aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD,
         ] {
             assert_eq!(scope_for_method(method), RateLimitScope::RpcRealtime);
@@ -779,6 +783,8 @@ mod tests {
         // Default
         assert_eq!(scope_for_method("session.list"), RateLimitScope::RpcDefault);
         assert_eq!(scope_for_method("config.get"), RateLimitScope::RpcDefault);
+        assert_eq!(scope_for_method("pty.spawn"), RateLimitScope::RpcDefault);
+        assert_eq!(scope_for_method("pty.attach"), RateLimitScope::RpcDefault);
         assert_eq!(
             scope_for_method("unknown.method"),
             RateLimitScope::RpcDefault
