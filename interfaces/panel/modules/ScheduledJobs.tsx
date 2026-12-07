@@ -12,6 +12,7 @@ export type Job = {
   id: string;
   name: string;
   agent_id: string;
+  source_channel_id?: string | null;
   enabled: boolean;
   parked: boolean;
   schedule_kind: Schedule | null;
@@ -53,13 +54,18 @@ function dateLabel(value: number): string {
   return new Date(value).toLocaleString();
 }
 
-function runMarker(status: string): { symbol: string; color: string } {
+export function runMarker(status: string): { symbol: string; color: string; background: string; chinese: string } {
   switch (status.toLowerCase()) {
-    case "success": case "ok": case "completed": return { symbol: "✓", color: "text-primary" };
-    case "failed": case "error": return { symbol: "×", color: "text-destructive" };
-    case "running": return { symbol: "◐", color: "text-foreground" };
-    case "skipped": case "missed": return { symbol: "–", color: "text-muted-foreground" };
-    default: return { symbol: "?", color: "text-muted-foreground" };
+    case "success": case "ok": case "completed":
+      return { symbol: "✓", color: "text-primary", background: "bg-primary", chinese: "成功" };
+    case "failed": case "error":
+      return { symbol: "×", color: "text-destructive", background: "bg-destructive", chinese: "失败" };
+    case "running":
+      return { symbol: "◐", color: "text-foreground", background: "bg-foreground", chinese: "运行中" };
+    case "skipped": case "missed":
+      return { symbol: "–", color: "text-muted-foreground", background: "bg-muted-foreground", chinese: "已跳过" };
+    default:
+      return { symbol: "?", color: "text-muted-foreground", background: "bg-muted-foreground", chinese: status };
   }
 }
 
@@ -100,15 +106,15 @@ export async function readScheduledJobs(sdk: PanelSdk): Promise<Job[]> {
   return result.jobs;
 }
 
-export async function readScheduledRuns(sdk: PanelSdk, jobId: string): Promise<ScheduledRun[]> {
-  const result = await sdk.invoke("cron.runs", { job_id: jobId, limit: 20 }) as { runs?: ScheduledRun[] } | null;
+export async function readScheduledRuns(sdk: PanelSdk, jobId: string, limit = 20): Promise<ScheduledRun[]> {
+  const result = await sdk.invoke("cron.runs", { job_id: jobId, limit }) as { runs?: ScheduledRun[] } | null;
   if (!Array.isArray(result?.runs)) throw new Error("Missing scheduled job history");
   return result.runs;
 }
 
-export function scheduledJobError(error: unknown, fallback: string): string {
-  if (error instanceof RpcError && error.code === -32000) return "Scheduled jobs require administrator permission.";
-  if (error instanceof RpcError && error.code === -32601) return "Scheduled jobs are unavailable on this Gateway.";
+export function scheduledJobError(error: unknown, fallback: string, chinese = false): string {
+  if (error instanceof RpcError && error.code === -32000) return chinese ? "计划任务需要管理员权限。" : "Scheduled jobs require administrator permission.";
+  if (error instanceof RpcError && error.code === -32601) return chinese ? "此 Gateway 不支持计划任务。" : "Scheduled jobs are unavailable on this Gateway.";
   return fallback;
 }
 

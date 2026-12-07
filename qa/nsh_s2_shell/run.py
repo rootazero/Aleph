@@ -373,7 +373,7 @@ def seed_agent_teams(aleph):
         ])
 
 
-def seed_scheduled_job(database):
+def seed_scheduled_job(database, count=1):
     database.parent.mkdir(exist_ok=True)
     job = {
         'id': 's5-disabled-job', 'name': 'S5 release reminder', 'agent_id': 'main',
@@ -383,22 +383,27 @@ def seed_scheduled_job(database):
         'failure_alert': {'after': 3, 'cooldown_ms': 90000, 'target': {'kind': 'Memory'}},
     }
     # Seed the disabled job before CronService loads its in-memory job index.
-    with sqlite3.connect(database) as db:
+    with closing(sqlite3.connect(database)) as db, db:
         db.execute('''CREATE TABLE cron_jobs (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main',
             enabled INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL)''')
-        db.execute('INSERT INTO cron_jobs VALUES (?, ?, ?, 0, ?)',
-                   (job['id'], job['name'], job['agent_id'], json.dumps(job)))
+        for index in range(count):
+            entry = job if index == 0 else {**job, 'id': f"{job['id']}-{index}", 'name': f"{job['name']} {index}"}
+            db.execute('INSERT INTO cron_jobs VALUES (?, ?, ?, 0, ?)',
+                       (entry['id'], entry['name'], entry['agent_id'], json.dumps(entry)))
     return job['id']
 
 
-def seed_scheduled_run(database, job_id):
+def seed_scheduled_run(database, job_id, count=1):
     started_at = time.time_ns() // 1_000_000 - 1000
-    with sqlite3.connect(database) as db:
-        db.execute('''INSERT INTO cron_job_runs
+    with closing(sqlite3.connect(database)) as db, db:
+        db.executemany('''INSERT INTO cron_job_runs
             (id, job_id, trigger_source, status, started_at, ended_at, duration_ms, created_at, delivery_status)
-            VALUES ('s5-fixture-run', ?, 'manual', 'ok', ?, ?, 23, ?, 'Delivered')''',
-                   (job_id, started_at, started_at + 23, started_at))
+            VALUES (?, ?, 'manual', 'ok', ?, ?, 23, ?, 'Delivered')''', [
+                (f'{job_id}-run-{index}' if count > 1 else 's5-fixture-run', job_id,
+                 started_at - index * 1000, started_at - index * 1000 + 23, started_at - index * 1000)
+                for index in range(count)
+            ])
 
 
 def seed_observation(aleph, task_activity=False, *, review=False):
@@ -711,6 +716,10 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         web_override = None if args.embedded_web else args.web
+        if args.overview_baseline:
+            web_override = root / 'panel-benchmark'
+            shutil.copytree(args.overview_baseline, web_override)
+            shutil.copytree(args.web, web_override, dirs_exist_ok=True)
         write_config(aleph, port, web_override,
                      memory_enabled=args.nebula != 'off' and (
                          (args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory
@@ -773,7 +782,7 @@ def receipt(args):
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[policies]\nexec_tier = "ask"\n')
         cron_db = aleph / 'data' / 'cron-qa.db'
-        scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
+        scheduled_job = seed_scheduled_job(cron_db, count=8 if args.overview_baseline else 1) if args.scheduled_jobs else None
         if args.provider_settings and fixture_chat:
             raise RuntimeError('Provider settings and Chat require separate provider fixtures')
         if args.agent_settings or args.provider_settings:
@@ -912,11 +921,14 @@ verified = true'''), encoding='utf-8')
                 if args.reverse_proxy:
                     with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
-                if scheduled_job:
+                if args.overview_baseline:
+                    for job_id in [scheduled_job, *(f'{scheduled_job}-{index}' for index in range(1, 8))]:
+                        seed_scheduled_run(cron_db, job_id, count=20)
+                elif scheduled_job:
                     seed_scheduled_run(cron_db, scheduled_job)
                 dashboard_member_ticket = None
                 if args.dashboard:
-                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                    with closing(sqlite3.connect(aleph / 'data' / 'security.db')) as db, db:
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-overview-member', 'Overview member fixture', 'member', 'active', 1700000000)")
                     dashboard_member_ticket = pairing_ticket(args.server, root, env, 'u-overview-member')
@@ -925,11 +937,15 @@ verified = true'''), encoding='utf-8')
                     log_dir = aleph / 'logs'
                     log_dir.mkdir(exist_ok=True)
                     log_path = log_dir / 'aleph-qa-fixture.log'
-                    log_path.write_text('qa INFO S5 synthetic info line\nqa WARN S5 synthetic warning line\n', encoding='utf-8')
+                    log_path.write_text(
+                        '2026-12-07 12:00:00.000 INFO  qa: S5 synthetic info line\n'
+                        '2026-12-07 12:00:01.000 WARN  qa: S5 synthetic warning line\n',
+                        encoding='utf-8',
+                    )
                     # Core selects the newest file while the Gateway keeps writing its own log.
                     fixture_mtime = time.time() + 3600
                     os.utime(log_path, (fixture_mtime, fixture_mtime))
-                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                    with closing(sqlite3.connect(aleph / 'data' / 'security.db')) as db, db:
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-s5-log-member', 'S5 log reader fixture', 'member', 'active', 1700000000)")
                     log_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-log-member')
@@ -1071,12 +1087,16 @@ verified = true'''), encoding='utf-8')
                     'team_task_activity': args.team_task_activity,
                     'memory_raw': args.memory_raw,
                 }
+                if args.overview_baseline:
+                    fixture['overview_benchmark'] = {
+                        'baseline': str(args.overview_baseline), 'restored': str(args.web), 'served': str(web_override),
+                    }
                 fixture_path = root / 'web-fixture.json'
                 fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
                 web = subprocess.run(
                     ['node', str(HERE / 'web-panel.cjs'), str(fixture_path)],
                     env={**os.environ, 'NODE_PATH': str(args.node_modules)},
-                    capture_output=True, text=True, timeout=300,
+                    capture_output=True, text=True, timeout=1200 if args.overview_baseline else 300,
                 )
                 (out / 'web.log').write_text(web.stdout + web.stderr, encoding='utf-8')
                 require(web.returncode == 0, 'web driver failed; see web.log')
@@ -1090,7 +1110,7 @@ verified = true'''), encoding='utf-8')
                 if args.memory_raw and gateway.endpoint:
                     report['raw_delete_ipc'] = verify_raw_delete_ipc(gateway.endpoint)
                 if args.scheduled_job_toggle or args.scheduled_job_action:
-                    with sqlite3.connect(cron_db) as db:
+                    with closing(sqlite3.connect(cron_db)) as db:
                         row = db.execute('SELECT enabled, data FROM cron_jobs WHERE id = ?',
                                          (scheduled_job,)).fetchone()
                     if args.scheduled_job_action == 'delete':
@@ -1103,7 +1123,7 @@ verified = true'''), encoding='utf-8')
                             require(state['manual_trigger_pending'] and state['next_run_at_ms'] > 0,
                                     'Manual run was not persisted as pending')
                 if args.scheduled_job_editor:
-                    with sqlite3.connect(cron_db) as db:
+                    with closing(sqlite3.connect(cron_db)) as db:
                         row = db.execute('SELECT name, enabled, data FROM cron_jobs WHERE id <> ?',
                                          (scheduled_job,)).fetchone()
                     require(row is not None and row[0] == 'S5 created reminder revised' and row[1] == 0,
@@ -1393,6 +1413,8 @@ def main():
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
     parser.add_argument('--legacy-credentials', action='store_true',
                         help='verify the legacy credential URLs and candidate pairing on the same origin')
+    parser.add_argument('--overview-baseline', type=Path,
+                        help='benchmark this prior Web package against --web on the same disposable Gateway')
     parser.add_argument('--viewport-width', type=int, choices=(390, 1100),
                         help='set the initial Chromium viewport independently of the test scenario')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
@@ -1465,6 +1487,10 @@ def main():
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
+    if args.overview_baseline:
+        if not args.web_only or args.embedded_web or not args.viewport_width:
+            parser.error('--overview-baseline requires --web-only, directory Web assets and --viewport-width')
+        args.dashboard = args.scheduled_jobs = args.gateway_logs = True
     args.chat_approval = args.chat_approval or args.phone_alerts
     args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
     args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
@@ -1478,7 +1504,7 @@ def main():
         parser.error('--desktop-memory-menu requires desktop, --nebula and --native-view')
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
-    for name in ('server', 'skills_provider', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
+    for name in ('server', 'skills_provider', 'shell', 'web', 'overview_baseline', 'winlist', 'native_view', 'node_modules'):
         if path := getattr(args, name):
             setattr(args, name, path.resolve(strict=True))
     args.session_preview = args.session_preview or args.session_tool_outputs

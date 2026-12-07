@@ -10,7 +10,7 @@
     "webview": { "hosts": [], "runtimeOrigin": true },
     "host": [
       "aleph.artifactSaveBinding", "aleph.autostart.status", "aleph.autostart.set",
-      "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.initialRoute", "aleph.navigate", "aleph.fontScale",
+      "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.disconnect", "aleph.connection", "aleph.initialRoute", "aleph.navigate", "aleph.fontScale",
       "aleph.layout.read", "aleph.layout.write", "aleph.localRestartStatus", "aleph.localRestart",
       "aleph.legacyBrowserPrefs", "aleph.appSurface", "aleph.canvasFrameOrigin", "aleph.windowTop",
       "aleph.viewer.begin", "aleph.viewer.request", "aleph.viewer.stream",

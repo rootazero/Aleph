@@ -7,6 +7,7 @@
 //   "aleph.rpc"        { method, params, voice_binding? } -> { result } | { error: { code, message } }
 //   "aleph.pair"       { bootstrap_ticket } | { device_token } -> { result: null } | { error }
 //   "aleph.connect"    null -> opens a new socket (after a drop)
+//   "aleph.disconnect" null -> retires this Panel's socket
 //   "aleph.connection" null -> the current connection state
 //   "aleph.initialRoute" null -> the current Web navigation intent, if recognized
 //   "aleph.navigate"    { section, replace? } -> navigates the Web host
@@ -428,6 +429,7 @@ export async function createHost(player, env = globalThis) {
     if (state.state !== "connected") {
       delete state.voice_binding;
       delete state.workspace_tray;
+      delete state.can_disconnect;
     }
     player.hostEvent("aleph.connection", state);
   };
@@ -533,7 +535,7 @@ export async function createHost(player, env = globalThis) {
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
       const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding, ...workspaceTray });
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding, ...workspaceTray, can_disconnect: true });
       pump();
       return;
     }
@@ -567,15 +569,26 @@ export async function createHost(player, env = globalThis) {
     publish({ state: "unavailable", subject: null, pairing: true });
   };
 
-  const connect = (allowLegacyHandoff = false) => {
-    voice.close("voice connection replaced");
-    if (socket) {
-      // Detach first: the old socket's close must not report on the new one.
-      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
-      socket.close();
+  const retireSocket = (message) => {
+    const retired = socket;
+    socket = null;
+    if (retired) {
+      retired.onopen = retired.onmessage = retired.onclose = retired.onerror = null;
+      retired.close();
     }
-    failAll("reconnecting");
+    voice.close(message);
+    failAll(message);
     toolPresentationGranted = false;
+  };
+
+  const disconnect = () => {
+    if (state.state === "disconnected" && !socket) return;
+    retireSocket("Disconnected by this Panel; a dispatched request may still have completed");
+    publish({ state: "disconnected", subject: null, pairing: false });
+  };
+
+  const connect = (allowLegacyHandoff = false) => {
+    retireSocket("reconnecting");
     nextId = HELLO_ID + 1;
     if (!supported) {
       publish({ state: "unavailable", subject: null, pairing: false });
@@ -713,6 +726,7 @@ export async function createHost(player, env = globalThis) {
     if ((kind !== "bootstrap_ticket" && kind !== "device_token") || typeof data[kind] !== "string") {
       return failure(INVALID_PARAMS, "expected bootstrap_ticket or device_token");
     }
+    const pairingState = state;
     let response;
     try {
       response = await env.fetch("/v1/session", {
@@ -725,6 +739,7 @@ export async function createHost(player, env = globalThis) {
       return failure(HOST_UNAVAILABLE, "pairing request failed");
     }
     if (response.status !== 204) return failure(AUTH_REQUIRED, `pairing refused (HTTP ${response.status})`);
+    if (state !== pairingState) return failure(HOST_UNAVAILABLE, "the Panel connection changed while pairing");
     connect();
     return { result: null };
   };
@@ -790,6 +805,10 @@ export async function createHost(player, env = globalThis) {
           return pair(data);
         case "aleph.connect":
           connect();
+          return Promise.resolve(null);
+        case "aleph.disconnect":
+          if (data != null) return Promise.resolve(failure(INVALID_PARAMS, "disconnect takes no parameters"));
+          disconnect();
           return Promise.resolve(null);
         case "aleph.connection":
           return Promise.resolve(state);
