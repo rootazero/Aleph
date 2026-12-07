@@ -34,6 +34,7 @@
 | --- | --- |
 | macOS AppKit 与隔离 Core / macOS AppKit and isolated Core | 原生窗口截图与文字识别确认菜单贴住触发器上方，输入框经 Desktop IPC 实际发送消息。 / Native screenshot and text recognition confirmed upward anchoring. The composer sent a message over Desktop IPC. |
 | Chromium Gateway Web | 浏览器通过 Web v1 配对，断言模式说明位于触发器上方并截图，确认 `chat.send` 帧和转录中的消息。 / The browser paired over Web v1, asserted the choice's description was above the trigger, captured it, and verified the `chat.send` frame and transcript row. |
+| `just panel-tsx-test` | 现行候选通过 527 项 NSH 测试、TypeScript 检查和 52 项 Web 宿主测试。测量基点同套件通过 514 项 NSH 和 52 项 Web 宿主测试。 / The candidate passed 527 NSH tests, TypeScript checking, and 52 Web host tests. The baseline passed 514 NSH tests and 52 Web host tests. |
 | NSH 无头 / NSH headless | 14 项匹配 `composer` 的 App 测试和 20 项语音控制器测试通过。覆盖宽窄窗口、输入法组合态、未知模式、语音会话绑定、长按与释放及取消。音频使用夹具。 / All 14 App tests matching `composer` and 20 voice controller tests passed. Coverage includes responsive layout, IME composition, unknown modes, voice session binding, hold and release, and cancellation. Audio was simulated. |
 
 ## 剩余交付 / Remaining work
