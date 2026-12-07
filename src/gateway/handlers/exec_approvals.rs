@@ -46,7 +46,9 @@ pub struct ApprovalResolveParams {
     pub id: String,
     /// Decision
     pub decision: ApprovalDecisionType,
-    /// Display name of resolver
+    /// Deprecated wire-compatible display name. The audit actor comes from
+    /// the authenticated Gateway caller, never from this client-provided value.
+    #[serde(default)]
     pub resolved_by: Option<String>,
     /// Free-text reason for a `deny` decision, relayed verbatim to the model
     /// so it re-plans on the human's actual objection. Ignored on approvals.
@@ -256,6 +258,11 @@ async fn handle_approval_resolve(
         None => false,
     };
 
+    // Never trust a caller-provided display name in the audit record. Internal
+    // calls without a Gateway caller retain an empty actor.
+    let resolved_by = crate::gateway::caller_identity::current_caller_user()
+        .map(|user_id| format!("Panel ({user_id})"));
+
     // Member ownership is checked asynchronously above, so repeat the
     // operator-only exclusion under the manager lock. Trusted operators keep
     // the by-id path; a member must not resolve an entry replaced while the
@@ -265,16 +272,11 @@ async fn handle_approval_resolve(
             manager.resolve_for_channel_with_reason(
                 &params.id,
                 params.decision,
-                params.resolved_by,
+                resolved_by,
                 params.reason,
             )
         } else {
-            manager.resolve_with_reason(
-                &params.id,
-                params.decision,
-                params.resolved_by,
-                params.reason,
-            )
+            manager.resolve_with_reason(&params.id, params.decision, resolved_by, params.reason)
         };
 
     if resolved {
@@ -538,6 +540,47 @@ mod tests {
             "a member must be able to release their own parked tool call: {:?}",
             response.error
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial(global_audit_log)]
+    async fn resolution_audit_ignores_a_spoofed_client_actor() {
+        use crate::security::audit::{self, SecurityAuditLog};
+
+        let _serial = audit::AUDIT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        struct ResetAudit;
+        impl Drop for ResetAudit {
+            fn drop(&mut self) {
+                audit::clear_global_for_test();
+            }
+        }
+        let (log, mut audit_rx) = SecurityAuditLog::new(audit::TEST_LOG_CAPACITY);
+        audit::replace_global_for_test(&log);
+        let _reset = ResetAudit;
+
+        let manager = temp_manager();
+        let (_tmp, sess) = sessions();
+        create_session(&sess, "agent:main:main", Some("u-alice")).await;
+        let id = park_approval(&manager, "agent:main:main");
+        let request = JsonRpcRequest::new(
+            "exec.approval.resolve",
+            Some(json!({
+                "id": id,
+                "decision": "allow-once",
+                "resolved_by": "spoofed-admin"
+            })),
+            Some(json!(1)),
+        );
+        let response = as_member("u-alice", handle_approval_resolve(request, manager, sess)).await;
+        assert!(response.is_success(), "{response:?}");
+        let row = tokio::time::timeout(std::time::Duration::from_secs(2), audit_rx.recv())
+            .await
+            .expect("resolution must reach the audit log")
+            .expect("audit receiver closed");
+        assert_eq!(row.actor_user.as_deref(), Some("Panel (u-alice)"));
+        assert_ne!(row.actor_user.as_deref(), Some("spoofed-admin"));
     }
 
     /// Park an operator-tier escalation on `session_key` — the shape

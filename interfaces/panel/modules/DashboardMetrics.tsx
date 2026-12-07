@@ -1,4 +1,4 @@
-import { cleanup, signal, Text, View } from "nsh";
+import { cleanup, signal, Text, View, type JSX } from "nsh";
 import { Button, Progress } from "nsh/base";
 import { PANEL_CARD } from "../shell/panelLook";
 import { RpcError, type PanelSdk } from "../shell/sdk";
@@ -59,13 +59,15 @@ function Resource(props: { label: string; value: string; percent: number | null 
   </View>;
 }
 
-export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean; afterInitialRead: () => JSX.Element }) {
   const { sdk } = props;
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const health = signal<Reading<{ status: string; latency: number }>>(null);
   const system = signal<Reading<SystemInfo>>(null);
   const memory = signal<Reading<MemoryStats>>(null);
   const activity = signal<Reading<number>>(null);
+  const readingMetrics = signal(false);
+  const initialReadComplete = signal(false);
   let mounted = true;
   let healthRequest = 0;
   cleanup(() => { mounted = false; });
@@ -91,18 +93,26 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean 
     }, (value) => { if (request === healthRequest) health.set(value); });
   }
 
-  function refresh() {
+  async function refresh() {
+    if (readingMetrics() || !mounted || !sdk.active()) return;
+    readingMetrics.set(true);
     refreshHealth();
-    void read("system.info", {}, readSystem, system.set);
-    void read("memory.stats", { agent_id: "main" }, (value) => {
+    // Pace passive queries as other modules start their own reads during navigation.
+    await read("system.info", {}, readSystem, system.set);
+    if (!mounted || !sdk.active()) return;
+    await read("memory.stats", { agent_id: "main" }, (value) => {
       const stats = value as Partial<MemoryStats> | null;
       return isCount(stats?.totalFacts) && isCount(stats.totalMemories)
         ? { totalFacts: stats.totalFacts, totalMemories: stats.totalMemories } : null;
     }, memory.set);
-    void read("activity.stats", {}, (value) => {
+    if (!mounted || !sdk.active()) return;
+    await read("activity.stats", {}, (value) => {
       const total = (value as { active_total?: unknown } | null)?.active_total;
       return isCount(total) ? total : null;
     }, activity.set);
+    if (!mounted || !sdk.active()) return;
+    readingMetrics.set(false);
+    initialReadComplete.set(true);
   }
 
   const loading = () => t("Checking…", "正在读取…");
@@ -124,7 +134,7 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean 
       ? t("checking…", "正在读取…") : t("unreachable", "无法连接");
   };
   cleanup(sdk.subscribe((state) => { if (state.state === "connected") refreshHealth(); }));
-  refresh();
+  void refresh();
 
   return <View class="gap-3">
     <View class="flex-row flex-wrap gap-2">
@@ -133,13 +143,13 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean 
       <Metric label="Memory Vault" value={display(memory(), memoryLabel)} />
       <Metric label={t("Gateway round trip", "Gateway 往返")} value={display(health(), (value) => `${value.latency} ms`)} />
     </View>
-    <Button onPress={refresh} disabled={pending()}><Text>{t("Refresh system overview", "刷新系统概览")}</Text></Button>
+    <Button onPress={() => void refresh()} disabled={pending()}><Text>{t("Refresh system overview", "刷新系统概览")}</Text></Button>
     <View class="flex-row flex-wrap gap-2">
       <View class={`${PANEL_CARD} min-w-52 flex-1 gap-2 p-3`}>
         <Text class="font-semibold text-foreground">{t("Gateway services", "Gateway 服务")}</Text>
         <Text class="text-foreground">{t(`Gateway: ${service()}`, `Gateway 状态：${service()}`)}</Text>
         <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
-        <Text class="font-semibold text-foreground">{t("Gateway system", "Gateway 系统")}</Text>
+        <Text class="font-semibold text-foreground">{t("Gateway system", "网关系统")}</Text>
         <If when={info()} else={<Text class="text-muted-foreground">{display(system(), String)}</Text>}>
           {(value) => <View class="gap-1">
             <Text class="text-foreground">{t("Version", "版本")} · {value().version}</Text>
@@ -164,5 +174,6 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean 
         </If>
       </View>
     </View>
+    <If when={initialReadComplete()}>{() => props.afterInitialRead()}</If>
   </View>;
 }

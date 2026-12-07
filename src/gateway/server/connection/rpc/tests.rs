@@ -8,7 +8,7 @@ use tokio::sync::{Notify, RwLock};
 use super::*;
 use crate::gateway::handlers::{self, HandlerRegistry};
 use crate::gateway::panel_project_context::{PanelCallerContext, PanelProjectSelector};
-use crate::gateway::protocol::{INVALID_PARAMS, RATE_LIMITED};
+use crate::gateway::protocol::{AUTH_REQUIRED, INVALID_PARAMS, RATE_LIMITED};
 use crate::gateway::rate_limiter::RateLimitConfig;
 use crate::gateway::security::store::{DeviceUpsertData, SecurityStore, UserRole};
 use crate::gateway::server::ConnectionState;
@@ -926,6 +926,86 @@ async fn v1_mounts_questionnaire_reads_and_guarded_writes() {
 }
 
 #[tokio::test]
+async fn panel_raw_delete_requires_bound_visible_owner() {
+    use crate::memory::store::{
+        markdown::MarkdownSessionStore,
+        raw_memory::{RawMemory, RawMemorySource, RawMemoryStore},
+    };
+
+    let method = "memory.delete";
+    assert!(super::super::v1_mounted(method));
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(MarkdownSessionStore::new(directory.path()).await.unwrap());
+    let mut record = RawMemory::new("example".into(), RawMemorySource::Transcript);
+    record.agent_id = "main__u-alice".into();
+    store.insert_raw_memory(&record).await.unwrap();
+
+    // The raw handler is mounted without a derived Memory runtime.
+    let mut handlers = HandlerRegistry::new();
+    handlers.register(method, {
+        let store = store.clone();
+        move |request| {
+            let store = store.clone();
+            Box::pin(async move {
+                crate::gateway::handlers::memory::handle_delete(request, store).await
+            })
+        }
+    });
+    let executor = executor(
+        handlers,
+        Arc::new(RateLimiter::new(RateLimitConfig::default())),
+    );
+    let owner = peer("u-alice");
+    let bound_owner = bound_tests::bind(&owner).await;
+    let foreign = bound_tests::bind(&peer("u-bob")).await;
+    let request = |id| {
+        JsonRpcRequest::with_id(
+            method,
+            Some(json!({"id": record.id, "idempotency_key": format!("raw-delete-{id}")})),
+            json!(id),
+        )
+    };
+
+    let guest = peer("guest");
+    guest
+        .connections
+        .write()
+        .await
+        .get_mut("guest")
+        .unwrap()
+        .caller_role = "guest".into();
+    assert_eq!(
+        invoke(&executor, &guest, request(1)).await["error"]["code"],
+        AUTH_REQUIRED
+    );
+    let hidden = invoke(&executor, &foreign, request(2)).await;
+    assert_eq!(
+        hidden["error"]["code"], INTERNAL_ERROR,
+        "response: {hidden}"
+    );
+    assert_eq!(
+        store.raw_owner(&record.id).await.unwrap().as_deref(),
+        Some("main__u-alice")
+    );
+    assert_eq!(
+        invoke(&executor, &bound_owner, request(3)).await["result"]["ok"],
+        true
+    );
+    assert_eq!(store.raw_owner(&record.id).await.unwrap(), None);
+    assert_eq!(
+        invoke(&executor, &foreign, request(4)).await["error"],
+        hidden["error"]
+    );
+
+    // The existing authenticated CLI endpoint can still delete its own data.
+    store.insert_raw_memory(&record).await.unwrap();
+    assert_eq!(
+        invoke(&executor, &owner, request(5)).await["result"]["ok"],
+        true
+    );
+}
+
+#[tokio::test]
 async fn checked_graph_writes_require_a_bound_caller_and_key() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -958,6 +1038,15 @@ async fn checked_graph_writes_require_a_bound_caller_and_key() {
             let hits = hits.clone();
             Box::pin(async move {
                 let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                let params = req.params.unwrap();
+                if params["idempotency_key"] == "partial" {
+                    return JsonRpcResponse::error_with_data(
+                        req.id,
+                        INTERNAL_ERROR,
+                        "Note changed on disk. Index reconciliation is required.",
+                        json!({"reconciliation_required": true, "address": params["address"]}),
+                    );
+                }
                 JsonRpcResponse::success(req.id, json!({"hit": hit}))
             })
         }
@@ -1014,12 +1103,26 @@ async fn checked_graph_writes_require_a_bound_caller_and_key() {
     ) else {
         panic!("expected a new slot");
     };
-    slot.complete(json!({"hit": 99}));
+    slot.complete(json!(JsonRpcResponse::success(None, json!({"hit": 99}))));
     assert_eq!(
         invoke(&executor, &bound, foreign).await["error"]["code"],
         RESOURCE_NOT_FOUND
     );
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+    let partial_request = |id| {
+        let mut request = request(id);
+        let params = request.params.as_mut().unwrap();
+        params["action"] = json!({"type": "delete"});
+        params["idempotency_key"] = json!("partial");
+        request
+    };
+    let applied = invoke(&executor, &bound, partial_request(7)).await;
+    let replay = invoke(&executor, &bound, partial_request(8)).await;
+    assert_eq!(applied["error"]["data"]["reconciliation_required"], true);
+    assert_eq!(replay["error"], applied["error"]);
+    assert_eq!(replay["id"], 8);
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

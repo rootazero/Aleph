@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Dialog, Input } from "nsh/base";
+import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME } from "../shell/panelLook";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -8,9 +9,11 @@ type TeamDetail = {
   members: { agent_id: string; role: string }[];
 };
 
+type LifecycleAction = "disband" | "delete";
+
 export function TeamDetails(props: {
-  sdk: PanelSdk; teamId: string; chinese: () => boolean; inline?: boolean;
-  onUnavailable: () => void; onName: (name: string) => void;
+  sdk: PanelSdk; teamId: string; chinese: () => boolean; inline?: boolean; allowDelete?: boolean;
+  onUnavailable: () => void; onName: (name: string) => void; onChanged: () => void;
 }) {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const details = signal<TeamDetail | null>(null);
@@ -19,6 +22,10 @@ export function TeamDetails(props: {
   const draft = signal<string | null>(null);
   const saving = signal(false);
   const renameError = signal(false);
+  const lifecycle = signal<{ action: LifecycleAction; name: string; key: string } | null>(null);
+  const lifecycleError = signal(false);
+  const title = (action: LifecycleAction) => action === "delete" ? t("Delete team", "删除团队") : t("Disband team", "解散团队");
+  const closeLifecycle = () => { if (!saving()) lifecycle.set(null); };
   let attempt: { name: string; key: string } | null = null;
   let disposed = false;
   cleanup(() => { disposed = true; });
@@ -81,9 +88,37 @@ export function TeamDetails(props: {
     }
   }
 
+  async function changeTeam(request: NonNullable<ReturnType<typeof lifecycle>>) {
+    if (!current() || saving() || lifecycle() !== request) return;
+    saving.set(true);
+    lifecycleError.set(false);
+    try {
+      const result = await props.sdk.invoke(`teams.${request.action}`, {
+        team_id: props.teamId, idempotency_key: request.key,
+      }) as { success?: boolean };
+      if (result?.success !== true) throw new Error("Invalid team lifecycle response.");
+      if (!current()) return;
+      if (request.action === "disband") {
+        const updated = await readDetails();
+        if (!current()) return;
+        if (updated.team.status !== "disbanded") throw new Error("Team disband was not confirmed.");
+        details.set(updated);
+        props.onName(updated.team.name);
+      }
+      lifecycle.set(null);
+      props.onChanged();
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) props.onUnavailable();
+      else lifecycleError.set(true);
+    } finally {
+      if (current()) saving.set(false);
+    }
+  }
+
   void load();
   const content = <View class="gap-3 p-2">
-      <Button class="self-start" disabled={loading() || draft() !== null} onPress={() => void load()}><Text>{t("Refresh team details", "刷新团队详情")}</Text></Button>
+      <Button class="self-start" disabled={loading() || saving() || draft() !== null} onPress={() => void load()}><Text>{t("Refresh team details", "刷新团队详情")}</Text></Button>
       <If when={loading()}><Text class="text-muted-foreground">{t("Loading team details…", "正在加载团队详情…")}</Text></If>
       <If when={error()}><Text class="text-destructive">{t("Unable to read team details.", "无法读取团队详情。")}</Text></If>
       <If when={details()}>{(data) => <View class="gap-2">
@@ -114,7 +149,32 @@ export function TeamDetails(props: {
             <Text class="text-muted-foreground">{row().role}</Text>
           </View>}
         </Each>
+        <If when={draft() === null && (data().team.status === "active" || (props.allowDelete && data().team.status === "disbanded"))}>
+          <View class="flex-row flex-wrap gap-2 border-t border-border pt-2">
+            <Button disabled={saving()} onPress={() => {
+              lifecycleError.set(false);
+              lifecycle.set({ action: data().team.status === "active" ? "disband" : "delete", name: data().team.name, key: newIdempotencyKey() });
+            }}><Text>{title(data().team.status === "active" ? "disband" : "delete")}</Text></Button>
+          </View>
+        </If>
       </View>}</If>
+      <If when={lifecycle()}>{(request) => <Dialog open role="alertdialog" class={PANEL_DIALOG_FRAME} animation="none" backdropClass="bg-black/40"
+        closeOnBackdropPress={false} accessibilityLabel={title(request().action)} onCancel={closeLifecycle}
+        onOpenChange={({ open }) => { if (!open) closeLifecycle(); }}>
+        <View class={PANEL_DIALOG_BODY}>
+          <Text class="text-lg font-semibold text-foreground">{title(request().action)}</Text>
+          <Text class="text-foreground">{request().action === "delete"
+            ? t(`Permanently delete ${request().name} and its task history?`, `永久删除 ${request().name} 及其任务历史？`)
+            : t(`Disband ${request().name}?`, `解散 ${request().name}？`)}</Text>
+          <If when={lifecycleError()}><Text class="text-destructive">{t("The team change could not be confirmed.", "无法确认团队状态已变更。")}</Text></If>
+          <View class="flex-row flex-wrap justify-end gap-2">
+            <Button disabled={saving()} onPress={closeLifecycle}><Text>{t("Cancel", "取消")}</Text></Button>
+            <Button disabled={saving()} onPress={() => void changeTeam(request())}>
+              <Text class="text-destructive">{lifecycleError() ? t("Retry team change", "重试团队变更") : title(request().action)}</Text>
+            </Button>
+          </View>
+        </View>
+      </Dialog>}</If>
     </View>;
   return props.inline ? content : <Scroll class="min-h-0 flex-1">{content}</Scroll>;
 }

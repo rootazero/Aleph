@@ -13,6 +13,8 @@ description = "NSH UI set of the shared TSX Panel shell: a thin binding over the
 nsh-core = "=0.8.0"
 aleph-protocol = { path = "../../shared/protocol" }
 base64 = { workspace = true }
+png = "0.18"
+qrcode = { version = "0.14", default-features = false }
 sha2 = { workspace = true }
 shared-ui-logic = { path = "../../shared/ui_logic", default-features = false, features = ["panel"] }
 serde_json = "1"

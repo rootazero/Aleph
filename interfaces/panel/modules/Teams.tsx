@@ -1,7 +1,7 @@
 import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { PaneFrame } from "../shell/PanelChrome";
-import { PANEL_CARD, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
+import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type ObservationPosition, type PanelSdk } from "../shell/sdk";
 import { TeamBoard } from "./TeamBoard";
@@ -35,7 +35,8 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
   const expandedId = signal<string | null>(null);
   const navigationOpen = signal(false);
   const width = signal<number | null>(null);
-  const wide = () => !props.scopedTeam && horizontalSizeClass() !== "compact" && (width() ?? 640) >= 640;
+  const boardWide = () => horizontalSizeClass() !== "compact" && (width() ?? (props.scopedTeam ? 0 : 640)) >= 640;
+  const wide = () => !props.scopedTeam && boardWide();
   const creatingTask = signal(false);
   const activeTaskId = signal<string | null>(null);
   const compactTasks = signal<TeamTask[] | null>(null);
@@ -362,7 +363,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
             {(team) => <Each of={[team()]} key={(row) => row.id}>{(row) => <View class="min-h-0 flex-1 gap-3">
               <If when={page() === "overview"}>
                 <TeamDetails sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
-                  onName={(name) => renameTeam(row().id, name)} />
+                  onName={(name) => renameTeam(row().id, name)} onChanged={refreshTasks} />
               </If>
               <If when={page() === "plan" || page() === "replay"}>
                 <Each of={[page() as "plan" | "replay"]} key={(mode) => mode}>{(mode) =>
@@ -394,13 +395,13 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
                   <If when={tasks() === null && !fullError()}><Text class="text-muted-foreground">
                     {boardError() ?? t("Loading tasks…", "正在加载任务…")}
                   </Text></If>
-                  <View class={wide() ? "min-h-0 flex-1 flex-row gap-2" : "min-h-0 flex-1 gap-2"}>
-                    <If when={tasks() !== null && (wide() || !activeTask())}>
-                      <TeamBoard tasks={tasks() ?? []} chinese={props.chinese} wide={wide()} busy={busy()}
+                  <View class={boardWide() ? "min-h-0 flex-1 flex-row gap-2" : "min-h-0 flex-1 gap-2"}>
+                    <If when={tasks() !== null && (boardWide() || !activeTask())}>
+                      <TeamBoard tasks={tasks() ?? []} chinese={props.chinese} wide={boardWide()} busy={busy()}
                         onOpen={activeTaskId.set} onAction={requestAction} />
                     </If>
-                    <If when={activeTask()}>{(task) => <PaneFrame role="detail" detailEdge={wide() ? "left" : "none"}
-                      label={t("Task details", "任务详情")} class={wide() ? "w-72 gap-2 pl-2" : "flex-1 gap-2"}>
+                    <If when={activeTask()}>{(task) => <PaneFrame role="detail" detailEdge={boardWide() ? "left" : "none"}
+                      label={t("Task details", "任务详情")} class={boardWide() ? "w-72 gap-2 pl-2" : "flex-1 gap-2"}>
                       <View class="flex-row flex-wrap items-center gap-2">
                         <Button onPress={() => activeTaskId.set(null)}><Text>{t("Back to tasks", "返回任务")}</Text></Button>
                         <Text class="text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
@@ -423,10 +424,10 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
         </If>
       </PaneFrame>
     </If>
-    <If when={taskConfirmation()}>{(request) => <Dialog open role="alertdialog" animation="none" class="h-full w-full items-center justify-center p-4"
+    <If when={taskConfirmation()}>{(request) => <Dialog open role="alertdialog" animation="none" class={PANEL_DIALOG_FRAME}
       backdropClass="bg-black/40" closeOnBackdropPress={false} accessibilityLabel={actionLabel(request().action)}
       onCancel={() => taskWrite.set(null)} onOpenChange={({ open }) => { if (!open && taskWrite()?.phase === "confirm") taskWrite.set(null); }}>
-      <View class={`${PANEL_CARD} w-full max-w-lg gap-3 p-4`}>
+      <View class={PANEL_DIALOG_BODY}>
         <Text class="text-lg font-semibold text-foreground">{actionLabel(request().action)}</Text>
         <Text class="text-foreground">{request().task.subject}</Text>
         <If when={request().action === "reject" || request().action === "approve"}>

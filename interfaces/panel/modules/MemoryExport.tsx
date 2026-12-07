@@ -6,8 +6,15 @@ import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
 
-export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean }) {
-  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+export async function saveMemoryExport(content: string, format: "json" | "markdown" = "json"): Promise<boolean> {
+  if (PanelModel.nativeExportAvailable()) return PanelModel.saveNativeMemoryExport(content, format);
+  const response = await host.call("aleph.saveMemoryExport", format === "json" ? { content } : { content, format }) as { ok?: boolean } | null;
+  if (response?.ok !== true) throw new Error("The host could not save the memory export");
+  return true;
+}
+
+export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; agentId?: () => string }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const saving = signal(false);
   const status = signal("");
   let disposed = false;
@@ -16,13 +23,16 @@ export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   async function save() {
     if (!active() || saving()) return;
+    const agentId = () => props.agentId?.() ?? "main";
+    const requestedAgent = agentId();
+    const scoped = () => active() && requestedAgent === agentId();
     saving.set(true);
     status.set("");
     try {
-      const page = await props.sdk.invoke("memory.listFacts", { agent_id: "main", limit: FACT_LIMIT, offset: 0 }) as {
+      const page = await props.sdk.invoke("memory.listFacts", { agent_id: requestedAgent, limit: FACT_LIMIT, offset: 0 }) as {
         facts: unknown[]; total: number;
       };
-      if (!active()) return;
+      if (!scoped()) return;
       if (!Array.isArray(page?.facts) || page.facts.length > FACT_LIMIT ||
           !Number.isSafeInteger(page.total) || page.total < page.facts.length) {
         throw new Error("Invalid memory export response");
@@ -37,28 +47,23 @@ export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean }) {
         truncated,
         facts: page.facts,
       }, null, 2);
-      let saved: boolean;
-      if (PanelModel.nativeExportAvailable()) {
-        saved = await PanelModel.saveNativeMemoryExport(content);
-      } else {
-        const response = await host.call("aleph.saveMemoryExport", { content }) as { ok?: boolean } | null;
-        if (response?.ok !== true) throw new Error("The host could not save the memory export");
-        saved = true;
-      }
-      if (active() && saved) {
-        status.set(truncated ? t(`Exported ${count} of ${page.total} available memory facts.`, `已导出 ${page.total} 条事实中的 ${count} 条。`)
-          : t(`Exported ${count} memory facts.`, `已导出 ${count} 条记忆事实。`));
+      const saved = await saveMemoryExport(content);
+      if (scoped() && saved) {
+        status.set(truncated
+          ? label(`已导出 ${page.total} 条可用记忆事实中的 ${count} 条。`, `Exported ${count} of ${page.total} available memory facts.`)
+          : label(`已导出 ${count} 条记忆事实。`, `Exported ${count} memory facts.`));
       }
     } catch {
-      if (active()) status.set(t("Unable to export memory facts.", "无法导出记忆事实。"));
+      if (scoped()) status.set(label("无法导出记忆事实。", "Unable to export memory facts."));
     } finally {
       if (active()) saving.set(false);
     }
   }
 
   return <View class="gap-1">
-    <Button class={PANEL_CONTROL} disabled={saving()} onPress={() => void save()}><Text>{saving()
-      ? t("Preparing export…", "正在准备导出…") : t("Export memory facts", "导出记忆事实")}</Text></Button>
+    <Button class={PANEL_CONTROL} disabled={saving()} onPress={() => void save()}>
+      <Text>{saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")}</Text>
+    </Button>
     <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
   </View>;
 }

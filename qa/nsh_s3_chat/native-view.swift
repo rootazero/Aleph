@@ -4,10 +4,13 @@ import Foundation
 import Vision
 
 let arguments = CommandLine.arguments
-if arguments.count == 3 && ["read", "words"].contains(arguments[1]) {
+if arguments.count == 3 && ["read", "read-zh", "words"].contains(arguments[1]) {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
+    if arguments[1] == "read-zh" {
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+    }
     try VNImageRequestHandler(url: URL(fileURLWithPath: arguments[2])).perform([request])
     let rows: [[String: Any]] = (request.results ?? []).flatMap { observation -> [[String: Any]] in
         guard let candidate = observation.topCandidates(1).first else { return [] }
