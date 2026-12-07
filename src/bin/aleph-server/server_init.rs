@@ -5,7 +5,8 @@
 use alephcore::sync_primitives::Arc;
 
 use alephcore::gateway::busy_queue::{
-    spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run, PanelShellOwners,
+    spawn_panel_draft, spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run,
+    PanelShellOwners, PANEL_ATTACHMENT_LIMIT,
 };
 use alephcore::gateway::event_bus::GatewayEventBus;
 use alephcore::gateway::handlers::agent::AgentRunManager;
@@ -311,12 +312,10 @@ where
         pub run_id: String,
         pub session_key: String,
         pub streaming: bool,
+        pub queue_controls: bool,
     }
 
-    let ChatSendParams {
-        agent: params,
-        run_only,
-    } = match request.params {
+    let decoded: ChatSendParams = match request.params {
         Some(Value::Object(map)) => match serde_json::from_value(Value::Object(map)) {
             Ok(p) => p,
             Err(e) => {
@@ -336,12 +335,21 @@ where
         }
     };
 
-    // Validate message
-    if params.input.trim().is_empty() {
+    if let Err(error) = decoded.validate_queue_params() {
+        return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error);
+    }
+    let ChatSendParams {
+        agent: params,
+        run_only,
+        queue_mode,
+        interrupt_run_id,
+    } = decoded;
+    let attachment_count = params.attachments.len();
+    if queue_mode.is_some() && attachment_count > PANEL_ATTACHMENT_LIMIT {
         return alephcore::gateway::JsonRpcResponse::error(
             request.id,
             INVALID_PARAMS,
-            "Message cannot be empty",
+            "The draft exceeds the limit of 10 attachments and 512 KiB per message.",
         );
     }
 
@@ -437,6 +445,14 @@ where
         Err(e) => return build_run_error_response(request.id, e),
     };
 
+    if queue_mode.is_some() && run_request.attachments.len() != attachment_count {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "A draft attachment could not be decoded.",
+        );
+    }
+
     // Publish the addressed session before acknowledging success. The request
     // scope is derived from the same metadata used by the queued engine, so
     // the returned incumbent is the canonical ownership record rather than a
@@ -463,7 +479,24 @@ where
         .await;
 
     // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
-    if run_only {
+    if let Some(mode) = queue_mode {
+        if let Err(error) = spawn_panel_draft(
+            engine,
+            run_request,
+            agent,
+            emitter,
+            busy_cfg,
+            locale,
+            mode,
+            interrupt_run_id.as_deref(),
+            run_only.then_some(run_manager.as_ref()),
+            shell_owners,
+        )
+        .await
+        {
+            return alephcore::gateway::JsonRpcResponse::error(request.id, INVALID_PARAMS, error);
+        }
+    } else if run_only {
         spawn_queued_chat_run(
             engine.clone(),
             run_request,
@@ -496,6 +529,7 @@ where
         run_id,
         session_key: session_key_str,
         streaming: stream,
+        queue_controls: true,
     };
 
     alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))

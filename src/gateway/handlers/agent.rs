@@ -219,6 +219,36 @@ pub(crate) struct QueuedChatRun {
     pub(crate) cancellation: ChatRunCancellation,
 }
 
+pub(crate) struct QueuedChatBinding {
+    control: ChatRunControl,
+    runs: tokio::sync::OwnedRwLockWriteGuard<HashMap<String, RunState>>,
+}
+
+impl QueuedChatBinding {
+    /// Bind synchronously after lane registration succeeds, before its worker starts.
+    pub(crate) fn bind(mut self, request: &RunRequest) -> QueuedChatRun {
+        self.control.queued = true;
+        let run_id = request.run_id.clone();
+        let cancellation = self.control.cancellation.clone();
+        self.runs.insert(
+            run_id.clone(),
+            RunState {
+                run_id: run_id.clone(),
+                session_key: request.session_key.clone(),
+                started_at: Instant::now(),
+                status: RunStatus::Running,
+                input: request.input.clone(),
+                chat_cancellation: Some(self.control),
+            },
+        );
+        QueuedChatRun {
+            run_id,
+            runs: tokio::sync::OwnedRwLockWriteGuard::rwlock(&self.runs).clone(),
+            cancellation,
+        }
+    }
+}
+
 impl QueuedChatRun {
     pub(crate) async fn settle(&self, result: &Result<(), ExecutionError>) {
         settle_run(&mut *self.runs.write().await, &self.run_id, result);
@@ -414,26 +444,17 @@ impl AgentRunManager {
 
     /// Bind an already authorized `chat.send` receipt before it enters the busy queue.
     pub(crate) async fn bind_queued_chat_run(&self, request: &RunRequest) -> Option<QueuedChatRun> {
-        let mut control = self.chat_run_control()?;
-        control.queued = true;
-        let run_id = request.run_id.clone();
-        let cancellation = control.cancellation.clone();
-        self.active_runs.write().await.insert(
-            run_id.clone(),
-            RunState {
-                run_id: run_id.clone(),
-                session_key: request.session_key.clone(),
-                started_at: Instant::now(),
-                status: RunStatus::Running,
-                input: request.input.clone(),
-                chat_cancellation: Some(control),
-            },
-        );
-        Some(QueuedChatRun {
-            run_id,
-            runs: self.active_runs.clone(),
-            cancellation,
-        })
+        Some(self.prepare_queued_chat_binding().await?.bind(request))
+    }
+
+    pub(crate) async fn prepare_queued_chat_binding(&self) -> Option<QueuedChatBinding> {
+        let control = self.chat_run_control()?;
+        let runs = self.active_runs.clone().write_owned().await;
+        Some(QueuedChatBinding { control, runs })
+    }
+
+    pub(super) fn supports_chat_queue(&self) -> bool {
+        self.execution_adapter.supports_chat_queue()
     }
 
     async fn start_run_with_control(

@@ -176,6 +176,72 @@ pub async fn spawn_queued_chat_run<P, R, E>(
     );
 }
 
+/// Submit an authenticated Panel draft to the live lane and acknowledge only
+/// after queue admission succeeds. Like exact Chat receipts, these drafts
+/// stay in process and are never journaled under a different authority.
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_panel_draft<P, R, E>(
+    engine: Arc<ExecutionEngine<P, R>>,
+    mut request: RunRequest,
+    agent: Arc<AgentInstance>,
+    emitter: Arc<E>,
+    cfg: BusyQueueConfig,
+    locale: Locale,
+    mode: crate::gateway::handlers::chat::ChatQueueMode,
+    interrupt_run_id: Option<&str>,
+    manager: Option<&AgentRunManager>,
+    owners: Option<PanelShellOwners>,
+) -> Result<(), &'static str>
+where
+    P: crate::thinker::ProviderRegistry + 'static,
+    R: crate::executor::ToolRegistry + 'static,
+    E: EventEmitter + Send + Sync + 'static,
+{
+    use crate::gateway::execution_engine::{BusyInputMode, BUSY_INPUT_MODE_KEY};
+
+    let issuer = crate::gateway::caller_identity::current_session_control_user()
+        .ok_or("Chat queue controls require an authenticated Panel account.")?;
+    request.metadata.insert(
+        BUSY_INPUT_MODE_KEY.to_string(),
+        BusyInputMode::Queue.as_wire().to_string(),
+    );
+    let binding = match manager {
+        Some(manager) => Some(
+            manager
+                .prepare_queued_chat_binding()
+                .await
+                .ok_or("Exact cancellation is unavailable for this Chat receipt.")?,
+        ),
+        None => None,
+    };
+    let ticket = engine
+        .register_panel_draft(
+            &mut request,
+            issuer,
+            cfg.max_per_session,
+            mode,
+            interrupt_run_id,
+        )
+        .await?;
+    // No await after replacing drafts: the successful registration hands off
+    // to the worker even if the RPC transport drops the response.
+    let managed = binding.map(|binding| binding.bind(&request));
+    let paired_run = owners.and_then(|owners| PairedShellRun::capture(&request, owners));
+    spawn_registered_run(
+        engine,
+        request,
+        agent,
+        emitter,
+        cfg,
+        locale,
+        "Chat run",
+        Some(ticket),
+        managed,
+        paired_run,
+    );
+    Ok(())
+}
+
 fn register_queue_ticket(request: &RunRequest, max_per_session: usize) -> Option<TicketGuard> {
     if request.owns_worktree() {
         return None;

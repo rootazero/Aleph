@@ -586,7 +586,12 @@ where
             Ok(GateOutcome::Admitted(slot)) => slot,
             Err(error) => {
                 if chat_cancellation.is_none()
-                    && matches!(&error, ExecutionError::DeliveryUnconfirmed)
+                    && (matches!(&error, ExecutionError::DeliveryUnconfirmed)
+                        || (matches!(&error, ExecutionError::Cancelled)
+                            && crate::gateway::busy_queue::panel_draft_cancelled(
+                                &request.session_key.to_key_string(),
+                                &run_id,
+                            )))
                 {
                     self.emit_pre_admission_run_error(
                         emitter.as_ref(),

@@ -93,11 +93,103 @@ impl Drop for RunSlot {
     }
 }
 
+fn exact_force_target<'a>(
+    claimed_id: Option<&str>,
+    interrupt_run_id: Option<&str>,
+    active_runs: &'a std::collections::HashMap<String, ActiveRun>,
+    request: &RunRequest,
+    issuer: &str,
+) -> Result<Option<&'a ActiveRun>, &'static str> {
+    let Some(expected) = interrupt_run_id else {
+        return if claimed_id.is_none() {
+            Ok(None)
+        } else {
+            Err("An active run requires its exact interrupt_run_id. Refresh before using force insert.")
+        };
+    };
+    let changed = "The observed run is no longer available to interrupt. Your drafts were kept.";
+    if claimed_id != Some(expected) {
+        return Err(changed);
+    }
+    let target = active_runs
+        .get(expected)
+        .filter(|target| {
+            target.request.session_key == request.session_key
+                && matches!(target.state, RunState::Running)
+                && target.cancel_tx.is_some()
+        })
+        .ok_or(changed)?;
+    let incoming_mode = super::BusyInputMode::Interrupt.for_shared_room(
+        super::run_loop::request_is_in_a_room(request),
+        &request.metadata,
+        &target.request.metadata,
+    );
+    if incoming_mode != super::BusyInputMode::Interrupt
+        || target
+            .request
+            .metadata
+            .get(super::AUTHOR_USER_KEY)
+            .map(String::as_str)
+            != Some(issuer)
+    {
+        return Err("Only the author of the active run can interrupt it with force insert.");
+    }
+    Ok(Some(target))
+}
+
 impl<P, R> ExecutionEngine<P, R>
 where
     P: crate::thinker::ProviderRegistry + 'static,
     R: crate::executor::ToolRegistry + 'static,
 {
+    pub(crate) async fn register_panel_draft(
+        &self,
+        request: &mut RunRequest,
+        issuer: String,
+        max_per_session: usize,
+        mode: crate::gateway::handlers::chat::ChatQueueMode,
+        interrupt_run_id: Option<&str>,
+    ) -> Result<crate::gateway::busy_queue::TicketGuard, &'static str> {
+        use crate::gateway::{busy_queue, handlers::chat::ChatQueueMode};
+
+        if request
+            .metadata
+            .contains_key(crate::gateway::btw::BTW_METADATA_KEY)
+            || request.owns_worktree()
+        {
+            return Err("This turn uses a separate execution lane. Use normal Send.");
+        }
+        super::run_loop::deny_if_over_spend(request)
+            .map_err(|_| "Your spending limit prevents this draft from being sent.")?;
+
+        let key = request.session_key.to_key_string();
+        if mode == ChatQueueMode::Queue {
+            return busy_queue::register_panel_draft(request, issuer, max_per_session, false);
+        }
+
+        // Serialize removal of waiting tickets with their claim of the slot.
+        // Hold the active map's read guard through cancellation to keep its
+        // authorization snapshot and the exact handles tied to the same run.
+        let _admission = self.session_run_registry.lock_admission(&key).await;
+        let active_runs = self.active_runs.read().await;
+        let claimed_id = self.session_run_registry.run_id_for(&key);
+        let target = exact_force_target(
+            claimed_id.as_deref(),
+            interrupt_run_id,
+            &active_runs,
+            request,
+            &issuer,
+        )?;
+        let ticket = busy_queue::register_panel_draft(request, issuer, max_per_session, true)?;
+        if let Some(target) = target {
+            if let Some(tx) = &target.cancel_tx {
+                let _ = tx.try_send(());
+            }
+            target.cancel_token.cancel();
+        }
+        Ok(ticket)
+    }
+
     /// Admission gate for a run. Verbatim extraction of the original
     /// `execute()` body (`execute.rs:123-247`) — see Task 2 (behavior-
     /// preserving split). Task 6 replaces the per-agent gate predicate with
@@ -456,6 +548,275 @@ where
 mod tests {
     use super::super::session_run_registry::SessionRunRegistry;
     use super::*;
+
+    use super::super::tests::{gate_test_request, test_engine};
+    use crate::gateway::busy_queue;
+    use crate::gateway::caller_identity::{CALLER_ROLE, CALLER_USER, CALLER_VERIFIED_USER};
+    use crate::gateway::handlers::chat::ChatQueueMode::{ForceInsert, Queue};
+
+    fn draft(session: &SessionKey, id: &str, issuer: &str, text: &str) -> RunRequest {
+        let mut request = gate_test_request(session, id);
+        request.input = text.to_owned();
+        request
+            .metadata
+            .insert(super::super::AUTHOR_USER_KEY.to_string(), issuer.to_owned());
+        request
+    }
+
+    fn attachment(id: &str) -> crate::gateway::channel::Attachment {
+        crate::gateway::channel::Attachment {
+            id: id.to_owned(),
+            mime_type: "text/plain".into(),
+            filename: Some(id.to_owned()),
+            size: Some(1),
+            url: None,
+            path: None,
+            data: Some(vec![b'a']),
+            is_voice_note: false,
+            is_video_note: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn panel_force_insert_replaces_only_own_fifo_drafts_and_preserves_attachments() {
+        let engine = test_engine();
+        let session = SessionKey::peer("main", "panel-force-fifo");
+        let key = session.to_key_string();
+        let mut first = draft(&session, "first", "alice", "first body");
+        first.attachments.push(attachment("first.txt"));
+        let first = engine
+            .register_panel_draft(&mut first, "alice".into(), 4, Queue, None)
+            .await
+            .unwrap();
+        let mut other = draft(&session, "other", "bob", "private to Bob");
+        let other = engine
+            .register_panel_draft(&mut other, "bob".into(), 4, Queue, None)
+            .await
+            .unwrap();
+        let legacy = busy_queue::register(&key, 4, "legacy").unwrap();
+        let mut second = draft(&session, "second", "alice", "second body");
+        second.attachments.push(attachment("second.txt"));
+        let second = engine
+            .register_panel_draft(&mut second, "alice".into(), 4, Queue, None)
+            .await
+            .unwrap();
+
+        let visible = CALLER_ROLE
+            .scope(
+                Some("member".into()),
+                CALLER_USER.scope(
+                    Some("alice".into()),
+                    CALLER_VERIFIED_USER.scope(Some("alice".into()), async {
+                        busy_queue::pending_for_caller(&key)
+                    }),
+                ),
+            )
+            .await;
+        assert_eq!(visible[0].message.as_deref(), Some("first body"));
+        assert_eq!(visible[0].owned, Some(true));
+        assert_eq!(
+            (visible[1].message.as_ref(), visible[1].owned),
+            (None, None)
+        );
+        assert_eq!(
+            (visible[2].message.as_ref(), visible[2].owned),
+            (None, None)
+        );
+
+        let mut current = draft(&session, "replacement", "alice", "current body");
+        current.attachments.push(attachment("current.txt"));
+        let replacement = engine
+            .register_panel_draft(&mut current, "alice".into(), 4, ForceInsert, None)
+            .await
+            .unwrap();
+        assert_eq!(current.input, "first body\n\nsecond body\n\ncurrent body");
+        assert_eq!(
+            current
+                .attachments
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["first.txt", "second.txt", "current.txt"]
+        );
+        assert!(first.is_cancelled() && second.is_cancelled());
+        assert!(!other.is_cancelled() && !legacy.is_cancelled() && !replacement.is_cancelled());
+        let pending = busy_queue::pending_for(&key);
+        assert_eq!(
+            pending
+                .iter()
+                .map(|p| (p.run_id.as_str(), p.ahead))
+                .collect::<Vec<_>>(),
+            [("other", 0), ("legacy", 1), ("replacement", 2)]
+        );
+        assert!(pending
+            .iter()
+            .all(|p| p.message.is_none() && p.owned.is_none()));
+    }
+
+    #[tokio::test]
+    async fn panel_force_insert_refusal_preserves_waiters_and_allows_empty_draft_with_attachments()
+    {
+        let engine = test_engine();
+        let session = SessionKey::peer("main", "panel-force-refusal");
+        let key = session.to_key_string();
+        let mut command = draft(&session, "command", "alice", "/help");
+        let command = engine
+            .register_panel_draft(&mut command, "alice".into(), 3, Queue, None)
+            .await
+            .unwrap();
+        let mut force = draft(&session, "replacement", "alice", "");
+        force.attachments.push(attachment("current.txt"));
+        assert!(engine
+            .register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None)
+            .await
+            .is_err());
+        assert!(!command.is_cancelled());
+        assert!(force.input.is_empty());
+        drop(command);
+        assert!(engine
+            .register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None)
+            .await
+            .is_err());
+
+        let mut first = draft(&session, "first", "alice", "first body");
+        first.attachments = (0..10).map(|i| attachment(&i.to_string())).collect();
+        let first_ticket = engine
+            .register_panel_draft(&mut first, "alice".into(), 3, Queue, None)
+            .await
+            .unwrap();
+        assert!(engine
+            .register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None)
+            .await
+            .is_err());
+        assert!(!first_ticket.is_cancelled());
+        assert_eq!(busy_queue::pending_for(&key)[0].run_id, "first");
+        drop(first_ticket);
+        first.attachments.clear();
+        let first = engine
+            .register_panel_draft(&mut first, "alice".into(), 3, Queue, None)
+            .await
+            .unwrap();
+        let replacement = engine
+            .register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None)
+            .await
+            .unwrap();
+        assert!(first.is_cancelled());
+        assert!(!replacement.is_cancelled());
+        assert_eq!(force.input, "first body");
+        assert_eq!(force.attachments[0].id, "current.txt");
+    }
+
+    #[tokio::test]
+    async fn panel_force_insert_and_waiter_admission_serialize_on_the_same_slot() {
+        let engine = test_engine();
+        let session = SessionKey::peer("main", "panel-force-admission");
+        let key = session.to_key_string();
+        let registry = &engine.session_run_registry;
+        let mut waiting = draft(&session, "waiting", "alice", "waiting body");
+        let waiting = engine
+            .register_panel_draft(&mut waiting, "alice".into(), 3, Queue, None)
+            .await
+            .unwrap();
+        let permit = registry.lock_admission(&key).await;
+        let mut force = draft(&session, "replacement", "alice", "current body");
+        let mut force_submission =
+            Box::pin(engine.register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None));
+        assert!(futures::poll!(&mut force_submission).is_pending());
+        let mut attempting = Box::pin(registry.admit(&session, "waiting", None));
+        assert!(futures::poll!(&mut attempting).is_pending());
+        drop(permit);
+        let _replacement = force_submission.await.unwrap();
+        assert!(matches!(attempting.await, Err(ExecutionError::Cancelled)));
+        assert!(waiting.is_cancelled());
+        assert_eq!(registry.run_id_for(&key), None);
+
+        drop(_replacement);
+        let mut admitted = draft(&session, "admitted", "alice", "already claimed");
+        let _admitted = engine
+            .register_panel_draft(&mut admitted, "alice".into(), 3, Queue, None)
+            .await
+            .unwrap();
+        assert!(registry.admit(&session, "admitted", None).await.unwrap());
+        let mut late = draft(&session, "late", "alice", "late draft");
+        assert!(engine
+            .register_panel_draft(&mut late, "alice".into(), 3, ForceInsert, None)
+            .await
+            .is_err());
+        assert_eq!(registry.run_id_for(&key).as_deref(), Some("admitted"));
+        assert_eq!(late.input, "late draft");
+        assert!(busy_queue::pending_for(&key).is_empty());
+    }
+
+    #[tokio::test]
+    async fn panel_force_insert_signals_only_the_exact_authorized_active_run() {
+        let engine = test_engine();
+        let session = SessionKey::peer("main", "panel-force-exact");
+        let registry = &engine.session_run_registry;
+        let key = session.to_key_string();
+        let install = |request: RunRequest| {
+            let (cancel_tx, _rx) = mpsc::channel(1);
+            ActiveRun {
+                request,
+                owned_worktree: false,
+                state: RunState::Running,
+                started_at: chrono::Utc::now(),
+                admitted_at: std::time::Instant::now(),
+                completed_at: None,
+                steps_completed: 0,
+                current_tool: None,
+                cancel_tx: Some(cancel_tx),
+                cancel_token: tokio_util::sync::CancellationToken::new(),
+                seq_counter: Default::default(),
+                chunk_counter: Default::default(),
+            }
+        };
+        let observed = install(draft(&session, "observed", "alice", "observed"));
+        let observed_token = observed.cancel_token.clone();
+        let successor = install(draft(&session, "successor", "alice", "successor"));
+        let successor_token = successor.cancel_token.clone();
+        let foreign = install(draft(
+            &SessionKey::peer("main", "other-session"),
+            "foreign",
+            "alice",
+            "foreign",
+        ));
+        let foreign_token = foreign.cancel_token.clone();
+        engine.active_runs.write().await.extend([
+            ("observed".into(), observed),
+            ("successor".into(), successor),
+            ("foreign".into(), foreign),
+        ]);
+        assert!(registry.try_claim(&session, "observed"));
+
+        let mut bob = draft(&session, "bob", "bob", "current");
+        let mut alice = draft(&session, "replacement", "alice", "current");
+        for id in [None, Some("successor"), Some("foreign")] {
+            assert!(engine
+                .register_panel_draft(&mut alice, "alice".into(), 3, ForceInsert, id)
+                .await
+                .is_err());
+        }
+        assert!(engine
+            .register_panel_draft(&mut bob, "bob".into(), 3, ForceInsert, Some("observed"))
+            .await
+            .is_err());
+        assert!(!observed_token.is_cancelled());
+        assert!(busy_queue::pending_for(&key).is_empty());
+        let _replacement = engine
+            .register_panel_draft(&mut alice, "alice".into(), 3, ForceInsert, Some("observed"))
+            .await
+            .unwrap();
+        assert!(observed_token.is_cancelled());
+        registry.release(&session, "observed");
+        assert!(registry.try_claim(&session, "successor"));
+        let mut stale = draft(&session, "stale", "alice", "stale");
+        assert!(engine
+            .register_panel_draft(&mut stale, "alice".into(), 3, ForceInsert, Some("observed"))
+            .await
+            .is_err());
+        assert!(!successor_token.is_cancelled() && !foreign_token.is_cancelled());
+        assert_eq!(busy_queue::pending_for(&key)[0].run_id, "replacement");
+    }
 
     /// Regression: a `RunSlot` holding a session claim but **no permit yet**
     /// (`_permit: None`) — the exact state `admit_run` is in while parked on
