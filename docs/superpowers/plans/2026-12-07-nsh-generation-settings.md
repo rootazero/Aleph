@@ -61,9 +61,11 @@
 
 ## Task 4 · 同机验收、对照测量和 reference 校对 / Verify live behavior, measure, and update reference docs
 
-**文件 / Files**　`docs/reference/FEATURE_LOCATOR.md`、`docs/reference/DESKTOP_SHELL.md`、`docs/superpowers/runs/2026-12-07-nsh-generation-settings-verification.md`。原始日志、截图及测量脚本存工作树 `.superpowers/sdd/nsh-generation-settings/`。 / Store raw evidence and measurement scripts under the branch's ignored run directory.
+**文件 / Files**　`docs/reference/FEATURE_LOCATOR.md`、`docs/reference/DESKTOP_SHELL.md`、`docs/superpowers/runs/2026-12-07-nsh-generation-settings-verification.md`。原始日志、截图及测量脚本存工作树 `.superpowers/sdd/2026-12-07-nsh-generation-settings/`。 / Store raw evidence and measurement scripts under the branch's ignored run directory.
 
-- [ ] 用 `just panel-tsx-web` 构建两版生产资源。用 `cargo build --locked -p alephcore --bin aleph-server` 和 `just panel-tsx-bundle` 构建现版桌面链路。 / Produce both Web asset bundles, the live Gateway, and the restored desktop bundle.
-- [ ] 对真实配对 Web V1（1100、390 px）和 Linux Desktop IPC 执行五模态目录、预设、自定义接入、连接成功和失败、设置默认、音色或手填、确认删除、媒体保存重载。用受控 HTTP 服务记录请求验证；检查管理员成功与低权限拒绝。 / Exercise both Web widths and Linux Desktop IPC against a controlled provider and live Gateway. Verify directory, setup, success/failure, default, voices/manual entry, deletion, media reload, and admin/member outcomes.
-- [ ] 固定 Gateway、夹具和采样边界。每版每宽交替采集至少 12 次共同目录打开和保存用例，记录完成可见时间及 RPC 请求数。报告中位数、P95、样本数、变更范围源码行数和生产包字节数，附原始记录路径。 / Use identical Gateway state and timing markers. Alternate at least 12 samples per version and width. Report median, p95, sample count, RPC counts, scoped SLOC, and package bytes with evidence paths.
-- [ ] 校对并记录 Generation 的共享 UI、Core 权限和媒体字段语义。运行 `git diff --check`，复核设计覆盖与现有测试，提交验收报告和 reference 更新。 / Update the shared UI, Core authorization, and media semantics in the reference docs. Check whitespace and design coverage before committing the verification report and reference updates.
+- [x] 用 `just panel-tsx-web` 构建两版生产资源。用 `cargo build --locked -p alephcore --bin aleph-server` 和 `just panel-tsx-bundle` 构建现版桌面链路。 / Produce both Web asset bundles, the live Gateway, and the restored desktop bundle.
+- [x] 对真实配对 Web V1（1100、390 px）和 Linux Desktop IPC 执行五模态目录、预设、自定义接入、连接成功和失败、设置默认、音色或手填、确认删除、媒体保存重载。用受控 HTTP 服务记录请求验证；检查管理员成功与低权限拒绝。 / Exercise both Web widths and Linux Desktop IPC against a controlled provider and live Gateway. Verify directory, setup, success/failure, default, voices/manual entry, deletion, media reload, and admin/member outcomes.
+- [x] 固定 Gateway、夹具和采样边界。每版每宽交替采集至少 12 次共同目录打开和保存用例，记录完成可见时间及 RPC 请求数。报告中位数、P95、样本数、变更范围源码行数和生产包字节数，附原始记录路径。 / Use identical Gateway state and timing markers. Alternate at least 12 samples per version and width. Report median, p95, sample count, RPC counts, scoped SLOC, and package bytes with evidence paths.
+- [x] 校对并记录 Generation 的共享 UI、Core 权限和媒体字段语义。运行 `git diff --check`，复核设计覆盖与现有测试，提交验收报告和 reference 更新。 / Update the shared UI, Core authorization, and media semantics in the reference docs. Check whitespace and design coverage before committing the verification report and reference updates.
+
+最终构建、测试和测量见[验收报告](../runs/2026-12-07-nsh-generation-settings-verification.md)。 / See the [verification report](../runs/2026-12-07-nsh-generation-settings-verification.md) for final builds, suites, and measurements.
