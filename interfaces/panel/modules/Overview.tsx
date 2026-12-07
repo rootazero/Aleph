@@ -1,6 +1,7 @@
 import { cleanup, effect, horizontalSizeClass, platform, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
+import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { LocalRestartButton, type LocalRestart } from "../shell/localRestart";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_DIVIDER, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { Density } from "../shell/prefs";
@@ -20,13 +21,13 @@ import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 const SECTIONS = [
-  { key: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
-  { key: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
-  { key: "subagents", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
-  { key: "jobs", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
-  { key: "logs", en: "Server Logs", zh: "服务日志", action: "Open Gateway logs" },
-  { key: "runtimes", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
-  { key: "usage", en: "Usage", zh: "用量", action: "Open usage" },
+  { key: "overview", icon: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
+  { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
+  { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
+  { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
+  { key: "logs", icon: "sessions", en: "Server Logs", zh: "服务日志", action: "Open Gateway logs" },
+  { key: "runtimes", icon: "terminal", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
+  { key: "usage", icon: "usage", en: "Usage", zh: "用量", action: "Open usage" },
 ] as const;
 
 function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null }) {
@@ -137,6 +138,7 @@ export function Overview(props: {
               <Each of={SECTIONS} key={(item) => item.key}>
                 {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
                   density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
+                  <WorkbenchIcon name={item().icon} />
                   <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
                   <If when={item().key === "trace" && props.traceAlertCount() > 0}>
                     <Text class="text-xs font-semibold text-destructive">{props.traceAlertCount()}</Text>
@@ -162,13 +164,13 @@ export function Overview(props: {
           </If>
           <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
-          <If when={page() === "runtimes"}><Runtimes sdk={sdk} /></If>
+          <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
           <If when={page() === "jobs" || page() === "tasks"}><Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} /></If>
           <If when={page() === "heartbeat"}><Heartbeat sdk={sdk} /></If>
-          <If when={page() === "trace"}><AgentTrace sdk={sdk} contextAgentId={activeLandingAgent() ?? undefined} /></If>
+          <If when={page() === "trace"}><AgentTrace sdk={sdk} chinese={props.chinese} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} /></If>
           <If when={page() === "usage"}><UsageMetrics sdk={sdk} chinese={props.chinese} /></If>
-          <If when={page() === "logs"}><GatewayLogs sdk={sdk} /></If>
+          <If when={page() === "logs"}><GatewayLogs sdk={sdk} chinese={props.chinese} /></If>
           <If when={page() === "subagents"}><Subagents sdk={sdk} chinese={props.chinese} /></If>
         </PaneFrame>
       </If>

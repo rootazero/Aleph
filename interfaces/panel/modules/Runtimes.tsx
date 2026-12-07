@@ -12,15 +12,9 @@ type Runtime = {
   supported_on_current_os: boolean;
 };
 
-const statusLabels: Record<Runtime["status"], string> = {
-  missing: "Missing",
-  bootstrapping: "Installing",
-  ready: "Ready",
-  stale: "Needs verification",
-};
-
-export function Runtimes(props: { sdk: PanelSdk }) {
+export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   const { sdk } = props;
+  const t = (en: string, zh: string) => props.chinese?.() ? zh : en;
   const rows = signal<Runtime[] | null>(null);
   const pending = signal(false);
   const failure = signal<string | null>(null);
@@ -46,8 +40,8 @@ export function Runtimes(props: { sdk: PanelSdk }) {
       rows.set(null);
       installs.set({});
       failure.set(error instanceof RpcError && error.code === -32000
-        ? "Runtime settings require administrator permission."
-        : "Could not load runtimes.");
+        ? t("Runtime settings require administrator permission.", "运行时设置需要管理员权限。")
+        : t("Could not load runtimes.", "无法加载运行时列表。"));
     } finally {
       if (current()) pending.set(false);
     }
@@ -65,7 +59,8 @@ export function Runtimes(props: { sdk: PanelSdk }) {
       if (!result?.accepted) throw new Error("Installation was not accepted.");
     } catch (error) {
       if (active()) setInstall(name, false, error instanceof RpcError && error.code === -32000
-        ? "Runtime settings require administrator permission." : "Could not confirm runtime installation.");
+        ? t("Runtime settings require administrator permission.", "运行时设置需要管理员权限。")
+        : t("Could not confirm runtime installation.", "无法确认运行时安装状态。"));
     }
   }
 
@@ -90,31 +85,35 @@ export function Runtimes(props: { sdk: PanelSdk }) {
   void load("runtimes.list");
   return (
     <View class="flex-1 gap-3 p-4">
-      <View class="flex-row flex-wrap gap-2">
-        <Button onPress={() => void load("runtimes.refresh")} disabled={pending()}><Text>Rescan runtimes</Text></Button>
+      <View class="flex-row flex-wrap items-center justify-between gap-2">
+        <Text class="font-semibold text-foreground">{t("Runtimes", "运行时")}</Text>
+        <Button onPress={() => void load("runtimes.refresh")} disabled={pending()}><Text>{t("Rescan runtimes", "重新扫描运行时")}</Text></Button>
       </View>
-      <Text class="font-semibold text-foreground">Runtimes</Text>
-      <If when={pending()}><Text class="text-muted-foreground">Checking runtimes…</Text></If>
+      <If when={pending()}><Text class="text-muted-foreground">{t("Checking runtimes…", "正在检查运行时…")}</Text></If>
       <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
-          <If when={rows()?.length === 0}><Text class="text-muted-foreground">No runtimes listed by the Gateway.</Text></If>
+          <If when={rows()?.length === 0}><Text class="text-muted-foreground">{t("No runtimes listed by the Gateway.", "Gateway 未列出运行时。")}</Text></If>
           <Each of={rows() ?? []} key={(runtime) => runtime.name}>
             {(runtime) => <View class="gap-1 rounded-md border border-border p-3">
               <Text class="font-semibold text-foreground">{runtime().name}</Text>
               <Text class="text-foreground">{runtime().supported_on_current_os
-                ? statusLabels[runtime().status] ?? runtime().status : "Unsupported on this Gateway"}</Text>
+                ? ({ missing: t("Missing", "缺失"), bootstrapping: t("Installing", "正在安装"), ready: t("Ready", "就绪"), stale: t("Needs verification", "需要验证") } as Record<Runtime["status"], string>)[runtime().status] ?? runtime().status
+                : t("Unsupported on this Gateway", "此 Gateway 不支持此运行时")}</Text>
               <If when={runtime().status === "missing" && runtime().supported_on_current_os}>
                 <Button disabled={!!installs()[runtime().name]?.pending || pending()}
                   onPress={() => void install(runtime().name)}><Text>{installs()[runtime().name]?.pending
-                    ? `Installing ${runtime().name}…` : `Install ${runtime().name}`}</Text></Button>
+                    ? t(`Installing ${runtime().name}…`, `正在安装 ${runtime().name}…`) : t(`Install ${runtime().name}`, `安装 ${runtime().name}`)}</Text></Button>
+              </If>
+              <If when={runtime().status === "missing" && !runtime().supported_on_current_os}>
+                <Text class="text-muted-foreground">{t("Manual installation required. Automatic installation is unavailable on this Gateway.", "需要手动安装。此 Gateway 不支持自动安装。")}</Text>
               </If>
               <If when={installs()[runtime().name]?.detail}><Text class="text-destructive">{installs()[runtime().name]?.detail}</Text></If>
               <If when={runtime().version}><Text class="text-muted-foreground">{runtime().version}</Text></If>
               <If when={runtime().bin_path}><Text class="text-muted-foreground">{runtime().bin_path}</Text></If>
               <If when={runtime().llm_hint}><Text class="text-muted-foreground">{runtime().llm_hint}</Text></If>
               <If when={runtime().deps.length > 0}>
-                <Text class="text-muted-foreground">Dependencies · {runtime().deps.join(", ")}</Text>
+                <Text class="text-muted-foreground">{t("Dependencies", "依赖项")} · {runtime().deps.join(", ")}</Text>
               </If>
             </View>}
           </Each>

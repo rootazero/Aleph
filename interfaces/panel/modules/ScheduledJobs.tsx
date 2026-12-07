@@ -12,6 +12,7 @@ export type Job = {
   id: string;
   name: string;
   agent_id: string;
+  source_channel_id?: string | null;
   enabled: boolean;
   parked: boolean;
   schedule_kind: Schedule | null;
