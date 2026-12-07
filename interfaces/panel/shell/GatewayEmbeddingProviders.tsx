@@ -476,7 +476,7 @@ function ReembedCard(props: { reembed: ReembedJob; sdk: PanelSdk; label: Label }
   // Keep the live controls mounted when receipts arrive between native event callbacks.
   return <View class="gap-2 rounded-(--radius) border border-border bg-card p-4">
     <Text class="font-semibold text-foreground">{t("Re-embedding", "重嵌入")}</Text>
-    <Text class="text-sm text-muted-foreground">{t("Rebuild stored embeddings using the active provider when the migration starts.", "使用任务启动时的当前服务商重建已存储的嵌入向量。")}</Text>
+    <Text class="text-sm text-muted-foreground">{t("Rebuild stored embeddings with the provider loaded by the Gateway. Restart the Gateway after changing the active provider or its connection settings.", "使用网关已加载的服务商重建嵌入向量。切换当前服务商或更改其连接设置后，请重启网关。")}</Text>
     <Text class={lineClass(statusText())} accessibilityLiveRegion="polite">{statusText()}</Text>
     <Text class={lineClass(connectionText())} accessibilityLiveRegion="polite">{connectionText()}</Text>
     <Text class={lineClass(phaseText(), "text-sm text-muted-foreground")}>{phaseText()}</Text>
