@@ -100,6 +100,7 @@ export function Voice(props: {
   const copy = (zh: string, en: string) => props.chinese ? zh : en;
   const start = (mode: "conversation" | "dictation") => {
     if (!canAct()) return;
+    startedHold = null;
     dictating.set(mode === "dictation");
     turn.start(mode);
   };
@@ -112,8 +113,9 @@ export function Voice(props: {
       startedHold = hold;
       dictating.set(true);
       turn.start("dictation", hold.released);
-    } else if (phase === "released" && startedHold === hold && status().phase === "listening") {
-      turn.finish();
+    } else if (phase === "released" && startedHold === hold && status().phase !== "opening") {
+      startedHold = null;
+      if (status().phase === "listening") turn.finish();
     }
   });
   const label = () => {

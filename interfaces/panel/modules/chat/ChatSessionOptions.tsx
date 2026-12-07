@@ -113,7 +113,7 @@ export function ChatSessionOptions(props: {
       }>
         <View class="gap-1">
           <Text class="px-2 pt-1 text-xs font-semibold text-foreground">{title()}</Text>
-          <Scroll class="max-h-56" scrollbar>
+          <Scroll class="max-h-72" scrollbar>
             <If when={options()}>
               <ComposerChoice disabled={props.disabled} onPress={() => void pick(null)} selected={props.value === null}
                 title={`${props.chinese ? "跟随默认" : "Use default"} · ${name(options()?.inherited ?? null)}`} />

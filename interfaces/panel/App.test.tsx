@@ -10942,7 +10942,7 @@ test("the first turn reports a mode write confirmed missing at completion", asyn
   await app.waitFor("Mode · Chat");
 });
 
-test("desktop composer action buttons open selectable menus above the toolbar", async () => {
+for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ? "desktop" : "web"} composer action buttons open selectable menus above the toolbar`, async () => {
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{ provider: "fixture", model: "fast", provider_label: "Fixture", model_label: "Fast" }] }),
     "config.get_tool_permissions": () => ({
@@ -10950,7 +10950,7 @@ test("desktop composer action buttons open selectable menus above the toolbar", 
       think_levels: [{ id: "high" }], memory_modes: [{ id: "off" }],
     }),
   });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { platform });
   await app.press("label:Start new conversation");
   await app.type("label:Message", "Choose settings and send this attachment");
   app.onPick(() => [{ name: "fixture.txt", type: "text/plain", data: new Uint8Array([65, 66]) }]);
@@ -10970,7 +10970,7 @@ test("desktop composer action buttons open selectable menus above the toolbar", 
     if (choice === "label:Mode Work") {
       expect(app.shows("Multi-step work with the standard tool set.")).toBe(true);
       expect(app.shows("Execution permissions govern approvals. Mode changes apply from the next turn.")).toBe(true);
-      expect(app.shows("Use default · Chat")).toBe(true);
+      expect(app.accessibility("Use default · Chat")?.selected).toBe(true);
       expect(app.shows("label:Mode future-mode")).toBe(true);
     }
     const item = app.layout(choice)!;
@@ -10997,6 +10997,20 @@ test("desktop composer keeps its draft and send action when the window narrows",
   expect(send.x >= 0 && send.x + send.width <= 390).toBe(true);
   await app.press("label:Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this compact draft" });
+});
+
+test("desktop composer leaves uncommitted input method text out of sends", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.compose("label:Message", "nihao");
+  expect(app.value("label:Message")).toBe("");
+  await app.submit("label:Message");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  await app.compose("label:Message", "");
+  await app.paste("label:Message", { text: "你好" });
+  await app.press("label:Send");
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.send")[0]?.message).toBe("你好");
 });
 
 test("desktop composer opens existing voice controls without taking the chat draft", async () => {
@@ -11030,14 +11044,17 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };
   let captureId = "";
+  let captureCount = 0;
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([voiceTab]),
     "voice.status": () => ({ enabled: true, state: "Ready" }),
     "voice.turn.capture": (params) => {
       captureId = (params as { capture_id: string }).capture_id;
+      captureCount += 1;
       return { capture_id: captureId, limit_reached: false };
     },
     "voice.turn.capture_ready": () => ({ ready: true }),
+    "voice.turn.capture_finish": () => ({ finished: true }),
     "voice.turn.transcribe": () => ({ text: "A voice message" }),
   });
   const voiceHandlers = { ...handlers,
@@ -11062,6 +11079,14 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
   await app.waitFor("A voice message");
   expect(app.value("label:Message")).toBe("Keep this draft");
+  if (activation === "hold") {
+    await app.press("label:Stop voice conversation");
+    const finishes = rpcCalls(app, "voice.turn.capture_finish");
+    await app.press("Record voice message");
+    await app.waitUntil(() => captureCount === 2);
+    expect(rpcCalls(app, "voice.turn.capture_finish")).toBe(finishes);
+    await app.keyboard.press("escape");
+  }
 });
 
 test("desktop composer exports and confirms clearing history without losing its draft", async () => {
