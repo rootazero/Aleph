@@ -2700,7 +2700,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     step('project_create', { narrowWidth: 390, projectId: project.id });
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
-  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await openDashboardHome(page);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('project_directory', { narrowWidth: 390, projectId: 'p-s5-visible' });
 }
@@ -2832,12 +2832,13 @@ async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
 
 async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   const route = await openSettingsBookmark(page, 'providers', 'Refresh model providers', { reload: true, legacyWidth, open: false });
-  await page.getByRole('button', { name: 'anthropic · Default', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'anthropic · Default · Verified', exact: true }).waitFor();
   await page.getByRole('button', { name: 's5-secondary · Verified', exact: true }).click();
   const detailModel = page.getByText('s5-secondary-model', { exact: true }).last();
   await detailModel.waitFor();
-  await page.getByText('API key configured', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Set default provider', exact: true }).click();
+  await page.getByText('A key is on file.', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Provider API key', { exact: true }).inputValue(), '');
+  await page.getByRole('button', { name: 'Set Default', exact: true }).click();
   await page.getByText('Default provider saved.', { exact: true }).waitFor();
   const inventory = frames.filter(({ request }) => request.method === 'providers.list');
   const detail = frames.filter(({ request }) => request.method === 'providers.get');
