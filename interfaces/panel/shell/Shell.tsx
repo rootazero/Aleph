@@ -728,6 +728,18 @@ export function Shell() {
   const reconnect = () => {
     if (host.available()) void host.call("aleph.connect", null);
   };
+  const disconnect = async () => {
+    const current = generation();
+    try {
+      const answer = await host.call("aleph.disconnect", null) as { error?: { message?: string } } | null;
+      if (answer?.error) throw new Error(answer.error.message);
+    } catch (error) {
+      if (current === generation()) {
+        const message = chinese() ? "无法断开 Gateway 连接" : "Could not disconnect from Gateway";
+        notice.set(error instanceof Error && error.message ? `${message} · ${error.message}` : message);
+      }
+    }
+  };
   const commands = computed<CommandSpec[]>(() => [
     ...shellCommands(
       {
@@ -955,7 +967,7 @@ export function Shell() {
             <If
               when={settingsOpen()}
               else={
-                <If when={connection().state === "connected"} else={<Offline connection={connection} />}>
+                <If when={connection().state === "connected"} else={<Offline connection={connection} chinese={chinese} />}>
                   <View class="flex-1">
                     <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
@@ -980,7 +992,7 @@ export function Shell() {
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")}
-                          localRestart={localRestart} reconnect={reconnect}
+                          localRestart={localRestart} reconnect={reconnect} disconnect={disconnect}
                           conversationKey={() => rememberedChatKey()} clearConversationKey={() => access.rememberChat(null)}
                           team={() => rememberedTeam()} rememberTeam={rememberedTeam.set}
                           canvasIntent={() => {
@@ -1097,6 +1109,7 @@ function ModuleSlot(props: {
   canvasIntent: () => string | null;
   localRestart: LocalRestart;
   reconnect: () => void;
+  disconnect: () => Promise<void>;
   setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
   memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
   openMemorySettings: () => void;
@@ -1121,7 +1134,7 @@ function ModuleSlot(props: {
   switch (slot.key) {
     case OVERVIEW:
       return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
-        clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect}
+        clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
         route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
@@ -1184,22 +1197,40 @@ function Unavailable(props: { title: string; detail: string }) {
   );
 }
 
-const OFFLINE_LABELS: Record<ConnectionState["state"], string> = {
-  connecting: "Connecting to Aleph…",
-  connected: "Connected",
-  disconnected: "Disconnected from Aleph",
-  unavailable: "Aleph is not reachable from here",
+const OFFLINE_LABELS: Record<ConnectionState["state"], readonly [string, string]> = {
+  connecting: ["Connecting to Aleph…", "正在连接 Aleph…"],
+  connected: ["Connected", "已连接"],
+  disconnected: ["Disconnected from Aleph", "已断开 Aleph 连接"],
+  unavailable: ["Aleph is not reachable from here", "无法连接 Aleph"],
 };
 
-function Offline(props: { connection: () => ConnectionState }) {
+function Offline(props: { connection: () => ConnectionState; chinese: () => boolean }) {
   const { connection } = props;
+  const pairManually = signal(false);
+  const reconnecting = signal(false);
+  const reconnect = async () => {
+    if (reconnecting()) return;
+    reconnecting.set(true);
+    try {
+      if (connection().token_authorization) {
+        const answer = await connectRemote();
+        if (!answer || answer.error) pairManually.set(true);
+      } else {
+        await host.call("aleph.connect", null);
+      }
+    } catch {
+      if (connection().token_authorization) pairManually.set(true);
+    } finally {
+      reconnecting.set(false);
+    }
+  };
   return (
-    <If when={!connection().pairing} else={<PairingForm remote={connection().token_authorization === true} />}>
+    <If when={!connection().pairing && !pairManually()} else={<PairingForm remote={connection().token_authorization === true} skipStored={pairManually} />}>
       <View class="flex-1 items-center justify-center gap-3 p-6">
-        <Text class="text-foreground">{OFFLINE_LABELS[connection().state]}</Text>
+        <Text class="text-foreground">{OFFLINE_LABELS[connection().state][props.chinese() ? 1 : 0]}</Text>
         <If when={connection().state === "disconnected" && host.available()}>
-          <Button onPress={() => void (connection().token_authorization ? connectRemote() : host.call("aleph.connect", null))} class="rounded-(--radius) bg-primary px-4 py-2">
-            <Text class="text-primary-foreground">Reconnect</Text>
+          <Button onPress={() => void reconnect()} disabled={reconnecting()} class="rounded-(--radius) bg-primary px-4 py-2">
+            <Text class="text-primary-foreground">{props.chinese() ? "重新连接" : "Reconnect"}</Text>
           </Button>
         </If>
       </View>

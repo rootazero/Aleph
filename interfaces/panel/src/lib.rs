@@ -836,7 +836,7 @@ impl PanelModel {
 
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue, sort: String, filter: String) -> JsonValue {
-        use aleph_protocol::subagent_tree::{build_tree, SubagentNode};
+        use aleph_protocol::subagent_tree::{build_tree, summarize, SubagentNode};
         use shared_ui_logic::subagent_tree::{arrange, FilterMode, SortMode};
         use std::collections::BTreeMap;
 
@@ -863,7 +863,9 @@ impl PanelModel {
                 .into_iter()
                 .filter_map(|(session, nodes)| {
                     let roots = arrange(build_tree(&nodes), sort, filter);
-                    (!roots.is_empty()).then(|| json!({ "session": session, "roots": roots }))
+                    (!roots.is_empty()).then(|| {
+                        json!({ "session": session, "roots": roots, "summary": summarize(&nodes) })
+                    })
                 })
                 .collect(),
         )
