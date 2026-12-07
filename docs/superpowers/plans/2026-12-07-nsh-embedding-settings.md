@@ -10,6 +10,8 @@
 
 **Spec / 规格** — [Approved design / 已批准设计](../specs/2026-12-07-nsh-embedding-settings-design.md).
 
+**Result / 结果** — [Verification and measurements / 验收与实测](../runs/2026-12-07-nsh-embedding-settings-verification.md).
+
 ## Global constraints / 全局约束
 
 - Runnable baseline `3a1167e8940c`, historical reference `4cc118298`. Use isolated feature worktrees under `.worktrees/`. / 可执行基线 `3a1167e8940c`，历史参考 `4cc118298`。使用 `.worktrees/` 下的独立工作树。
@@ -24,7 +26,7 @@
 - All instances of a preset remain reachable and an unrecognized preset still has a configured row. / 同预设的多个实例全部可达，未知预设仍可看到原有配置（任务 4）。
 - Reconnect after a missing terminal event shows the matching outcome with full and partial-result counts. / 重连补齐匹配的终态，并展示完整或部分成功的数目（任务 3、5）。
 
-### 1. Core migration state and authorization / Core 迁移状态与授权
+### Task 1: Core migration state and authorization / Core 迁移状态与授权
 
 **Files / 文件** — `src/gateway/handlers/memory/{mod.rs,runtime.rs,reembed_lifecycle_tests.rs}`, `src/memory/runtime/{mod.rs,services.rs}`, `src/bin/aleph-server/commands/start/builder/handlers/memory.rs`, `src/gateway/{method_admin.rs,method_census.rs,server/connection/mod.rs}` and existing policy verification.
 
@@ -36,7 +38,7 @@
 - [ ] Run the Core lifecycle and Gateway policy checks, including actor denial and the supported transports. / 验证生命周期、授权和实际传输。
 - [ ] Commit the Core job contract. / 提交 Core 作业契约。
 
-### 2. Credential-safe provider testing / 服务商连接测试的凭据边界
+### Task 2: Credential-safe provider testing / 服务商连接测试的凭据边界
 
 **Files / 文件** — `src/gateway/handlers/embedding_providers.rs` and its existing tests.
 
@@ -48,7 +50,7 @@
 - [ ] Run the same tests and confirm secrets stay absent from RPC projection and output logs. / 复跑并核对回包与日志脱敏。
 - [ ] Commit the provider contract changes. / 提交服务商契约修改。
 
-### 3. Panel migration recovery / Panel 迁移恢复
+### Task 3: Panel migration recovery / Panel 迁移恢复
 
 **Files / 文件** — `interfaces/panel/shell/{reembedJob.ts,Shell.tsx,GatewayEmbeddingProviders.tsx}` and `interfaces/panel/App.test.tsx`.
 
@@ -60,7 +62,7 @@
 - [ ] Run the focused tests and the Panel type check. / 跑定向测试及类型检查。
 - [ ] Commit the migration observer and card. / 提交迁移观察器和卡片。
 
-### 4. Provider workspace / 服务商工作区
+### Task 4: Provider workspace / 服务商工作区
 
 **Files / 文件** — `interfaces/panel/shell/{GatewayEmbeddingProviders.tsx,ModelSettingsLayout.tsx}` and `interfaces/panel/App.test.tsx`.
 
@@ -72,7 +74,7 @@
 - [ ] Run `just panel-tsx-test` and verify isolation from the other model pages. / 运行完整 Panel 和 Web 宿主检查。
 - [ ] Commit the recovered workspace. / 提交恢复的工作区。
 
-### 5. Real transport QA and references / 真实链路验收与文档
+### Task 5: Real transport QA and references / 真实链路验收与文档
 
 **Files / 文件** — `docs/reference/{FEATURE_LOCATOR.md,DESKTOP_SHELL.md,GATEWAY.md}`, `docs/superpowers/runs/2026-12-07-nsh-embedding-settings-verification.md` and ignored run evidence under `.superpowers/sdd/`.
 
