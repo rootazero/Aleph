@@ -16,7 +16,7 @@ type HeartbeatRun = {
   error?: string | null;
 };
 
-export function Heartbeat(props: { sdk: PanelSdk; onClose: () => void }) {
+export function Heartbeat(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const tasks = signal<HeartbeatTask[]>([]);
   const selected = signal<string | null>(null);
@@ -126,7 +126,6 @@ export function Heartbeat(props: { sdk: PanelSdk; onClose: () => void }) {
           <Text class="text-lg font-semibold">Heartbeat</Text>
           <Button disabled={loading() || writing()} onPress={() => void refresh()}><Text>Refresh</Text></Button>
           <Button disabled={writing() || !!editor()} onPress={() => showEditor(null)}><Text>New task</Text></Button>
-          <Button onPress={props.onClose}><Text>Back to Dashboard</Text></Button>
         </View>
         <If when={status()}>{(feedback) => <Text class={feedback().error ? "text-destructive" : "text-foreground"}>{feedback().message}</Text>}</If>
         <If when={editor()}>

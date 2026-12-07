@@ -366,7 +366,9 @@ A named agent sends a message to another named agent. Two semantics:
 
 ## Mode 3: Team (Structured Coordination)
 
-**Entry**: `/team` or `/task` slash commands
+**Entry / 入口** `/team`, `/task`, or the shared Panel's Teams tab. / 使用 `/team`、`/task`，或打开共享 Panel 的团队页签。
+
+概览提供模板创建和团队管理，看板提供任务状态与详情，计划展示依赖，回放显示轨迹和退出日志。ACP 执行器页读取 Core 管理的会话。团队会话内部使用同一组团队详情、任务、计划及回放组件。 / Overview provides template creation and team management. Kanban shows task state and details, Plan shows dependencies, and Replay reads traces and exit journals. ACP Workers reads Core-managed sessions. Team conversations reuse the scoped details, board, plan and replay views. [Shared Teams workspace](../../interfaces/panel/modules/Teams.tsx) · [Feature locator](FEATURE_LOCATOR.md#66-团队工作台-teams-workspace)
 
 A user explicitly creates a team with a Leader, members with defined roles, and a task DAG with dependencies. The Leader coordinates work via prompt-driven intelligence (R8/R10).
 

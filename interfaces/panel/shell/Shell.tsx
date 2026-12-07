@@ -27,7 +27,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -35,6 +35,7 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
+import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { PanelWorkspace, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -46,7 +47,6 @@ const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: n
 const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
 const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
-const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"]);
 
 type PhoneOverlay = "more" | "alerts";
 type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };
@@ -56,10 +56,8 @@ function readWebRoute(route: unknown): WebRoute | null {
   if (isSettingsSection(settings)) return { settings };
   const overlay = (route as { overlay?: unknown } | null)?.overlay;
   if (overlay === "more" || overlay === "alerts") return { overlay };
-  const section = (route as { section?: unknown } | null)?.section;
-  if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
-    return { section: section as DashboardSection };
-  }
+  const section = readDashboardSection((route as { section?: unknown } | null)?.section);
+  if (section) return { section };
   const community = (route as { community?: unknown } | null)?.community;
   if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const canvas = (route as { canvas?: unknown } | null)?.canvas;
@@ -102,9 +100,11 @@ export function Shell() {
   const settingsFilter = registerFilter("settings");
   const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
+  const localRestart = createLocalRestart();
   const generation = signal(0);
   let alertModel = new AlertModel();
   const alerts = signal<SystemAlert[]>([]);
+  const traceWarnings = signal<string[]>([]);
   const publishAlerts = () => alerts.set(alertModel.visible() as SystemAlert[]);
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
@@ -196,9 +196,10 @@ export function Shell() {
     }
   }
   const webRoute = signal<PanelRoute | null>(null);
-  let initialRoute = platform.os === "web" && host.available()
+  const readInitialWebRoute = () => platform.os === "web" && host.available()
     ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
     : null;
+  let initialRoute = readInitialWebRoute();
 
   function applyWebRoute(value: unknown): boolean {
     if (platform.os !== "web") return false;
@@ -310,11 +311,13 @@ export function Shell() {
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
+          if (sameTarget) initialRoute ??= readInitialWebRoute();
         }
         generation.update((value) => value + 1);
         layoutSave.set("idle");
         alertModel = new AlertModel();
         alerts.set([]);
+        traceWarnings.set([]);
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -550,6 +553,14 @@ export function Shell() {
     if (identity && connection().state === "connected") {
       if (event?.topic === "connection.stale" || event?.topic === "connection.warning") reembed.interrupt();
       else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
+      else if (event?.topic === "stream.agent_trace") {
+        const trace = event.data as { run_id?: unknown; event?: { kind?: unknown; outcome?: unknown } } | null;
+        const run = trace?.run_id;
+        if (typeof run === "string" && run && trace?.event?.kind === "session_completed" &&
+            (trace.event.outcome === "failed" || trace.event.outcome === "hit_limit")) {
+          traceWarnings.update((runs) => runs.includes(run) ? runs : [...runs.slice(-29), run]);
+        }
+      }
     }
     if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
         alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
@@ -627,14 +638,15 @@ export function Shell() {
       // Clear a consumed deep link before remounting a module. The URL update
       // is asynchronous and must not briefly reopen the previous module.
       if (key === OVERVIEW) {
-        webRoute.set({ section: "overview" });
-        access.navigate(OVERVIEW, { section: "overview" });
+        webRoute.set({ section: "dashboard" });
+        access.navigate(OVERVIEW, { section: "dashboard" });
+        navigateWeb({ section: "dashboard" }, replaceRoute);
       } else {
         webRoute.set(null);
         access.navigate(key);
+        navigateWeb({ section: null }, replaceRoute);
       }
-      navigateWeb({ section: null }, replaceRoute);
-    } else access.navigate(key);
+    } else access.navigate(key, key === OVERVIEW ? { section: "dashboard" } : undefined);
     phoneOverlay.set(null);
   };
 
@@ -919,6 +931,7 @@ export function Shell() {
             />
           </If>
           <PaneFrame role="main" testID="panel-main-pane">
+            <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -933,7 +946,9 @@ export function Shell() {
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
+                          clearTraceAlerts={() => traceWarnings.set([])}
+                          appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
@@ -941,7 +956,8 @@ export function Shell() {
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
-                          openMemorySettings={() => selectSettingsSection("memory")} />;
+                          openMemorySettings={() => selectSettingsSection("memory")}
+                          localRestart={localRestart} reconnect={reconnect} />;
                       }}
                     </Each>
                   </View>
@@ -1028,6 +1044,9 @@ function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   revision: number; projectGeneration: number;
   chinese: () => boolean;
+  density: () => Prefs["density"];
+  traceAlertCount: () => number;
+  clearTraceAlerts: () => void;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
   workspaceWidth: () => number | null;
@@ -1038,6 +1057,8 @@ function ModuleSlot(props: {
   navigateAgent?: (route: AgentRoute) => void;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  localRestart: LocalRestart;
+  reconnect: () => void;
   setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
   memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
   openMemorySettings: () => void;
@@ -1061,7 +1082,9 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} route={platform.os === "web" && host.available() ? props.route : undefined} chinese={props.chinese} />);
+      return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
+        clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect}
+        route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
