@@ -3498,7 +3498,7 @@ async function run(fixturePath) {
       assert.equal(response.request().redirectedFrom()?.url(), legacy.href);
       await page.waitForURL('**/#/agents/main/files');
       await page.getByLabel('Open file S5-QA.md', { exact: true }).click();
-      await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
+      assert.match(await page.getByLabel('Workspace file contents', { exact: true }).inputValue(), /Synthetic S5 persona contents/);
       step('legacy_agent_bookmark', { path: legacy.pathname, tab: 'files', narrowWidth: 390 });
       report.ok = true;
       return;
@@ -3641,7 +3641,7 @@ async function run(fixturePath) {
         await memberPage.getByLabel('Agent channels', { exact: true }).click();
         await memberPage.getByText('This Agent page requires administrator permission.', { exact: true }).waitFor();
         const bindingReads = memberFrames.filter(({ request }) => request.method === 'agents.bindings');
-        assert.deepEqual(bindingReads.map(({ response }) => response.error?.code), [-32000, -32000]);
+        assert.deepEqual(bindingReads.map(({ response }) => response.error?.code), [-32000]);
         step('agent_member_directory', { defaultAgent: roster.response.result.default_id, bindingDenial: -32000,
           channelsPermissionShown: true });
         if (fixture.agent_settings) {
@@ -3654,7 +3654,7 @@ async function run(fixturePath) {
           assert.equal(memberWrites.length, 1);
           assert.deepEqual(memberWrites[0].request.params, { id: 'main', patch: { name: 'Denied member edit' } });
           assert.equal(memberWrites[0].response.error?.code, -32000);
-          await memberPage.getByText('Main Agent ★', { exact: true }).waitFor();
+          await memberPage.getByText('★ Default', { exact: true }).waitFor();
           step('agent_member_settings_denied', { id: 'main', writeDenial: -32000 });
         }
       } finally {
@@ -3672,7 +3672,7 @@ async function run(fixturePath) {
     }
     assert.equal(await agentNameField.inputValue(), 'Main Agent');
     await mainAgentRow.waitFor({ state: 'hidden' });
-    await page.getByText('Main Agent ★', { exact: true }).waitFor();
+    await page.getByText('★ Default', { exact: true }).waitFor();
     assert.equal(await page.getByText('Delete Agent', { exact: true }).count(), 0);
     await page.getByText(/^Workspace files · \d+$/).waitFor();
     const details = agentFrames.filter(({ request }) => request.method === 'agents.get');
@@ -3686,7 +3686,8 @@ async function run(fixturePath) {
       await page.getByLabel('Agent workspace files', { exact: true }).click();
       await page.waitForURL('**/#/agents/main/files');
       await page.getByLabel('Open file S5-QA.md', { exact: true }).click();
-      await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
+      const fileEditor = page.getByLabel('Workspace file contents', { exact: true });
+      assert.match(await fileEditor.inputValue(), /Synthetic S5 persona contents/);
       assert.deepEqual(agentFrames.filter(({ request }) => request.method.startsWith('agents.files.')).map(({ request }) =>
         [request.method, request.params]), [
         ['agents.files.list', { agent_id: 'main', include_missing_identity_files: true }],
@@ -3696,11 +3697,10 @@ async function run(fixturePath) {
       step('agent_file', { id: 'main', filename: 'S5-QA.md', narrowWidth: 390 });
       if (fixture.agent_file_edit) {
         const updated = 'Updated S5 persona contents\nSecond line';
-        await page.getByText('Edit', { exact: true }).click();
-        await page.getByLabel('Workspace file contents', { exact: true }).fill(updated);
+        await fileEditor.fill(updated);
         await page.getByText('Save', { exact: true }).click();
         await page.getByText('File saved.', { exact: true }).waitFor();
-        await page.getByText('Updated S5 persona contents Second line', { exact: true }).waitFor();
+        assert.equal(await fileEditor.inputValue(), updated);
         const writes = agentFrames.filter(({ request }) => request.method === 'agents.files.set');
         assert.equal(writes.length, 1);
         assert.deepEqual(writes[0].request.params, { agent_id: 'main', filename: 'S5-QA.md', content: updated });
@@ -3711,9 +3711,9 @@ async function run(fixturePath) {
       }
       if (fixture.agent_file_create) {
         await page.getByText('All files', { exact: true }).click();
-        await page.getByText('Create IDENTITY.md', { exact: true }).click();
+        await page.getByLabel('Create IDENTITY.md', { exact: true }).click();
         await page.getByText('File saved.', { exact: true }).waitFor();
-        await page.getByText('Edit', { exact: true }).waitFor();
+        assert.equal(await fileEditor.inputValue(), '');
         const creation = agentFrames.filter(({ request }) => request.method === 'agents.files.set').at(-1);
         assert.deepEqual(creation.request.params, { agent_id: 'main', filename: 'IDENTITY.md', content: '', create_only: true });
         assert.equal(creation.response.result.success, true);
@@ -3721,7 +3721,7 @@ async function run(fixturePath) {
         assert.equal(readback.response.result.content, '');
         await page.getByText('All files', { exact: true }).click();
         await page.getByLabel('Open file IDENTITY.md', { exact: true }).waitFor();
-        assert.equal(await page.getByText('Create IDENTITY.md', { exact: true }).count(), 0);
+        assert.equal(await page.getByLabel('Create IDENTITY.md', { exact: true }).count(), 0);
         step('agent_file_create', { id: 'main', filename: 'IDENTITY.md', narrowWidth: 390 });
       }
       await page.goBack();
@@ -3736,7 +3736,7 @@ async function run(fixturePath) {
     }
     if (fixture.agent_catalog) {
       await page.getByLabel('Agent channels', { exact: true }).click();
-      await page.getByText('No channels bound', { exact: true }).waitFor();
+      await page.getByText('Not Bound', { exact: true }).waitFor();
       const channels = agentFrames.find(({ request }) => request.method === 'agents.bindings');
       assert.ok(channels?.response?.result?.bindings);
       await page.getByLabel('Agent teams', { exact: true }).click();
@@ -3753,12 +3753,24 @@ async function run(fixturePath) {
       await page.getByLabel('Agent skills', { exact: true }).click();
       await page.getByText('The Skills provider is dormant. Refresh to start it.').waitFor();
       assert.equal(agentSkillFrames.filter(({ request }) => request.method === 'skills.refresh').length, 0);
-      await page.getByRole('button', { name: 'Refresh skills', exact: true }).click();
+      const refreshButton = page.getByRole('button', { name: 'Refresh skills', exact: true });
+      const refreshes = () => agentSkillFrames.filter(({ request }) => request.method === 'skills.refresh');
+      let refresh;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await refreshButton.click();
+        for (let tick = 0; tick < 100 && refreshes().length <= attempt; tick++) {
+          await page.waitForTimeout(100);
+        }
+        refresh = refreshes()[attempt];
+        if (refresh?.response?.result?.catalog !== 'unavailable') break;
+        // The provider can revise its catalog while starting. Exercise the page's explicit retry.
+        await page.getByText('The Skills provider is unavailable.', { exact: true }).waitFor();
+      }
+      assert.ok(refresh?.response?.result?.skills?.some(({ id }) => id === 's5-persona-check'),
+        `Skills refresh did not return the fixture skill: ${JSON.stringify(refresh?.response ?? null)}`);
       const filter = page.getByLabel('Find Agent skills', { exact: true });
       await filter.fill('s5-persona-check');
       await page.getByLabel('Disable s5-persona-check', { exact: true }).click();
-      const refresh = agentSkillFrames.find(({ request }) => request.method === 'skills.refresh');
-      assert.ok(refresh?.response?.result?.skills?.some(({ id }) => id === 's5-persona-check'));
       await page.getByText('Save skills', { exact: true }).click();
       await page.getByText('Agent skill configuration saved.', { exact: true }).waitFor();
       await page.getByLabel('Allow s5-persona-check', { exact: true }).waitFor();
@@ -3768,12 +3780,19 @@ async function run(fixturePath) {
       const reload = agentFrames.filter(({ request }) => request.method === 'agents.get').at(-1);
       assert.deepEqual(reload.response.result.definition.skills_blacklist, ['s5-persona-check']);
       await page.screenshot({ path: shot('agent-skills-narrow') });
-      step('agent_catalog', { id: 'main', skill: 's5-persona-check', narrowWidth: 390 });
+      step('agent_catalog', { id: 'main', skill: 's5-persona-check', narrowWidth: 390,
+        refreshAttempts: refreshes().length });
     }
     if (fixture.agent_settings) {
       await page.getByLabel('Agent overview', { exact: true }).click();
       await agentNameField.waitFor();
-      await page.getByLabel('System default model', { exact: true }).waitFor();
+      const primaryModel = page.getByRole('combobox', { name: 'Primary model', exact: true });
+      const systemModel = 'Inherit system default';
+      const chooseModel = async (name) => {
+        await primaryModel.click();
+        await page.getByRole('option', { name, exact: true }).click();
+      };
+      await primaryModel.getByText(systemModel, { exact: true }).waitFor();
       assert.equal(await page.getByText('Edit Agent settings', { exact: true }).count(), 0);
       const catalog = providerFrames.find(({ request }) => request.method === 'providers.catalog');
       assert.deepEqual(catalog.request.params, { view: 'configured' });
@@ -3786,7 +3805,8 @@ async function run(fixturePath) {
       await agentEmoji.fill('🧭');
       await agentDescription.fill('S5 settings description');
       assert.ok(owner, 'owner principal missing from fixture');
-      await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).click();
+      const configuredModel = `${provider.display_name} / s5-settings-model`;
+      await chooseModel(configuredModel);
       await page.getByRole('checkbox', { name: owner.display_name, exact: true }).click();
       await page.getByText('Save Agent settings', { exact: true }).click();
       await page.getByText('Agent settings saved.', { exact: false }).waitFor();
@@ -3800,22 +3820,21 @@ async function run(fixturePath) {
       for (const [field, value] of Object.entries(expected)) assert.deepEqual(readback.response.result.definition[field], value);
       await agentDescription.waitFor();
       assert.equal(await agentDescription.inputValue(), 'S5 settings description');
-      assert.equal(await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).isChecked(), true);
+      await primaryModel.getByText(configuredModel, { exact: true }).waitFor();
       await page.screenshot({ path: shot('agent-settings-narrow') });
       await page.getByLabel('Agent workspace files', { exact: true }).click();
       await page.getByRole('button', { name: 'Open file SOUL.md', exact: true }).waitFor();
       await page.getByLabel('Agent overview', { exact: true }).click();
       await agentDescription.waitFor();
       assert.equal(await agentDescription.inputValue(), expected.identity.description);
-      assert.equal(await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).isChecked(), true);
+      await primaryModel.getByText(configuredModel, { exact: true }).waitFor();
       assert.equal(await page.getByRole('checkbox', { name: owner.display_name, exact: true }).isChecked(), true);
       step('agent_settings', { id: 'main', narrowWidth: 390, liveAdmission: write.response.result.allowed_users_applied_live,
         confirmedAfterTabSwitch: true });
 
       const resetStart = agentFrames.length;
-      const systemModel = page.getByRole('radio', { name: 'System default model', exact: true });
       const ownerAdmission = page.getByRole('checkbox', { name: owner.display_name, exact: true });
-      await systemModel.click();
+      await chooseModel(systemModel);
       await ownerAdmission.click();
       await page.getByText('Save Agent settings', { exact: true }).click();
       await page.getByText('Agent settings saved.', { exact: false }).waitFor();
@@ -3827,7 +3846,7 @@ async function run(fixturePath) {
       const resetDefinition = resetFrames.findLast(({ request }) => request.method === 'agents.get').response.result.definition;
       assert.equal(Object.hasOwn(resetDefinition, 'model'), false);
       assert.equal(Object.hasOwn(resetDefinition, 'allowed_users'), false);
-      assert.equal(await systemModel.isChecked(), true);
+      await primaryModel.getByText(systemModel, { exact: true }).waitFor();
       assert.equal(await ownerAdmission.isChecked(), false);
       await page.getByText('All authenticated users', { exact: true }).waitFor();
       assert.equal(await agentDescription.inputValue(), expected.identity.description);
@@ -3857,12 +3876,13 @@ async function run(fixturePath) {
         await showAgentDirectory();
         await agentRow(name).click();
       };
-      const defaultAgent = (name) => agentRow(name).getByText('Default agent', { exact: true });
-      const button = (name) => page.getByText(name, { exact: true });
+      const defaultAgent = (name) => agentRow(name).getByLabel('Default agent', { exact: true });
+      const button = (name) => page.getByRole('button', { name, exact: true });
       const changeDefault = async (name) => {
+        await openAgent(name);
+        await button('Set default').click();
+        await page.getByText('★ Default', { exact: true }).waitFor();
         await showAgentDirectory();
-        await page.getByRole('button', { name: 'Change default agent', exact: true }).click();
-        await page.getByRole('button', { name: `Set ${name} as default`, exact: true }).click();
         await defaultAgent(name).waitFor();
       };
       await button('New Agent').click();

@@ -191,13 +191,24 @@ def gateway_request_count(port):
 
 
 def benchmark(args, pid, port, viewport):
-    def measure(visible, action, completed):
+    category = {'Agent category'}
+    channels = {'Agent channels'}
+
+    def choose_category(args, pid, visible, choice):
+        if visible & category:
+            press(args, pid, visible, category)
+            observe(args, pid, lambda current: current & choice)
+            native(args.helper, 'choose', pid, min(choice))
+        else:
+            press(args, pid, visible, choice)
+
+    def measure(visible, action, completed, activate=press):
         # Let reads from setup finish before establishing the action's counter.
         time.sleep(RPC_OBSERVATION_SECONDS)
         before = gateway_request_count(port)
         start = time.perf_counter_ns()
         try:
-            press(args, pid, visible, action)
+            activate(args, pid, visible, action)
         except RuntimeError:
             write_json(args.out / 'benchmark-press-failure.json', json.loads(native(args.helper, 'list', pid)))
             raise
@@ -217,11 +228,10 @@ def benchmark(args, pid, port, viewport):
     visible = directory(observe(args, pid, lambda current: QUALITY in current or current & BACK))
     observations = []
     for index in range(args.warmups + args.samples):
-        press(args, pid, visible, ALL)
-        visible = observe(args, pid, lambda current: ROSTER <= current)
         visible, filtered = measure(visible, CHANNEL, lambda current:
-                                    'No agents in this category' in current and ROSTER.isdisjoint(current))
-        press(args, pid, visible, ALL)
+                                    'No agents in this category' in current and ROSTER.isdisjoint(current),
+                                    activate=choose_category)
+        choose_category(args, pid, visible, ALL)
         visible = observe(args, pid, lambda current: ROSTER <= current)
 
         press(args, pid, visible, {MAIN})
@@ -230,13 +240,14 @@ def benchmark(args, pid, port, viewport):
         visible, selection = measure(visible, {QUALITY}, lambda current:
                                      current & OVERVIEW and 'Quality Agent' in current and 'quality' in current)
         visible, files = measure(visible, FILES, lambda current: 'Open file SOUL.md' in current)
+        visible, bindings = measure(visible, channels, lambda current: current & {'Not Bound', 'No channels bound'})
         visible = directory(visible)
         observations.append({'width': width, 'height': height, 'index': index, 'warmup': index < args.warmups,
-                             'filter': filtered, 'selection': selection, 'files': files})
+                             'filter': filtered, 'selection': selection, 'files': files, 'channels': bindings})
     write_json(args.out / 'benchmark.json', observations)
     measured = observations[args.warmups:]
     summary = {}
-    for action in ('filter', 'selection', 'files'):
+    for action in ('filter', 'selection', 'files', 'channels'):
         times = sorted(row[action]['ms'] for row in measured)
         counts = Counter(row[action]['rpc'] for row in measured)
         summary[action] = {
@@ -289,9 +300,10 @@ def verify_file_save(args, pid, gateway, visible):
     filename = 'SOUL.md'
     content = '# Native Agents verification\n\nSaved through Desktop IPC.\n'
     press(args, pid, visible, {f'Open file {filename}'})
-    visible = expect(args, pid, 'file-content-ready', lambda current: 'Edit' in current)
-    press(args, pid, visible, {'Edit'})
-    expect(args, pid, 'file-editor', lambda current: 'Workspace file contents' in current)
+    visible = expect(args, pid, 'file-content-ready', lambda current: {'Workspace file contents', 'Edit'} & current)
+    if 'Workspace file contents' not in visible:
+        press(args, pid, visible, {'Edit'})
+        expect(args, pid, 'file-editor', lambda current: 'Workspace file contents' in current)
     native(args.helper, 'replace-text', pid, 'Workspace file contents', content)
     visible = expect(args, pid, 'file-save-ready', lambda current: 'Save' in current and content in current)
     press(args, pid, visible, {'Save'})
@@ -303,13 +315,13 @@ def verify_file_save(args, pid, gateway, visible):
 
 
 def verify_agent_catalog(args, pid, visible):
-    for page, labels, message in (
-        ('skills', {'Agent skills', '智能体技能'}, 'The Skills provider is disabled.'),
-        ('channels', {'Agent channels', '智能体通道'}, 'No channels bound'),
-        ('teams', {'Agent teams', '智能体团队'}, 'No team memberships'),
+    for page, labels, messages in (
+        ('skills', {'Agent skills', '智能体技能'}, {'The Skills provider is disabled.'}),
+        ('channels', {'Agent channels', '智能体通道'}, {'Not Bound', 'No channels bound'}),
+        ('teams', {'Agent teams', '智能体团队'}, {'No team memberships'}),
     ):
         press(args, pid, visible, labels)
-        visible = expect(args, pid, f'agent-{page}', lambda current: message in current)
+        visible = expect(args, pid, f'agent-{page}', lambda current: messages & current)
     return visible
 
 
@@ -346,7 +358,8 @@ def verify_agent_lifecycle(args, pid, gateway):
     visible = show_directory('create-roster')
     press(args, pid, visible, {'New Agent', '新建智能体'})
     expect(args, pid, 'create-form', lambda current:
-           {'New Agent ID', 'Agent name', 'assistant', 'expert', 'maker', 'companion'} <= current)
+           {'New Agent ID', 'Agent name'} <= current and
+           ('Agent template' in current or {'assistant', 'expert', 'maker', 'companion'} <= current))
     native(args.helper, 'replace-text', pid, 'New Agent ID', agent_id)
     native(args.helper, 'replace-text', pid, 'Agent name', name)
     visible = expect(args, pid, 'create-draft', lambda current: {name, agent_id, 'Create Agent'} <= current)
@@ -362,11 +375,14 @@ def verify_agent_lifecycle(args, pid, gateway):
     for expected_id, default_name in ((agent_id, name), ('main', 'Main Agent')):
         visible = show_directory(f'default-{expected_id}-directory')
         press(args, pid, visible, default_control)
-        option = f'Set {default_name} as default'
-        visible = expect(args, pid, f'default-{expected_id}-choice', lambda current: option in current)
-        press(args, pid, visible, {option})
+        legacy_option = f'Set {default_name} as default'
+        visible = expect(args, pid, f'default-{expected_id}-choice', lambda current: {legacy_option, default_name} & current)
+        if legacy_option in visible:
+            press(args, pid, visible, {legacy_option})
+        else:
+            native(args.helper, 'choose', pid, default_name)
         expect(args, pid, f'default-{expected_id}-done', lambda current:
-               option not in current and bool(default_badge & current))
+               bool(default_badge & current))
         with desktop_rpc(gateway.endpoint) as call:
             deadline = time.monotonic() + 5
             while True:
@@ -463,7 +479,7 @@ def main():
         parser.add_argument(f'--{name}', type=lambda path: Path(path).resolve(), required=True)
     parser.add_argument('--source-sha', required=True, help='Checkout used to build these binaries')
     parser.add_argument('--width', type=int, help='Native window width in points')
-    parser.add_argument('--benchmark', action='store_true', help='Measure the filter, Agent selection and Files actions')
+    parser.add_argument('--benchmark', action='store_true', help='measure filtering, Agent selection, and entry to Files and Channels')
     parser.add_argument('--layout', action='store_true', help='Verify the restored roster and detail through native resize')
     parser.add_argument('--warmups', type=int, default=10)
     parser.add_argument('--samples', type=int, default=30)
@@ -494,8 +510,9 @@ def main():
             path.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, None, cron_enabled=True)
-        if args.benchmark:
-            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+        with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+            config.write('\n[general]\nlanguage = "en"\n')
+            if args.benchmark:
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 2000\n')
         env = {'PATH': os.environ['PATH'], 'LANG': 'en_US.UTF-8', 'HOME': str(home),
                'ALEPH_HOME': str(aleph), 'TMPDIR': str(root)}

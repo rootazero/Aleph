@@ -1243,6 +1243,9 @@ verified = true'''), encoding='utf-8')
                     print('PASS web: legacy Settings bookmark, navigation history and scoped Core effects', flush=True)
                 elif preview_usage:
                     print('PASS web: legacy Usage bookmark, navigation history and scoped team totals', flush=True)
+                elif args.preview_bookmarks and args.agent_files:
+                    assert any(step['name'] == 'legacy_agent_bookmark' for step in web_report['steps'])
+                    print('PASS web: legacy Agent Files bookmark and workspace file contents', flush=True)
                 elif preview_memory:
                     print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
                 else:
