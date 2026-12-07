@@ -30,7 +30,15 @@ def main():
     parser.add_argument('--width', type=int, choices=(390, 1100), default=1100)
     parser.add_argument('--bookmark', action='store_true')
     parser.add_argument('--bundled', action='store_true', help='Serve assets embedded in the packaged Core')
+    parser.add_argument('--benchmark', action='store_true', help='Measure repeated input and a 160-line PTY burst')
+    parser.add_argument('--workspace', action='store_true', help='Replay the restored right workspace')
+    parser.add_argument('--windows-shell', type=Path, help='Replay the native Win32 NSH app through paired loopback')
+    parser.add_argument('--font-size', type=int, choices=range(6, 97), metavar='6–96',
+                        help='Verify the Core font setting in the live terminal')
     args = parser.parse_args()
+    if args.windows_shell and (os.name != 'nt' or args.transport != 'loopback'):
+        parser.error('--windows-shell requires Windows and the loopback transport')
+    windows_shell = args.windows_shell.resolve() if args.windows_shell else None
     server, web, provider, out = (path.resolve() for path in (args.server, args.web, args.provider, args.out))
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     proxy_exit = 0
@@ -41,6 +49,11 @@ def main():
         aleph = home / '.aleph'
         aleph.mkdir(mode=0o700, parents=True)
         env = dict(os.environ, HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='localhost,127.0.0.1')
+        if windows_shell:
+            local = root / 'local'
+            local.mkdir()
+            env.update(USERPROFILE=str(home), LOCALAPPDATA=str(local), APPDATA=str(home / 'Roaming'),
+                       ALEPH_SHELL_PANEL='tsx', ALEPH_SHELL_HOTKEY='disabled')
         port = fixture_port()
         write_config(aleph, port, web, reverse_proxy=args.transport == 'proxy', preview_bookmarks=args.bookmark)
         config = aleph / 'config.toml'
@@ -50,11 +63,16 @@ def main():
                            if not line.startswith('panel_web_dir = '))
         if args.transport == 'loopback':
             text = text.replace('[gateway.tls]\nenabled = true', '[gateway.tls]\nenabled = false')
-        config.write_text(text + '\n[policies.terminal]\nenabled = true\n')
+        terminal_settings = '\n[policies.terminal]\nenabled = true\n'
+        if args.font_size is not None:
+            terminal_settings += f'font_size_px = {args.font_size}\n'
+        config.write_text(text + terminal_settings)
         with (out / 'gateway.log').open('w') as gateway_log:
             gateway = Gateway(server, root, env, port, gateway_log)
             proxy = None
-            fixture = {'origin': f'http://127.0.0.1:{port}', 'width': args.width, 'bookmark': args.bookmark}
+            fixture = {'origin': f'http://127.0.0.1:{port}', 'width': args.width,
+                       'bookmark': args.bookmark, 'benchmark': args.benchmark, 'workspace': args.workspace,
+                       'fontSize': args.font_size}
             if args.bundled:
                 wasm, = web.glob('nsh.*.wasm')
                 with wasm.open('rb') as payload:
@@ -62,7 +80,7 @@ def main():
                                                'sha256': hashlib.file_digest(payload, 'sha256').hexdigest()}
             browser_env = os.environ.copy()
             try:
-                gateway.start()
+                gateway.start(graceful_shutdown=True)
                 if args.transport != 'loopback':
                     if args.transport == 'proxy':
                         with (out / 'proxy.log').open('w') as proxy_log:
@@ -81,10 +99,15 @@ def main():
                                    member=pairing_ticket(server, root, env, member),
                                    admin=pairing_ticket(server, root, env))
                     browser_env['NODE_EXTRA_CA_CERTS'] = str(cert)
-                with (out / 'browser.json').open('w') as browser_log:
-                    subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], check=True,
-                                   input=json.dumps(fixture), stdout=browser_log, text=True, timeout=150,
-                                   env=browser_env)
+                if windows_shell:
+                    from windows_nsh_terminal import replay
+                    replay(windows_shell, root, env, port, pairing_ticket(server, root, env),
+                           pairing_ticket(server, root, env), out)
+                else:
+                    with (out / 'browser.json').open('w') as browser_log:
+                        subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], check=True,
+                                       input=json.dumps(fixture), stdout=browser_log, text=True, timeout=150,
+                                       env=browser_env)
             finally:
                 if proxy is not None:
                     proxy_exit = stop(proxy)

@@ -1,8 +1,23 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
-const { chromium } = require('@playwright/test');
+const { chromium, expect } = require('@playwright/test');
 const WebSocket = require('ws');
+
+const windows = process.platform === 'win32';
+const shell = windows ? {
+  output: (left, right) => `[Console]::WriteLine('${left}'+'${right}')`,
+  alternate: "[Console]::Write([char]27+'[?1049h'); [Console]::WriteLine('ALT-'+'SCREEN'); Start-Sleep -Seconds 3; [Console]::Write([char]27+'[?1049l')",
+  imeStart: "[Console]::WriteLine('IME-'+'",
+  imeEnd: "')",
+  burst: "1..160 | ForEach-Object { [Console]::WriteLine('burst-'+$_) }; [Console]::WriteLine('burst-'+'complete')",
+} : {
+  output: (left, right) => `printf '%s%s\\n' '${left}' '${right}'`,
+  alternate: "printf '\\033[?1049hALT-%s\\n' SCREEN; sleep 3; printf '\\033[?1049l'",
+  imeStart: "printf 'IME-%s\\n' '",
+  imeEnd: "'",
+  burst: "i=1; while [ $i -le 160 ]; do printf 'burst-%s\\n' \"$i\"; i=$((i+1)); done; printf 'burst-%s\\n' complete",
+};
 
 async function revokePanelDevice(origin, ticket) {
   const socket = new WebSocket(`${origin.replace(/^https/, 'wss')}/ws`, { origin });
@@ -45,7 +60,7 @@ async function revokePanelDevice(origin, ticket) {
 }
 
 async function main() {
-  const { origin, width, bookmark, spki, operator, member, admin, expectedWasm } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, width, bookmark, spki, operator, member, admin, expectedWasm, benchmark, workspace, fontSize } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome', args: spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [] });
   const pair = async (context, ticket) => {
     await context.route(`${origin}/__terminal_qa__`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
@@ -104,6 +119,7 @@ async function main() {
     const wasm = expectedWasm && page.waitForResponse(response =>
       response.ok() && response.url() === `${origin}${expectedWasm.path}`, { timeout: 20_000 });
     wasm?.catch(() => {});
+    const start = performance.now();
     await page.goto(bookmark ? `${origin}/terminal` : destination);
     assert.equal(page.url(), destination);
     let wasmSha256;
@@ -116,44 +132,136 @@ async function main() {
       assert.equal(wasmSha256, expectedWasm.sha256);
     }
     await page.getByText('No terminal sessions', { exact: true }).waitFor();
+    const readyMs = performance.now() - start;
+    const spawn = performance.now();
     await add.click();
     await composer.waitFor();
     await page.waitForFunction(() => !document.querySelector('[placeholder="Terminal input"]')?.disabled);
+    const spawnMs = performance.now() - spawn;
     await composer.click();
-    await page.keyboard.insertText("printf '%s%s\\n' nsh-live- 'PTY-verified'");
+    if (windows && workspace) {
+      await page.keyboard.insertText("Set-PSReadLineOption -PredictionSource None; [Console]::WriteLine('QA-'+'ready')");
+      await composer.press('Enter');
+      await page.getByText('QA-ready', { exact: true }).waitFor({ timeout: 15_000 });
+    }
+    await page.keyboard.insertText(shell.output('nsh-live-', 'PTY-verified'));
     await composer.press('Enter');
     inputEvidence = await composer.evaluate(element => ({ focused: document.activeElement === element, value: element.value, events: globalThis.terminalInputEvents }));
-    await page.getByText('nsh-live-PTY-verified', { exact: true }).waitFor({ timeout: 20_000 });
+    const renderedMarker = page.getByText('nsh-live-PTY-verified', { exact: true });
+    await renderedMarker.waitFor({ timeout: 20_000 });
+    if (fontSize != null) {
+      const appearance = calls.find(call => call.method === 'pty.list' && call.reply?.result)?.reply.result.appearance;
+      assert.equal(appearance?.font_size_px, fontSize);
+      assert.equal(await renderedMarker.evaluate(element => getComputedStyle(element).fontSize), `${fontSize}px`);
+    }
     const typeCommand = async command => {
       await composer.click();
       await page.keyboard.insertText(command);
       await composer.press('Enter');
     };
     const history = page.getByRole('button', { name: 'History', exact: true });
-    await typeCommand("printf '\\033[?1049hALT-%s\\n' SCREEN; sleep 3; printf '\\033[?1049l'");
+    await typeCommand(shell.alternate);
     await page.getByText('ALT-SCREEN', { exact: true }).waitFor({ timeout: 12_000 });
     assert(await history.isDisabled(), 'history must be fenced on the alternate screen');
     await page.getByText('ALT-SCREEN', { exact: true }).waitFor({ state: 'hidden', timeout: 12_000 });
     const cdp = await context.newCDPSession(page);
     await composer.click();
-    await page.keyboard.insertText("printf 'IME-%s\\n' '");
+    await page.keyboard.insertText(shell.imeStart);
     await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
     await cdp.send('Input.insertText', { text: '你' });
-    await page.keyboard.insertText("'");
+    await page.keyboard.insertText(shell.imeEnd);
     await composer.press('Enter');
     await page.getByText('IME-你', { exact: true }).waitFor({ timeout: 15_000 });
     const committed = calls.filter(call => call.method === 'pty.input').map(call => Buffer.from(call.params.data, 'base64').toString());
     assert.equal(committed.filter(part => part === '你').length, 1);
     assert(!committed.includes('ni'));
+    if (workspace) {
+      const command = shell.output('nsh-paste-', 'verified');
+      const priorCalls = calls.length;
+      await composer.evaluate((element, text) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', text);
+        element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+      }, command);
+      await composer.press('Enter');
+      await page.getByText('nsh-paste-verified', { exact: true }).waitFor({ timeout: 15_000 });
+      const pasteWrites = calls.slice(priorCalls).filter(call => call.method === 'pty.input')
+        .map(call => Buffer.from(call.params.data, 'base64').toString());
+      assert.equal(pasteWrites.filter(part => part.includes(command)).length, 1);
+      const fastCommand = shell.output('nsh-fast-', 'verified');
+      const priorFastCalls = calls.length;
+      await composer.evaluate((element, text) => {
+        for (const character of text) {
+          element.value += character;
+          element.dispatchEvent(new InputEvent('input', { data: character, bubbles: true }));
+        }
+      }, fastCommand);
+      await composer.press('Enter');
+      await page.getByText('nsh-fast-verified', { exact: true }).waitFor({ timeout: 15_000 });
+      const fastWrites = calls.slice(priorFastCalls).filter(call => call.method === 'pty.input')
+        .map(call => Buffer.from(call.params.data, 'base64').toString());
+      assert.equal(fastWrites.join(''), `${fastCommand}\r`);
+    }
     await history.click();
     await page.getByText('Terminal history', { exact: true }).waitFor();
+    await expect.poll(() => calls.some(call => call.method === 'pty.history' && call.reply?.result)).toBe(true);
     await page.getByRole('button', { name: 'Close history' }).click();
     await page.reload();
     await page.getByText('nsh-live-PTY-verified', { exact: true }).waitFor({ timeout: 20_000 });
-    await page.getByRole('button', { name: /^Close / }).click();
+    const sessionClose = page.getByRole('button', { name: /^Close (?!workspace$|history$)/ });
+    const metrics = benchmark ? { readyMs, spawnMs, switchMs: null, inputMs: [], burstMs: null, burstFrames: null } : undefined;
+    if (metrics) {
+      const firstTab = sessionClose.first().locator('xpath=preceding-sibling::*[1]');
+      await add.click();
+      await sessionClose.nth(1).waitFor();
+      await composer.waitFor();
+      await page.waitForFunction(() => !document.querySelector('[placeholder="Terminal input"]')?.disabled);
+      await typeCommand(shell.output('second-session-', 'ready'));
+      await page.getByText('second-session-ready', { exact: true }).waitFor();
+      const switching = performance.now();
+      await firstTab.click();
+      await page.getByText('nsh-live-PTY-verified', { exact: true }).waitFor();
+      metrics.switchMs = performance.now() - switching;
+      await sessionClose.nth(1).click();
+      await sessionClose.nth(1).waitFor({ state: 'detached' });
+      for (let sample = 0; sample < 12; sample += 1) {
+        const sent = performance.now();
+        await typeCommand(shell.output('terminal-sample-', `${sample}`));
+        await page.getByText(`terminal-sample-${sample}`, { exact: true }).waitFor();
+        metrics.inputMs.push(performance.now() - sent);
+      }
+      const priorEvents = events.length;
+      const sent = performance.now();
+      await typeCommand(shell.burst);
+      await page.getByText('burst-complete', { exact: true }).waitFor();
+      metrics.burstMs = performance.now() - sent;
+      metrics.burstFrames = events.slice(priorEvents).filter(frame =>
+        frame.method === 'pty.screen' || frame.params?.topic === 'pty.screen').length;
+    }
+    const priorCalls = calls.length;
+    await sessionClose.click();
     const deadline = Date.now() + 10_000;
-    while (!calls.some(call => call.method === 'pty.close' && call.reply) && Date.now() < deadline) {
+    while (!calls.slice(priorCalls).some(call => call.method === 'pty.close' && call.reply?.result !== undefined) && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert(calls.slice(priorCalls).some(call => call.method === 'pty.close' && call.reply?.result !== undefined));
+    await sessionClose.waitFor({ state: 'detached' });
+    if (workspace) {
+      const openWorkspace = page.getByRole('button', { name: /^(Open workspace|打开工作区)$/ });
+      const closeWorkspace = page.getByRole('button', { name: /^(Close workspace|关闭工作区)$/ });
+      const artifacts = page.getByText(/^(Artifacts|制品)$/).last();
+      const files = page.getByText(/^(No recent conversation files\.|没有最近的对话文件。)$/);
+      if (width === 390) {
+        await openWorkspace.waitFor();
+        await openWorkspace.click();
+      }
+      await closeWorkspace.waitFor();
+      await artifacts.click();
+      await files.waitFor();
+      await closeWorkspace.click();
+      await openWorkspace.waitFor();
+      await openWorkspace.click();
+      await files.waitFor();
     }
     for (const method of ['pty.list', 'pty.spawn', 'pty.attach', 'pty.input', 'pty.resize', 'pty.history', 'pty.close']) {
       assert(calls.some(call => call.method === method && call.reply?.result !== undefined), `Missing successful ${method}`);
@@ -164,7 +272,7 @@ async function main() {
       await pair(foreign, member);
       const memberPage = await foreign.newPage();
       await memberPage.goto(bookmark ? `${origin}/terminal` : destination);
-      const admission = await memberPage.evaluate(async () => {
+      const admission = await memberPage.evaluate(async checkSettings => {
         const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
         socket.binaryType = 'arraybuffer';
         const opened = new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
@@ -190,26 +298,54 @@ async function main() {
           if (!hello.result) throw new Error(`Member hello refused: ${JSON.stringify(hello.error)}`);
           const snapshot = await rpc(2, 'panel.capabilities.snapshot', {});
           const list = await rpc(3, 'pty.list', {});
+          const settings = checkSettings && await rpc(4, 'config.get', { section: 'policies.terminal' });
+          const write = checkSettings && await rpc(5, 'config.patch', {
+            path: 'policies.terminal', patch: { font_size_px: 96 }, idempotency_key: 'terminal-qa-member-settings',
+          });
           return { connected: Boolean(hello.result), definitions: snapshot.result?.declarations,
-            denied: Boolean(list.error), code: list.error?.code };
+            denied: Boolean(list.error), code: list.error?.code, settingsDenial: settings?.error?.code,
+            settingsWriteDenial: write?.error?.code };
         } finally { socket.close(); }
-      });
+      }, fontSize != null);
       assert(admission.connected);
       assert(Array.isArray(admission.definitions));
       assert(!admission.definitions.some(row => row.descriptor.key.tab_id === 'terminal'));
       assert(admission.denied, `member pty.list returned ${admission.code}`);
+      if (fontSize != null) {
+        assert(admission.settingsDenial != null && admission.settingsDenial !== -32601,
+          'A mounted terminal settings read must be denied for Members');
+        assert(admission.settingsWriteDenial != null && admission.settingsWriteDenial !== -32601,
+          'A mounted terminal settings write must be denied for Members');
+      }
       assert.equal(await memberPage.getByPlaceholder('Terminal input').count(), 0);
       await foreign.close();
       memberDenied = true;
     }
     let revoked = null;
+    let settingsReplayed = false;
     if (admin) {
       await add.click();
       await composer.waitFor();
       await page.waitForFunction(() => !document.querySelector('[placeholder="Terminal input"]')?.disabled);
-      await typeCommand("printf '%s%s\\n' revoke- 'live-terminal'");
+      await typeCommand(shell.output('revoke-', 'live-terminal'));
       const liveOutput = page.getByText('revoke-live-terminal', { exact: true });
       await liveOutput.waitFor({ timeout: 12_000 });
+      if (fontSize != null) {
+        const newSize = fontSize === 96 ? 95 : fontSize + 1;
+        await page.getByRole('button', { name: /^(Settings|设置)$/ }).click();
+        await page.getByText(/^(Policies|策略)$/).last().click();
+        const font = page.getByRole('textbox', { name: /^(Terminal font size \(px\)|终端字号（像素）)$/ });
+        await expect(font).toHaveValue(String(fontSize));
+        await font.fill(String(newSize));
+        await page.getByRole('button', { name: /^(Save terminal settings|保存终端设置)$/ }).click();
+        await expect.poll(() => calls.some(call => call.method === 'config.patch'
+          && call.params?.path === 'policies.terminal' && call.params?.patch?.font_size_px === newSize
+          && call.reply?.result !== undefined)).toBeTruthy();
+        await expect(page.getByText(/^(Terminal settings saved\.|终端设置已保存。)/)).toBeVisible();
+        await page.getByRole('button', { name: /^(Open Terminal|打开终端)$/ }).click();
+        await expect(liveOutput).toHaveCSS('font-size', `${newSize}px`);
+        settingsReplayed = true;
+      }
       await revokePanelDevice(origin, admin);
       await composer.waitFor({ state: 'hidden', timeout: 15_000 });
       await liveOutput.waitFor({ state: 'hidden', timeout: 15_000 });
@@ -218,7 +354,9 @@ async function main() {
     assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
     assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
     assert.deepEqual(faults, []);
-    console.log(JSON.stringify({ commands: calls.filter(call => call.method?.startsWith('pty.')).map(call => call.method), terminalOutput: true, alternateScreen: true, composedText: true, memberDenied, revoked, history: true, reattached: true, legacyAssets: 0, wasmSha256 }));
+    const sizes = calls.filter(call => call.method === 'pty.resize' && call.reply?.result !== undefined)
+      .map(({ params: { rows, cols } }) => ({ rows, cols }));
+    console.log(JSON.stringify({ commands: calls.filter(call => call.method?.startsWith('pty.')).map(call => call.method), terminalOutput: true, alternateScreen: true, composedText: true, memberDenied, revoked, history: true, reattached: true, workspaceReplayed: Boolean(workspace), settingsReplayed, fontSize, legacyAssets: 0, wasmSha256, sizes, metrics }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1800));
     console.error('Calls:', calls.map(call => [call.method, call.reply?.error?.code, call.reply?.error?.message]));

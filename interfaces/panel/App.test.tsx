@@ -1243,6 +1243,238 @@ test("Policies Full tier requires confirmation and members cannot change presets
   expect(rpcCalls(member, policyUpdate)).toBe(0);
 });
 
+test("Terminal settings patch only the changed terminal fields and preserve a refused draft", async () => {
+  let terminal = {
+    enabled: true, font_family: "monospace", font_size_px: 14, max_sessions: 64,
+    scrollback_lines: 1000, idle_timeout_seconds: 60,
+  };
+  let refused = true;
+  const base = gateway({
+    "config.get_tool_permissions": () => ({ exec_tier: "auto", tiers: [], mode: "chat", modes: [], default: "ask" }),
+    "agents.tools_schema": () => ({ groups: [] }),
+    "config.get": (params) => {
+      expect(params).toEqual({ section: "policies.terminal" });
+      return terminal;
+    },
+    "config.patch": (params) => {
+      const { path, patch } = params as { path: string; patch: Partial<typeof terminal> };
+      expect(path).toBe("policies.terminal");
+      expect(patch).toEqual({ font_size_px: 18 });
+      if (refused) return new FixtureRefusal("Terminal settings refused");
+      terminal = { ...terminal, ...patch };
+      return { success: true };
+    },
+  });
+  const app = await openPanel({ host: { handlers: base } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  const size = "label:Terminal font size (px)";
+  const save = "label:Save terminal settings";
+  await app.waitFor(size);
+  await app.clear(size);
+  await app.type(size, "5");
+  await app.press(save);
+  await app.waitFor("Terminal font size (px) must be a whole number from 6 to 96.");
+  expect(rpcCalls(app, "config.patch")).toBe(0);
+  await app.clear(size);
+  await app.type(size, "18");
+  await app.press(save);
+  await app.waitFor("Terminal settings refused");
+  refused = false;
+  await app.press(save);
+  await app.waitFor("Terminal settings saved.");
+  expect(terminal.font_size_px).toBe(18);
+  expect(terminal.scrollback_lines).toBe(1000);
+  expect(rpcCalls(app, "config.patch")).toBe(2);
+});
+
+const terminalDeclaration = {
+  ...COMMUNITY_TAB,
+  descriptor: {
+    ...COMMUNITY_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "terminal" }, label: "Terminal", icon: "terminal",
+    entry: "shell/terminal", trust: "verified",
+  },
+  origin: "builtin", public_base: "shell/", asset_integrity: null, source_revision: 5,
+};
+
+function terminalRow(session_id: string) {
+  return { session_id, shell: `${session_id}-shell`, cwd: ".", created_at: 0, closed: false };
+}
+
+function terminalSnapshot(title: string, text: string) {
+  return { seq: 3, rows: 4, cols: 30, patch: { title, rows: [{ row: 0, runs: [{ text }] }] }, scrollback_len: 0 };
+}
+
+function openTerminal(answers: Answers, width?: number) {
+  return openPanel({ width, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "pty.resize": () => ({}),
+    ...answers,
+  }) } });
+}
+
+test("Terminal sends input edits and repeated lines once", async () => {
+  const writes: string[] = [];
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first")] }),
+    "pty.attach": () => terminalSnapshot("title-first", "screen-first"),
+    "pty.input": (params) => {
+      writes.push(atob((params as { data: string }).data));
+      return {};
+    },
+  });
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("screen-first");
+  const input = "label:Terminal input";
+  await app.type(input, "aabb");
+  expect(writes.join("")).toBe("aabb");
+  expect(app.value(input)).toBe("aabb");
+  await app.submit(input);
+  await app.type(input, "aabb");
+  await app.submit(input);
+  expect(writes.join("")).toBe("aabb\raabb\r");
+});
+
+test("Terminal route remount reconciles sessions without spawning", async () => {
+  let sessions = [terminalRow("first"), terminalRow("second")];
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions }),
+    "pty.attach": (params) => {
+      const id = (params as { session_id: string }).session_id;
+      return terminalSnapshot(`title-${id}`, `screen-${id}`);
+    },
+    "pty.close": (params) => {
+      sessions = sessions.filter((session) => session.session_id !== (params as { session_id: string }).session_id);
+      return {};
+    },
+  });
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close title-first");
+  await app.press("label:Open Overview");
+  await app.waitFor("Gateway: healthy");
+  sessions = [terminalRow("second")];
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close title-second");
+  expect(app.shows("label:Close title-first")).toBe(false);
+  await app.press("label:Close title-second");
+  await app.host.send("aleph.event", { topic: "pty.exit", data: { session_id: "second" } });
+  await app.waitFor("No terminal sessions");
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+  expect(rpcCalls(app, "pty.list")).toBeGreaterThanOrEqual(2);
+});
+
+test("Terminal keeps the selected session when a previous session emits a frame", async () => {
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first"), terminalRow("second")] }),
+    "pty.attach": (params) => {
+      const id = (params as { session_id: string }).session_id;
+      return terminalSnapshot(`title-${id}`, `screen-${id}`);
+    },
+  });
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close title-first");
+  await app.press("second-shell");
+  await app.waitFor("label:Close title-second");
+  await app.host.send("aleph.event", { topic: "pty.screen", data: {
+    session_id: "first", seq: 4, rows: 4, cols: 30,
+    patch: { title: "old-frame", rows: [{ row: 0, runs: [{ text: "old-output" }] }] },
+  } });
+  expect(app.shows("label:Close title-second")).toBe(true);
+  expect(app.shows("screen-second")).toBe(true);
+  expect(app.shows("old-output")).toBe(false);
+});
+
+test("Terminal workspace keeps the selected slot across collapse and route changes", async () => {
+  const app = await openTerminal({ "pty.list": () => ({ sessions: [] }) }, 1100);
+  await app.waitFor("label:Open Terminal");
+  await app.press("label:Open Terminal");
+  await app.waitFor("label:Close workspace");
+  await app.press("Artifacts");
+  await app.waitFor("No recent conversation files.");
+  await app.press("label:Close workspace");
+  await app.waitFor("Open workspace");
+  await app.press("Open workspace");
+  await app.waitFor("No recent conversation files.");
+  await app.press("label:Open Overview");
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open Terminal");
+  await app.waitFor("No recent conversation files.");
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+});
+
+test("Terminal retries an unchanged grid after a transient resize failure", async () => {
+  const grid = (params: unknown) => {
+    const { rows, cols } = params as { rows: number; cols: number };
+    return { rows, cols };
+  };
+  let attempts = 0;
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first")] }),
+    "pty.attach": () => terminalSnapshot("First", "screen-first"),
+    "pty.resize": () => {
+      if (++attempts === 1) throw new Error("Resize briefly unavailable");
+      return {};
+    },
+  }, 1100);
+  await app.press("label:Open Terminal");
+  await app.waitUntil(() => attempts >= 2);
+  const sizes = rpcParams(app, "pty.resize").map(grid);
+  expect(sizes[1]).toEqual(sizes[0]);
+  expect(app.shows("Retry resize")).toBe(false);
+});
+
+test("Terminal removes remembered team deliverables on deletion", async () => {
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "teams.list": () => ({ teams: [{ id: "release", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.get": () => ({ team: { id: "release" }, members: [] }),
+    "teams.chat.thread": () => ({ items: [{ kind: "artifact", artifact_id: "notes", title: "Release notes",
+      agent_id: "review", content: "Approved release deliverable" }] }),
+    "pty.list": () => ({ sessions: [] }),
+  });
+  const app = await openPanel({ storage: {}, width: 1440, host: { handlers } });
+  await app.press("label:Release team");
+  await app.waitFor("label:Message team");
+  await app.press("label:Aleph Hub");
+  await app.press("label:Open Terminal");
+  await app.press("Artifacts");
+  await app.press("Deliverables");
+  await app.waitFor("Approved release deliverable");
+  await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release", change: "deleted" } });
+  await app.waitFor("No recent conversation files.");
+  expect(app.shows("Approved release deliverable")).toBe(false);
+  expect(app.shows("Deliverables")).toBe(false);
+});
+
+test("Terminal workspace restores the Browser address and removes an empty binding", async () => {
+  const url = "https://aleph.test/already-open";
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "pty.list": () => ({ sessions: [] }),
+    "browser.workspace": (params) => {
+      const call = params as { action: string; command?: { action: string } };
+      if (call.command?.action === "close") return { type: "closed" };
+      const tab = { id: "browser-tab", generation: 2, url, engine: "chromium" };
+      return call.action === "list" ? { type: "tabs", tabs: [tab] } : { type: "tab", tab };
+    },
+  });
+  const app = await openPanel({ width: 1440, host: { handlers: {
+    ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
+  } } });
+  await app.press("label:Open Terminal");
+  await app.press("Browser");
+  await app.waitFor("label:Browser address");
+  expect(app.value("label:Browser address")).toBe(url);
+  await app.press("Close tab");
+  await app.waitFor("Refresh browser binding");
+  expect(app.shows("label:Browser address")).toBe(false);
+});
+
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
   let refused = true;
   let grants = [{

@@ -968,7 +968,7 @@ impl PanelModel {
     }
 
     /// Personal preferences read from storage:
-    /// `{ appearance, keybindings, diffViewMode, workspaceWidth, typingSpeed, stored, repair, theme, fontFactor, density }`.
+    /// `{ appearance, keybindings, diffViewMode, workspaceWidth, rightWorkspaceSlot, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
     /// the default size, which follows the system setting).
@@ -988,6 +988,7 @@ impl PanelModel {
             "keybindings": prefs.keybindings,
             "diffViewMode": prefs.diff_view_mode,
             "workspaceWidth": prefs.workspace_width,
+            "rightWorkspaceSlot": prefs.right_workspace_slot,
             "typingSpeed": prefs.typing_speed,
             "stored": prefs.to_json(),
             "repair": repair,
@@ -1066,6 +1067,13 @@ impl PanelModel {
     pub fn set_diff_view_mode(stored: String, mode: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
         prefs.diff_view_mode = shared_ui_logic::transcript::DiffViewMode::parse(&mode)?;
+        Some(prefs.to_json())
+    }
+
+    /// Store a device-local workspace slot, retaining preferences if the slot is unknown.
+    pub fn set_right_workspace_slot(stored: String, slot: String) -> Option<String> {
+        let mut prefs = stored_prefs(&stored);
+        prefs.right_workspace_slot = Some(serde_json::from_value(JsonValue::String(slot)).ok()?);
         Some(prefs.to_json())
     }
 

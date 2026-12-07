@@ -396,7 +396,7 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
         "config.get" => request.params.as_ref().is_some_and(|params| {
             matches!(
                 params.get("section").and_then(Value::as_str),
-                Some("acp" | "channels")
+                Some("acp" | "channels" | "policies.terminal")
             )
         }),
         "config.patch" => request.params.as_ref().is_some_and(|params| {
@@ -411,6 +411,18 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
             };
             if path == "acp" {
                 return patch.len() == 1 && patch.get("enabled").is_some_and(Value::is_boolean);
+            }
+            if path == "policies.terminal" {
+                return !patch.is_empty()
+                    && patch.iter().all(|(key, value)| match key.as_str() {
+                        "enabled" => value.is_boolean(),
+                        "font_family" => value.is_string(),
+                        "font_size_px"
+                        | "max_sessions"
+                        | "scrollback_lines"
+                        | "idle_timeout_seconds" => value.is_u64(),
+                        _ => false,
+                    });
             }
             path.strip_prefix("channels.")
                 .is_some_and(|id| !id.is_empty() && !id.contains('.'))
@@ -467,6 +479,26 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
         Some(json!({"path": "acp", "patch": {"enabled": "false"}}))
     ));
     assert!(mounted("config.get", Some(json!({"section": "channels"}))));
+    assert!(mounted(
+        "config.get",
+        Some(json!({"section": "policies.terminal"}))
+    ));
+    assert!(!mounted("config.get", Some(json!({"section": "policies"}))));
+    assert!(mounted(
+        "config.patch",
+        Some(json!({"path": "policies.terminal", "patch": {
+            "enabled": false, "font_family": "monospace", "font_size_px": 20,
+            "max_sessions": 4, "scrollback_lines": 1000, "idle_timeout_seconds": 30
+        }}))
+    ));
+    for params in [
+        json!({"path": "policies", "patch": {"terminal": {"enabled": false}}}),
+        json!({"path": "policies.terminal", "patch": {}}),
+        json!({"path": "policies.terminal", "patch": {"font_size_px": "20"}}),
+        json!({"path": "policies.terminal", "patch": {"provider_revision": "fixture"}}),
+    ] {
+        assert!(!mounted("config.patch", Some(params)));
+    }
     assert!(mounted(
         "config.patch",
         Some(json!({"path": "channels.fixture", "patch": {"enabled": false}}))

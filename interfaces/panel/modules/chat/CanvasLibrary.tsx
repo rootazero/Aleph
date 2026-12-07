@@ -16,6 +16,8 @@ export function CanvasLibrary(props: {
   requestedCanvas?: string | null;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
+  onOpenInChat?: (canvasId: string) => void;
+  hidden?: boolean;
 }) {
   const rows = signal<CanvasRow[]>([]);
   const opened = signal<string | null>(props.requestedCanvas ?? null);
@@ -106,7 +108,8 @@ export function CanvasLibrary(props: {
   void reload();
 
   return (
-    <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
+    <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}>
+      <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
         <Button disabled={busy() || !!editor()} onPress={() => void reload()}><Text>Refresh canvases</Text></Button>
         <Button disabled={busy() || !loaded() || !!editor()} onPress={() => edit(null)}><Text>New canvas</Text></Button>
@@ -140,11 +143,21 @@ export function CanvasLibrary(props: {
       </Scroll>
     </View>}>
       <Each of={[opened()].filter((id): id is string => id !== null)}>
-        {(id) => <CanvasEditor canvasId={id()} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
-          opened.set(null);
-          void reload();
-        }} />}
+        {(id) => (
+          <View class="min-h-0 min-w-0 flex-1 gap-2">
+            <If when={props.onOpenInChat}>
+              <Button class="self-start" onPress={() => props.onOpenInChat?.(id())}>
+                <Text>Continue this canvas in Chat</Text>
+              </Button>
+            </If>
+            <CanvasEditor canvasId={id()} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
+              opened.set(null);
+              void reload();
+            }} />
+          </View>
+        )}
       </Each>
     </If>
+    </View>
   );
 }

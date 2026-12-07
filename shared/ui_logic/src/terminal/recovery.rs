@@ -274,6 +274,12 @@ impl Recovery {
                     {
                         self.attach_dirty = false;
                         self.paint_revision = self.paint_revision.wrapping_add(1);
+                        if let (Some(sid), Some(title)) = (
+                            request.session_id.as_deref(),
+                            self.screen.as_ref().and_then(ClientScreen::title),
+                        ) {
+                            self.tabs.on_title(sid, title);
+                        }
                         Ok(())
                     } else {
                         Err("Terminal replay is incomplete".into())

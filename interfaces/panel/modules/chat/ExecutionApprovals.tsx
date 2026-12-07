@@ -157,6 +157,7 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
         {(entry) => (
           <View class="gap-2 rounded-md border border-border p-2">
             <Text class="font-medium">Execution approval</Text>
+            <Text class="text-muted-foreground">Session: {entry().session_key}</Text>
             <Text class="whitespace-normal">{entry().command}</Text>
             <If when={entry().agent_id}><Text>Agent: {entry().agent_id}</Text></If>
             <Text>{remainingSeconds(entry()) === null ? "No deadline."

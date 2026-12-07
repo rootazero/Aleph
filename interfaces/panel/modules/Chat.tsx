@@ -117,6 +117,7 @@ export function Chat(props: {
   chinese: () => boolean;
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
+  rememberTeam?: (team: TeamConversation | null) => void;
   showPixelCompanion: () => boolean;
   desktop?: {
     chinese: () => boolean;
@@ -183,6 +184,7 @@ export function Chat(props: {
   const intent = sdk.intent();
   const team = signal<TeamConversation | null>(typeof intent?.team_id === "string" && typeof intent.team_name === "string"
     ? { id: intent.team_id, name: intent.team_name } : null);
+  effect(() => props.rememberTeam?.(team()));
   const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
   const sessionTitle = signal<string | null>(typeof intent?.session_title === "string" ? intent.session_title : null);
   let titleRequest = 0;

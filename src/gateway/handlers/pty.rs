@@ -575,7 +575,7 @@ pub async fn handle_list_with_source(
     source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
 ) -> JsonRpcResponse {
     let id = request.id;
-    gateway_response(
+    let mut response = gateway_response(
         id.clone(),
         source
             .invoke_legacy_gateway(
@@ -590,7 +590,18 @@ pub async fn handle_list_with_source(
                 None,
             )
             .await,
-    )
+    );
+    if let Some(result) = response
+        .result
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        result.insert(
+            "appearance".into(),
+            serde_json::json!(source.terminal_appearance().await),
+        );
+    }
+    response
 }
 
 fn addressed_error(
