@@ -31,6 +31,7 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   backLabel?: () => string;
   backDisabled?: () => boolean;
   list: () => JSX.Element;
+  detailHeader?: () => JSX.Element;
   detail: () => JSX.Element;
 }) {
   const localized = (label: Localized) => label[props.chinese() ? 1 : 0];
@@ -38,6 +39,12 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   let listOffset = 0;
   const [title, description] = headings[props.page];
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
+  const back = () => <If when={!props.wide()}>
+    <Button class={`${modelSettingsButton} self-start`} accessibilityLabel={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack}>
+      <Text>{backLabel()}</Text>
+    </Button>
+  </If>;
+  const body = () => <View class="gap-4 p-6">{!props.detailHeader && back()}{props.detail()}</View>;
   return <View class={props.wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}>
     <If when={props.wide() || !props.detailOpen()}>
       {() => <View class={`min-h-0 min-w-0 ${props.wide() ? PANEL_NAVIGATION : "bg-sidebar"}`} style={paneStyle(5)}>
@@ -52,16 +59,11 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
       </View>}
     </If>
     <If when={props.wide() || props.detailOpen()}>
-      {() => <Scroll class={`min-h-0 ${PANEL_CONTENT}`} style={paneStyle(7)} scrollbar>
-        <View class="gap-4 p-6">
-          <If when={!props.wide()}>
-            <Button class={`${modelSettingsButton} self-start`} accessibilityLabel={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack}>
-              <Text>{backLabel()}</Text>
-            </Button>
-          </If>
-          {props.detail()}
-        </View>
-      </Scroll>}
+      {() => props.detailHeader ? <View class={`min-h-0 min-w-0 ${PANEL_CONTENT}`} style={paneStyle(7)}>
+        <If when={!props.wide()}><View class="px-6 pt-4">{back()}</View></If>
+        {props.detailHeader()}
+        <Scroll class="min-h-0 flex-1" scrollbar>{body()}</Scroll>
+      </View> : <Scroll class={`min-h-0 ${PANEL_CONTENT}`} style={paneStyle(7)} scrollbar>{body()}</Scroll>}
     </If>
   </View>;
 }
@@ -72,12 +74,12 @@ export function ProviderDirectoryRow(props: {
   color?: string;
   mark?: string;
   badge?: string;
-  secondaryBadge?: string;
+  verifiedBadge?: string;
   selected?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
-  return <Button accessibilityLabel={[props.title, props.badge, props.secondaryBadge].filter(Boolean).join(" · ")}
+  return <Button accessibilityLabel={[props.title, props.badge, props.verifiedBadge].filter(Boolean).join(" · ")}
     accessibilityState={{ selected: props.selected ?? false }} disabled={props.disabled} onPress={props.onPress}
     class={`w-full justify-start rounded-(--radius) border p-3 ${props.selected ? "border-primary bg-sidebar-accent" : "border-border bg-card"}`}>
     <View class="min-w-0 flex-1 flex-row items-center gap-3">
@@ -91,16 +93,20 @@ export function ProviderDirectoryRow(props: {
         <Text class="text-sm font-medium text-foreground">{props.title}</Text>
         <If when={props.subtitle}><Text class="text-xs text-muted-foreground">{props.subtitle}</Text></If>
       </View>
-      <If when={props.badge || props.secondaryBadge}><View class="shrink-0 items-end gap-1">
-        <If when={props.badge}><ProviderBadge text={props.badge} /></If>
-        <If when={props.secondaryBadge}><ProviderBadge text={props.secondaryBadge} /></If>
+      <If when={props.badge || props.verifiedBadge}><View class="shrink-0 items-end gap-1">
+        <ProviderBadge label={props.badge} />
+        <ProviderBadge label={props.verifiedBadge} verified />
       </View></If>
     </View>
   </Button>;
 }
 
-export function ProviderBadge(props: { text?: string }) {
-  return <Text class="rounded-full bg-secondary px-2 py-1 text-xs text-secondary-foreground">{props.text}</Text>;
+export function ProviderBadge(props: { label?: string; verified?: boolean }) {
+  return <If when={props.label}>
+    <Text class={`rounded-full px-2 py-1 text-xs ${props.verified ? "bg-primary/10 text-primary" : "bg-secondary text-secondary-foreground"}`}>
+      {props.label}
+    </Text>
+  </If>;
 }
 
 export function ProviderSectionTitle(props: { children: JSX.Element }) {
