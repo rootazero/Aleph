@@ -699,8 +699,11 @@ async function verifyTeamDetails(page, frames, step, shot) {
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
+}
+
+async function verifyTeamDisband(page, frames, step, teamName) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel(`Open team ${teamName}`, { exact: true }).click();
   await page.getByText('Team details', { exact: true }).click();
   await page.getByText('Disband team', { exact: true }).click();
   await page.getByText('Keep team', { exact: true }).click();
@@ -839,10 +842,12 @@ with sqlite3.connect(sys.argv[1]) as db:
   step('team_task_journal', { taskId: journal.task_id, reads: journalReads().length, narrowWidth: 390, removedOnClose: true });
   const subject = 'S5 manual release task';
   const description = 'Review the candidate before release.';
+  const taskOwner = 's5-reviewer';
   const beforeCreate = frames.length;
   await page.getByRole('button', { name: 'New task', exact: true }).click();
   await page.getByLabel('Task title', { exact: true }).fill(`  ${subject}  `);
   await page.getByLabel('Task description', { exact: true }).fill(description);
+  await page.getByLabel('Task owner', { exact: true }).fill(`  ${taskOwner}  `);
   await page.getByRole('radio', { name: 'High', exact: true }).click();
   await page.getByRole('button', { name: 'Create task', exact: true }).click();
   await page.getByLabel(`Open task ${subject}`, { exact: true }).waitFor();
@@ -851,13 +856,13 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.equal(creates.length, 1);
   const { idempotency_key: createKey, ...createParams } = creates[0].request.params;
   assert.match(createKey, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(createParams, { team_id: 's4-owned', subject, description, priority: 'high' });
+  assert.deepEqual(createParams, { team_id: 's4-owned', subject, description, owner: taskOwner, priority: 'high' });
   const { response } = creates[0];
   assert.equal(response.error, undefined, JSON.stringify(response.error));
   const { task } = response.result;
   assert.ok(task.id);
   assert.deepEqual([task.team_id, task.subject, task.description, task.status, task.owner, task.priority],
-    ['s4-owned', subject, description, 'pending', null, 'high']);
+    ['s4-owned', subject, description, 'pending', taskOwner, 'high']);
   assert.ok(creation.some(({ request, response: reply }) => request.method === 'teams.list_tasks'
     && request.params.team_id === 's4-owned'
     && reply.result?.observation?.tasks?.some((row) => row.id === task.id)));
@@ -867,7 +872,7 @@ with sqlite3.connect(sys.argv[1]) as db:
     print(json.dumps(db.execute('SELECT id, team_id, description, status, owner, priority FROM coord_tasks WHERE subject = ?',
                                 (sys.argv[2],)).fetchall()))
 `, fixture.observation_db, subject], { encoding: 'utf8' }));
-  assert.deepEqual(taskRows, [[task.id, 's4-owned', description, 'pending', null, 'high']]);
+  assert.deepEqual(taskRows, [[task.id, 's4-owned', description, 'pending', taskOwner, 'high']]);
   await page.screenshot({ path: shot('team-task-create-narrow') });
   step('team_task_create', { taskId: task.id, teamId: task.team_id, narrowWidth: 390, persisted: true, owner: task.owner });
   await page.getByLabel(`Open task ${subject}`, { exact: true }).click();
@@ -878,8 +883,9 @@ with sqlite3.connect(sys.argv[1]) as db:
   const ownedDetailReads = () => detailReads().filter(({ request }) => request.params.task_id !== 's4-other-task');
   assert.deepEqual(ownedDetailReads().at(-1).request.params, { task_id: task.id });
   assert.equal(ownedDetailReads().at(-1).response.result.task.description, description);
+  assert.equal(ownedDetailReads().at(-1).response.result.task.owner, taskOwner);
   await page.getByText(description, { exact: true }).waitFor();
-  await page.getByText('Owner · Unassigned', { exact: true }).waitFor();
+  await page.getByText(`Owner · ${taskOwner}`, { exact: true }).waitFor();
   assert.equal(await page.getByText('Release checklist approved', { exact: true }).count(), 0);
   step('team_task_details', { taskIds: ['s4-visible-task', task.id], narrowWidth: 390, lazyRead: true, removedOnSwitch: true, foreignDenied: true });
   const transitions = [];
@@ -904,7 +910,7 @@ import json, sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     print(json.dumps(db.execute('SELECT status, owner FROM coord_tasks WHERE id = ?', (sys.argv[2],)).fetchall()))
 `, fixture.observation_db, task.id], { encoding: 'utf8' }));
-    assert.deepEqual(persisted, [[status, null]]);
+    assert.deepEqual(persisted, [[status, taskOwner]]);
     transitions.push({ method, status });
     await page.screenshot({ path: shot(`team-task-${status}-narrow`) });
   }
@@ -915,7 +921,13 @@ with sqlite3.connect(sys.argv[1]) as db:
   const beforeRename = frames.length;
   await page.getByLabel('Team name', { exact: true }).fill(`  ${renamed}  `);
   await page.getByText('Save team name', { exact: true }).click();
-  await page.getByText('Rename team', { exact: true }).waitFor();
+  try {
+    await page.getByText('Rename team', { exact: true }).waitFor();
+  } catch (error) {
+    await page.screenshot({ path: shot('team-rename-failure') });
+    const calls = frames.slice(beforeRename).map(({ request, response }) => [request.method, response.error?.code]);
+    throw new Error(`Team rename did not return to details. Core calls: ${JSON.stringify(calls)}`, { cause: error });
+  }
   const renameFrames = frames.slice(beforeRename);
   const renames = renameFrames.filter(({ request }) => request.method === 'teams.rename');
   assert.equal(renames.length, 1);
@@ -938,6 +950,7 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).with_name('teams.db')) as db:
   step('team_rename', { teamId: 's4-owned', teamName: renamed, narrowWidth: 390, persisted: true, listed: true });
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, commentId, commentPersisted: true, narrowWidth: 390 });
+  return renamed;
 }
 
 async function verifyObservation(page, fixture, frames, step, shot) {
@@ -2103,14 +2116,20 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   });
   assert.ok(sends[0].response.result.run_id);
   // The fixture provider bills 100 prompt and 12 output tokens for this turn.
-  const occupancy = page.getByText('112 / 512,000 tokens', { exact: true });
+  const occupancy = page.getByText('112 / 512,000 tokens (0%)', { exact: true });
   const contextButton = page.getByRole('button', { name: 'Context', exact: true });
   assert.equal(context.length, 0, 'Context must be read on demand');
   await page.screenshot({ path: shot('chat-context-vial') });
   const contextStarted = performance.now();
   await contextButton.click();
-  await occupancy.waitFor();
-  await page.getByText(/^Last measured request · turn \d+$/).waitFor();
+  try {
+    await occupancy.waitFor();
+    await page.getByText(/^Last measured request · turn \d+$/).waitFor();
+  } catch (error) {
+    await page.screenshot({ path: shot('chat-context-failure') });
+    const status = await contextButton.getAttribute('aria-description');
+    throw new Error(`Context status ${status}; Core reads ${context.length}`, { cause: error });
+  }
   const contextReadyMs = Math.round(performance.now() - contextStarted);
   assert.equal(context.length, 1);
   await page.screenshot({ path: shot('chat-model-narrow') });
@@ -2173,11 +2192,14 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
   await page.getByText('Open project chat', { exact: true }).click();
   await page.getByText('No messages yet', { exact: true }).waitFor();
+  await page.getByText('S5 shared project room', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Start new conversation', { exact: true }).count(), 0);
   const claims = () => projects.filter(({ request }) => request.method === 'projects.room_session');
   assert.equal(claims().length, 1);
   const sessionKey = claims()[0].response.result.session_key;
   assert.equal(claims()[0].response.result.id, projectId);
-  const history = () => chat.filter(({ request }) => request.method === 'chat.history');
+  const history = () => chat.filter(({ request }) => request.method === 'chat.history'
+    && request.params.room_project_id === projectId);
   assert.deepEqual(history()[0].response.result.messages, []);
   assert.equal(history()[0].request.params.room_project_id, projectId);
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
@@ -2185,15 +2207,19 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   await composer.fill(prompt);
   await composer.press('Enter');
   await transcript.getByText(reply, { exact: true }).waitFor();
-  const sends = chat.filter(({ request }) => request.method === 'chat.send');
+  const sends = chat.filter(({ request }) => request.method === 'chat.send' && request.params.project_id === projectId);
   assert.equal(sends.length, 1);
   assert.equal(sends[0].request.params.project_id, projectId);
   assert.equal(sends[0].request.params.session_key, sessionKey);
   assert.equal(sends[0].response.result.session_key, sessionKey);
   const beforeReopen = history().length;
+  const draft = 'An unsent project follow-up';
+  await composer.fill(draft);
   await page.getByRole('button', { name: 'Back to project', exact: true }).click();
+  await composer.waitFor({ state: 'hidden' });
   await page.getByText('Open project chat', { exact: true }).click();
   await transcript.getByText(reply, { exact: true }).waitFor();
+  assert.equal(await composer.inputValue(), draft);
   assert.equal(claims().length, 2);
   assert.equal(claims()[1].response.result.session_key, sessionKey);
   const reopened = history().slice(beforeReopen).find(({ response }) =>
@@ -2201,9 +2227,96 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   assert.ok(reopened, 'Reopening the project did not read the reply from Core history');
   assert.equal(reopened.request.params.room_project_id, projectId);
   await page.screenshot({ path: shot('project-chat-narrow') });
-  step('project_chat', { narrowWidth: 390, projectId, sessionKey });
+  step('project_chat', { narrowWidth: 390, projectId, sessionKey, inline: true, draftRestored: true });
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
+  return { projectId, sessionKey };
+}
+
+async function projectRoomRpc(page, method, params) {
+  return page.evaluate(({ method, params }) => new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
+    socket.binaryType = 'arraybuffer';
+    const timer = setTimeout(() => fail(new Error(`${method} timed out`)), 5000);
+    function fail(error) {
+      clearTimeout(timer);
+      socket.close();
+      reject(error);
+    }
+    function send(id, method, params) {
+      const payload = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      const frame = new Uint8Array(payload.length + 4);
+      new DataView(frame.buffer).setUint32(0, payload.length);
+      frame.set(payload, 4);
+      socket.send(frame);
+    }
+    socket.onerror = () => fail(new Error(`${method} socket failed`));
+    socket.onopen = () => send(1, 'system.hello', {
+      protocol: { major: 1, minor: 0 },
+      client: { name: 'aleph-panel', version: '0.1.0', platform: 'web', ui_runtime: 'nsh' },
+      features: [],
+    });
+    socket.onmessage = ({ data }) => {
+      const response = JSON.parse(new TextDecoder().decode(new Uint8Array(data).subarray(4)));
+      if (response.id === 1) {
+        if (response.error) return fail(new Error(`${method} handshake failed`));
+        send(2, method, params);
+      }
+      if (response.id === 2) {
+        clearTimeout(timer);
+        socket.close();
+        resolve(response);
+      }
+    };
+  }), { method, params });
+}
+
+async function verifyProjectChatAccess(browser, owner, fixture, room, step) {
+  const { projectId, sessionKey } = room;
+  const member = { id: projectId, user_id: 'u-s5-room-member' };
+  const added = await projectRoomRpc(owner, 'projects.member.add', member);
+  assert.equal(added.error, undefined, JSON.stringify(added.error));
+  const contexts = [];
+  async function pair(ticket) {
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 390, height: 844 }, hasTouch: true });
+    contexts.push(context);
+    const page = await context.newPage();
+    await page.goto(`${fixture.origin}${PANEL_PATH}`);
+    await page.getByPlaceholder('Pairing ticket or device token').fill(ticket);
+    const exchange = page.waitForResponse((response) =>
+      response.request().method() === 'POST' && new URL(response.url()).pathname === '/v1/session');
+    await page.getByText('Pair with ticket').click();
+    assert.equal((await exchange).status(), 204, 'Project room browser pairing');
+    return page;
+  }
+  async function assertDenied(page) {
+    const claim = await projectRoomRpc(page, 'projects.room_session', { id: projectId });
+    const history = await projectRoomRpc(page, 'chat.history', { session_key: sessionKey, room_project_id: projectId });
+    for (const response of [claim, history]) {
+      assert.equal(response.error?.code, -32009);
+      assert.equal(response.result, undefined);
+    }
+  }
+  try {
+    const memberPage = await pair(fixture.project_chat_tickets.member);
+    await memberPage.getByLabel('Open Projects', { exact: true }).tap();
+    await memberPage.getByLabel('Open project S5 shared project room', { exact: true }).tap();
+    await memberPage.getByText('Open project chat', { exact: true }).tap();
+    await memberPage.getByTestId('chat-transcript').getByText(fixture.project_chat_reply, { exact: true }).waitFor();
+    const claim = await projectRoomRpc(memberPage, 'projects.room_session', { id: projectId });
+    assert.equal(claim.result?.session_key, sessionKey);
+
+    const outsider = await pair(fixture.project_chat_tickets.outsider);
+    await assertDenied(outsider);
+    const removed = await projectRoomRpc(owner, 'projects.member.remove', member);
+    assert.equal(removed.error, undefined, JSON.stringify(removed.error));
+    await memberPage.getByTestId('chat-transcript').waitFor({ state: 'hidden' });
+    await memberPage.getByRole('textbox', { name: 'Message', exact: true }).waitFor({ state: 'hidden' });
+    await assertDenied(memberPage);
+    step('project_chat_access', { authorizedMember: true, outsiderDenied: true, revokedMemberDenied: true, touch: true });
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+  }
 }
 
 async function verifyProjects(page, frames, step, shot, fixture) {
@@ -3165,7 +3278,8 @@ async function run(fixturePath) {
     if (fixture.conversation_exports_reply) await verifyConversationExports(page, fixture.conversation_exports_reply, exportFrames, step);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
-      await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
+      const room = await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
+      await verifyProjectChatAccess(browser, page, fixture, room, step);
     }
     await page.getByLabel('Open Agents', { exact: true }).click();
     await page.getByText('Main Agent', { exact: true }).waitFor({ timeout: 15000 });
@@ -3391,7 +3505,9 @@ async function run(fixturePath) {
     }
     if (fixture.observe_tasks) await verifyObservation(page, fixture, observationFrames, step, shot);
     if (fixture.team_details) await verifyTeamDetails(page, observationFrames, step, shot);
-    if (fixture.team_task_activity) await verifyTeamTaskActivity(page, fixture, observationFrames, step, shot);
+    const teamName = fixture.team_task_activity
+      ? await verifyTeamTaskActivity(page, fixture, observationFrames, step, shot) : 'S4 Release';
+    if (fixture.team_details) await verifyTeamDisband(page, observationFrames, step, teamName);
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);

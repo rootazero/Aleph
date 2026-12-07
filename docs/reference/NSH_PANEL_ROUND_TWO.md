@@ -1,5 +1,64 @@
 # NSH Panel 第二轮复核 / Second-round NSH Panel review
 
+## 统一控件与历史工作流 / Shared controls and historical workflows
+
+本次从 `afe3b2f12b` 比较实现与性能，从 `4cc118298a232ae0f442c85806f3aec70f9b0106` 追溯 Capability 重构前的界面。参考 NSH Gallery 的表面和页签、Tasks 的紧凑导航、Deskfolk 的分栏，以及十张配色参考图。暖白和墨蓝通过现有 Rust 外观投影进入 NSH。桌面与 Gateway Web 使用同一套 TSX，房间和团队的授权及写入由 Core 决定。 [设计 / Design](../superpowers/specs/2026-12-07-nsh-panel-unified-workflows-design.md) · [实施计划 / Implementation plan](../superpowers/plans/2026-12-07-nsh-panel-unified-workflows.md) · [NSH App Stories](https://nsh.dev/apps/)
+
+This update compares implementation and performance against `afe3b2f12b` and traces workflows to the pre-Capability revision `4cc118298a232ae0f442c85806f3aec70f9b0106`. References include the NSH Gallery surfaces and tabs, compact navigation in Tasks, split panes in Deskfolk, and ten palette images. The existing Rust appearance projection supplies warm whites and ink blues. Desktop and Gateway Web share the TSX. Core governs room and team authorization and writes.
+
+| 参考及历史差距 / Reference and historical gap | 当前实现 / Current implementation |
+| --- | --- |
+| Gallery 表面、层次和页签，Tasks 触控，Deskfolk 分栏。 / Gallery surfaces and tabs, touch interaction in Tasks, and Deskfolk split panes. | 共用按钮、输入框、选择、页签和导航行的语义颜色及状态。紧凑触屏上的共用控件使用 44 px 最小高度。侧栏图标用 NSH Canvas 绘制，分栏保留指针和键盘操作。 / Shared actions, fields, choices, tabs, and rows use semantic colors and states. Shared controls on compact touch layouts use a 44 px minimum height. The rail uses NSH Canvas icons, and splitting supports pointer and keyboard input. [Panel look](../../interfaces/panel/shell/panelLook.tsx) · [Workspace pane](../../interfaces/panel/shell/WorkspacePane.tsx) |
+| 上下文消耗、历史窗口与光学浮层。 / Context usage, the model window, and optical surfaces. | 水瓶显示 Core 的实测分子和窗口分母，数字等宽，明细支持中英双语及返回焦点。水面保留连续状态，快速更新、关闭和减少动态效果均有覆盖。 / The vial shows the measured token count and model window supplied by Core. The localized detail sheet uses tabular digits and restores trigger focus. The surface preserves motion continuity, with coverage for rapid updates, closing, and reduced motion. [Vial](../../interfaces/panel/modules/chat/ContextVial.tsx) · [Context sheet](../../interfaces/panel/modules/chat/ContextSheet.tsx) |
+| Projects 的旧内嵌会话。 / Former inline conversation in Projects. | 在 Projects 内复用 Chat、Core 房间键和 Shell 的发送占用位。返回项目后可继续同一房间及草稿，换项目或撤权时清理。房间读取和发送带项目范围。 / Projects reuses Chat, the Core room key, and the Shell send lane. Returning to the project preserves the room and its draft. Switching projects or losing access clears them. Reads and sends carry the project scope. [Projects](../../interfaces/panel/modules/Projects.tsx) · [Panel SDK](../../interfaces/panel/shell/sdk.ts) |
+| Teams 的任务负责人、驳回和窄屏操作。 / Teams task ownership, rejection, and compact actions. | 创建可填写负责人，直接驳回和拖拽共用确认及可选理由，重试复用原提交参数。窄屏操作独立换行，暂停、继续、改名和解散经 Core 回读。 / Creation accepts an optional owner. Direct rejection and drag confirmation share an optional reason, and retries reuse the original payload. Compact action rows wrap. Pause, resume, rename, and disband have Core readback. [Teams](../../interfaces/panel/modules/Teams.tsx) · [Task form](../../interfaces/panel/modules/TeamTaskCreate.tsx) |
+| Agents 文件与详情、Memory 来源与 Vault、Overview 活动。 / Agent files and details, Memory provenance and Vault, and Overview activity. | 沿用现役作用域和工作流，编辑字段接入共用样式。Overview 保留当前已订阅的项目、Cron 和会话唤醒摘要。 / Existing scoped workflows remain available, with shared fields in the edit forms. Overview retains its subscribed project, Cron, and session-wakeup summaries. [Agents](../../interfaces/panel/modules/Agents.tsx) · [Memory](../../interfaces/panel/modules/MemoryNebula.tsx) · [Overview](../../interfaces/panel/modules/Overview.tsx) |
+
+### 本次验收 / Verification for this update
+
+- `nsh test interfaces/panel` 通过 421 项测试，`node --test interfaces/panel/web/host.test.mjs` 通过 52 项测试，`nsh check interfaces/panel` 通过。原生 NSH 包、Gateway Web 包和 macOS Shell 均构建完成。 / `nsh test interfaces/panel` passed 421 tests, `node --test interfaces/panel/web/host.test.mjs` passed 52, and `nsh check interfaces/panel` passed. The native NSH bundle, Gateway Web package, and macOS shell built successfully.
+- macOS 与 Chrome 均验证个人偏好、Glass、深色、20 px 字号、恢复和快捷键。原生项目房间重开后恢复已保存回复与草稿。Chrome 在 390 px 用触控验证内嵌会话、同键发送与重开，授权成员可读，外部用户与撤权成员均被 Core 拒绝，撤权后输入框与记录消失。 / Both hosts exercised personal preferences, Glass, dark appearance, 20 px text, restore, and shortcuts. The native room restored its reply and draft after reopening. At 390 px, Chrome touch replay covered same-key send and reopen. Core admitted the member and denied the outsider and revoked member. Revocation removed the composer and transcript. [Native room and preferences](../../qa/nsh_prefs/README.md) · [Web replay](../../qa/nsh_s2_shell/README.md)
+- Chrome 在 390、768、1,024、1,440 px 各走通 25 个 Settings 路由，并保存 24 组外观截图，覆盖两种语言、浅色、深色与 Glass，每组校验 22.4 px 最大字号。原生当前回放的字号为 20 px。 / Chrome reached all 25 Settings routes at each of those four widths and captured 24 combinations of language and light, dark, and Glass themes. Every combination verified the maximum 22.4 px size. The native preference replay used 20 px. [Settings replay](../../qa/nsh_prefs/settings_routes.py)
+- Chrome 读取 `112 / 512,000` tokens，明细单次耗时 83 ms，切换新会话后旧用量移除。配对流式回放的中间滚动位置由 179 到 180，两版锚点前后均为 2.75 px，随后都可返回最新消息。出字期间各录得 647 个浏览器帧回调间隔，p50 / p95 基线为 16.7 / 16.8 ms，候选为 16.7 / 16.7 ms。测试记录浏览器回调时间。 / Chrome showed `112 / 512,000` tokens, with an 83 ms detail sample. A new conversation cleared the old reading. The matched streaming replays recorded 179 and 180 intermediate offsets. Both held the anchor at 2.75 px and jumped to the latest message. Each trace contained 647 browser frame callback intervals while revealing text. The baseline p50 / p95 was 16.7 / 16.8 ms and the candidate was 16.7 / 16.7 ms. [Streaming replay](../../qa/nsh_s3_chat/README.md)
+- 原生 Teams 两次拖拽写入 `in_progress`、`completed`，取消确认保持 Core 状态，外部团队任务不可见。Chrome 验证创建及负责人、详情、活动、暂停、继续、改名和解散，并确认暂停和继续保留负责人。驳回理由的取消和幂等重试由 NSH 组件测试覆盖。Chrome 单独验证 Agent 文件编辑、书签往返与技能保存回读，以及 Memory 来源回读与按记录地址导出。 / Native Teams dragged through `in_progress` and `completed`, cancelled without a mutation, and kept the foreign task hidden. Chrome checked creation with an owner, details, activity, pause, resume, rename, and disband. The assigned owner persisted through pause and resume. NSH component tests cover cancellation and idempotent retry of rejection with a reason. Separate Chrome runs covered Agent file editing, bookmarks, and skill save and readback, plus Memory provenance and address-scoped export. [Board and preferences QA](../../qa/nsh_prefs/README.md) · [Gateway Web QA](../../qa/nsh_s2_shell/README.md)
+- 本次原生实机验收在 macOS 运行。历史工作流回放集中在上表各入口，Overview 的持久活动、清理和服务重启属于独立范围。旧版的广泛回放保留在下方。 / Native live verification for this update ran on macOS. Historical workflow replays covered the entries listed above. Persistent Overview activity, clearing, and service restart are separate scope. The earlier review is preserved below.
+
+### 同条件基准 / Matched benchmarks
+
+Mac M4，macOS 27.2.1，NSH 0.8.0 (`9a8afff`)，Chrome 158.0.8127.108，固定 Core SHA-256 `a04c8be2f10a9b376d2414e9f1693a50c542037b878f31619f6936b5c3bddc48`。每个版本使用同一份 100 或 1,000 条会话夹具及独立资料目录，分组串行跑。暖态排除 5 次预热，保留 30 次测量。Chrome 启动以新浏览器上下文为单位，每组 30 次。原生冷启动每组 10 次，计时覆盖进程启动到首条 Chat 行可见。原生暖态含无障碍驱动耗时，Chrome Web 使用其浏览器驱动。p95 采用最近秩法，单位毫秒。 [复跑命令 / Replay commands](../../qa/nsh_prefs/README.md)
+
+Measurements used a Mac M4 with macOS 27.2.1, NSH 0.8.0, Chrome 158.0.8127.108, and the same pinned Core binary. Each revision used matching conversation fixtures and isolated profiles. Warm groups excluded five warmups and retained 30 samples. Chrome startup measured 30 new browser contexts per group. Native cold launch measured 10 fresh processes per group through the first visible Chat row. Each host includes its own driver overhead. The nearest-rank p95 and median are in milliseconds.
+
+| 宿主 / Host | 会话数 / Sessions | 操作 / Operation | 基线 p50 / p95 | 候选 p50 / p95 | 成功 / Success per revision |
+| --- | ---: | --- | ---: | ---: | ---: |
+| macOS NSH | 100 | 新进程至 Chat / Fresh process to Chat | 1,404.1 / 1,811.9 | 1,711.7 / 2,540.0 | 10/10 |
+| macOS NSH | 100 | 切到 Chat / Switch to Chat | 518.8 / 758.7 | 524.4 / 708.4 | 30/30 |
+| macOS NSH | 100 | 筛选 / Filter | 977.7 / 1,031.5 | 975.1 / 1,034.3 | 30/30 |
+| macOS NSH | 1,000 | 新进程至 Chat / Fresh process to Chat | 1,464.2 / 1,875.2 | 1,464.0 / 1,812.9 | 10/10 |
+| macOS NSH | 1,000 | 切到 Chat / Switch to Chat | 552.5 / 667.0 | 573.1 / 982.5 | 30/30 |
+| macOS NSH | 1,000 | 筛选 / Filter | 956.7 / 989.8 | 958.9 / 1,036.4 | 30/30 |
+| Chrome Web | 100 | 新上下文至总览 / New context to Overview | 680.4 / 916.4 | 738.3 / 1,450.9 | 30/30 |
+| Chrome Web | 100 | 切到 Chat / Switch to Chat | 334.7 / 381.4 | 348.9 / 406.9 | 30/30 |
+| Chrome Web | 100 | 筛选 / Filter | 11.8 / 36.3 | 14.8 / 40.7 | 30/30 |
+| Chrome Web | 1,000 | 新上下文至总览 / New context to Overview | 747.9 / 1,014.2 | 496.7 / 700.0 | 30/30 |
+| Chrome Web | 1,000 | 切到 Chat / Switch to Chat | 834.9 / 863.5 | 835.6 / 857.9 | 30/30 |
+| Chrome Web | 1,000 | 筛选 / Filter | 15.1 / 31.3 | 11.3 / 27.7 | 30/30 |
+
+早期复跑在 Chrome 遇到过健康状态或会话行未在 15 秒内出现，在原生遇到过会话列表未加载。最终串行配对各组全部成功，耗时仍随宿主与夹具规模变化。候选的原生 100 条冷启动、原生 1,000 条切换尾延迟和 Web 100 条启动尾延迟比基线高。结果来自本机这组运行。 / Earlier runs saw Chrome timeouts waiting for Gateway health or conversation rows, and native runs with the session list still loading. All groups completed in the final serial comparison. Candidate latency was higher for native cold startup at 100 sessions, the native switch tail at 1,000, and the Web startup tail at 100. These measurements describe this local run.
+
+| 体积 / Size | 基线 / Before | 候选 / After | 变化 / Change |
+| --- | ---: | ---: | ---: |
+| Panel 与共享外观源码行 / Panel and shared appearance lines | 35,842 | 36,086 | +244 (+0.68%) |
+| Gateway Web 目录 / Package directory, bytes | 22,651,932 | 22,666,580 | +14,648 |
+| 原生 NSH 包 / Native bundle, bytes | 14,783,067 | 14,857,111 | +74,044 |
+| macOS 调试宿主 / Debug shell executable, bytes | 171,077,536 | 171,100,464 | +22,928 |
+
+源码以 Panel 下版本控制中的 TS、TSX、JS、MJS、Rust 文件及共享 Rust 外观投影统计，排除 `.test.*`、`tests/` 和生成目录，含生产 Rust 文件内的测试。目录体积为各文件字节之和。macOS 数字来自调试宿主，可发布安装包体积需单独测量。 / Source totals include tracked Panel TS, TSX, JS, MJS, Rust, and the shared Rust appearance projection. They exclude `.test.*`, `tests/`, and generated directories and include inline Rust tests. Directory totals sum file sizes. The macOS executable is a debug build. Installer size requires a separate measurement.
+
+验收保存在隔离工作树的 `graphify-out/round-two-qa/`。`final-appearance-matrix-retry/web-routes.json` 记录响应式导航和外观，`final-web-touch/web-report.json` 记录项目授权，`final-native-room-reseed/report.json` 记录原生房间恢复。基准标准输出为 `{baseline,candidate}-{native-final,native-cold,web-final}-{100,1000}.log`。 / The isolated worktree retains the replay artifacts under `graphify-out/round-two-qa/`. The files listed here cover responsive Settings and appearance, project authorization, native room restoration, and the raw benchmark samples.
+
+## 上一次复核 / Previous review
+
 历史工作流参考 `4cc118298a232ae0f442c85806f3aec70f9b0106` 的 `interfaces/webchat/src/app.rs`、`interfaces/webchat/src/platform/wide/views/` 和 `interfaces/webchat/src/appearance.rs`。运行、打包及性能基线为 `673504549d`。桌面 NSH 和 Gateway Web 运行同一套 Panel TSX。Capability 决定模块是否挂载，Core 决定数据可见性和写入结果。[设计 / Design](../superpowers/specs/2026-12-06-nsh-panel-round-two-design.md)
 
 Historical workflows are traced to `4cc118298a232ae0f442c85806f3aec70f9b0106`. The execution, packaging, and performance baseline is `673504549d`. Native NSH and Gateway Web run the same Panel TSX. Capabilities determine which modules mount, and Core governs data visibility and writes.
