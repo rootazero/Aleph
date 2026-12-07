@@ -119,6 +119,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "memory.list_corrections",
     "memory.reembed",
     "memory.reembed.cancel",
+    "memory.reembed.status",
     "memory.listFacts",
     "memory.curated.list",
     "memory.curated.replace",

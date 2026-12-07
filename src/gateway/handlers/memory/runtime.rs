@@ -28,6 +28,11 @@ pub async fn handle_memory(
     app_config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
+    match request.method.as_str() {
+        "memory.reembed.status" => return super::handle_reembed_status(request, &runtime.reembed),
+        "memory.reembed.cancel" => return super::handle_reembed_cancel(request, &runtime.reembed),
+        _ => {}
+    }
     let operation = match runtime.operation() {
         Ok(operation) => operation,
         Err(_) => return unavailable(request, &runtime),
@@ -72,7 +77,7 @@ pub async fn handle_memory(
                             services.note_memory_dir.clone(),
                             embedder,
                             event_bus,
-                            services.reembed.clone(),
+                            runtime.reembed.clone(),
                         )
                         .await
                     }
@@ -82,9 +87,6 @@ pub async fn handle_memory(
                         "Reembed not available: missing embedding provider",
                     ),
                 },
-                "memory.reembed.cancel" => {
-                    super::handle_reembed_cancel(request, services.reembed.clone()).await
-                }
                 "memory.retrieve_with_trace" => {
                     memory_config::handle_retrieve_with_trace(
                         request,
