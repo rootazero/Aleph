@@ -2158,6 +2158,12 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.waitFor("Generation provider saved.");
   expect((savedSpeech as { timeout_seconds: null }).timeout_seconds).toBe(null);
   expect((savedSpeech as { defaults: { format: string } }).defaults.format).toBe("flac");
+  await app.press("Add custom generation provider");
+  await app.clear("label:Generation provider type");
+  await app.type("label:Generation provider type", "local");
+  await app.waitFor("http://127.0.0.1:8000/v1/audio/speech");
+  await app.type("label:Generation API base URL", "http://localhost:8080/custom/");
+  await app.waitFor("http://localhost:8080/custom/audio/speech");
 });
 
 test("generation probes isolate draft credentials and update failed saved verification", async () => {
