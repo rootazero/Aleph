@@ -27,7 +27,7 @@
 | 老配置含额外的语音格式、别名或能力 / Legacy format, alias, or capability | 无关编辑保留这些字段，空密钥保持旧凭据。任务 3。 / An unrelated edit preserves them, and a blank key keeps the existing credential. Task 3. |
 | 读取失败或写入未读回 / Read failure or unconfirmed write | 可以重试读取，草稿可恢复，未确认保存不显示成功。任务 3。 / Reads can retry, drafts remain available, and unconfirmed writes do not display success. Task 3. |
 
-## 任务 1 · 解除音色查询的锁竞争 / Release the voice lookup lock
+## Task 1 · 解除音色查询的锁竞争 / Release the voice lookup lock
 
 **文件 / Files**　`src/gateway/handlers/generation_providers/voices.rs`，定向用例位于同文件。 / Keep the focused fixture in the same file.
 
@@ -38,7 +38,7 @@
 - [ ] 在读取 `merged_providers()` 的表达式内限定读锁生命周期。用拥有所有权的快照维持显式 URL、派生 URL、内存凭据优先和静态音色回退。 / Scope the read guard to the `merged_providers()` snapshot. Preserve explicit and derived URLs, in-memory credential precedence, and static fallback.
 - [ ] 复跑上述命令和 `rustfmt --edition 2021 --check src/gateway/handlers/generation_providers/voices.rs`。提交 Core 变更。 / Rerun the focused tests and format check, then commit the Core change.
 
-## 任务 2 · 恢复目录和接入入口 / Restore the directory and setup navigation
+## Task 2 · 恢复目录和接入入口 / Restore the directory and setup navigation
 
 **文件 / Files**　`interfaces/panel/shell/GatewayGeneration.tsx`、`interfaces/panel/App.test.tsx`。 / Keep the public `GatewayGeneration(props: ModelSettingsPresentation & { sdk: PanelSdk })` entry point and the shared `ModelSettingsLayout`.
 
@@ -48,7 +48,7 @@
 - [ ] 预设消费现有 `notes`、`homepage`、`signup_url` 字段，使用项目现有的外部链接调用方式并显示打开失败。已配置行显示默认、已验证和禁用状态。 / Consume existing preset notes and links via the established host mechanism, display launch failures, and show saved row status.
 - [ ] 运行 `nsh test interfaces/panel --filter 'generation'` 和 `nsh check interfaces/panel`。确认 CSS 类复用和不可达界面已清理，提交目录和导航变更。 / Verify both commands, shared styling, and removal of superseded state, then commit.
 
-## 任务 3 · 恢复可编辑字段、读回和失败恢复 / Restore detail fields, readback, and recovery
+## Task 3 · 恢复可编辑字段、读回和失败恢复 / Restore detail fields, readback, and recovery
 
 **文件 / Files**　`interfaces/panel/shell/GatewayGeneration.tsx`、`interfaces/panel/App.test.tsx`。必要时限于同目录提取 Generation 专用表单。 / A Generation-specific form may be extracted beside its caller if it keeps ownership clear.
 
@@ -59,7 +59,7 @@
 - [ ] 复用已知调用，媒体读取有 Retry，写入按字段读回，API 密钥不进入只读数据。未知响应或连接失败保留草稿及错误。默认与删除仍以 Core 确认为准。 / Use existing calls, add media retry, verify changed fields after saving, and keep secrets out of read models. Preserve drafts on uncertain outcomes and use Core receipts for default changes and removal.
 - [ ] 运行 `just panel-tsx-test` 和 `cargo test --locked -p alephcore --lib gateway::handlers::generation`，通过后提交详情变更。 / Commit after both checks pass.
 
-## 任务 4 · 同机验收、对照测量和 reference 校对 / Verify live behavior, measure, and update reference docs
+## Task 4 · 同机验收、对照测量和 reference 校对 / Verify live behavior, measure, and update reference docs
 
 **文件 / Files**　`docs/reference/FEATURE_LOCATOR.md`、`docs/reference/DESKTOP_SHELL.md`、`docs/superpowers/runs/2026-12-07-nsh-generation-settings-verification.md`。原始日志、截图及测量脚本存工作树 `.superpowers/sdd/nsh-generation-settings/`。 / Store raw evidence and measurement scripts under the branch's ignored run directory.
 
