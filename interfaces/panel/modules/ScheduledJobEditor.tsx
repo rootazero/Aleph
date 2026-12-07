@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Checkbox, Radio, RadioGroup } from "nsh/base";
 import { PanelInput } from "../shell/panelLook";
+import { SettingsSelect } from "../shell/SettingsSelect";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
@@ -93,6 +94,7 @@ export function ScheduledJobEditor(props: {
   const name = signal(job?.name ?? "");
   const initialAgent = props.initialAgentId?.trim() ?? "";
   const agentId = signal(initialAgent ? "" : (job?.agent_id ?? "main"));
+  const roster = signal<{ value: string; title: string }[]>([]);
   const prompt = signal(job?.prompt ?? "");
   const enabled = signal(job?.enabled ?? false);
   const sessionTarget = signal(job?.session_target ?? "isolated");
@@ -121,22 +123,25 @@ export function ScheduledJobEditor(props: {
   let alive = true;
   cleanup(() => { alive = false; });
 
-  if (initialAgent) {
-    void (async () => {
-      try {
-        const roster = await sdk.invoke("agents.list") as { agents?: { id?: unknown }[] } | null;
-        if (!alive || !sdk.active()) return;
-        const known = Array.isArray(roster?.agents) && roster.agents.some((agent) => agent?.id === initialAgent);
-        if (known) agentId.set(initialAgent);
-        else error.set(`Agent ${initialAgent} is no longer in the Core roster. Enter an Agent ID.`);
-      } catch {
-        if (!alive || !sdk.active()) return;
+  void (async () => {
+    try {
+      const result = await sdk.invoke("agents.list") as { agents?: { id?: string; name?: string }[] } | null;
+      if (!alive || !sdk.active()) return;
+      if (!Array.isArray(result?.agents)) throw new Error("Missing Agent roster");
+      const choices = result.agents.flatMap((agent) => typeof agent?.id === "string" && agent.id
+        ? [{ value: agent.id, title: agent.name ? `${agent.name} · ${agent.id}` : agent.id }]
+        : []);
+      roster.set(choices);
+      if (initialAgent && choices.some(({ value }) => value === initialAgent)) agentId.set(initialAgent);
+      else if (initialAgent) error.set(`Agent ${initialAgent} is no longer in the Core roster. Enter an Agent ID.`);
+    } catch {
+      if (initialAgent && alive && sdk.active()) {
         error.set(`Agent ${initialAgent} could not be verified. Enter an Agent ID.`);
-      } finally {
-        if (alive && sdk.active()) verifying.set(false);
       }
-    })();
-  }
+    } finally {
+      if (alive && sdk.active()) verifying.set(false);
+    }
+  })();
 
   function updateSchedule(change: () => void) {
     change();
@@ -267,6 +272,14 @@ export function ScheduledJobEditor(props: {
         <PanelInput accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
         <Text class="text-foreground">Agent ID</Text>
         <PanelInput accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
+        <If when={roster().length > 0}>
+          <SettingsSelect label="Choose scheduled job Agent" placeholder="Choose an Agent from the Core roster"
+            value={agentId()} items={roster()} disabled={locked() || verifying()}
+            onChange={(id) => { if (id) agentId.set(id); }} />
+        </If>
+        <If when={job}>
+          <Text class="text-muted-foreground">Source channel · {job?.source_channel_id || "None"}</Text>
+        </If>
         <Text class="text-foreground">Prompt</Text>
         <PanelInput accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
         <Text class="text-foreground">Schedule</Text>

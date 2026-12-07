@@ -11,8 +11,8 @@ const { chromium } = require('playwright');
 const LAYOUT_PREFIX = 'aleph.panel.layout.v1';
 const PANEL_PATH = '/v1/panel/';
 const LOG_BOOKMARK = `${PANEL_PATH}#/dashboard/logs`;
-const LOG_INFO = 'qa INFO S5 synthetic info line';
-const LOG_WARNING = 'qa WARN S5 synthetic warning line';
+const LOG_INFO = '2026-12-07 12:00:00.000 INFO  qa: S5 synthetic info line';
+const LOG_WARNING = '2026-12-07 12:00:01.000 WARN  qa: S5 synthetic warning line';
 
 async function layoutEntries(page) {
   return page.evaluate((prefix) => {
@@ -1492,6 +1492,18 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   assert.ok(activity.length > beforeReconnect, 'Overview must reread task counts after reconnect');
   if (width === 390) await page.getByRole('button', { name: 'Back to Overview', exact: true }).waitFor();
 
+  const beforeDisconnect = activity.length;
+  await page.getByRole('button', { name: 'Disconnect from Gateway', exact: true }).click();
+  await page.getByText('Disconnected from Aleph', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
+  assert.equal(await page.getByText('Active tasks', { exact: true }).count(), 0);
+  assert.equal(await page.getByPlaceholder('Pairing ticket or device token').count(), 0);
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.getByText(`Platform · ${info.platform}`, { exact: true }).waitFor();
+  assert.ok(activity.length > beforeDisconnect, 'Explicit reconnect must refresh the same Overview route');
+  assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
+
   const memberContext = await browser.newContext({ locale: 'en-US', viewport: { width, height: 844 } });
   try {
     const member = await memberContext.newPage();
@@ -1560,7 +1572,10 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   const menu = page.getByLabel('概览导航', { exact: true });
   await menu.getByRole('button', { name: '概览', exact: true }).click();
   await page.getByText('活跃任务', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '断开 Gateway 连接', exact: true }).waitFor();
   await page.screenshot({ path: shot('dashboard-home-zh') });
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/usage`);
+  await page.getByText('运行槽位', { exact: true }).waitFor();
   await page.goto(`${fixture.origin}${PANEL_PATH}#/settings/general`);
   await page.getByRole('button', { name: '英语', exact: true }).click();
   await page.getByText('Language saved', { exact: true }).waitFor();
@@ -1568,7 +1583,7 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   await page.getByText('Active tasks', { exact: true }).waitFor();
   step('dashboard_overview_and_sections', { width, runtimes: inventory.length, platform: info.platform,
     activeTotal: total, memberDenial: -32000, adminPresenceMinimized: true, memberPresenceEvents: 0,
-    coldRoute: true, history: true, routeReload: true, chineseHome: true });
+    coldRoute: true, history: true, routeReload: true, chineseHome: true, chineseUsage: true, manualDisconnect: true });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390, preview = false) {
@@ -3396,7 +3411,11 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   const info = LOG_INFO;
   const warning = LOG_WARNING;
   await page.getByText(info, { exact: true }).waitFor();
-  await page.getByText(warning, { exact: true }).waitFor();
+  const warningRow = page.getByText(warning, { exact: true });
+  await warningRow.waitFor();
+  const infoColor = await page.getByText(info, { exact: true }).evaluate((row) => getComputedStyle(row).color);
+  const warningColor = await warningRow.evaluate((row) => getComputedStyle(row).color);
+  assert.notEqual(infoColor, warningColor, 'Core log severity must change the rendered color');
   await page.getByRole('radio', { name: 'Warn level', exact: true }).click();
   await page.getByText(info, { exact: true }).waitFor({ state: 'hidden' });
   await page.getByText(warning, { exact: true }).waitFor();
@@ -3406,7 +3425,7 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   assert.deepEqual(frames.map(({ request }) => request.params), [
     { lines: 100 }, { lines: 100, level: 'warn' }, { lines: 50, level: 'warn' },
   ]);
-  assert.ok(frames.every(({ response }) => response.result.file.endsWith('/aleph-qa-fixture.log')));
+  assert.ok(frames.every(({ response }) => response.result.file.replaceAll('\\', '/').endsWith('/aleph-qa-fixture.log')));
   assert.deepEqual(frames.at(-1).response.result.logs, [warning]);
   const width = page.viewportSize().width;
   await page.screenshot({ path: shot('gateway-logs') });
@@ -3422,7 +3441,7 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   assert.equal(requests.length, 4);
   assert.deepEqual(frames[3].request.params, { lines: 100 });
   assert.deepEqual(frames[3].response.result.logs, [info, warning]);
-  step('dashboard_gateway_logs', { width, level: 'warn', lines: 50, reopenedOnReload: true });
+  step('dashboard_gateway_logs', { width, level: 'warn', lines: 50, reopenedOnReload: true, infoColor, warningColor });
 
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/unknown`);
   await page.reload();
@@ -3497,6 +3516,127 @@ async function verifyLegacyCredentials(browser, fixture, step, width) {
   }
 }
 
+async function benchmarkOverview(browser, fixture) {
+  const { baseline, restored, served } = fixture.overview_benchmark;
+  const width = fixture.viewport_width;
+  const panel = `${fixture.origin}${PANEL_PATH}`;
+  const context = await browser.newContext({
+    locale: 'en-US', viewport: { width, height: width === 390 ? 844 : 720 }, serviceWorkers: 'block',
+  });
+  context.setDefaultTimeout(15000);
+  const switchVersion = (version) => fs.copyFile(path.join(version, 'index.html'), path.join(served, 'index.html'));
+  const samples = [];
+  try {
+    await switchVersion(baseline);
+    const pairing = await context.newPage();
+    const bootstrapErrors = [];
+    pairing.on('pageerror', (error) => bootstrapErrors.push(error.message));
+    pairing.on('requestfailed', (request) => bootstrapErrors.push(
+      `${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
+    try {
+      const response = await pairing.goto(`${panel}#/dashboard/overview`);
+      assert.equal(response.status(), 200);
+      assert.match(response.headers()['content-security-policy'] || '', /script-src 'self' 'wasm-unsafe-eval'/);
+      const token = pairing.getByPlaceholder('Pairing ticket or device token');
+      const loadError = pairing.locator('#status[role="alert"]');
+      await token.or(loadError).first().waitFor({ timeout: 60000 });
+      if (await loadError.isVisible()) throw new Error(await loadError.innerText());
+      await token.fill(fixture.ticket);
+      await pairing.getByText('Pair with ticket').click();
+      await pairing.getByText('Gateway: healthy', { exact: true }).waitFor();
+    } catch (error) {
+      throw new Error(`Benchmark pairing failed: ${bootstrapErrors.join('; ') || 'no browser errors'}`, { cause: error });
+    } finally {
+      await pairing.close();
+    }
+
+    for (let round = 0; round < 15; round++) {
+      const versions = round % 2 === 0 ? ['baseline', 'restored'] : ['restored', 'baseline'];
+      for (const version of versions) {
+        await switchVersion(version === 'baseline' ? baseline : restored);
+        const page = await context.newPage();
+        const requests = [];
+        const frames = recordRpcFrames(page, '', requests);
+        const pageErrors = [];
+        page.on('pageerror', (error) => pageErrors.push(error.message));
+        try {
+          const homeStart = performance.now();
+          await page.goto(`${panel}#/dashboard/overview`, { waitUntil: 'commit' });
+          const trend = page.getByLabel(/^S5 release reminder(?: \d+)?, oldest to newest:/);
+          const [homeMs, cronMs] = await Promise.all([
+            Promise.all([
+              page.getByText(/^\d+ facts · \d+ memories$/).waitFor(),
+              page.getByText(/^\d+\.\d%$/).first().waitFor(),
+              page.getByText(/^\d+ ms$/).first().waitFor(),
+              page.getByText('Gateway: healthy', { exact: true }).waitFor(),
+              page.waitForFunction(() => {
+                const refresh = [...document.querySelectorAll('button, [role="button"]')]
+                  .find((node) => node.textContent.trim() === 'Refresh system overview');
+                return refresh && !refresh.disabled && refresh.getAttribute('aria-disabled') !== 'true';
+              }),
+            ]).then(async () => {
+              const activity = frames.find(({ request }) => request.method === 'activity.stats')?.response.result;
+              assert.equal(typeof activity?.active_total, 'number');
+              await page.getByText(String(activity.active_total), { exact: true }).first().waitFor();
+              return performance.now() - homeStart;
+            }),
+            trend.nth(7).waitFor().then(() => performance.now() - homeStart),
+          ]);
+          const cronRuns = frames.filter(({ request }) => request.method === 'cron.runs');
+          assert.equal(cronRuns.length, 8);
+          assert.equal(new Set(cronRuns.map(({ request }) => request.params.job_id)).size, 8);
+          const historyLimits = [...new Set(cronRuns.map(({ request }) => request.params.limit))];
+          const historyRows = cronRuns.reduce((count, { response }) => count + response.result.runs.length, 0);
+
+          const logsStart = performance.now();
+          await page.evaluate(() => { location.hash = '#/dashboard/logs'; });
+          await page.getByText(LOG_WARNING, { exact: true }).waitFor();
+          const logsMs = performance.now() - logsStart;
+
+          await page.evaluate(() => { location.hash = '#/dashboard/usage'; });
+          const refresh = page.getByRole('button', { name: 'Refresh usage', exact: true });
+          const runSlots = page.getByText(/^\d+ \/ \d+ slots in use$/);
+          const unsupportedSlots = page.getByText('This Gateway does not report run-slot limits.', { exact: true });
+          await runSlots.or(unsupportedSlots).waitFor();
+          await page.getByText('Lane occupancy', { exact: true }).waitFor();
+          await page.getByText('Checking usage…', { exact: true }).waitFor({ state: 'hidden' });
+          const beforeRefresh = frames.length;
+          const usageStart = performance.now();
+          await refresh.click();
+          await page.waitForFunction(() => {
+            const button = [...document.querySelectorAll('button, [role="button"]')]
+              .find((node) => node.textContent.trim() === 'Refresh usage');
+            return button && !button.disabled && button.getAttribute('aria-disabled') !== 'true';
+          });
+          const usageRefreshMs = performance.now() - usageStart;
+          const usageMethods = frames.slice(beforeRefresh).map(({ request }) => request.method);
+          assert.ok(usageMethods.includes('gateway.metrics.run_concurrency'), 'refresh did not read Core run slots');
+          assert.ok(usageMethods.includes('gateway.metrics.lanes'), 'refresh did not read Core lanes');
+          assert.deepEqual(pageErrors, []);
+          const rpcErrors = frames.filter(({ response }) => response.error).map(({ request, response }) => ({
+            method: request.method, code: response.error.code,
+          }));
+          samples.push({ version, round: round + 1, warmup: round < 3, width, homeMs, cronMs, logsMs, usageRefreshMs,
+            requests: requests.length, cronRequests: cronRuns.length, historyLimits, historyRows, usageMethods, rpcErrors });
+          await fs.writeFile(path.join(fixture.out, 'overview-benchmark.json'), `${JSON.stringify(samples, null, 2)}\n`);
+        } catch (error) {
+          const rendered = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
+          await fs.writeFile(path.join(fixture.out, 'overview-benchmark-failure.json'), JSON.stringify({
+            version, round: round + 1, width, path: new URL(page.url()).pathname,
+            error: error.message, pageErrors, rendered: rendered.slice(0, 3000),
+            frames: frames.map(({ request, response }) => ({ method: request.method, code: response.error?.code })),
+          }, null, 2));
+          throw error;
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -3511,6 +3651,11 @@ async function run(fixturePath) {
   const report = { console: [], steps: [] };
   const shot = (name) => path.join(fixture.out, `web-${name}.png`);
   try {
+    if (fixture.overview_benchmark) {
+      await benchmarkOverview(browser, fixture);
+      report.ok = true;
+      return;
+    }
     const width = fixture.viewport_width ?? (fixture.gateway_logs ? 390 : 1100);
     const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: width === 390 ? 844 : 720 } });
     context.setDefaultTimeout(15000);
@@ -3827,6 +3972,7 @@ async function run(fixturePath) {
       await verifyProjectChatAccess(browser, page, fixture, room, step);
     }
     await page.setViewportSize({ width: 390, height: 844 });
+    const directoryStart = agentFrames.length;
     await page.getByLabel('Open Agents', { exact: true }).click();
     const mainAgentRow = page.getByRole('button', { name: 'Open agent Main Agent', exact: true });
     const agentBack = page.getByRole('button', { name: 'All agents', exact: true });
@@ -3837,7 +3983,7 @@ async function run(fixturePath) {
       await mainAgentRow.waitFor();
     };
     await mainAgentRow.waitFor({ timeout: 15000 });
-    const directoryReads = () => agentFrames.filter(({ request }) => request.method === 'agents.list');
+    const directoryReads = () => agentFrames.slice(directoryStart).filter(({ request }) => request.method === 'agents.list');
     await page.getByLabel('Refresh agents', { exact: true }).click();
     for (let attempt = 0; attempt < 100 && directoryReads().length < 2; attempt++) {
       await page.waitForTimeout(100);

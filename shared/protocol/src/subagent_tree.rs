@@ -193,6 +193,7 @@ pub fn apply_event(nodes: &mut Vec<SubagentNode>, ev: SubagentTreeEvent) {
 
 /// Header summary stats over a flat node list — drives the Panel's rollup
 /// line and the TUI's "N running agents" status segment.
+#[derive(Serialize)]
 pub struct Summary {
     pub agents: usize,
     pub tools: u32,
