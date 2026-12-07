@@ -1,5 +1,5 @@
 import { cleanup, List, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PANEL_CARD, PanelAction } from "../shell/panelLook";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -42,6 +42,7 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
     } catch (cause) {
       if (!active()) return;
       workers.set([]);
+      confirmation.set(null);
       error.set(cause instanceof RpcError && cause.code === -32000
         ? t("ACP Workers require administrator permission.", "ACP Worker 需要管理员权限。")
         : t("ACP worker status is unavailable.", "无法读取 ACP Worker 状态。"));
@@ -90,12 +91,12 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   return <View class="flex-1 gap-3">
     <View class="flex-row flex-wrap gap-2 items-center">
-      <Button disabled={pending()} onPress={() => void refresh()}><Text>{t("Refresh ACP workers", "刷新 ACP Worker")}</Text></Button>
+      <PanelAction disabled={pending()} onPress={() => void refresh()}><Text>{t("Refresh ACP workers", "刷新 ACP Worker")}</Text></PanelAction>
     </View>
-    <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-    <List each={workers()} keyExtractor={workerKey} class="flex-1"
+    <If when={error()}>{(message) => <Text accessibilityLiveRegion="polite" class="text-destructive">{message()}</Text>}</If>
+    <List each={workers()} keyExtractor={workerKey} class="min-h-0 flex-1"
       empty={<If when={!error()}><Text class="text-muted-foreground">{pending() ? t("Loading ACP workers…", "正在读取 ACP Worker…") : t("No ACP workers.", "暂无 ACP Worker。")}</Text></If>}>
-      {(row) => <View class="gap-2 p-3">
+      {(row) => <View class={`${PANEL_CARD} mb-2 gap-2 p-3`}>
         <Text class="text-foreground">{row().harness_id}{row().session_name ? ` · ${row().session_name}` : ""}</Text>
         <Text class="text-sm text-muted-foreground">{row().cwd}</Text>
         <Text>{t(row().state, states[row().state])}</Text>
@@ -103,12 +104,12 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
         <If when={row().acp_session_id}><Text class="text-sm text-muted-foreground">{row().acp_session_id}</Text></If>
         <If when={row().load_error}><Text class="text-destructive">{row().load_error}</Text></If>
         <View class="flex-row flex-wrap gap-2">
-          <Button disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")}><Text>{t("Cancel turn", "取消当前运行")}</Text></Button>
+          <PanelAction disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")}><Text>{t("Cancel turn", "取消当前运行")}</Text></PanelAction>
           <If when={confirmation() === workerKey(row())} else={
-            <Button disabled={pending()} onPress={() => confirmation.set(workerKey(row()))}><Text>{t("Shut down", "关闭")}</Text></Button>
+            <PanelAction disabled={pending()} onPress={() => confirmation.set(workerKey(row()))}><Text>{t("Shut down", "关闭")}</Text></PanelAction>
           }>
-            <Button disabled={pending()} onPress={() => void act(workerKey(row()), "shutdown")}><Text>{t("Confirm shut down", "确认关闭")}</Text></Button>
-            <Button onPress={() => confirmation.set(null)}><Text>{t("Keep worker", "保留 Worker")}</Text></Button>
+            <PanelAction tone="danger" disabled={pending()} onPress={() => void act(workerKey(row()), "shutdown")}><Text>{t("Confirm shut down", "确认关闭")}</Text></PanelAction>
+            <PanelAction onPress={() => confirmation.set(null)}><Text>{t("Keep worker", "保留 Worker")}</Text></PanelAction>
           </If>
         </View>
       </View>}

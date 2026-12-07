@@ -7219,10 +7219,39 @@ async function openTeamsPage(app: Awaited<ReturnType<typeof openPanel>>, page: s
   await app.press(`label:${page}`);
 }
 
+test("Teams overview shows member counts and pages through task owners and statuses", async () => {
+  const team = { id: "team-1", name: "Release", status: "active", member_count: 0 };
+  const tasks = Array.from({ length: 26 }, (_, index) => ({
+    id: `task-${index}`, team_id: team.id, subject: `Release task ${index}`,
+    status: index === 25 ? "completed" : "pending", owner: index === 25 ? "reviewer" : null,
+  }));
+  const app = await openPanel({ width: 1100, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [team, { id: "old", name: "Archived", status: "disbanded", member_count: 2 }] }),
+    "teams.get": () => ({ team, members: [] }),
+    "teams.list_tasks": () => ({ tasks }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.waitFor("0 members");
+  await app.waitFor("2 members");
+  await app.waitFor("Disbanded");
+  await app.press("label:Details for Release");
+  await app.waitFor("Release task 0");
+  await app.waitFor("Unassigned");
+  expect(app.texts()).not.toContain("Release task 25");
+  await app.press("Next tasks");
+  await app.waitFor("Release task 25");
+  await app.waitFor("reviewer");
+  await app.waitFor("Completed");
+  await app.press("Previous tasks");
+  await app.waitFor("Release task 0");
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: team.id }]);
+});
+
 test("Teams plan reads past the board limit and shows dependency layers and faults", async () => {
   const tasks = [
-    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
-    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review", "fixture-251", "fixture-252"], created_at: 2, owner: null },
+    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", created_at: 1, owner: "reviewer" },
     ...Array.from({ length: 253 }, (_, index) => ({
       id: `fixture-${index}`, team_id: "team-1", subject: `Fixture task ${index}`, status: "completed", dependencies: [], created_at: index + 3,
     })),
@@ -7243,47 +7272,60 @@ test("Teams plan reads past the board limit and shows dependency layers and faul
   await app.waitFor("Load all tasks");
   await openTeamsPage(app, "Plan");
   await app.waitFor("Layer 1");
-  await app.waitFor("Layer 2");
-  await app.waitFor("Review release → Publish release");
+  const dependencyLabel = "Review release → Publish release · Fixture task 251 → Publish release · Fixture task 252 → Publish release";
+  await app.waitFor(dependencyLabel);
   await app.waitFor("Missing task missing → Orphan");
   await app.waitFor("Dependency cycle or blocked by a cycle");
   await app.waitFor("label:Open plan task Cycle");
   expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
   await app.press("label:Open plan task Publish release");
+  await app.waitFor("Prerequisites");
+  await app.waitFor("Review release");
+  await app.waitFor("Fixture task 252");
   await app.waitFor("No runs.");
   expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "publish" }]);
   await app.press("Back to plan");
-  await app.waitFor("Review release → Publish release");
+  await app.waitFor("Layer 2");
+  await app.waitFor(dependencyLabel);
 });
 
 test("Teams replay marks journals and refreshes the selected activity only for its team", async () => {
   let summary = "Initial audit";
   let reads = 0;
   const tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
-  const journal = () => ({ task_id: "task-1", agent_id: "main", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 80 });
+  const journal = () => ({ task_id: "task-1", agent_id: "journal-agent", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 0, created_at: 0 });
   const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
       ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
-    "teams.task.journal.list": () => { reads++; return { journals: [journal()] }; },
+    "teams.task.journal.list": () => { reads++; return { journals: [{ ...journal(), summary: "Stale roster copy" }] }; },
     "teams.task.trace": () => ({
       task: tasks[0], journal: journal(),
       runs: [{ id: "run-1", agent_id: "main", status: "completed", summary: "Run finished", started_at: 3 }],
       comments: [{ id: "comment-1", author: "panel", body: "First comment", created_at: 1 }],
       events: [{ id: "event-1", agent_id: "main", event_type: "task_completed", timestamp: "1970-01-01T00:00:02Z" }],
-      artifacts: [{ id: "artifact-1", agent_id: "main", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
+      artifacts: [{ id: "artifact-1", agent_id: "publisher", artifact_type: "document", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
     }),
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
   await openTeamsPage(app, "Replay");
   await app.waitFor("Journal recorded");
+  await app.waitFor("Completed · reviewer");
   expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
   await app.press("label:Replay task Ship notes");
+  await app.waitFor("Back to replay tasks");
+  await app.waitFor("Completed · reviewer");
   await app.waitFor("Initial audit");
+  await app.waitFor("journal-agent");
+  await app.waitFor("Confidence 0%");
+  await app.waitFor("main · completed");
+  await app.waitFor("publisher · document · release.md");
   await app.waitFor("Published artifact");
   const rows = app.texts();
+  expect(rows.some((row) => row.startsWith("Recorded · "))).toBe(true);
+  expect(rows).not.toContain("Stale roster copy");
   expect(rows.indexOf("First comment") < rows.indexOf("Run finished")).toBe(true);
   expect(rows.indexOf("Run finished") < rows.indexOf("Published artifact")).toBe(true);
   const before = reads;
@@ -7294,6 +7336,38 @@ test("Teams replay marks journals and refreshes the selected activity only for i
   await app.waitFor("Updated audit");
   expect(reads).toBe(before + 1);
   expect(rpcParams(app, "teams.task.trace")).toEqual([{ task_id: "task-1" }, { task_id: "task-1" }]);
+});
+
+test("Teams replay discards a late trace after switching tasks", async () => {
+  let complete!: (value: unknown) => void;
+  const oldReply = new Promise((resolve) => { complete = resolve; });
+  const tasks = [{ id: "old", subject: "Old task", status: "pending" }, { id: "new", subject: "New task", status: "completed" }];
+  const trace = (body: string) => ({ runs: [], comments: [{ id: body, author: "qa", body, created_at: 0 }], events: [], artifacts: [] });
+  const app = await openPanel({ width: 1100, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.task.journal.list": () => ({ journals: [] }),
+    "teams.task.trace": (params) => (params as { task_id: string }).task_id === "old" ? oldReply : trace("Current trace"),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await openTeamsPage(app, "Replay");
+  const opening = app.press("label:Replay task Old task");
+  try {
+    await app.waitUntil(() => rpcParams(app, "teams.task.trace").some((params) => (params as { task_id: string }).task_id === "old"));
+    await app.waitFor("Loading task replay…");
+    const switching = app.press("label:Replay task New task");
+    await app.waitFor("Current trace");
+    complete(trace("Late trace"));
+    await switching;
+  } finally {
+    complete(trace("Late trace"));
+    await opening;
+  }
+  expect(app.texts()).toContain("Current trace");
+  expect(app.texts()).not.toContain("Late trace");
 });
 
 test("Teams plan discards late team reads and clears denied content before retry", async () => {
@@ -7764,7 +7838,7 @@ test("Team details display the admitted roster and clear the board on denial", a
 test("Task activity reuses a comment submission key and discards prior details on denial", async () => {
   let admitted = true;
   let stored = false;
-  const original = { id: "comment-1", author: "main", body: "Check release notes" };
+  const original = { id: "comment-1", author: "main", body: "Check release notes", created_at: 1780000000 };
   const submitted = { id: "comment-2", author: "panel", body: "Ready to publish" };
   const handlers = gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
@@ -7778,7 +7852,7 @@ test("Task activity reuses a comment submission key and discards prior details o
       priority: "high", result: "Notes reviewed", dependency_count: 1, created_at: 1780000000,
       started_at: null, completed_at: null,
     } }),
-    "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out" }] }),
+    "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out", started_at: 1780000000, ended_at: 1780000003 }] }),
     "teams.list_task_comments": () => ({ comments: stored ? [original, submitted] : [original] }),
     "teams.add_task_comment": () => ({ comment: submitted }),
     "teams.task.journal.get": () => ({ journal: {
@@ -7810,6 +7884,9 @@ test("Task activity reuses a comment submission key and discards prior details o
   await app.waitFor("Dependencies · 1");
   expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "task-1" }]);
   await app.waitFor("Build timed out");
+  await app.waitFor("Duration · 3 s");
+  expect(app.texts().some((row) => row.startsWith("Ended · "))).toBe(true);
+  expect(app.texts().some((row) => row.startsWith("Posted · "))).toBe(true);
   await app.waitFor("Check release notes");
   await app.waitFor("task failed · main");
   await app.waitFor("Release notes checked");

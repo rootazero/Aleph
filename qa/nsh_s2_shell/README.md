@@ -188,23 +188,29 @@ python3 qa/nsh_s2_shell/run.py --web-only \
 
 ## Task observation / 任务观察
 
-Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. It filters by task title and checks Core readback and persisted status after Start and Complete. At 1,600 px it drags the task between columns, verifies that cancelling a completion sends zero writes, and reads the confirmed result from Core. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。脚本另在 1,600 px 跨列拖动，检查取消完成时没有写请求，并从 Core 回读确认后的状态。
+Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. It filters by task title and checks Core readback and persisted status after Start and Complete. At 2,000 px it drags the task between columns, verifies that cancelling a completion sends zero writes, and reads the confirmed result from Core. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。脚本另在 2,000 px 跨列拖动，检查取消完成时没有写请求，并从 Core 回读确认后的状态。
 
 `--security-settings` 在 390 px 编辑结构化 Shell 规则与 Sandbox Read 限额，通过 Core 保存并回读，再检查隔离 Gateway 的 TOML。 / At 390 px, `--security-settings` edits a structured Shell rule and the Sandbox Read limit, verifies the Core write and readback, and checks the isolated Gateway TOML.
 
 ## Teams workspace / 团队工作台
 
-Run `--web-only --teams-workspace --viewport-width 1100`, then repeat at `390` with a fresh `--out` directory. The isolated Gateway fixture uses strict idempotency and starts without a model provider. It verifies all five destinations, task lifecycle readback, measured approval, replay, template creation and retry, disband and deletion, and requests that should be denied. The driver records RPC responses and takes a screenshot of each destination. Run `--team-task-activity` separately for the full task activity fixture.
+Run `--web-only --teams-workspace --viewport-width 1100`, then repeat at `390` with a fresh `--out` directory. The isolated Gateway fixture uses strict idempotency and starts without a model provider. It verifies all five destinations, member counts and task rows, task timing and lifecycle readback, measured approval, replay ownership and trace journal, template creation and retry, disband and deletion, and requests that should be denied. The driver saves RPC responses and screenshots of each destination. On failure it captures the current Panel and fixture RPC responses. Run `--team-task-activity` separately for the full task activity fixture.
 
-先运行 `--web-only --teams-workspace --viewport-width 1100`，再以 `390` 和新的 `--out` 目录复跑。隔离 Gateway 启用严格幂等校验，并在没有模型供应商的情况下启动。用例覆盖五个页面、任务生命周期回读、带实测证据的审批、回放、模板创建与重试、解散和删除，以及应拒绝的请求。脚本保存 RPC 回包与各页截图。用 `--team-task-activity` 单独运行完整任务活动夹具。
+先运行 `--web-only --teams-workspace --viewport-width 1100`，再以 `390` 和新的 `--out` 目录复跑。隔离 Gateway 启用严格幂等校验，并在没有模型供应商的情况下启动。用例覆盖五个页面、成员数与任务行、任务时间与生命周期回读、带实测证据的审批、回放归属及 trace 日志、模板创建与重试、解散和删除，以及应拒绝的请求。脚本保存 RPC 回包与各页截图，失败时保存当前 Panel 和夹具 RPC 回包。用 `--team-task-activity` 单独运行完整任务活动夹具。
 
 On Linux with Wayland, `teams_native_linux.py --server … --shell … --out …` uses AT-SPI to open the same pages and verify Pause and Resume through Desktop IPC. Run `just panel-tsx-bundle`, then build the external-Gateway shell with `cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel`. The driver requires Python with `pyatspi` and `websockets`. If the session accessibility bus is unavailable, run the driver in `dbus-run-session` with `GTK_A11Y=atspi`, `NO_AT_BRIDGE=0`, a fresh `XDG_RUNTIME_DIR`, and the original Wayland socket's absolute path as `WAYLAND_DISPLAY`.
 
 Linux 的 Wayland 会话可运行 `teams_native_linux.py --server … --shell … --out …`，通过 AT-SPI 打开相同页面，并经 Desktop IPC 验证暂停和恢复。先运行 `just panel-tsx-bundle`，再运行 `cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel` 构建连接外部 Gateway 的宿主。Python 需安装 `pyatspi` 和 `websockets`。如果会话辅助功能总线不可用，可用 `dbus-run-session` 启动驱动，设置 `GTK_A11Y=atspi`、`NO_AT_BRIDGE=0`、新的 `XDG_RUNTIME_DIR`，并将原 Wayland 套接字的绝对路径设为 `WAYLAND_DISPLAY`。
 
-Use `--teams-board-profile` instead of `--teams-workspace` to capture the common board path. Each run records one board opening and 30 explicit refreshes, together with Protocol v1 frame sizes. For a paired comparison, supply the same `--server`, browser and viewport, and point `--web` at each version’s packaged Panel in turn.
+On macOS, use the same native build and run `python3 qa/nsh_s2_shell/teams_native_macos.py --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell --bundle interfaces/panel/out-bundle/bundle.nshc --out <new-directory>` from the repository root. The logged-in desktop must allow Accessibility access for the driver. The report includes the Gateway, Shell, and bundle SHA-256 and the IPC task state readback.
 
-将 `--teams-workspace` 换成 `--teams-board-profile` 可测量共同的看板路径。每轮记录一次打开看板和 30 次显式刷新，同时采集 Protocol v1 帧大小。对照测量使用相同的 `--server`、浏览器和视口，通过 `--web` 分别指定两版 Panel 产物。
+macOS 用相同的原生构建。从仓库根目录运行 `python3 qa/nsh_s2_shell/teams_native_macos.py --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell --bundle interfaces/panel/out-bundle/bundle.nshc --out <新目录>`。已登录桌面需要为驱动开放辅助功能访问。报告记录 Gateway、Shell、bundle 的 SHA-256 与 IPC 任务状态回读。
+
+Use `--teams-board-profile` instead of `--teams-workspace` to profile the shared paths. Each run records one board opening, 30 explicit refreshes with Protocol v1 frame sizes, and one measured opening each for Plan and Replay with their RPC methods. For a paired comparison, supply the same `--server`, browser and viewport, and point `--web` at each version’s packaged Panel in turn.
+
+将 `--teams-workspace` 换成 `--teams-board-profile` 可测量两版共有的操作。每轮记录一次看板打开和 30 次显式刷新，并采集 Protocol v1 帧大小。计划和回放各测一次首次可用时间及 RPC 方法。对照测量使用相同的 `--server`、浏览器和视口，通过 `--web` 分别指定两版 Panel 产物。
+
+To reproduce the Plan computation comparison against `47ebd4f1b2`, run `bun qa/nsh_s2_shell/teams_plan_profile.mjs` from the repository root. / 从仓库根目录运行 `bun qa/nsh_s2_shell/teams_plan_profile.mjs`，可复现与 `47ebd4f1b2` 的计划模型计算对照。
 
 ## Memory Nebula fixtures / 记忆星云夹具
 
