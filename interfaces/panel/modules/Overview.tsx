@@ -1,4 +1,4 @@
-import { cleanup, effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
+import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -22,7 +22,6 @@ import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 const SECTIONS = [
-  { key: "overview", icon: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
   { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
   { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
   { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
@@ -100,7 +99,7 @@ export function Overview(props: {
   const { sdk } = props;
   const readRoute = (): DashboardSection => {
     const route = props.route?.();
-    return route && "section" in route ? route.section : "dashboard";
+    return route && "section" in route ? route.section : "overview";
   };
   const landing = sdk.intent();
   const landingSection = readDashboardSection(landing?.section);
@@ -130,11 +129,13 @@ export function Overview(props: {
   effect(() => { if (page() === "trace") props.clearTraceAlerts(); });
 
   const navigation = (workbench: boolean) => (
-    <View role="navigation" accessibilityLabel={props.chinese() ? "概览导航" : "Overview navigation"}
+    <View role="navigation" accessibilityLabel={props.chinese() ? "仪表盘导航" : "Dashboard navigation"}
       class={`min-h-0 ${workbench ? "flex-1" : `${PANEL_NAVIGATION} ${compact() ? "w-full" : "w-52"}`}`}>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-1 p-3">
-          <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "概览" : "Dashboard"}</Text>
+          <If when={!compact()}>
+            <Text class="px-2 pb-2 font-semibold text-sidebar-foreground">{props.chinese() ? "仪表盘" : "Dashboard"}</Text>
+          </If>
           <Each of={SECTIONS} key={(item) => item.key}>
             {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
               density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
@@ -174,7 +175,9 @@ export function Overview(props: {
           <If when={compact()}>
             <View class={`shrink-0 border-b ${PANEL_DIVIDER} px-3 py-1`}>
               <Button class={PANEL_CONTROL} onPress={() => open("dashboard")}>
-                <Text>{props.chinese() ? "返回概览菜单" : "Back to Overview"}</Text>
+                <Text>{page() === "overview"
+                  ? (props.chinese() ? "仪表盘菜单" : "Dashboard menu")
+                  : (props.chinese() ? "返回仪表盘菜单" : "Back to Dashboard menu")}</Text>
               </Button>
             </View>
           </If>

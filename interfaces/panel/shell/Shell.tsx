@@ -232,6 +232,7 @@ export function Shell() {
     }
   }
   const webRoute = signal<PanelRoute | null>(null);
+  const dashboardHomeEpoch = signal(0);
   const readInitialWebRoute = () => platform.os === "web" && host.available()
     ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
     : null;
@@ -715,20 +716,29 @@ export function Shell() {
 
   const openModule = (key: string) => navigateFromSettings(() => {
     const replaceRoute = settingsOpen() || phoneOverlay() !== null;
+    const web = platform.os === "web" && host.available();
+    if (key === OVERVIEW) {
+      const home = { section: "overview" } as const;
+      const reopening = view()?.layout.active === OVERVIEW;
+      batch(() => {
+        if (!access.navigate(OVERVIEW, home)) return;
+        if (web) {
+          webRoute.set(home);
+          navigateWeb(home, replaceRoute);
+        } else if (reopening && !settingsOpen()) {
+          dashboardHomeEpoch.update((epoch) => epoch + 1);
+        }
+        settingsSection.set(null);
+        phoneOverlay.set(null);
+      });
+      return;
+    }
     settingsSection.set(null);
-    if (platform.os === "web" && host.available()) {
-      // Clear a consumed deep link before remounting a module. The URL update
-      // is asynchronous and must not briefly reopen the previous module.
-      if (key === OVERVIEW) {
-        webRoute.set({ section: "dashboard" });
-        access.navigate(OVERVIEW, { section: "dashboard" });
-        navigateWeb({ section: "dashboard" }, replaceRoute);
-      } else {
-        webRoute.set(null);
-        access.navigate(key);
-        navigateWeb({ section: null }, replaceRoute);
-      }
-    } else access.navigate(key, key === OVERVIEW ? { section: "dashboard" } : undefined);
+    if (web) {
+      webRoute.set(null);
+      access.navigate(key);
+      navigateWeb({ section: null }, replaceRoute);
+    } else access.navigate(key);
     phoneOverlay.set(null);
   });
 
@@ -762,7 +772,10 @@ export function Shell() {
     const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
     if (!moreOverSettings && platform.os === "web" && host.available()) {
-      navigateWeb(overlay ? { overlay } : { section: null }, replace);
+      const currentRoute = webRoute();
+      const underlying: WebRoute | { section: null } = currentRoute && "section" in currentRoute && view()?.layout.active === OVERVIEW
+        ? currentRoute : { section: null };
+      navigateWeb(overlay ? { overlay } : underlying, replace);
     }
   }
 
@@ -877,7 +890,8 @@ export function Shell() {
     if (!current || !slot) return [];
     const declaration = slot.renderer === "dom" ? `#${current.projectGeneration}#${current.revision}` : "";
     const epoch = generation();
-    return [{ slot, generation: epoch, key: `${slot.key}#${slot.renderer}#${epoch}${declaration}` }];
+    const dashboard = slot.key === OVERVIEW ? `#${dashboardHomeEpoch()}` : "";
+    return [{ slot, generation: epoch, key: `${slot.key}#${slot.renderer}#${epoch}${declaration}${dashboard}` }];
   });
 
   effect(() => {
@@ -954,9 +968,11 @@ export function Shell() {
   // Nothing until preferences are read, so the first frame has the user's
   // colours and density.
   const sidebarWidth = signal(0);
-  const desktopWorkbench = () => NATIVE_DESKTOP && horizontalSizeClass() !== "compact" && connection().state === "connected";
+  const dashboardSelected = () => !settingsOpen() && view()?.layout.active === OVERVIEW;
+  const wideWorkbench = () => (NATIVE_DESKTOP || dashboardSelected())
+    && horizontalSizeClass() !== "compact" && connection().state === "connected";
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
-  const showWorkbenchSidebar = () => desktopWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
+  const showWorkbenchSidebar = () => wideWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
   effect(() => {
     if (showWorkbenchSidebar() && chatSelected() && runningNeedsRead()) {
       runningNeedsRead.set(false);
@@ -983,7 +999,7 @@ export function Shell() {
   };
   if (platform.os !== "web" && host.available()) {
     effect(() => {
-      const width = prefs() && !readerMode() && (!desktopWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
+      const width = prefs() && !readerMode() && (!wideWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
       const dark = colorScheme() === "dark";
       const colors = windowTopColors(prefs()?.theme, dark);
       void host.call("aleph.windowTop", { sidebarWidth: width, dark, colors }).catch(() => {});
@@ -1008,8 +1024,12 @@ export function Shell() {
               runningSessions={runningSessions()} connected={connection().state === "connected"}
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
-                <If when={activeModuleSidebar()} else={<SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />}>
+                <If when={activeModuleSidebar()} else={
+                  <If when={!dashboardSelected()}>
+                    <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
+                      density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
+                  </If>
+                }>
                   {(content) => content().render()}
                 </If>
               }>
@@ -1018,12 +1038,13 @@ export function Shell() {
               </If>
             </ChatSidebar>
           </If>
-          <If when={!readerMode() && !desktopWorkbench()}>
+          <If when={!readerMode() && !wideWorkbench()}>
             <Sidebar
               view={view}
               connection={connection}
               settingsOpen={settingsOpen}
               compact={() => horizontalSizeClass() === "compact"}
+              hideModules={dashboardSelected}
               density={() => current().density}
               chinese={chinese}
               onOpen={openModule}
@@ -1077,7 +1098,7 @@ export function Shell() {
                           }}
                           createRoomSdk={(room) => createSdk("aleph:chat", item().generation, access, room)}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
-                          setSidebarContent={NATIVE_DESKTOP ? setSidebarContent : undefined}
+                          setSidebarContent={NATIVE_DESKTOP || item().slot.key === OVERVIEW ? setSidebarContent : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")}
                           localRestart={localRestart} reconnect={reconnect} disconnect={disconnect}
                           conversationKey={() => rememberedChatKey()} clearConversationKey={() => access.rememberChat(null)}
@@ -1157,7 +1178,7 @@ export function Shell() {
                 {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
-                  back={desktopWorkbench() ? undefined : () => showPhoneOverlay("more", true)}
+                  back={wideWorkbench() ? undefined : () => showPhoneOverlay("more", true)}
                   close={() => showPhoneOverlay(null)} />}
               </Each>
             )}
