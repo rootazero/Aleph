@@ -80,6 +80,8 @@ function sameSchedule(first: Schedule | null, second: Schedule | null): boolean 
 export function ScheduledJobEditor(props: {
   sdk: PanelSdk;
   job: Job | null;
+  // An agent handed over by a landing intent; it is never trusted without Core verification.
+  initialAgentId?: string;
   readJobs: () => Promise<Job[]>;
   onCancel: (reload: boolean) => void;
   onRefused: () => void;
@@ -88,7 +90,8 @@ export function ScheduledJobEditor(props: {
   const { job, sdk } = props;
   const schedule = job?.schedule_kind;
   const name = signal(job?.name ?? "");
-  const agentId = signal(job?.agent_id ?? "main");
+  const initialAgent = props.initialAgentId?.trim() ?? "";
+  const agentId = signal(initialAgent ? "" : (job?.agent_id ?? "main"));
   const prompt = signal(job?.prompt ?? "");
   const enabled = signal(job?.enabled ?? false);
   const sessionTarget = signal(job?.session_target ?? "isolated");
@@ -112,9 +115,27 @@ export function ScheduledJobEditor(props: {
   const saving = signal(false);
   const uncertain = signal(false);
   const error = signal<string | null>(null);
+  const verifying = signal(initialAgent !== "");
   const locked = () => saving() || uncertain();
   let alive = true;
   cleanup(() => { alive = false; });
+
+  if (initialAgent) {
+    void (async () => {
+      try {
+        const roster = await sdk.invoke("agents.list") as { agents?: { id?: unknown }[] } | null;
+        if (!alive || !sdk.active()) return;
+        const known = Array.isArray(roster?.agents) && roster.agents.some((agent) => agent?.id === initialAgent);
+        if (known) agentId.set(initialAgent);
+        else error.set(`Agent ${initialAgent} is no longer in the Core roster. Enter an Agent ID.`);
+      } catch {
+        if (!alive || !sdk.active()) return;
+        error.set(`Agent ${initialAgent} could not be verified. Enter an Agent ID.`);
+      } finally {
+        if (alive && sdk.active()) verifying.set(false);
+      }
+    })();
+  }
 
   function updateSchedule(change: () => void) {
     change();
@@ -174,7 +195,7 @@ export function ScheduledJobEditor(props: {
   }
 
   async function save() {
-    if (locked() || !sdk.active()) return;
+    if (locked() || verifying() || !sdk.active()) return;
     error.set(null);
     const fields: Fields = {};
     try {
@@ -244,7 +265,7 @@ export function ScheduledJobEditor(props: {
         <Text class="text-foreground">Job name</Text>
         <Input accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
         <Text class="text-foreground">Agent ID</Text>
-        <Input accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked()} />
+        <Input accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <Text class="text-foreground">Prompt</Text>
         <Input accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
         <Text class="text-foreground">Schedule</Text>
@@ -316,7 +337,7 @@ export function ScheduledJobEditor(props: {
         <If when={error()}><Text class="text-destructive">{error()}</Text></If>
         <View class="flex-row flex-wrap gap-2">
           <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>Return to scheduled jobs</Text></Button>
-          <Button onPress={() => void save()} disabled={locked()}><Text>{job ? "Save job changes" : "Create scheduled job"}</Text></Button>
+          <Button onPress={() => void save()} disabled={locked() || verifying()}><Text>{job ? "Save job changes" : "Create scheduled job"}</Text></Button>
         </View>
       </View>
     </Scroll>

@@ -2,6 +2,7 @@
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
 // already connected.
 import { expect, open, type OpenOptions, test } from "nsh/test";
+import { createAgentSettingsState } from "./modules/AgentSettings";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 
 const ENDPOINT = "https://aleph.test";
@@ -43,7 +44,7 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
-  constructor(readonly message: string) {}
+  constructor(readonly message: string, readonly code = -32000) {}
 }
 
 function gateway(answers: Answers = {}) {
@@ -69,7 +70,7 @@ function gateway(answers: Answers = {}) {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       const result = await answer(call.params);
-      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      if (result instanceof FixtureRefusal) return { error: { code: result.code, message: result.message } };
       return { result };
     },
   };
@@ -4612,15 +4613,616 @@ test("Agent directory filters authorized channel bindings and keeps the roster o
   await app.waitFor("label:Open agent Release reviewer");
   expect(app.shows("Standalone")).toBe(false);
   expect(app.shows("release-channel")).toBe(false);
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:Agent channels");
+  await app.waitFor("This Agent page requires administrator permission.");
+  expect(app.accessibility("label:Agent channels")?.selected).toBe(true);
+  await app.press("label:Refresh agents");
+  await app.waitFor("This Agent page requires administrator permission.");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  expect(app.accessibility("label:Agent channels")?.selected).toBe(true);
+});
+
+test("Agent directory keeps selection across resize and updates default controls", async () => {
+  let roster = [
+    { id: "main", name: "Main Agent", is_default: true },
+    { id: "quality", name: "Release reviewer", is_default: false },
+  ];
+  let savedName = "";
+  const app = await openPanel({ width: 1200, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name: savedName || roster.find((row) => row.id === (params as { id: string }).id)?.name, model: "review-model" }, file_count: 0 }),
+    "agents.update": (params) => { savedName = (params as { patch: { name: string } }).patch.name; roster = roster.map((row) => row.id === "quality" ? { ...row, name: savedName } : row); return { success: true }; },
+    "agents.bindings": () => ({ bindings: {} }),
+    "agents.teams": () => ({ teams: [] }),
+    "agents.set_default": (params) => {
+      roster = roster.map((agent) => ({ ...agent, is_default: agent.id === (params as { id: string }).id }));
+      return { success: true };
+    },
+    "agents.create": (params) => {
+      const id = (params as { id: string }).id;
+      roster = [...roster, { id, name: id, is_default: false }];
+      return { success: true, id };
+    },
+    "agents.delete": (params) => {
+      roster = roster.filter((agent) => agent.id !== (params as { id: string }).id);
+      return { success: true };
+    },
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("Workspace files · 0");
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Workspace files · 0");
+  await app.waitFor("review-model");
+  expect(app.shows("label:Open agent Main Agent")).toBe(true);
+  const directory = app.layout("label:Agent directory")!;
+  const detail = app.layout("id:agent-detail-pane")!;
+  expect(directory.width).toBe(288);
+  await app.press("label:Agent overview");
+  await app.type("label:Agent name", " Updated");
+  await app.press("Save Agent settings");
+  await app.waitFor("Release reviewer Updated");
+  await app.press("label:Agent teams");
+  await app.waitFor("No team memberships");
+  await app.setViewport(390, 844);
+  await app.waitFor("All agents");
+  expect(app.shows("label:Agent directory")).toBe(false);
+  expect(app.shows("No team memberships")).toBe(true);
+  await app.press("All agents");
+  await app.waitFor("label:Open agent Release reviewer Updated");
+  await app.setViewport(1200, 844);
+  await app.waitFor("No team memberships");
+  expect(app.accessibility("label:Open agent Release reviewer Updated")?.selected).toBe(true);
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer Updated as default");
+  await app.waitFor("label:Change default agent");
+  expect(app.shows("Delete Agent")).toBe(false);
+  expect(app.accessibility("label:Open agent Release reviewer Updated")?.selected).toBe(true);
+  expect(app.shows("No team memberships")).toBe(true);
+  await app.press("label:Open agent Main Agent");
+  await app.waitFor("Workspace files · 0");
+  await app.press("New Agent");
+  for (const archetype of ["assistant", "expert", "companion", "maker"]) expect(app.shows(archetype)).toBe(true);
+  await app.type("label:New Agent ID", "created");
+  await app.press("Create Agent");
+  await app.waitFor("label:Open agent created");
+  expect(app.accessibility("label:Open agent created")?.selected).toBe(true);
+  await app.press("Delete Agent");
+  await app.press("Confirm deletion");
+  await app.waitFor("label:Open agent Main Agent");
+  expect(app.shows("label:Open agent created")).toBe(false);
+  expect(rpcParams(app, "agents.set_default")).toEqual([{ id: "quality" }]);
+});
+
+test("Agent directory rejects late details and unverified management receipts", async () => {
+  let finishDetail!: (value: unknown) => void;
+  const lateDetail = new Promise((resolve) => { finishDetail = resolve; });
+  const roster = [
+    { id: "main", name: "Main Agent", is_default: true },
+    { id: "quality", name: "Release reviewer", is_default: false },
+  ];
+  const app = await openPanel({ width: 1200, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.bindings": () => ({ bindings: {} }),
+    "agents.get": (params) => (params as { id: string }).id === "quality" ? lateDetail
+      : { definition: { id: "main" }, file_count: 0 },
+    "agents.delete": () => ({ success: true }),
+    "agents.set_default": () => ({ success: true }),
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("Workspace files · 0");
+  expect(app.shows("Delete Agent")).toBe(false);
+  const pendingSelection = app.press("label:Open agent Release reviewer");
+  await app.waitUntil(() => rpcParams(app, "agents.get").some((params) => params.id === "quality"));
+  expect(app.shows("Loading agent details…")).toBe(true);
+  const mainSelection = app.press("label:Open agent Main Agent");
+  await app.waitFor("Workspace files · 0");
+  finishDetail({ definition: { id: "quality", name: "Stale detail" }, file_count: 99 });
+  await Promise.all([pendingSelection, mainSelection]);
+  await app.setViewport(1200, 845);
+  expect(app.shows("Stale detail")).toBe(false);
+  expect(app.shows("Workspace files · 99")).toBe(false);
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer as default");
+  await app.waitFor("Default update unconfirmed. Refresh the directory before retrying.");
+  expect(app.shows("Delete Agent")).toBe(false);
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Workspace files · 99");
+  await app.press("Delete Agent");
+  await app.press("Confirm deletion");
+  await app.waitFor("Could not confirm the Agent change. Refresh the directory before retrying.");
+  expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+  expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+});
+
+function agentReconciliationFixture(overrides: Answers = {}, width = 1200) {
+  let roster = [
+    { id: "main", name: "Main Agent", is_default: true },
+    { id: "quality", name: "Release reviewer", is_default: false },
+  ];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.bindings": () => ({ bindings: {} }),
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id }, file_count: 0 }),
+    "agents.teams": () => ({ teams: [] }),
+    ...overrides,
+  });
+  return { open: async () => {
+    const app = await openPanel({ width, host: { handlers } });
+    await app.waitFor("label:Open Agents");
+    await app.press("label:Open Agents");
+    await app.waitFor("label:Open agent Release reviewer");
+    return app;
+  }, rows: () => roster, setRows: (next: typeof roster) => { roster = next; } };
+}
+
+test("Agent directory serializes writes through acknowledged roster reconciliation", async () => {
+  let release!: (value: unknown) => void;
+  let hold = false;
+  const held = new Promise((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => hold ? held : { agents: fixture.rows() },
+    "agents.create": () => {
+      fixture.setRows([...fixture.rows(), { id: "created", name: "created", is_default: false }]);
+      hold = true;
+      return { success: true, id: "created" };
+    },
+    "agents.delete": () => {
+      fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("New Agent");
+  await app.type("label:New Agent ID", "created");
+  const creation = app.press("Create Agent");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    expect(app.enabled("Delete Agent")).toBe(false);
+    expect(app.enabled("Save Agent settings")).toBe(false);
+    expect(app.enabled("label:Change default agent")).toBe(false);
+    const selection = app.press("label:Open agent Main Agent");
+    await app.waitUntil(() => app.shows("main") && app.accessibility("label:Open agent Main Agent")?.selected === true);
+    const page = app.press("label:Agent teams");
+    await app.waitFor("No team memberships");
+    hold = false;
+    release({ agents: fixture.rows() });
+    await Promise.all([creation, selection, page]);
+    expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+  } finally {
+    hold = false;
+    release({ agents: fixture.rows() });
+    await creation;
+  }
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  await app.press("Confirm deletion");
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  expect(rpcCalls(app, "agents.delete")).toBe(1);
+});
+
+test("Agent directory reconciles acknowledged delete after detail unmount and preserves newer page", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.delete": async () => {
+      await held;
+      fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  const deletion = app.press("Confirm deletion");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
+    const navigation = app.press("label:Open agent Main Agent");
+    await app.waitUntil(() => app.shows("main") && app.accessibility("label:Open agent Main Agent")?.selected === true);
+    const page = app.press("label:Agent teams");
+    await app.waitFor("No team memberships");
+    release();
+    await Promise.all([navigation, page, deletion]);
+    await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+    expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+    expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+  } finally { release(); await deletion; }
+});
+
+test("Agent directory reconciles default acknowledgement after manual refresh", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.set_default": async () => {
+      await held;
+      fixture.setRows(fixture.rows().map((row) => ({ ...row, is_default: row.id === "quality" })));
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:Agent teams");
+  await app.waitFor("No team memberships");
+  await app.press("label:Change default agent");
+  const change = app.press("label:Set Release reviewer as default");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.set_default") === 1);
+    let refresh: Promise<void> | undefined;
+    if (app.enabled("label:Refresh agents")) {
+      refresh = app.press("label:Refresh agents");
+      await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    }
+    release();
+    await Promise.all([change, refresh]);
+    await app.waitFor("Delete Agent", { state: "gone" });
+    expect(app.shows("Delete Agent")).toBe(false);
+    expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+    expect(rpcCalls(app, "agents.list")).toBeGreaterThanOrEqual(2);
+  } finally { release(); await change; }
+});
+
+test("Agent directory selects visible wide fallback and disables empty default picker", async () => {
+  const fixture = agentReconciliationFixture({}, 390);
+  const app = await fixture.open();
+  expect(app.shows("id:agent-detail-pane")).toBe(false);
+  await app.setViewport(1200, 844);
+  await app.waitFor("Workspace files · 0");
+  expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+  await app.press("label:Open agent Release reviewer");
+  await app.press("label:Agent teams");
+  await app.waitFor("No team memberships");
+  await app.press("label:Refresh agents");
+  expect(app.accessibility("label:Agent teams")?.selected).toBe(true);
+  fixture.setRows(fixture.rows().filter((row) => row.id === "main"));
+  await app.press("label:Refresh agents");
+  await app.waitFor("Workspace files · 0");
+  expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+  fixture.setRows([]);
+  await app.press("label:Refresh agents");
+  await app.waitFor("No agents");
+  expect(app.shows("id:agent-detail-pane")).toBe(false);
+  expect(app.enabled("label:Change default agent")).toBe(false);
+});
+
+test("Agent directory retires a manual read admitted before a write", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let reads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => ++reads === 2 ? held : { agents: fixture.rows() },
+    "agents.create": () => {
+      fixture.setRows([...fixture.rows(), { id: "created", name: "created", is_default: false }]);
+      return { success: true, id: "created" };
+    },
+  });
+  const app = await fixture.open();
+  const oldRows = fixture.rows();
+  const refresh = app.press("label:Refresh agents");
+  try {
+    await app.waitUntil(() => reads === 2);
+    const opening = app.press("New Agent");
+    await app.waitFor("label:New Agent ID");
+    const typing = app.type("label:New Agent ID", "created");
+    await app.waitUntil(() => app.value("label:New Agent ID") === "created");
+    const creation = app.press("Create Agent");
+    await app.waitFor("label:Open agent created");
+    release({ agents: oldRows });
+    await Promise.all([refresh, opening, typing, creation]);
+    expect(app.shows("label:Open agent created")).toBe(true);
+    expect(app.accessibility("label:Open agent created")?.selected).toBe(true);
+  } finally { release({ agents: oldRows }); await refresh; }
+});
+
+test("Agent directory finishes compact delete after Back unmounts its form", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.delete": async () => {
+      await held;
+      fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+      return { success: true };
+    },
+  }, 390);
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  const deletion = app.press("Confirm deletion");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
+    const back = app.press("All agents");
+    await app.waitFor("label:Open agent Main Agent");
+    release();
+    await Promise.all([deletion, back]);
+    await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+    expect(app.shows("id:agent-detail-pane")).toBe(false);
+  } finally { release(); await deletion; }
+});
+
+test("Agent directory never reconciles a write from a withdrawn SDK", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.delete": async () => { await held; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Delete Agent");
+  const deletion = app.press("Confirm deletion");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.delete") === 1);
+    const withdrawal = app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await app.waitFor("Disconnected from Aleph");
+    const before = rpcCalls(app, "agents.list");
+    release();
+    await Promise.all([deletion, withdrawal]);
+    expect(rpcCalls(app, "agents.list")).toBe(before);
+    expect(app.shows("Could not confirm the Agent change. Refresh the directory before retrying.")).toBe(false);
+  } finally { release(); await deletion; }
+});
+
+for (const operation of ["rename", "create", "delete", "default"] as const) {
+  for (const readFailure of [false, true]) test(`Agent directory preserves verified state on ${operation} ${readFailure ? "read failure" : "postcondition mismatch"}`, async () => {
+    let acknowledged = false;
+    const fixture = agentReconciliationFixture({
+      "agents.list": () => acknowledged ? readFailure ? null : { agents: [
+        { id: "main", name: "Unverified main", is_default: true },
+        { id: "quality", name: "Unverified other name", is_default: false },
+      ] } : { agents: fixture.rows() },
+      "agents.update": () => { acknowledged = true; return { success: true }; },
+      "agents.create": () => { acknowledged = true; return { success: true, id: "created" }; },
+      "agents.delete": () => { acknowledged = true; return { success: true }; },
+      "agents.set_default": () => { acknowledged = true; return { success: true }; },
+    });
+    const app = await fixture.open();
+    await app.press("label:Open agent Release reviewer");
+    if (operation === "rename") {
+      await app.press("label:Agent overview");
+      await app.type("label:Agent name", " revised");
+      await app.press("Save Agent settings");
+    } else if (operation === "create") {
+      await app.press("New Agent");
+      await app.type("label:New Agent ID", "created");
+      await app.press("Create Agent");
+    } else if (operation === "delete") {
+      await app.press("Delete Agent");
+      await app.press("Confirm deletion");
+    } else {
+      await app.press("label:Change default agent");
+      await app.press("label:Set Release reviewer as default");
+    }
+    await app.waitFor(operation === "rename" ? "Agent settings saved. Could not confirm the current values." : operation === "default" ? "Default update unconfirmed. Refresh the directory before retrying."
+      : "Could not confirm the Agent change. Refresh the directory before retrying.");
+    expect(app.shows("label:Open agent Main Agent")).toBe(true);
+    expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+    expect(app.shows("label:Open agent Unverified other name")).toBe(false);
+    expect(app.accessibility("label:Open agent Release reviewer")?.selected).toBe(true);
+    expect(app.shows("Delete Agent")).toBe(true);
+  });
+}
+
+for (const filter of ["Channel", "All", "Denied"] as const) test(`Agent directory waits for matching bindings only for ${filter} fallback`, async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let bindingReads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.bindings": () => ++bindingReads === 1
+      ? { bindings: { quality: ["quality-channel"], other: ["other-channel"] } } : held,
+  });
+  fixture.setRows([...fixture.rows(), { id: "other", name: "Other Agent", is_default: false }]);
+  const app = await fixture.open();
+  await app.waitFor("quality-channel");
+  await app.press("label:Open agent Release reviewer");
+  if (filter !== "All") await app.press("Channel");
+  fixture.setRows(fixture.rows().filter((row) => row.id !== "quality"));
+  const readsBefore = rpcParams(app, "agents.get").filter((params) => params.id === "main").length;
+  const refreshing = app.press("label:Refresh agents");
+  try {
+    await app.waitUntil(() => bindingReads === 2 && rpcCalls(app, "agents.list") === 2);
+    await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+    if (filter !== "All") {
+      expect(rpcParams(app, "agents.get").filter((params) => params.id === "main")).toHaveLength(readsBefore);
+    } else {
+      await app.waitFor("Workspace files · 0");
+      expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    }
+    release(filter === "Denied" ? new FixtureRefusal("Permission denied") : { bindings: { other: ["other-channel"] } });
+    await refreshing;
+    await app.waitFor("Workspace files · 0");
+    await app.waitUntil(() => app.accessibility(`label:Open agent ${filter === "Channel" ? "Other Agent" : "Main Agent"}`)?.selected === true);
+    if (filter === "Channel") {
+      expect(app.shows("label:Open agent Main Agent")).toBe(false);
+      await app.press("All");
+      expect(app.accessibility("label:Open agent Other Agent")?.selected).toBe(true);
+    } else if (filter === "Denied") expect(app.shows("Channel")).toBe(false);
+  } finally { release({ bindings: { other: ["other-channel"] } }); await refreshing; }
+});
+
+test("Agent directory pending create preserves later settings navigation", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let reads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => ++reads === 2 ? held : { agents: fixture.rows() },
+    "agents.create": () => {
+      fixture.setRows([...fixture.rows(), { id: "created", name: "created", is_default: false }]);
+      return { success: true, id: "created" };
+    },
+  });
+  const app = await fixture.open();
+  await app.waitFor("Save Agent settings");
+  await app.press("New Agent");
+  await app.type("label:New Agent ID", "created");
+  const creation = app.press("Create Agent");
+  try {
+    await app.waitUntil(() => reads === 2);
+    const settings = app.press("label:Agent overview");
+    await app.waitFor("Save Agent settings");
+    const drafting = app.type("label:Agent description", "Main draft");
+    await app.waitUntil(() => app.value("label:Agent description") === "Main draft");
+    expect(app.enabled("Save Agent settings")).toBe(false);
+    release({ agents: fixture.rows() });
+    await Promise.all([creation, settings, drafting]);
+    await app.waitFor("label:Open agent created");
+    expect(app.accessibility("label:Open agent Main Agent")?.selected).toBe(true);
+    expect(app.shows("Save Agent settings")).toBe(true);
+    expect(app.value("label:Agent description")).toBe("Main draft");
+    expect(app.enabled("Save Agent settings")).toBe(true);
+  } finally { release({ agents: fixture.rows() }); await creation; }
+});
+
+test("Agent workflow links scope Sessions and consume Dashboard landing", async () => {
+  const sessionQueries: unknown[] = [];
+  const historyKeys: string[] = [];
+  let roster = [{ id: "quality", name: "Release reviewer" }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+    "agents.list": () => ({ agents: roster }),
+    "agents.get": (params) => ({
+      definition: { id: (params as { id: string }).id, name: "Release reviewer" }, file_count: 0,
+    }),
+    "sessions.list": (params) => {
+      sessionQueries.push(params);
+      return { sessions: [{ key: "s-1", label: "Release notes", message_count: 3 }], count: 1 };
+    },
+    "chat.history": (params) => {
+      const key = (params as { session_key?: string }).session_key ?? "";
+      historyKeys.push(key);
+      return { session_key: key, messages: [] };
+    },
+    "cron.list": () => ({ jobs: [] }),
+  });
+  const scoped = () => sessionQueries.some(
+    (params) => (params as { agent_id?: string } | undefined)?.agent_id === "quality",
+  );
+  const scopedSince = (from: number) => sessionQueries.slice(from).some(
+    (params) => (params as { agent_id?: string } | undefined)?.agent_id === "quality",
+  );
+  async function openReviewer(app: Awaited<ReturnType<typeof openPanel>>) {
+    // A wide screen that already shows Chat reaches the modules through the tools menu.
+    if (app.shows("label:Open Agents")) await app.press("label:Open Agents");
+    else {
+      await app.press("label:Chat tools and pages");
+      await app.press("label:More: Agents");
+    }
+    await app.press("label:Open agent Release reviewer");
+  }
+
+  // A compact screen hands the filter to the standalone Sessions workspace.
+  const compact = await openPanel({ width: 390, host: { handlers } });
+  await openReviewer(compact);
+  await compact.press("Agent sessions");
+  await compact.waitFor("Sessions");
+  expect(scoped()).toBe(true);
+
+  // A wide screen keeps the open Chat conversation, its composer and filters its session list.
+  const wide = await openPanel({ width: 1320, host: { handlers } });
+  await wide.press("label:Open Sessions");
+  await wide.press("label:Open chat Release notes");
+  await wide.waitFor("label:Open chat Release notes");
+  await wide.waitFor("label:Message");
+  await wide.type("label:Message", "Unsent release note");
+  wide.onPick(() => [{ name: "session-draft.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await wide.press("label:Attach files");
+  await wide.waitFor("session-draft.txt");
+  const historyBefore = historyKeys.length;
+  const queriesBeforeWide = sessionQueries.length;
+  await openReviewer(wide);
+  await wide.press("Agent sessions");
+  await wide.waitFor("label:Open chat Release notes");
+  // Only the RPCs issued after the wide click may satisfy the scoped assertion.
+  expect(scopedSince(queriesBeforeWide)).toBe(true);
+  expect(historyKeys.slice(historyBefore).every((key) => key === "s-1")).toBe(true);
+  expect(historyKeys.slice(historyBefore).length).toBeGreaterThan(0);
+  // The composer survives the Chat -> Agents -> Chat round trip.
+  expect(wide.value("label:Message")).toBe("Unsent release note");
+  expect(wide.shows("session-draft.txt")).toBe(true);
+  await wide.press("label:Start new conversation");
+  expect(wide.shows("session-draft.txt")).toBe(false);
+  expect(wide.value("label:Message")).toBe("");
+
+  // The Cron action lands in the new editor with the verified Agent ID from the landing intent.
+  const native = await openPanel({ host: { handlers } });
+  await openReviewer(native);
+  await native.press("Agent scheduled jobs");
+  await native.waitFor("label:Scheduled job Agent ID");
+  expect(native.value("label:Scheduled job Agent ID")).toBe("quality");
+  expect(rpcCalls(native, "agents.list")).toBeGreaterThan(1);
+  await native.press("Return to scheduled jobs");
+  // A Cron subtab switch remounts the list; the landing agent is already consumed.
+  await native.press("Session wakeups");
+  await native.press("Cron");
+  await native.waitFor("New scheduled job");
+  await native.press("New scheduled job");
+  await native.waitFor("label:Scheduled job Agent ID");
+  expect(native.value("label:Scheduled job Agent ID")).toBe("main");
+
+  // A removed agent is never prefilled; the field stays blank with an explanation.
+  const removed = await openPanel({ host: { handlers } });
+  await openReviewer(removed);
+  roster = [];
+  await removed.press("Agent scheduled jobs");
+  await removed.waitFor("label:Scheduled job Agent ID");
+  expect(removed.value("label:Scheduled job Agent ID")).toBe("");
+  expect(removed.texts().some((text) => text.includes("no longer in the Core roster"))).toBe(true);
+
+  // A plain Dashboard revisit opens Overview without the previous landing.
+  await removed.press("label:Open Agents");
+  await removed.press("label:Open Overview");
+  await removed.waitFor("Open runtimes");
+  expect(removed.shows("New scheduled job")).toBe(false);
+
+  // The Trace action lands on the agent context while a Web route stays non-null:
+  // Agents is entered through a route change, so the route is never cleared first.
+  // The Trace scenario needs the agent back in the Core roster.
+  roster = [{ id: "quality", name: "Release reviewer" }];
+  const webHandlers = {
+    ...handlers,
+    "aleph.initialRoute": () => ({ section: "overview" }),
+  };
+  const web = await openPanel({ platform: "web", width: 1320, host: { handlers: webHandlers } });
+  await web.host.send("aleph.route.changed", { module: "aleph:agents" });
+  await web.waitFor("label:Open agent Release reviewer");
+  await web.press("label:Open agent Release reviewer");
+  await web.press("Agent trace");
+  await web.waitFor("Live trace shows every agent event visible to this connection.");
+  expect(web.shows("Agent · quality")).toBe(true);
+  expect(web.shows("label:Trace task ID")).toBe(true);
+  // A browser history change to Jobs is an exit: the agent must not reach Cron.
+  await web.host.send("aleph.route.changed", { section: "jobs" });
+  await web.waitFor("New scheduled job");
+  await web.press("New scheduled job");
+  await web.waitFor("label:Scheduled job Agent ID");
+  expect(web.value("label:Scheduled job Agent ID")).toBe("main");
 });
 
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
+  let reviewName = "Release reviewer";
   let created: { id: string; name: string; is_default: boolean } | null = null;
   let fileContent = "Synthetic persona file";
   let skillBlacklist = ["unlisted-skill"];
-  const app = await openPanel({ host: { handlers: gateway({
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([{
       ...NEBULA_TAB,
       descriptor: {
@@ -4631,7 +5233,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
       },
     }]),
     "agents.list": () => available ? { agents: [
-      { id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: !created?.is_default },
+      { id: "review", name: reviewName, description: "Checks release notes", model: null, is_default: !created?.is_default },
       ...(created ? [created] : []),
     ] } : null,
     "agents.create": (params) => {
@@ -4645,13 +5247,14 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
     },
     "agents.delete": () => { created = null; return { success: true }; },
     "agents.get": (params) => detailAvailable ? {
-      definition: { id: (params as { id: string }).id, model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
+      definition: { id: (params as { id: string }).id, name: (params as { id: string }).id === "review" ? reviewName : created?.name, model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
       file_count: 3,
     } : null,
     "agents.update": (params) => {
       const { patch } = params as { patch: { skills_blacklist?: string[]; name?: string } };
       if (patch.skills_blacklist) skillBlacklist = patch.skills_blacklist;
-      if (patch.name && created) created = { ...created, name: patch.name };
+      if (patch.name && (params as { id: string }).id === "review") reviewName = patch.name;
+      else if (patch.name && created) created = { ...created, name: patch.name };
       return { success: true };
     },
     "skills.status": () => ({ skills: [], catalog: "dormant" }),
@@ -4673,8 +5276,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.waitFor("Agent details are unavailable.");
   detailAvailable = true;
   await app.press("Retry details");
-  await app.waitFor("Model · provider / review-model");
-  expect(rpcParams(app, "agents.get")).toEqual([{ id: "review" }, { id: "review" }]);
+  await app.waitFor("provider / review-model");
   await app.press("label:Agent workspace files");
   await app.waitFor("label:Open file SOUL.md");
   await app.press("label:Open file SOUL.md");
@@ -4691,8 +5293,9 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   }]);
   expect(rpcParams(app, "agents.files.get")).toHaveLength(2);
   await app.press("label:Agent overview");
-  await app.waitFor("Model · provider / review-model");
-  expect(app.texts()).not.toContain("Synthetic persona file revised");
+  await app.type("label:Agent name", " Updated");
+  await app.press("Save Agent settings");
+  await app.waitFor("Release reviewer Updated");
   await app.press("label:Agent channels");
   await app.waitFor("release-channel");
   expect(app.texts()).not.toContain("another-channel");
@@ -4714,7 +5317,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("Save skills");
   await app.waitFor("Agent skill configuration saved.");
   await app.waitFor("label:Allow Release check");
-  expect(rpcParams(app, "agents.update")).toEqual([{
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { name: "Release reviewer Updated" } }, {
     id: "review", patch: { skills_blacklist: ["unlisted-skill", "release-check"] },
   }]);
   await app.press("All agents");
@@ -4722,25 +5325,23 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.type("label:New Agent ID", "qa-created");
   await app.type("label:Agent name", "QA agent");
   await app.press("Create Agent");
-  await app.waitFor("label:Open agent QA agent");
-  await app.press("label:Open agent QA agent");
-  await app.press("Rename Agent");
+  await app.waitFor("Save Agent settings");
   await app.type("label:Agent name", " revised");
-  await app.press("Save Agent");
+  await app.press("Save Agent settings");
+  await app.waitFor("QA agent revised");
+  await app.press("All agents");
+  await app.press("label:Change default agent");
+  await app.press("label:Set QA agent revised as default");
   await app.waitFor("label:Open agent QA agent revised");
-  await app.press("label:Open agent QA agent revised");
-  await app.press("Set default");
-  await app.press("Save Agent");
-  await app.waitFor("label:Open agent Release reviewer");
-  await app.press("label:Open agent Release reviewer");
-  await app.press("Set default");
-  await app.press("Save Agent");
-  await app.waitFor("label:Open agent QA agent revised");
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer Updated as default");
+  await app.waitFor("label:Open agent Release reviewer Updated");
   await app.press("label:Open agent QA agent revised");
   await app.press("Delete Agent");
   expect(rpcParams(app, "agents.delete")).toEqual([]);
   await app.press("Confirm deletion");
-  await app.waitFor("label:Open agent Release reviewer");
+  if (app.shows("All agents")) await app.press("All agents");
+  await app.waitFor("label:Open agent Release reviewer Updated");
   expect(app.texts()).not.toContain("QA agent revised");
   expect(rpcParams(app, "agents.delete")).toEqual([{ id: "qa-created" }]);
   expect(rpcParams(app, "agents.create")).toEqual([{ id: "qa-created", name: "QA agent", archetype: "assistant" }]);
@@ -4750,12 +5351,454 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   expect(app.texts()).not.toContain("Release reviewer");
   available = true;
   await app.press("label:Refresh agents");
-  await app.waitFor("Release reviewer");
-  expect(rpcCalls(app, "agents.list")).toBe(8);
+  await app.waitFor("Release reviewer Updated");
+  expect(rpcCalls(app, "agents.list")).toBe(7);
+});
+
+test("Agent detail pages reuse workspace options and leave Files with only the selected detail read", async () => {
+  const fixture = agentReconciliationFixture({
+    "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
+    "users.list": () => ({ users: [] }),
+    "agents.files.list": () => ({ files: [] }),
+  });
+  const app = await fixture.open();
+  await app.waitFor("label:Fixture / model");
+  for (const tab of ["Agent overview", "Agent workspace files", "Agent skills", "Agent channels", "Agent teams"]) {
+    expect(app.shows(`label:${tab}`)).toBe(true);
+  }
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("label:Fixture / model");
+  const texts = app.texts();
+  expect(texts.slice(texts.indexOf("Delete Agent") + 1, texts.indexOf("Agent sessions"))).toEqual(["Overview", "Files", "Skills", "Channels", "Teams"]);
+  await app.press("label:Agent workspace files");
+  await app.waitFor("Create HEARTBEAT.md");
+  const before = ["agents.get", "providers.catalog", "users.list", "agents.files.list", "agents.files.get"]
+    .map((method) => rpcCalls(app, method));
+  await app.press("label:Open agent Main Agent");
+  await app.waitFor("label:Fixture / model");
+  expect(["agents.get", "providers.catalog", "users.list", "agents.files.list", "agents.files.get"]
+    .map((method, index) => rpcCalls(app, method) - before[index])).toEqual([1, 0, 0, 0, 0]);
+  expect(rpcParams(app, "agents.get").slice(-1)).toEqual([{ id: "main" }]);
+});
+
+test("Agent detail pages cold opens defer options until the selected detail is loaded", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => (params as { id: string }).id === "quality" ? held
+      : { definition: { id: "main", name: "Current main" }, file_count: 0 },
+    "providers.catalog": () => ({ items: [] }),
+    "users.list": () => ({ users: [] }),
+  }, 390);
+  const app = await fixture.open();
+  expect(rpcCalls(app, "providers.catalog")).toBe(0);
+  const selection = app.press("label:Open agent Release reviewer");
+  try {
+    await app.waitUntil(() => rpcParams(app, "agents.get").some((params) => params.id === "quality"));
+    expect(rpcCalls(app, "providers.catalog")).toBe(0);
+    release({ definition: { id: "quality", name: "Loaded quality" }, file_count: 0 });
+    await selection;
+    await app.waitFor("Loaded quality");
+    expect(rpcCalls(app, "providers.catalog")).toBe(1);
+    expect(rpcCalls(app, "users.list")).toBe(1);
+  } finally { release(null); await selection; }
+});
+
+test("Agent settings confirms an acknowledged write after leaving Overview without a second update", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let name = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name }, file_count: 0 }),
+    "agents.update": async (params) => {
+      await held;
+      name = (params as { patch: { name: string } }).patch.name;
+      return { success: true };
+    },
+    "providers.catalog": () => ({ items: [] }),
+    "users.list": () => ({ users: [] }),
+    "agents.files.list": () => ({ files: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " confirmed");
+  const save = app.press("Save Agent settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    const files = app.press("label:Agent workspace files");
+    await app.waitFor("Create HEARTBEAT.md");
+    release();
+    await Promise.all([save, files]);
+    await app.press("label:Agent overview");
+    await app.waitFor("Agent settings saved.");
+    expect(app.value("label:Agent name")).toBe("Release reviewer confirmed");
+    expect(app.shows("label:Open agent Release reviewer confirmed")).toBe(true);
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await save; }
+});
+
+test("Agent settings keeps the workspace lease through origin confirmation after switching Agents", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({
+    "agents.update": async () => { await held; return { success: true }; },
+    "providers.catalog": () => ({ items: [] }),
+    "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", "Retired draft");
+  const save = app.press("Save Agent settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    const selection = app.press("label:Open agent Main Agent");
+    await app.waitUntil(() => app.accessibility("label:Open agent Main Agent")?.selected === true);
+    expect(app.enabled("label:Change default agent")).toBe(false);
+    release();
+    await Promise.all([save, selection]);
+    await app.type("label:Agent name", "New draft");
+    expect(app.enabled("Save Agent settings")).toBe(true);
+    expect(app.shows("Retired draft")).toBe(false);
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await save; }
+});
+
+for (const compact of [false, true]) test(`Agent settings workspace confirms origin after ${compact ? "compact Back" : "Agent switch"} and preserves retry`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let saved = false;
+  let failed = false;
+  let savedName = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      const id = (params as { id: string }).id;
+      if (saved && id === "quality" && !failed) { failed = true; return new FixtureRefusal("read back unavailable"); }
+      return { definition: { id, name: id === "quality" ? saved ? savedName : "Release reviewer" : "Main Agent" }, file_count: 0 };
+    },
+    "agents.update": async (params) => { await held; savedName = (params as { patch: { name: string } }).patch.name; saved = true; return { success: true }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  }, compact ? 390 : 1200);
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " draft");
+  const save = app.press("Save Agent settings");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    const leave = app.press(compact ? "All agents" : "label:Open agent Main Agent");
+    await app.waitFor(compact ? "label:Agent directory" : "Workspace files · 0");
+    const reopen = app.press("label:Open agent Release reviewer");
+    await app.waitFor("label:Agent name");
+    expect(app.enabled("Save Agent settings")).toBe(false);
+    release(); await Promise.all([save, leave, reopen]);
+    await app.waitFor("Agent settings saved. Could not confirm the current values.");
+    await app.waitUntil(() => app.enabled("Retry Agent settings confirmation"));
+    await app.press("Retry Agent settings confirmation");
+    await app.waitFor("Agent settings saved.");
+    if (compact) await app.press("All agents");
+    expect(app.shows("label:Open agent Release reviewer draft")).toBe(true);
+    if (compact) await app.press("label:Open agent Release reviewer draft");
+    expect(app.value("label:Agent name")).toBe("Release reviewer draft");
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await save; }
+});
+
+for (const first of ["retry", "directory"] as const) test(`Agent settings and directory admit only one operation with ${first} first`, async () => {
+  let fail = false;
+  let hold = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let savedName = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.get": async (params) => {
+      if (fail) { fail = false; return new FixtureRefusal("read unavailable"); }
+      if (hold) await held;
+      return { definition: { id: (params as { id: string }).id, name: savedName }, file_count: 0 };
+    },
+    "agents.update": (params) => { savedName = (params as { patch: { name: string } }).patch.name; fail = true; return { success: true }; },
+    "agents.set_default": async () => { await held; fixture.setRows(fixture.rows().map((row) => ({ ...row, is_default: row.id === "quality" }))); return { success: true }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " updated"); await app.press("Save Agent settings");
+  await app.waitFor("Retry Agent settings confirmation");
+  let operation: Promise<void> | undefined;
+  try {
+    if (first === "retry") {
+      hold = true;
+      operation = app.press("Retry Agent settings confirmation");
+      await app.waitUntil(() => rpcCalls(app, "agents.get") >= 4);
+      expect(app.enabled("label:Change default agent")).toBe(false);
+      expect(rpcCalls(app, "agents.set_default")).toBe(0);
+    } else {
+      await app.press("label:Change default agent");
+      operation = app.press("label:Set Release reviewer as default");
+      await app.waitUntil(() => rpcCalls(app, "agents.set_default") === 1);
+      expect(app.enabled("Retry Agent settings confirmation")).toBe(false);
+    }
+    release(); await operation;
+    expect(app.shows("Default update unconfirmed. Refresh the directory before retrying.")).toBe(false);
+    expect(rpcCalls(app, "agents.update")).toBe(1);
+  } finally { release(); await operation; }
+});
+
+test("Agent detail pages recover Files after deterministic four slot admission failure", async () => {
+  // Model Desktop's admission ledger independently of headless host dispatch.
+  // Accepted option/skill slots remain occupied until the fixture releases them.
+  let occupied = 0;
+  let detailHold = false;
+  function slot(value: unknown) { occupied++; expect(occupied <= 4).toBe(true); return value; }
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      const result = { definition: { id: (params as { id: string }).id }, file_count: 0 };
+      return detailHold ? slot(result) : result;
+    },
+    "providers.catalog": () => slot({ items: [] }), "users.list": () => slot({ users: [] }),
+    "skills.status": () => slot({ catalog: "ready", skills: [] }),
+    "agents.files.list": () => occupied >= 4 ? new FixtureRefusal("the ordinary RPC queue is full", -32090) : { files: [{ filename: "SOUL.md", size_bytes: 7 }] },
+  });
+  const app = await fixture.open();
+  await app.waitFor("System default");
+  expect(occupied).toBe(2);
+  detailHold = true;
+  await app.press("label:Agent skills");
+  expect(occupied).toBe(4);
+  await app.press("label:Agent workspace files");
+  await app.waitFor("Retry workspace files");
+  expect(app.shows("Could not list workspace files.")).toBe(true);
+  expect(rpcCalls(app, "agents.files.list")).toBe(1);
+  occupied = 0;
+  await app.press("Retry workspace files");
+  await app.waitFor("label:Open file SOUL.md");
+  expect(rpcCalls(app, "agents.files.list")).toBe(2);
+});
+
+test("Agent settings discards a removed owner's receipt before recreating its ID", async () => {
+  let failRead = false;
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      if (failRead) { failRead = false; return new FixtureRefusal("confirmation unavailable"); }
+      const id = (params as { id: string }).id;
+      return { definition: { id, name: fixture.rows().find((row) => row.id === id)?.name }, file_count: 0 };
+    },
+    "agents.update": () => { failRead = true; return { success: true }; },
+    "agents.delete": () => { fixture.setRows(fixture.rows().filter((row) => row.id !== "quality")); return { success: true }; },
+    "agents.create": () => { fixture.setRows([...fixture.rows(), { id: "quality", name: "Fresh quality", is_default: false }]); return { success: true, id: "quality" }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " stale draft"); await app.press("Save Agent settings");
+  await app.waitFor("Retry Agent settings confirmation");
+  await app.press("Delete Agent"); await app.press("Confirm deletion");
+  await app.waitFor("label:Open agent Release reviewer", { state: "gone" });
+  await app.press("New Agent"); await app.type("label:New Agent ID", "quality"); await app.press("Create Agent");
+  await app.waitFor("label:Open agent Fresh quality");
+  expect(app.value("label:Agent name")).toBe("Fresh quality");
+  expect(app.shows("Retry Agent settings confirmation")).toBe(false);
+});
+
+test("Agent detail pages discard delayed Teams data from a withdrawn connection", async () => {
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  const fixture = agentReconciliationFixture({ "agents.teams": () => held });
+  const app = await fixture.open();
+  const teams = app.press("label:Agent teams");
+  let disconnect: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.teams") === 1);
+    disconnect = app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected" });
+    await app.waitFor("Disconnected from Aleph");
+    release({ teams: [{ id: "stale", name: "Withdrawn team", status: "active", leader_id: "main", member_count: 2 }] });
+    await Promise.all([teams, disconnect]);
+    await app.host.send("aleph.connection", CONNECTED);
+    await app.press("label:Open Agents");
+    await app.waitFor("Save Agent settings");
+    expect(app.shows("Withdrawn team")).toBe(false);
+  } finally { release({ teams: [] }); await Promise.all([teams, disconnect]); }
+});
+
+test("Agent settings derives unknown principals from the current confirmed definition", async () => {
+  let name = "Main Agent";
+  let users: string[] = [];
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name,
+      ...(users.length ? { allowed_users: users } : {}) }, file_count: 0 }),
+    "agents.update": (params) => {
+      const patch = (params as { patch: { name?: string; allowed_users?: string[] } }).patch;
+      if (patch.name) { name = patch.name; users = ["new-unknown"]; }
+      if (patch.allowed_users) users = patch.allowed_users;
+      return { success: true };
+    },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.type("label:Agent name", " updated"); await app.press("Save Agent settings");
+  await app.waitFor("label:new-unknown");
+  await app.press("label:new-unknown"); await app.press("Save Agent settings");
+  await app.waitFor("All authenticated users");
+  expect(app.shows("label:new-unknown")).toBe(false);
+  expect(rpcCalls(app, "users.list")).toBe(1);
+});
+
+test("Agent settings retry preserves unrelated roster reads and fences only changed identity", async () => {
+  let fail = false;
+  let hold = false;
+  let release!: (value: unknown) => void;
+  const held = new Promise((resolve) => { release = resolve; });
+  let name = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => hold ? held : { agents: fixture.rows() },
+    "agents.get": (params) => {
+      if (fail) { fail = false; return new FixtureRefusal("retry required"); }
+      return { definition: { id: (params as { id: string }).id, name }, file_count: 0 };
+    },
+    "agents.update": (params) => { name = (params as { patch: { name: string } }).patch.name; fail = true; return { success: true }; },
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " confirmed"); await app.press("Save Agent settings");
+  hold = true;
+  const refresh = app.press("label:Refresh agents");
+  let retry: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    retry = app.press("Retry Agent settings confirmation");
+    await app.waitFor("Agent settings saved.");
+    release({ agents: fixture.rows().map((row) => row.id === "main" ? { ...row, name: "Unrelated refreshed main" } : row) });
+    await Promise.all([refresh, retry]);
+    await app.waitFor("label:Open agent Unrelated refreshed main");
+    expect(app.shows("label:Open agent Release reviewer confirmed")).toBe(true);
+  } finally { release({ agents: fixture.rows() }); await Promise.all([refresh, retry]); }
+});
+
+test("Agent detail retry clears the previous failure after a successful read", async () => {
+  let reads = 0;
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => {
+      const id = (params as { id: string }).id;
+      if (id === "quality" && ++reads === 1) return new FixtureRefusal("temporary detail failure", -32090);
+      return { definition: { id, name: "Release reviewer" }, file_count: 0 };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Retry details");
+  await app.press("Retry details");
+  await app.waitFor("label:Agent name");
+  expect(app.shows("Retry details")).toBe(false);
+  expect(app.shows("Agent details are unavailable.")).toBe(false);
+});
+
+test("Agent settings ordinary delayed detail rebases baseline without replacing dirty fields", async () => {
+  const state = createAgentSettingsState({
+    sdk: { active: () => true, invoke: async () => null },
+    active: () => true,
+    definition: { id: "quality", name: "Release reviewer", identity: { emoji: "A", description: "Old description" }, model: { provider: "old", model: "old" }, allowed_users: ["old"] },
+    options: { catalog: async () => [], principals: async () => [] },
+    beginWrite: () => true, endWrite: () => {}, onConfirmed: () => {},
+  });
+  let release!: (value: ReturnType<typeof state.baseline>) => void;
+  const pending = new Promise<ReturnType<typeof state.baseline>>((resolve) => { release = resolve; });
+  const read = pending.then((definition) => state.acceptDefinition(definition, state.patch()));
+  state.name.set("Release reviewer draft");
+  state.emoji.set("Draft emoji");
+  state.selectedModel.set(null);
+  state.users.set([]);
+  release({ id: "quality", name: "Fresh name", identity: { emoji: "Fresh emoji", description: "Fresh description" }, model: { provider: "new", model: "new" }, allowed_users: ["new"] });
+  await read;
+  expect(state.name()).toBe("Release reviewer draft");
+  expect(state.emoji()).toBe("Draft emoji");
+  expect(state.description()).toBe("Fresh description");
+  expect(state.users()).toEqual([]);
+  expect(state.modelChecked(null)).toBe(true);
+  expect(state.baseline().name).toBe("Fresh name");
+  // Confirmed writes retain full replacement semantics, including omissions.
+  state.acceptDefinition({ id: "quality" });
+  expect(state.name()).toBe("");
+  expect(state.users()).toEqual([]);
+  expect(state.modelChecked(null)).toBe(true);
+});
+
+for (const denialCode of [null, -32000, -32008]) test(`Agent directory ${denialCode !== null ? `honors authorization denial ${denialCode}` : "preserves settings"} when a pre-write roster read fails`, async () => {
+  let hold = false;
+  let releaseList!: (value: unknown) => void;
+  let releaseWrite!: () => void;
+  const list = new Promise((resolve) => { releaseList = resolve; });
+  const write = new Promise<void>((resolve) => { releaseWrite = resolve; });
+  let name = "Release reviewer";
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => hold ? list : { agents: fixture.rows() },
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name }, file_count: 0 }),
+    "agents.update": async (params) => {
+      await write;
+      if (denialCode !== null) return new FixtureRefusal("write denied", denialCode);
+      name = (params as { patch: { name: string } }).patch.name;
+      return { success: true };
+    },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.type("label:Agent name", " confirmed");
+  hold = true;
+  const refresh = app.press("label:Refresh agents");
+  let save: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "agents.list") === 2);
+    save = app.press("Save Agent settings");
+    await app.waitUntil(() => rpcCalls(app, "agents.update") === 1);
+    releaseList(new FixtureRefusal("roster failed", denialCode ?? -32090));
+    await refresh;
+    if (denialCode !== null) await app.waitFor("Agent directory is unavailable.");
+    else expect(app.shows("label:Open agent Release reviewer")).toBe(true);
+    const detailReads = rpcCalls(app, "agents.get");
+    releaseWrite(); await save;
+    if (denialCode !== null) {
+      expect(app.shows("label:Agent name")).toBe(false);
+      expect(app.shows("Agent settings saved.")).toBe(false);
+      expect(rpcCalls(app, "agents.get")).toBe(detailReads);
+    }
+    if (denialCode === null) {
+      await app.waitFor("Agent settings saved.");
+      expect(app.value("label:Agent name")).toBe("Release reviewer confirmed");
+      // A newer independent failed read retains the established clearing contract.
+      await app.press("label:Refresh agents");
+      await app.waitFor("Agent directory is unavailable.");
+    }
+  } finally { releaseList(null); releaseWrite(); await Promise.all([refresh, save]); }
+});
+
+test("Agent settings clears model and users from the complete Core definition", async () => {
+  let cleared = false;
+  const fixture = agentReconciliationFixture({
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id,
+      ...(cleared ? {} : { model: { provider: "fixture", model: "model" }, allowed_users: ["owner"] }) }, file_count: 0 }),
+    "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
+    "users.list": () => ({ users: [{ user_id: "owner", display_name: "Owner", status: "active" }] }),
+    "agents.update": () => { cleared = true; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.waitFor("label:Fixture / model");
+  await app.press("label:System default model");
+  await app.press("label:Owner");
+  await app.press("Save Agent settings");
+  await app.waitFor("All authenticated users");
+  expect(app.accessibility("label:System default model")?.selected).toBe(true);
+  expect(app.accessibility("label:Owner")?.selected).toBe(false);
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "main", patch: { model: null, allowed_users: [] } }]);
 });
 
 test("Agent settings update only edited fields and confirm them through Core", async () => {
-  let definition = {
+  let failReadBack = false;
+  let rejectWrite = false;
+  let writes = 0;
+  let model: string | { provider: string; model: string } = "legacy-model";
+  let definition: {
+    id: string; name: string; identity: { description: string; avatar: string };
+    model: string | { provider: string; model: string } | null;
+    allowed_users: string[];
+  } = {
     id: "review", name: "Reviewer", identity: { description: "Reviews", avatar: "existing.png" },
     model: "legacy-model", allowed_users: ["u-retired"],
   };
@@ -4770,10 +5813,12 @@ test("Agent settings update only edited fields and confirm them through Core", a
       },
     }]),
     "agents.list": () => ({ agents: [{ id: "review", name: "Reviewer" }] }),
-    "agents.get": () => ({ definition, file_count: 0 }),
+    "agents.get": () => { if (failReadBack) { failReadBack = false; throw new FixtureRefusal("read failed"); } return { definition: { ...definition, model }, file_count: 0 }; },
     "agents.update": (params) => {
-      const { patch } = params as { patch: { identity: { description: string } } };
-      definition = { ...definition, identity: { ...definition.identity, ...patch.identity } };
+      writes++;
+      if (rejectWrite) return new FixtureRefusal("Permission denied");
+      const { patch } = params as { patch: { name?: string; identity?: { description?: string }; model?: { provider: string; model: string } | null } };
+      definition = { ...definition, ...(patch.name !== undefined ? { name: patch.name } : {}), identity: { ...definition.identity, ...patch.identity }, ...(patch.model !== undefined ? { model: patch.model } : {}) };
       return { success: true };
     },
     "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
@@ -4783,20 +5828,39 @@ test("Agent settings update only edited fields and confirm them through Core", a
   await app.press("label:Open Agents");
   await app.waitFor("label:Open agent Reviewer");
   await app.press("label:Open agent Reviewer");
-  await app.waitFor("Edit Agent settings");
-  await app.press("Edit Agent settings");
+  await app.waitFor("label:Agent name");
   await app.waitFor("label:Fixture / model");
   await app.waitFor("label:u-retired");
   expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "configured" }]);
   expect(rpcParams(app, "agents.update")).toEqual([]);
+  failReadBack = true;
+  await app.type("label:Agent name", " Release lead");
+  await app.press("Save Agent settings");
+  await app.waitFor("Agent settings saved. Could not confirm the current values.");
+  expect(writes).toBe(1);
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { name: "Reviewer Release lead" } }]);
+  await app.press("Retry Agent settings confirmation");
+  expect(app.enabled("label:Fixture / model")).toBe(true);
+  expect(app.accessibility("label:Fixture / model")?.selected).toBe(false);
+  await app.waitFor("Agent settings saved.");
+  expect(writes).toBe(1);
+  expect(app.texts()).toContain("Reviewer Release lead");
+  expect(app.texts()).toContain("Reviewer Release lead");
   await app.type("label:Agent description", " releases");
   await app.press("Save Agent settings");
   await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
-  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { identity: { description: "Reviews releases" } } }]);
-  expect(rpcCalls(app, "agents.get")).toBe(2);
-  await app.press("Done");
-  await app.waitFor("Reviews releases");
-  expect(app.texts()).toContain("Model · legacy-model");
+  expect(rpcParams(app, "agents.update")).toEqual([
+    { id: "review", patch: { name: "Reviewer Release lead" } },
+    { id: "review", patch: { identity: { description: "Reviews releases" } } },
+  ]);
+  expect(app.texts()).toContain("legacy-model");
+  expect(app.accessibility("label:Fixture / model")?.selected).toBe(false);
+  rejectWrite = true;
+  await app.type("label:Agent emoji", " 📦");
+  await app.press("Save Agent settings");
+  await app.waitFor("Agent settings require administrator permission.");
+  expect(writes).toBe(3);
+  expect(app.texts()).not.toContain("Agent settings saved");
 });
 
 test("Teams plan shows dependency layers and opens their task details", async () => {
@@ -5812,6 +6876,49 @@ test("fresh desktop workbench restores its draft after opening session history",
     .toEqual([[undefined, "Keep my desktop draft"]]);
 });
 
+test("Chat restores multiple session keyed drafts across remounts", async () => {
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta notes", message_count: 2 },
+    ], count: 2 }),
+    "chat.history": (params) => {
+      const session_key = (params as { session_key: string }).session_key;
+      return { session_key, messages: session_key === "s-1" ? [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] : [], active_run: null };
+    },
+  });
+  const app = await openChat(handlers);
+  const chooseFile = (name: string) => app.onPick(() => [{ name, type: "text/plain", data: new Uint8Array([65]) }]);
+  chooseFile("alpha.txt");
+  await app.type("label:Message", "Alpha draft");
+  await app.press("label:Attach files");
+  await app.waitFor("alpha.txt");
+  await app.press("label:Open chat Beta notes");
+  await app.waitFor("label:Message");
+  chooseFile("beta.txt");
+  await app.type("label:Message", "Beta draft");
+  await app.press("label:Attach files");
+  await app.waitFor("beta.txt");
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("Alpha draft");
+  expect(app.shows("alpha.txt")).toBe(true);
+  expect(app.shows("beta.txt")).toBe(false);
+  await app.press("label:Open chat Beta notes");
+  expect(app.value("label:Message")).toBe("Beta draft");
+  expect(app.shows("beta.txt")).toBe(true);
+  expect(app.shows("alpha.txt")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("beta.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("alpha.txt")).toBe(false);
+});
+
 test("inline filter keeps Chat scoped and preserves the selected conversation", async () => {
   const newer = "agent:main:main:shared-new";
   const older = "agent:main:main:shared-old";
@@ -6616,7 +7723,205 @@ test("Chat leaves a deleted conversation while its send is in flight and ignores
   expect(rpcParams(app, "chat.history")).toHaveLength(historyReads);
 });
 
-test("an abandoned send shows a notice on remount without adopting its late key", async () => {
+test("Chat keeps its ordinary composer when Canvas sends a generation", async () => {
+  let revision = 0;
+  const canvas = { id: "cv-draft", title: "Draft canvas", revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": () => ({ revision: ++revision }),
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "ordinary draft");
+  app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("ordinary.txt");
+  await app.press("Open Canvas library");
+  await app.press("label:Open canvas Draft canvas");
+  await app.waitFor("Add image frame");
+  await app.press("Add image frame");
+  await app.waitFor("label:Image prompt");
+  await app.type("label:Image prompt", "A blue square");
+  await app.press("Generate image");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].attachments).toBe(undefined);
+  await app.press("Back to canvases");
+  await app.press("Close Canvas library");
+  await app.waitFor("ordinary.txt");
+  expect(app.value("label:Message")).toBe("ordinary draft");
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("ordinary.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("ordinary draft");
+  expect(app.shows("ordinary.txt")).toBe(true);
+});
+
+test("Chat Canvas first acknowledgement keeps pending text edits and unsent attachments", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let revision = 0;
+  const canvas = { id: "cv-pending", title: "Pending canvas", revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": () => ({ revision: ++revision }),
+    "chat.send": async () => { await held; return { session_key: "s-1", run_id: "r-1", streaming: true }; },
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "ordinary draft");
+  app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.press("Open Canvas library");
+  await app.press("label:Open canvas Pending canvas");
+  await app.press("Add image frame");
+  await app.type("label:Image prompt", "A blue square");
+  const generated = app.press("Generate image");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("Back to canvases");
+    await app.press("Close Canvas library");
+    await app.clear("label:Message");
+    await app.type("label:Message", "edited while pending");
+  } finally {
+    release();
+    await generated;
+  }
+  await app.waitFor("Stop");
+  expect(app.value("label:Message")).toBe("edited while pending");
+  expect(app.shows("ordinary.txt")).toBe(true);
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("edited while pending");
+  expect(app.shows("ordinary.txt")).toBe(true);
+});
+
+test("Chat transfers newer first-send edits to the acknowledged session only", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted text");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "newer draft");
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.waitFor("Stop");
+  expect(app.value("label:Message")).toBe("newer draft");
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("newer draft");
+});
+
+test("Chat refusal leaves another session attachment error intact", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta", message_count: 0 },
+    ], count: 2 }),
+    "chat.history": (params) => ({ session_key: (params as { session_key: string }).session_key, messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], active_run: null }),
+    "chat.send": async () => { await held; return new FixtureRefusal("Alpha refused"); },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Alpha text");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    await app.press("label:Open chat Beta");
+    app.onPick(() => [{ name: "large.txt", type: "text/plain", data: new Uint8Array(512 * 1024 + 1) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("Some files exceed the limit of 10 attachments and 512 KiB per message.");
+  } finally {
+    release();
+    await submitted;
+    await app.type("label:Message", "Beta keeps editing");
+  }
+  expect(app.shows("Some files exceed the limit of 10 attachments and 512 KiB per message.")).toBe(true);
+});
+
+test("Chat settles a held refusal in its session after remount and keeps newer text", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return new FixtureRefusal("Definite send refusal");
+  } });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "submitted.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.type("label:Message", "submitted text");
+  await app.press("label:Attach files");
+  await app.waitFor("submitted.txt");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "replacement text");
+    app.onPick(() => [{ name: "newer.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("newer.txt");
+    await app.press("Send");
+    expect(rpcParams(app, "chat.send")).toHaveLength(1);
+    expect(app.value("label:Message")).toBe("replacement text");
+    expect(app.shows("newer.txt")).toBe(true);
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.waitFor("submitted.txt");
+  expect(app.value("label:Message")).toBe("replacement text");
+  expect(app.shows("newer.txt")).toBe(true);
+  expect(app.shows("A send may have reached Aleph. Check Sessions before sending again.")).toBe(false);
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("submitted.txt");
+  expect(app.value("label:Message")).toBe("replacement text");
+});
+
+test("Chat restores a definite refusal received while unmounted", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return new FixtureRefusal("Definite send refusal");
+  } });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "restore this text");
+  app.onPick(() => [{ name: "hidden.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("hidden.txt");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.press("label:Settings");
+  await app.waitFor("hidden.txt");
+  expect(app.value("label:Message")).toBe("restore this text");
+  expect(app.shows("A send may have reached Aleph. Check Sessions before sending again.")).toBe(false);
+});
+
+test("an acknowledged send after unmount does not adopt its late key", async () => {
   let acknowledge!: () => void;
   const held = new Promise<void>((resolve) => { acknowledge = resolve; });
   const { handlers } = chatGateway({ "chat.send": async () => {
@@ -6636,8 +7941,7 @@ test("an abandoned send shows a notice on remount without adopting its late key"
     await submitted;
   }
   await app.press("label:Settings");
-  await app.waitFor("A send may have reached Aleph. Check Sessions before sending again.");
-  await app.press("label:Dismiss send notice");
+  await app.waitFor("Where shall we start?");
   expect(app.texts()).not.toContain("A send may have reached Aleph. Check Sessions before sending again.");
   expect(rpcParams(app, "chat.history").length).toBe(0);
   expect(rpcParams(app, "chat.send").length).toBe(1);
@@ -8111,6 +9415,19 @@ test("conflicting shortcuts are shown", async () => {
   expect(JSON.parse((await app.storage())[PREFS_KEY]).keybindings["shell.settings"]).toBeUndefined();
 });
 
+test("Native Browser Settings opens Runtimes from Overview and dismisses Settings", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "browser_config.get": () => browserSettingsFixture,
+    "runtimes.list": () => ({ runtimes: [{ name: "obscura", status: "ready", supported_on_current_os: false }] }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Browser");
+  await app.waitFor("text:Browser runtimes unsupported on this Gateway: obscura");
+  await app.press("label:Open Runtimes");
+  await app.waitFor("Runtimes");
+  expect(app.shows("Settings page: Browser")).toBe(false);
+});
+
 const browserSettingsFixture = {
   default_driver: "cdp", devtools_profile: "user", headless: true, nav_timeout_secs: 30,
   action_timeout_secs: 15, block_private: true, block_secrets_in_url: true,
@@ -8210,4 +9527,287 @@ test("a module command can be rebound in Settings, which unmounts the module", a
   await app.press("Send");
   await app.keyboard.press("mod+j");
   await app.waitUntil(() => rpcParams(app, "chat.abort").length === 1);
+});
+
+for (const remountBeforeAck of [false, true]) test(`Chat transfers the first-send draft acknowledged after Chat unmounts (${remountBeforeAck ? "remounted" : "hidden"})`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted text");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "newer draft");
+    await app.press("label:Settings");
+    if (remountBeforeAck) {
+      await app.press("label:Settings");
+      await app.type("label:Message", " plus remounted edit");
+      app.onPick(() => [{ name: "remounted.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("remounted.txt");
+    }
+  } finally {
+    release();
+    await submitted;
+  }
+  if (!remountBeforeAck) await app.press("label:Settings");
+  await app.press("label:Open chat Release notes");
+  const assigned = app.value("label:Message");
+  await app.press("label:Start new conversation");
+  const unassigned = app.value("label:Message");
+  expect([assigned, unassigned]).toEqual([remountBeforeAck ? "newer draft plus remounted edit" : "newer draft", ""]);
+  expect(app.shows("remounted.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("remounted.txt")).toBe(remountBeforeAck);
+});
+
+
+for (const remountBeforeAck of [false, true]) test(`Chat transfers the Canvas-first draft acknowledged after Chat unmounts (${remountBeforeAck ? "remounted" : "hidden"})`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let revision = 0;
+  const canvas = { id: "cv-pending", title: "Pending canvas", revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 };
+  const { handlers } = chatGateway({
+    "canvas.list": () => ({ canvases: [{ ...canvas, shape_count: 0 }] }),
+    "canvas.get": () => ({ canvas, selection: [] }),
+    "canvas.apply": () => ({ revision: ++revision }),
+    "chat.send": async () => { await held; return { session_key: "s-1", run_id: "r-1", streaming: true }; },
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "ordinary draft");
+  app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.press("Open Canvas library");
+  await app.press("label:Open canvas Pending canvas");
+  await app.press("Add image frame");
+  await app.type("label:Image prompt", "A blue square");
+  const generated = app.press("Generate image");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("Back to canvases");
+    await app.press("Close Canvas library");
+    await app.clear("label:Message");
+    await app.type("label:Message", "edited while pending");
+    await app.press("label:Settings");
+    if (remountBeforeAck) {
+      await app.press("label:Settings");
+      await app.type("label:Message", " plus remounted edit");
+      app.onPick(() => [{ name: "remounted.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+      await app.press("label:Attach files");
+      await app.waitFor("remounted.txt");
+    }
+  } finally {
+    release();
+    await generated;
+  }
+  if (!remountBeforeAck) await app.press("label:Settings");
+  await app.press("label:Open chat Release notes");
+  const assigned = [app.value("label:Message"), app.shows("ordinary.txt")];
+  await app.press("label:Start new conversation");
+  const unassigned = [app.value("label:Message"), app.shows("ordinary.txt")];
+  expect([assigned, unassigned]).toEqual([[remountBeforeAck ? "edited while pending plus remounted edit" : "edited while pending", true], ["", false]]);
+  expect(app.shows("remounted.txt")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("remounted.txt")).toBe(remountBeforeAck);
+});
+
+
+for (const targetText of ["", "independent target draft"]) test(`Chat acknowledged owner merges into an already mounted target (${targetText ? "collision" : "empty"})`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "source draft");
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    app.onPick(() => [{ name: "source.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("source.txt");
+    await app.press("label:Open chat Release notes");
+    if (targetText) await app.type("label:Message", targetText);
+    app.onPick(() => [{ name: "target.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("target.txt");
+  } finally { release(); await submitted; }
+  await app.waitUntil(() => app.value("label:Message") === (targetText ? `source draft\n${targetText}` : "source draft"));
+  expect(app.shows("source.txt")).toBe(true);
+  expect(app.shows("target.txt")).toBe(true);
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("source.txt")).toBe(false);
+  expect(app.shows("target.txt")).toBe(false);
+});
+
+for (const refused of [false, true]) test(`Chat old generation ${refused ? "refusal" : "acknowledgement"} cannot settle a reconnected composer`, async () => {
+  let release!: () => void;
+  let responded = false;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    responded = true;
+    return refused ? new FixtureRefusal("Old generation refusal") : { session_key: "s-1", run_id: "old-run", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "old send");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "old draft");
+    await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+    await app.host.send("aleph.connection", CONNECTED);
+    await app.waitFor("label:Message");
+    await app.type("label:Message", "new generation draft");
+    app.onPick(() => [{ name: "new.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("new.txt");
+  } finally { release(); await submitted; }
+  await app.waitUntil(() => responded);
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  expect(app.value("label:Message")).toBe("new generation draft");
+  expect(app.shows("new.txt")).toBe(true);
+  await app.press("label:Open chat Release notes");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("new.txt")).toBe(false);
+  await app.press("label:Start new conversation");
+  expect(app.value("label:Message")).toBe("new generation draft");
+  expect(app.shows("new.txt")).toBe(true);
+});
+
+for (const code of [-32000, -32008]) test(`Agent revoke ${code} retires postwrite roster and unsaved form`, async () => {
+  let denied = false;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => denied ? new FixtureRefusal("Access revoked", code) : { agents: fixture.rows() },
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name: "Server name" }, file_count: 0 }),
+    "agents.set_default": () => { denied = true; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("label:Agent name");
+  await app.type("label:Agent name", " old draft");
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer as default");
+  await app.waitFor("Agent directory is unavailable.");
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  expect(app.shows("id:agent-detail-pane")).toBe(false);
+  denied = false;
+  await app.press("label:Refresh agents");
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("label:Agent name");
+  expect(app.value("label:Agent name")).toBe("Server name");
+});
+for (const code of [-32000, -32008]) test(`Agent manual revoke ${code} discards unsaved form on recovery`, async () => {
+  let denied = false;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => denied ? new FixtureRefusal("Access revoked", code) : { agents: fixture.rows() },
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name: "Server name" }, file_count: 0 }),
+  });
+  const app = await fixture.open();
+  await app.waitFor("label:Agent name");
+  await app.type("label:Agent name", " old draft");
+  denied = true;
+  await app.press("label:Refresh agents");
+  await app.waitFor("Agent directory is unavailable.");
+  denied = false;
+  await app.press("label:Refresh agents");
+  await app.waitFor("label:Agent name");
+  expect(app.value("label:Agent name")).toBe("Server name");
+});
+test("Chat reserves pending attachment capacity across same origin remount and refusal retry", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let sends = 0;
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta", message_count: 0 },
+    ], count: 2 }),
+    "chat.history": (params) => ({ session_key: (params as { session_key: string }).session_key,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], active_run: null }),
+    "chat.send": async () => {
+    if (++sends === 1) { await held; return new FixtureRefusal("Definite send refusal"); }
+    return { session_key: "s-1", run_id: "retry-run", streaming: true };
+  } });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "submitted.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+  await app.type("label:Message", "with attachment");
+  await app.press("label:Attach files");
+  await app.waitFor("submitted.bin");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    await app.waitFor("label:Message");
+    app.onPick(() => [{ name: "too-large.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    expect(app.shows("too-large.bin")).toBe(false);
+    app.onPick(() => [{ name: "fits.bin", type: "application/octet-stream", data: new Uint8Array(60 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("fits.bin");
+    await app.press("label:Open chat Beta");
+    app.onPick(() => [{ name: "independent.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("independent.bin");
+    await app.press("label:Open chat Release notes");
+    await app.waitFor("fits.bin");
+  } finally { release(); await submitted; }
+  await app.waitFor("submitted.bin");
+  expect(app.shows("fits.bin")).toBe(true);
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
+  const retry = rpcParams(app, "chat.send")[1].attachments as { data: string }[];
+  expect(retry.length).toBe(2);
+  expect(retry.reduce((sum, entry) => sum + entry.data.length, 0) <= 4 * Math.ceil(512 * 1024 / 3) + 40).toBe(true);
+});
+
+test("Chat refuses an oversized first acknowledgement migration visibly and retains files for correction", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "source draft");
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    app.onPick(() => [{ name: "source.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("source.bin");
+    await app.press("label:Open chat Release notes");
+    app.onPick(() => [{ name: "target.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("target.bin");
+  } finally { release(); await submitted; }
+  await app.waitFor("source.bin");
+  await app.press("Send");
+  await app.waitFor("Some files exceed the limit of 10 attachments and 512 KiB per message.");
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(app.shows("source.bin")).toBe(true);
+  expect(app.shows("target.bin")).toBe(true);
+  expect(app.value("label:Message")).toBe("source draft");
+  await app.press("label:Remove source.bin");
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
 });

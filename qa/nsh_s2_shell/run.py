@@ -861,6 +861,12 @@ verified = true'''), encoding='utf-8')
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-s5-log-member', 'S5 log reader fixture', 'member', 'active', 1700000000)")
                     log_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-log-member')
+                agents_member_ticket = None
+                if args.agent_files:
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                   "VALUES ('u-agents-member', 'Agents member fixture', 'member', 'active', 1700000000)")
+                    agents_member_ticket = pairing_ticket(args.server, root, env, 'u-agents-member')
                 memory_member_ticket = None
                 if args.memory_settings:
                     with sqlite3.connect(aleph / 'data' / 'security.db') as db:
@@ -906,6 +912,7 @@ verified = true'''), encoding='utf-8')
                     'curated_memory_file': str(aleph / 'agents' / 'main__u-owner' / 'MEMORY.md')
                     if args.nebula == 'normal' else None,
                     'agent_files': args.agent_files,
+                    'agents_member_ticket': agents_member_ticket,
                     'agent_file_edit': args.agent_file_edit,
                     'agent_catalog': args.agent_catalog,
                     'agent_manage': args.agent_manage,
@@ -1020,8 +1027,8 @@ verified = true'''), encoding='utf-8')
                     config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
                     agent = next(row for row in config['agents']['list'] if row['id'] == 'main')
                     require(agent['identity']['description'] == 'S5 settings description', 'Agent description did not persist')
-                    require(agent['model'] == {'provider': 'anthropic', 'model': 's5-settings-model'}, 'Agent model did not persist')
-                    require(agent['allowed_users'] == ['u-owner'], 'Agent admission did not persist')
+                    require('model' not in agent, 'Agent model override remained after restoring the system default')
+                    require('allowed_users' not in agent, 'Agent admission restriction remained after clearing the list')
                 if args.agent_manage:
                     require(not (aleph / 'agents' / 's5-qa-created').exists(), 'Deleted Agent persona directory remains live')
                     require('s5-qa-created' not in (aleph / 'config.toml').read_text(encoding='utf-8'),

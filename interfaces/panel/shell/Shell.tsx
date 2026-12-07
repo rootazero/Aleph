@@ -2,11 +2,12 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
+import type { DraftFile } from "../modules/chat/draftAttachments";
 import { Chat } from "../modules/Chat";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
@@ -25,7 +26,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -126,6 +127,11 @@ export function Shell() {
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   const observationPositions = new Map<string, ObservationPosition>();
+  // The composer of a Chat mount that went away, kept for the next mount of the
+  // same live connection (generation) and session only.
+  const chatComposers = new Map<string, ChatComposerState>();
+  const composerSettlements = new Map<string, Signal<number>>();
+  const chatSendFiles = new Map<string, DraftFile[]>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
@@ -133,6 +139,9 @@ export function Shell() {
     reembed.clear();
     intents.clear();
     observationPositions.clear();
+    chatComposers.clear();
+    composerSettlements.clear();
+    chatSendFiles.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
     identity = null;
@@ -284,6 +293,7 @@ export function Shell() {
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
+        if (sameTarget) { chatComposers.clear(); composerSettlements.clear(); chatSendFiles.clear(); }
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
@@ -349,15 +359,26 @@ export function Shell() {
       const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
         && current.layout.active === "aleph:sessions" && key === "aleph:chat"
         && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
-      if (intent) intents.set(key, intent);
+      if (intent) {
+        // A wide agent link keeps the chat target and adds an ephemeral session filter.
+        if (key === CHAT && typeof intent.filter_agent_id === "string") {
+          intents.set(CHAT, { ...intents.get(CHAT), ...intent });
+        } else if (key === OVERVIEW && current.layout.active === OVERVIEW) {
+          // A section intent is consumable only when Overview is actually visible.
+          if (settingsOpen() || !mounted().some((item) => item.slot.key === OVERVIEW)) intents.set(key, intent);
+        } else intents.set(key, intent);
+      }
       view.set(next);
       if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
       if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
       return true;
     },
-    navigateSection(section) {
+    navigateSection(section, from) {
       if (platform.os !== "web" || !host.available()) {
-        access.navigate(OVERVIEW, { section: section ?? "overview" });
+        // Queue and deliver the section before closing Settings unmounts the Overview.
+        if (section === null || from === OVERVIEW) access.navigate(OVERVIEW);
+        else access.navigate(OVERVIEW, { section });
+        settingsSection.set(null);
         return;
       }
       navigateWeb({ section });
@@ -367,6 +388,13 @@ export function Shell() {
       const intent = intents.get(key) ?? null;
       // Landing intents are consumed once. Chat retains its session target.
       if (key === OVERVIEW || key === "aleph:sessions" || key === "aleph:projects") intents.delete(key);
+      else if (key === CHAT && intent && "filter_agent_id" in intent) {
+        // The agent filter is ephemeral; the conversation target stays for the next read.
+        const retained = { ...intent };
+        delete retained.filter_agent_id;
+        if (Object.keys(retained).length === 0) intents.delete(CHAT);
+        else intents.set(CHAT, retained);
+      }
       return intent;
     },
     rememberChat(sessionKey) {
@@ -378,6 +406,25 @@ export function Shell() {
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
     },
+    chatComposer(sessionKey) {
+      if (connection().state !== "connected") return null;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      let settlement = composerSettlements.get(key);
+      if (!settlement) { settlement = signal(0); composerSettlements.set(key, settlement); }
+      settlement();
+      return chatComposers.get(key) ?? null;
+    },
+    rememberChatComposer(sessionKey, state) {
+      if (connection().state !== "connected") return;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      if (state) {
+        const previous = chatComposers.get(key);
+        const submitting = chatSendFiles.get(key);
+        const files = submitting ? state.files.filter((file) => !submitting.some((entry) => entry.id === (file as { id: number }).id)) : state.files;
+        const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
+        chatComposers.set(key, { ...state, files, revision });
+      } else chatComposers.delete(key);
+    },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;
     },
@@ -385,6 +432,75 @@ export function Shell() {
       if (!identity || connection().state !== "connected") return;
       if (position) observationPositions.set(module, position);
       else observationPositions.delete(module);
+    },
+    chatAttachmentReservations(sessionKey) {
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      composerSettlements.get(key)?.();
+      return chatSendFiles.get(key) ?? [];
+    },
+    acquireChatSend(sessionKey, submitted) {
+      const finishSend = this.beginChatSend();
+      if (!finishSend) return null;
+      const sendGeneration = generation();
+      const key = `${sendGeneration}#${sessionKey ?? ""}`;
+      const isLive = () => generation() === sendGeneration && connection().state === "connected";
+      const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
+      const ids = new Set(submitted.files.map((file) => file.id));
+      chatSendFiles.set(key, submitted.files);
+      const revision = composer.revision ?? 0;
+      chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      let clearRevision: number | null = null;
+      let done = false;
+      return {
+        clearSubmittedText() {
+          if (done || !isLive()) return;
+          const current = chatComposers.get(key);
+          if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
+            clearRevision = revision + 1;
+            chatComposers.set(key, { ...current, text: "", revision: clearRevision });
+          }
+        },
+        finish(outcome, acknowledgedKey) {
+          if (done) return;
+          done = true;
+          if (!isLive()) return;
+          chatSendFiles.delete(key);
+          const current = chatComposers.get(key);
+          if (current && outcome === "accepted" && sessionKey === null && acknowledgedKey) {
+            const target = `${sendGeneration}#${acknowledgedKey}`;
+            const previous = chatComposers.get(target);
+            const sourceText = current.text;
+            const targetText = previous?.text ?? "";
+            const text = !sourceText.trim() ? targetText : !targetText.trim() || sourceText === targetText
+              ? sourceText : `${sourceText}\n${targetText}`;
+            const files = [...current.files, ...(previous?.files ?? []).filter((file) =>
+              !current.files.some((item) => (item as { id: number }).id === (file as { id: number }).id))];
+            const transferFiles = (picked: unknown[]) => {
+              if (!isLive()) return;
+              const latest = chatComposers.get(target);
+              if (!latest) return;
+              const added = picked.filter((file) => !latest.files.some((item) =>
+                (item as { id: number }).id === (file as { id: number }).id));
+              if (!added.length) return;
+              chatComposers.set(target, { ...latest, files: [...latest.files, ...added] });
+              composerSettlements.get(target)?.update((value) => value + 1);
+            };
+            batch(() => {
+              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
+              chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
+              composerSettlements.get(key)?.update((value) => value + 1);
+              composerSettlements.get(target)?.update((value) => value + 1);
+            });
+          }
+          if (current && outcome === "refused") {
+            const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
+            const restoreText = clearRevision !== null && current.revision === clearRevision;
+            chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
+          }
+          composerSettlements.get(key)?.update((value) => value + 1);
+          finishSend(outcome === "unknown");
+        },
+      };
     },
     beginChatSend() {
       if (connection().state !== "connected" || pendingSend) return null;

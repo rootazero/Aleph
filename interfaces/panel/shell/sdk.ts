@@ -1,3 +1,4 @@
+import type { DraftFile } from "../modules/chat/draftAttachments";
 // The SDK one mounted Panel module gets. It is bound to one tab key and one
 // connection generation: after `dispose()` (the module went away) or once the
 // shell moved to a newer generation (a new socket), results of earlier calls
@@ -28,6 +29,17 @@ const CHAT_TAB = "aleph:chat";
 const TEAMS_TAB = "aleph:teams";
 
 export type ObservationPosition = { target: string; cursor: string };
+
+/**
+ * The composer a Chat mount leaves behind for the next mount of the same live
+ * connection and session, so a workspace round trip (Chat -> Agents -> Chat)
+ * does not lose an unsent draft or its attachments.
+ */
+export type ChatComposerState = { text: string; files: unknown[]; revision?: number; transferred?: boolean; transferFiles?: (files: unknown[]) => void };
+export type ChatSendLease = {
+  clearSubmittedText(): void;
+  finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;
+};
 type ChatSendAcknowledgement = { run_id: string; session_key: string };
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
@@ -75,13 +87,19 @@ export type ShellAccess = {
   generation(): number;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent): boolean;
-  navigateSection(section: DashboardSection | null): void;
+  /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
+  navigateSection(section: DashboardSection | null, from?: string): void;
   /** The intent last handed to the module `key`, if any. */
   intent(key: string): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
+  /** The composer kept for `sessionKey` on this live connection, if any. */
+  chatComposer(sessionKey: string | null): ChatComposerState | null;
+  rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
+  chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
   beginChatSend(): ((unknown: boolean) => void) | null;
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
@@ -186,9 +204,13 @@ export type PanelSdk = {
   /** What the module that navigated here handed over, if any. */
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
+  chatComposer(sessionKey: string | null): ChatComposerState | null;
+  rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
+  chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
-  sendChat(params: Record<string, unknown>): Promise<ChatSendAcknowledgement>;
+  sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
   /** Commands this module offers while it is mounted. */
@@ -457,35 +479,41 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
       return current() && shell.navigate(target, intent);
     },
     navigateSection(section) {
-      if (current()) shell.navigateSection(section);
+      if (current()) shell.navigateSection(section, key);
     },
     intent: () => current() ? shell.intent(key) : null,
     rememberChat: (sessionKey) => ownsChat() && shell.rememberChat(sessionKey),
+    chatComposer: (sessionKey) => ownsChat() ? shell.chatComposer(sessionKey) : null,
+    rememberChatComposer(sessionKey, state) {
+      if (ownsChat()) shell.rememberChatComposer(sessionKey, state);
+    },
+    chatAttachmentReservations: (sessionKey) => ownsChat() ? shell.chatAttachmentReservations?.(sessionKey) ?? [] : [],
+    acquireChatSend: (sessionKey, submitted) => ownsChat() ? shell.acquireChatSend(sessionKey, submitted) : null,
     observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
     rememberObservation(position) {
       if (ownsObservation()) shell.rememberObservation(key, position);
     },
-    async sendChat(params) {
-      if (!ownsChat()) throw new Error("disposed");
-      const finish = shell.beginChatSend();
-      if (!finish) throw new Error("A send is already pending");
-      let unknown = true;
+    async sendChat(params, lease) {
+      const legacyFinish = lease ? null : shell.beginChatSend();
+      if (!lease && !legacyFinish) throw new Error("A send is already pending");
+      let outcome: "accepted" | "refused" | "unknown" = "unknown";
+      let acknowledgedKey: string | undefined;
       try {
+        if (!ownsChat()) throw new Error("disposed");
         const result = (await shell.rpc("chat.send", params)) as ChatSendAcknowledgement | null;
-        if (!current()) throw new Error("disposed");
         if (typeof result?.session_key !== "string" || !result.session_key ||
-            typeof result.run_id !== "string" || !result.run_id) {
-          throw new Error("Invalid chat.send acknowledgement");
-        }
-        unknown = false;
+            typeof result.run_id !== "string" || !result.run_id) throw new Error("Invalid chat.send acknowledgement");
+        if (lease) { outcome = "accepted"; acknowledgedKey = result.session_key; }
+        if (!current()) throw new Error("disposed");
+        outcome = "accepted";
         return result;
       } catch (failure) {
+        if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) outcome = "refused";
         if (!current()) throw new Error("disposed");
-        if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) unknown = false;
         throw failure;
       } finally {
-        // Keep the shared slot across a tab change until the RPC settles.
-        finish(unknown);
+        if (lease) lease.finish(outcome, acknowledgedKey);
+        else legacyFinish?.(outcome === "unknown");
       }
     },
     chatSendUnknown: () => ownsChat() && shell.chatSendUnknown(),
