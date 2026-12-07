@@ -2338,13 +2338,14 @@ test("settings embedding distinguishes a started job from completion", async () 
     },
     "embedding_providers.remove": (params) => { providers = providers.filter((row) => row.id !== (params as { id: string }).id); return { success: true }; },
     "embedding_providers.test": () => ({ success: true, message: "Connection successful" }),
+    "embedding_providers.runtimeStatus": () => ({ saved_selector: "fixture", desired_provider_id: "fixture", live_provider_id: "fixture", state: "ready" }),
     "memory.reembed": () => { started = true; return { status: "started", task_id: "job-1" }; },
     "memory.reembed.cancel": () => ({ status: "cancelled" }),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("label:Fixture · Active");
-  await app.press("Edit embedding provider");
+  await app.press("label:Fixture · Active · Verified");
+  await app.waitFor("label:Embedding provider name");
   await app.clear("label:Embedding provider name");
   await app.type("label:Embedding provider name", "Renamed fixture");
   await app.press("Save embedding provider");
@@ -2356,6 +2357,7 @@ test("settings embedding distinguishes a started job from completion", async () 
   await app.press("Re-embed memories");
   await app.waitFor("Re-embedding started.");
   expect(started).toBe(true);
+  expect(rpcParams(app, "memory.reembed")).toEqual([{ expected_provider_id: "fixture" }]);
   expect(app.shows("Re-embedding completed. 4 memories updated.")).toBe(false);
   await app.press("label:Settings page: Model providers");
   await app.press("label:Settings page: Embedding");
@@ -2384,8 +2386,9 @@ test("settings embedding distinguishes a started job from completion", async () 
 });
 
 
-test("Settings confirms the active embedding provider against the current Core directory", async () => {
+test("settings embedding confirms the saved and live provider separately", async () => {
   let current = "primary";
+  let live = current;
   const provider = (id: string, name: string, verified = true) => ({
     id, name, models: ["fixture-embedding"], dimensions: 4, enabled: true,
     verified, is_active: current === id, has_api_key: id === "secondary",
@@ -2397,24 +2400,94 @@ test("Settings confirms the active embedding provider against the current Core d
       current = (params as { id: string }).id;
       return { success: true };
     },
+    "embedding_providers.runtimeStatus": () => ({ saved_selector: current, desired_provider_id: current,
+      live_provider_id: live, state: current === live ? "ready" : "restart_required" }),
     "memory.reembed": () => new FixtureRefusal("Fixture migration start failed"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.waitFor("label:Primary embedder · Active");
-  await app.press("Secondary embedder");
-  await app.waitFor("API key configured");
+  await app.waitFor("label:Primary embedder · Active · Verified");
+  await app.press("label:Secondary embedder · Verified");
+  await app.waitFor("An API key is stored. Leave blank to keep it.");
   await app.press("label:Set Secondary embedder as active embedding provider");
   await app.waitFor("Active embedding provider saved.");
   expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
-  await app.press("Primary embedder");
-  await app.waitFor("label:Set Primary embedder as active embedding provider");
+  await app.waitFor("Restart the Gateway to apply the saved embedding settings.");
+  expect(rpcCalls(app, "memory.reembed")).toBe(0);
+  live = current;
+  await app.host.send("aleph.event", { topic: "config.embedding.providers.changed", data: { action: "activated", provider_id: current } });
+  await app.waitFor("Running: Secondary embedder");
   await app.press("Re-embed memories");
   await app.waitFor("Could not start memory re-embedding.");
   await app.press("Retry re-embedding");
   expect(rpcCalls(app, "memory.reembed")).toBe(2);
   expect(rpcCalls(app, "embedding_providers.setActive")).toBe(1);
+});
+
+test("settings embedding merges configured presets and protects a draft", async () => {
+  let verified = false;
+  const preset = { preset: "ollama", id: "ollama", name: "Ollama",
+    api_base: "http://localhost:11434/v1", model: "embed-v1", dimensions: 3 };
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.presets": () => [preset],
+    "embedding_providers.list": () => [{ ...preset, models: [preset.model], enabled: true,
+      verified, is_active: true, has_api_key: true }],
+    "embedding_providers.test": (params) => {
+      if ((params as { id?: string }).id) verified = true;
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.press("label:Ollama · Active");
+  expect(app.shows("label:Ollama")).toBe(false);
+  await app.waitFor("An API key is stored. Leave blank to keep it.");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("label:Ollama · Active · Verified");
+  await app.type("label:Embedding provider models", ", embed-draft");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("Draft connection test succeeded.");
+  expect(rpcParams(app, "embedding_providers.test")).toEqual([{ id: "ollama" }, { config: {
+    id: "ollama", name: "Ollama", preset: "ollama", api_base: "http://localhost:11434/v1",
+    models: ["embed-v1", "embed-draft"], dimensions: 3, enabled: true,
+  } }]);
+  await app.press("label:Settings page: Model providers");
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  await app.press("label:Settings page: Model providers");
+  await app.press("Discard changes");
+  await app.press("label:Settings page: Embedding");
+  await app.press("label:Ollama · Active · Verified");
+  await app.press("Test embedding provider connection");
+  expect(rpcParams(app, "embedding_providers.test").at(-1)).toEqual({ id: "ollama" });
+});
+
+test("settings embedding keeps an automatically selected draft across resize and Web history", async () => {
+  const provider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+    api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true,
+    verified: true, is_active: true, has_api_key: false };
+  const navigations: unknown[] = [];
+  const app = await openPanel({ platform: "web", width: 1320, height: 844, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [provider] }),
+    "aleph.initialRoute": () => ({ settings: "embedding-providers" }),
+    "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
+  } } });
+  const field = "label:Embedding provider models";
+  await app.waitFor(field);
+  await app.type(field, ", draft");
+  await app.setViewport(390, 844);
+  await app.waitFor("Back to embedding providers");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  expect(app.value(field)).toBe("saved, draft");
+  expect(navigations).toEqual([{ settings: "embedding-providers" }]);
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.press("Discard changes");
+  await app.waitFor("Appearance");
+  expect(app.shows(field)).toBe(false);
 });
 
 test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
@@ -4580,7 +4653,7 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(rpcCalls(app, "rerank_config.get")).toBe(1);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(0);
   await app.host.send("aleph.route.changed", { settings: "embedding-providers" });
-  await app.waitFor("No configured embedding providers.");
+  await app.waitFor("Add custom embedding provider");
   expect(app.shows("Refresh reranking settings")).toBe(false);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(1);
   await app.host.send("aleph.route.changed", { settings: "all" });

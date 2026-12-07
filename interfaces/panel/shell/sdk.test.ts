@@ -129,7 +129,7 @@ test("re-embedding retains an early terminal event for the matching start receip
   const fake = standIn();
   const sdk = createSdk("aleph:settings", 1, fake.shell);
   const reembed = createReembedJob();
-  const start = reembed.start(sdk);
+  const start = reembed.start(sdk, "fixture-provider");
   expect(reembed.pending()).toBe("start");
   sdk.dispose();
   reembed.receive({ topic: "memory.reembed.completed", data: { task_id: "job-fast", facts_updated: 4 } });

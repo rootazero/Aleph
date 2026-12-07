@@ -72,11 +72,12 @@ export function ProviderDirectoryRow(props: {
   color?: string;
   mark?: string;
   badge?: string;
+  secondaryBadge?: string;
   selected?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
-  return <Button accessibilityLabel={props.badge ? `${props.title} · ${props.badge}` : props.title}
+  return <Button accessibilityLabel={[props.title, props.badge, props.secondaryBadge].filter(Boolean).join(" · ")}
     accessibilityState={{ selected: props.selected ?? false }} disabled={props.disabled} onPress={props.onPress}
     class={`w-full justify-start rounded-(--radius) border p-3 ${props.selected ? "border-primary bg-sidebar-accent" : "border-border bg-card"}`}>
     <View class="min-w-0 flex-1 flex-row items-center gap-3">
@@ -90,11 +91,16 @@ export function ProviderDirectoryRow(props: {
         <Text class="text-sm font-medium text-foreground">{props.title}</Text>
         <If when={props.subtitle}><Text class="text-xs text-muted-foreground">{props.subtitle}</Text></If>
       </View>
-      <If when={props.badge}>
-        <Text class="rounded-full bg-secondary px-2 py-1 text-xs text-secondary-foreground">{props.badge}</Text>
-      </If>
+      <If when={props.badge || props.secondaryBadge}><View class="shrink-0 items-end gap-1">
+        <If when={props.badge}><ProviderBadge text={props.badge} /></If>
+        <If when={props.secondaryBadge}><ProviderBadge text={props.secondaryBadge} /></If>
+      </View></If>
     </View>
   </Button>;
+}
+
+export function ProviderBadge(props: { text?: string }) {
+  return <Text class="rounded-full bg-secondary px-2 py-1 text-xs text-secondary-foreground">{props.text}</Text>;
 }
 
 export function ProviderSectionTitle(props: { children: JSX.Element }) {
