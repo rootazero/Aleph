@@ -3,7 +3,8 @@ import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 import { viewportPoint } from "./viewportPoint";
 
-type Tab = { id: string; generation: number; engine: string; url: string; warning?: string | null };
+export type BrowserWorkspaceTab = { id: string; generation: number; engine: string; url: string; warning?: string | null };
+type Tab = BrowserWorkspaceTab;
 type Frame = { document_epoch: number; viewport: { width: number; height: number }; jpeg_base64_chunks: string[] };
 type Reply =
   | { type: "tabs"; tabs: Tab[] }
@@ -19,9 +20,19 @@ function modifierBits(modifiers: Modifiers) {
     (modifiers.platform ? 4 : 0) | (modifiers.shift ? 8 : 0);
 }
 
-export function BrowserWorkspace(props: { sdk: PanelSdk; selectedTab: string | null; onSelectTab: (id: string | null) => void }) {
-  const tabs = signal<Tab[]>([]);
-  const selected = signal<string | null>(props.selectedTab);
+export function BrowserWorkspace(props: {
+  sdk: PanelSdk;
+  selectedTab: string | null;
+  onSelectTab: (id: string | null) => void;
+  initialTabs?: BrowserWorkspaceTab[];
+  onBinding?: (available: boolean, tabs?: BrowserWorkspaceTab[]) => void;
+}) {
+  const browserScope = props.sdk.connectionScope();
+  const reportBinding = (available: boolean, nextTabs?: Tab[]) => {
+    if (props.sdk.connectionScope() === browserScope) props.onBinding?.(available, nextTabs);
+  };
+  const tabs = signal<Tab[]>(props.initialTabs ?? []);
+  const selected = signal<string | null>(props.selectedTab ?? props.initialTabs?.[0]?.id ?? null);
   const active = () => tabs().find(tab => tab.id === selected());
   const frame = signal<Frame | null>(null);
   const address = signal("");
@@ -67,9 +78,13 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; selectedTab: string | n
 
   async function reconcile(epoch: number) {
     const reply = await rpc({ action: "list" });
-    if (disposed || epoch !== selection || reply.type !== "tabs") return;
-    const previous = active();
-    tabs.set(reply.tabs);
+      if (disposed || epoch !== selection || reply.type !== "tabs") {
+        if (!disposed && epoch === selection) reportBinding(false);
+        return;
+      }
+      const previous = active();
+      tabs.set(reply.tabs);
+      reportBinding(true, reply.tabs);
     const current = active();
     if (previous?.id !== current?.id || previous?.generation !== current?.generation) {
       select(current ?? reply.tabs[0]);
@@ -104,6 +119,7 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; selectedTab: string | n
     } catch (error) {
       if (!disposed) {
         showError(error);
+        reportBinding(false);
         await reconcile(epoch).catch(() => {});
       }
     } finally {
@@ -113,8 +129,12 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; selectedTab: string | n
 
   async function list() {
     const reply = await rpc({ action: "list" });
-    if (disposed || reply.type !== "tabs") return;
+    if (disposed || reply.type !== "tabs") {
+      if (!disposed) reportBinding(false);
+      return;
+    }
     tabs.set(reply.tabs);
+    reportBinding(true, reply.tabs);
     select(reply.tabs.find(tab => tab.id === selected()) ?? reply.tabs[0]);
   }
 
@@ -170,8 +190,12 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; selectedTab: string | n
     return point && { x_css_px: point.x, y_css_px: point.y };
   }
 
-  void run(list);
-  void refreshFrame();
+  if (props.initialTabs) {
+    void refreshFrame();
+  } else {
+    void run(list);
+    void refreshFrame();
+  }
 
   return (
     <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
