@@ -128,9 +128,44 @@ Add `--web-only --gateway-logs` to open `/v1/panel/#/dashboard/logs` in a fresh 
 
 ## Agent workspace files / Agent 工作区文件
 
-Add `--web-only --agent-files` to browse a synthetic persona file, or use `--agent-file-edit` to save it. The driver checks the `agents.files` requests, rereads the saved text, and verifies the exact UTF-8 bytes in the isolated Gateway home. Both paths use a 390 px viewport.
+Add `--web-only --agent-files` to browse a synthetic persona file, `--agent-file-edit` to save it, and `--agent-file-create` to create a missing identity file. The driver checks requests, exact UTF-8 bytes, and Core readback at 390 px. It pairs a member in a separate browser context to verify roster access and binding denial. Add `--agent-settings --agent-catalog --agent-manage` for identity, model and access updates, Skills and team state, and create, rename, default and delete. Supply `--skills-provider` with the built provider for the catalog case. Combine `--agent-manage` with `--scheduled-jobs` to verify a Cron editor opened from a nondefault Agent and the subsequent unscoped editor.
 
-加 `--web-only --agent-files` 浏览合成的 persona 文件。使用 `--agent-file-edit` 保存后，驱动验证 `agents.files` 请求、Core 回读和隔离 Gateway 的 UTF-8 文件内容。两条路径都使用 390 像素视口。
+加 `--web-only --agent-files` 浏览合成身份文件，使用 `--agent-file-edit` 保存，使用 `--agent-file-create` 创建缺失的身份文件。驱动在 390 像素宽度验证请求、UTF-8 字节和 Core 回读，并在独立浏览器会话配对普通成员，验证目录可读、绑定查询被拒绝。加 `--agent-settings --agent-catalog --agent-manage` 验证身份、模型及访问设置、技能与团队状态、创建、改名、默认项和删除。目录用例通过 `--skills-provider` 提供已构建的技能 Provider。组合 `--agent-manage` 与 `--scheduled-jobs`，验证从非默认智能体打开的 Cron 编辑器以及随后的普通编辑器。
+
+### Native Agents replay / 原生智能体回放
+
+Build the Core and native Shell from the same checkout. Run in an unlocked macOS desktop session with Accessibility permission. The driver uses a private Desktop IPC socket and an isolated Gateway home. `--workflows` verifies the scoped Sessions list, saves and reads back a disabled Cron job, and checks both live tool state and exact-ID replay for a real run using the loopback fixture provider. `--mutations` opens all five detail pages and exercises identity settings, exact file bytes, creation, default selection and confirmed deletion through the native UI with separate Core readback.
+
+从同一检出构建 Core 和原生 Shell，并在已解锁且启用辅助功能权限的 macOS 桌面会话运行。夹具使用私有 Desktop IPC socket 和隔离 Gateway 目录。`--workflows` 验证会话过滤，保存并回读一个禁用的 Cron 任务，再通过回环夹具 Provider 发起真实运行，检查实时工具状态和按任务 ID 回放。`--mutations` 打开五个详情页，在原生界面验证身份设置、文件精确字节、创建、默认项和确认删除，并通过 Core 独立回读。
+
+```bash
+just panel-tsx-bundle
+cargo build --locked --bin aleph-server
+cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel
+swiftc -O qa/nsh_s2_shell/session_restart_ax.swift -o target/agents-ax
+python3 qa/nsh_s2_shell/agents_native.py \
+  --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
+  --helper target/agents-ax --source-sha "$(git rev-parse HEAD)" \
+  --out target/qa-agents-native --workflows --mutations
+```
+
+To replay at a specific window width, use `--width 1200` or `--width 390`. Add `--layout` to check that resizing keeps the selected Agent and Files page, with a persistent roster at 1200 points and a back action at 390 points. Add `--benchmark` in a separate run with a fresh `--out` for each width. The driver records 10 warmups and 30 measured samples per action by default. It waits for the empty Channel category, selects Quality Agent from the same Main Agent starting state, then opens Files and waits for `SOUL.md`. Latency covers the accessibility action, including target lookup, and the wait for the expected accessible result. Gateway RPC counts use a 150 ms settling window before the counter starts and after the accessible result. Both benchmark fixtures use the same temporary RPC rate limit to accommodate repeated input. Run both widths against each checkout using its own binaries and the same AX helper binary and display session.
+
+使用 `--width 1200` 或 `--width 390` 在指定窗口宽度回放。加上 `--layout` 可验证调整窗口宽度后，智能体和 Files 仍处于选中状态，1200 点显示常驻目录，390 点提供返回入口。独立执行基准测试时加 `--benchmark`，每个宽度使用新的 `--out`。默认每项操作预热 10 次、采样 30 次。依次等待通道分类的空状态、从相同的 Main Agent 起点选择 Quality Agent，再打开 Files 等待 `SOUL.md`。延迟从开始查找并触发辅助功能操作计至辅助功能树显示预期结果。Gateway RPC 次数在操作前、预期结果出现后各留 150 毫秒，分别读取计数。两端基准夹具使用相同的临时 RPC 限额，以支持重复操作。在同一显示会话下复用同一个 AX 辅助二进制，用每个检出各自的产品二进制跑两个宽度。
+
+The Chromium replay covers the shared layout, file and settings readback, Skills and Teams, and the Agents lifecycle. It verifies that switching back to the system model and removing the last allowed user clears the two Core fields and updates the Overview controls. It pairs a separate member to verify that Core allows their roster and denies binding reads and settings writes. Pass the Skills companion so the dormant provider can start on refresh. / Chromium 回放验证共享布局、文件和设置回读、技能、团队及智能体生命周期。切回系统模型、移除最后一名获准用户后，验证 Core 清除相应字段并更新概览控件。另配对一个普通成员，验证 Core 允许读取目录并拒绝绑定读取和设置写入。传入 Skills 进程，使处于休眠状态的 Provider 可经刷新启动。
+
+```bash
+just panel-tsx-web
+cargo build --locked --bin aleph-server
+cargo build --locked -p aleph-skills-provider
+python3 qa/nsh_s2_shell/run.py --web-only \
+  --server target/debug/aleph-server --node-modules /path/to/playwright/node_modules \
+  --web 'interfaces/panel/out-web/Aleph Panel' --web-source-sha "$(git rev-parse HEAD)" \
+  --skills-provider target/debug/aleph-skills-provider \
+  --out target/qa-agents-web --agent-file-edit --agent-file-create \
+  --agent-settings --agent-catalog --agent-manage --scheduled-jobs
+```
 
 ## Task observation / 任务观察
 
