@@ -707,7 +707,23 @@ async function profileTeamsBoard(page, frames, step) {
     assert.equal(reply.response.result.observation.status, 'unchanged');
     samples.push({ elapsedMs: performance.now() - started, bytes: reply.bytes });
   }
-  step('teams_board_profile', { width: page.viewportSize().width, snapshotBytes: snapshot.bytes, openMs, samples });
+  const pages = [];
+  async function openSection(name, ready) {
+    const before = frames.length;
+    const started = performance.now();
+    await openTeamsPage(page, name);
+    await ready();
+    pages.push({ name, elapsedMs: performance.now() - started,
+      methods: frames.slice(before).map(({ request }) => request.method) });
+  }
+  await openSection('Plan', async () => {
+    await page.getByLabel('Open plan task S4 publish notes', { exact: true }).waitFor();
+  });
+  await openSection('Replay', async () => {
+    await page.getByLabel('Replay task S4 publish notes', { exact: true }).click();
+    await page.getByText('No recorded activity', { exact: true }).waitFor();
+  });
+  step('teams_board_profile', { width: page.viewportSize().width, snapshotBytes: snapshot.bytes, openMs, samples, pages });
 }
 
 async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
@@ -724,12 +740,19 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   await page.getByLabel('Details for S4 Release', { exact: true }).click();
   await text('Task summary').waitFor();
   await text('Pending 1 · Waiting review 1').waitFor();
+  const release = result('teams.list').teams.find(({ id }) => id === 's4-owned');
+  assert.equal(release.member_count, 1);
+  await text('1 member').waitFor();
+  await text('S4 publish notes').waitFor();
+  await text('s5-reviewer').first().waitFor();
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.screenshot({ path: shot(`teams-overview-${width}`) });
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).click();
   await text('Release checklist approved').waitFor();
   const taskDetails = page.getByLabel('Task details', { exact: true });
+  await taskDetails.getByText('Duration · 1 s', { exact: true }).waitFor();
+  await taskDetails.getByText(/^Posted · /).waitFor();
   await taskDetails.getByText('Pause task', { exact: true }).click();
   await taskDetails.getByText('Resume task', { exact: true }).waitFor();
   assert.deepEqual(result('teams.task.pause'), { status: 'paused' });
@@ -799,8 +822,14 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   await page.getByLabel('Open plan task S4 publish notes', { exact: true }).waitFor();
   await page.screenshot({ path: shot(`teams-plan-${width}`) });
   await openTeamsPage(page, 'Replay');
-  await page.getByLabel('Replay task S4 publish notes', { exact: true }).click();
+  const replayTask = page.getByLabel('Replay task S4 publish notes', { exact: true });
+  await replayTask.getByText('Pending · s5-reviewer', { exact: true }).waitFor();
+  await replayTask.click();
+  await page.getByTestId('replay-task-status').filter({ hasText: /^Pending · s5-reviewer$/ }).waitFor();
   await text('Ready for the release review').waitFor();
+  await text('s5-reviewer · completed').waitFor();
+  await text('Confidence 80%').waitFor();
+  await page.getByText(/^Recorded · /).waitFor();
   const comments = result('teams.task.trace').comments;
   assert.ok(comments.some(({ id }) => id === 's5-comment'));
   assert.ok(comments.some(({ id, body }) => id === comment.id && body === note));
@@ -1181,11 +1210,11 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.getByText('Refresh tasks', { exact: true }).click();
   await page.getByText('Paused · 1', { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 720 });
-  await page.getByText('S4 publish notes', { exact: true }).waitFor();
-  await page.getByText('paused', { exact: true }).waitFor();
-  await page.getByText('paused · 1', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByTestId('team-column-paused').getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  await page.getByTestId('drag-team-task-s4-visible-task').waitFor({ state: 'hidden' });
   await page.screenshot({ path: shot('observation-recovered-narrow') });
   await page.setViewportSize({ width: 1100, height: 720 });
+  await page.getByTestId('team-pages-button').waitFor({ state: 'hidden' });
   await openTeamsPage(page, 'Overview');
   await page.getByLabel('Open team S4 Release', { exact: true }).waitFor();
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
@@ -3425,7 +3454,18 @@ async function run(fixturePath) {
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.teams_workspace || fixture.teams_board_profile) {
       if (fixture.teams_board_profile) await profileTeamsBoard(page, observationFrames, step);
-      else await verifyTeamsWorkspace(page, observationFrames, teamChanges, step, shot);
+      else {
+        try {
+          await verifyTeamsWorkspace(page, observationFrames, teamChanges, step, shot);
+        } catch (error) {
+          await page.screenshot({ path: shot('teams-workspace-failure') }).catch(() => {});
+          step('teams_workspace_failure', {
+            panel: await page.locator('body').ariaSnapshot().catch(() => ''),
+            replies: observationFrames.map(({ request, response }) => ({ method: request.method, response })),
+          });
+          throw error;
+        }
+      }
       report.ok = true;
       return;
     }

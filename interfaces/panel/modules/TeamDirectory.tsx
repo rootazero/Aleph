@@ -1,11 +1,11 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
 import { PanelAction, PanelInput, PANEL_CARD, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import type { PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import type { TeamSummary } from "./TeamNavigation";
-import { BOARD_COLUMNS, taskColumn, type TeamTask } from "./teamTasks";
+import { BOARD_COLUMNS, taskColumn, taskStatusLabel, type TeamTask } from "./teamTasks";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type Template = { name: string; description: string; default_goal?: string; leader_id: string; member_count: number; task_count: number };
@@ -104,9 +104,22 @@ function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClos
   </Dialog>;
 }
 
+const TASKS_PER_PAGE = 25;
+
 function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; chinese: () => boolean; readTasks: () => Promise<TeamTask[]> }) {
-  const counts = signal<Map<string, number> | null>(null);
+  const tasks = signal<TeamTask[] | null>(null);
   const failed = signal(false);
+  const page = signal(0);
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const counts = computed(() => {
+    const result = new Map<string, number>();
+    for (const task of tasks() ?? []) {
+      const status = taskColumn(task.status);
+      result.set(status, (result.get(status) ?? 0) + 1);
+    }
+    return result;
+  });
+  const pageCount = () => Math.ceil((tasks()?.length ?? 0) / TASKS_PER_PAGE);
   let generation = 0;
   async function refresh() {
     const reading = ++generation;
@@ -114,16 +127,13 @@ function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; chinese: () => 
     try {
       const rows = await props.readTasks();
       if (!current()) return;
-      const next = new Map<string, number>();
-      for (const task of rows) {
-        const status = taskColumn(task.status);
-        next.set(status, (next.get(status) ?? 0) + 1);
-      }
-      counts.set(next);
+      tasks.set(rows);
+      page.set(Math.min(page(), Math.max(0, pageCount() - 1)));
       failed.set(false);
     } catch {
       if (current()) {
-        counts.set(null);
+        tasks.set(null);
+        page.set(0);
         failed.set(true);
       }
     }
@@ -131,13 +141,29 @@ function TeamTaskSummary(props: { sdk: PanelSdk; teamId: string; chinese: () => 
   cleanup(() => { generation += 1; });
   cleanup(props.sdk.on(`team.${props.teamId}.task.`, () => void refresh()));
   void refresh();
-  return <View class="flex-row flex-wrap gap-2">
-    <Text class="text-sm font-semibold">{props.chinese() ? "任务概况" : "Task summary"}</Text>
-    <If when={counts()}>{(summary) => <Text class="text-sm text-muted-foreground">
-      {BOARD_COLUMNS.filter(([status]) => summary().has(status)).map(([status, en, zh]) =>
-        `${props.chinese() ? zh : en} ${summary().get(status)}`).join(" · ") || (props.chinese() ? "暂无任务" : "No tasks")}
-    </Text>}</If>
-    <If when={failed()}><Text class="text-sm text-muted-foreground">{props.chinese() ? "任务概况不可用" : "Task summary unavailable"}</Text></If>
+  return <View class="gap-2">
+    <View class="flex-row flex-wrap gap-2">
+      <Text class="text-sm font-semibold">{t("Task summary", "任务概况")}</Text>
+      <If when={tasks()}><Text class="text-sm text-muted-foreground">
+        {BOARD_COLUMNS.filter(([status]) => counts().has(status)).map(([status, en, zh]) =>
+          `${t(en, zh)} ${counts().get(status)}`).join(" · ") || t("No tasks", "暂无任务")}
+      </Text></If>
+      <If when={failed()}><Text class="text-sm text-muted-foreground">{t("Task summary unavailable", "任务概况不可用")}</Text></If>
+    </View>
+    <Each of={(tasks() ?? []).slice(page() * TASKS_PER_PAGE, (page() + 1) * TASKS_PER_PAGE)} key={(task) => task.id}>{(task) =>
+      <View class="flex-row flex-wrap items-center gap-x-3 gap-y-1 border-t border-border py-1.5">
+        <Text class="min-w-32 flex-1 text-sm text-foreground">{task().subject}</Text>
+        <Text class="text-sm text-muted-foreground">{task().owner || t("Unassigned", "未分配")}</Text>
+        <Text class="text-sm text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+      </View>}
+    </Each>
+    <If when={pageCount() > 1}>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <PanelAction disabled={page() === 0} onPress={() => page.set(page() - 1)}><Text>{t("Previous tasks", "上一页任务")}</Text></PanelAction>
+        <Text class="text-sm text-muted-foreground">{`${page() + 1} / ${pageCount()}`}</Text>
+        <PanelAction disabled={page() >= pageCount() - 1} onPress={() => page.set(page() + 1)}><Text>{t("Next tasks", "下一页任务")}</Text></PanelAction>
+      </View>
+    </If>
   </View>;
 }
 
@@ -178,6 +204,9 @@ export function TeamDirectory(props: {
               <Text class="truncate font-semibold text-foreground">{row().name}</Text>
             </PanelAction>
             <Text class="text-sm text-muted-foreground">{row().status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}</Text>
+            <If when={row().member_count !== undefined}>
+              <Text class="text-sm text-muted-foreground">{t(`${row().member_count} ${row().member_count === 1 ? "member" : "members"}`, `${row().member_count} 名成员`)}</Text>
+            </If>
             <PanelAction accessibilityLabel={t(`Open team ${row().name}`, `打开团队 ${row().name}`)} onPress={() => props.onOpen(row())}>
               <Text>{t("Open board", "打开看板")}</Text>
             </PanelAction>
