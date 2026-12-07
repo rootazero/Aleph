@@ -41,7 +41,7 @@ export type ChatSendLease = {
   clearSubmittedText(): void;
   finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;
 };
-type ChatSendAcknowledgement = { run_id: string; session_key: string };
+type ChatSendAcknowledgement = { run_id: string; session_key: string; queue_controls?: boolean };
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
 export class RpcError extends Error {
