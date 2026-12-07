@@ -80,8 +80,9 @@ export function SettingsButton(props: SettingsButtonProps) {
   </Button>;
 }
 
-export function SettingsInput(props: Pick<InputProps, "accessibilityLabel" | "placeholder" | "value" | "onChange" | "onSubmit" | "disabled" | "masked" | "autoComplete">) {
+export function SettingsInput(props: Pick<InputProps, "accessibilityLabel" | "placeholder" | "value" | "onChange" | "onSubmit" | "disabled" | "masked" | "autoComplete" | "keyboardType">) {
   return <Input accessibilityLabel={props.accessibilityLabel} placeholder={props.placeholder} value={props.value}
     onChange={props.onChange} onSubmit={props.onSubmit} disabled={props.disabled} masked={props.masked} autoComplete={props.autoComplete}
+    keyboardType={props.keyboardType}
     class={`min-h-8 min-w-0 disabled:opacity-40 ${PANEL_FIELD}`} />;
 }

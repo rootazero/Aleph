@@ -191,12 +191,14 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
     receipts.push('generation provider create, masked credential probe, typed default and protected deletion');
 
     await show('reranking-providers', 'Test reranking connection');
-    await page.getByRole('button', { name: 'Custom', exact: true }).click();
+    await click('Add Custom Provider');
+    await fill('Provider name', 'Settings QA reranker');
     await fill('Reranking endpoint', address);
     await fill('Reranking models', 'fixture-model');
     await click('Test reranking connection');
     await wait(text(page, 'Reranking connection test succeeded. Save and retest to verify the stored configuration.'));
-    await click('Save reranking settings');
+    await wait(page.getByText(/^Results: \d+ · Top score: /));
+    await click('Add Provider');
     await wait(text(page, 'Reranking settings saved.'));
     await click('Test reranking connection');
     await wait(text(page, 'Reranking connection verified.'));
@@ -233,7 +235,7 @@ async function verifyEffects(browser, page, base, fixture, receipts) {
   }
   await page.setViewportSize({ width: 390, height: 780 });
   await show('reranking-providers', '重排序提供商');
-  await page.getByRole('button', { name: /^(vLLM|自定义)( · 当前启用)?$/ }).first().click();
+  await page.getByRole('button', { name: /^(Settings QA reranker|vLLM)( · 当前启用)?( · 已验证)?$/ }).last().click();
   await wait(page.getByRole('textbox', { name: '重排序超时', exact: true }));
   await page.screenshot({ path: path.join(fixture.out, 'web-model-reranking-zh-dark-compact.png') });
   await page.setViewportSize({ width: 1100, height: 760 });

@@ -654,6 +654,7 @@ impl PanelModel {
             .map(|preset| json!({
                 "key": preset.key,
                 "name": preset.name,
+                "color": preset.icon_color,
                 "endpoint": preset.default_api_base,
                 "model": preset.default_model,
             }))
