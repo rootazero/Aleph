@@ -308,8 +308,7 @@ def exercise_gtk_shell(args, env, endpoint, origin):
         shell = subprocess.Popen([str(args.shell.resolve())], env=shell_env,
                                  stdout=log, stderr=subprocess.STDOUT)
         try:
-            observe(shell.pid, lambda item: item.name == 'Connection: Connected', 'connected')
-            activate(shell.pid, 'Open Chat')
+            observe(shell.pid, lambda item: item.name in {'Connected', 'Connection: Connected'}, 'connected')
             activate(shell.pid, 'Browser')
             window = str(int(one_window(shell.pid), 16))
             address = observe(shell.pid, lambda item: item.name == 'Browser address', 'address')
@@ -405,7 +404,10 @@ def main():
             port = available.getsockname()[1]
         ipc_args = (['--desktop-shutdown-stdin', '--desktop-ipc-auto'] if bundled_shell
                     else ['--desktop-ipc', str(endpoint)])
-        (aleph / 'config.toml').write_text(f'''[gateway]
+        (aleph / 'config.toml').write_text(f'''[general]
+language = "en"
+
+[gateway]
 host = "127.0.0.1"
 port = {port}
 [general.browser.obscura]

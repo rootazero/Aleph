@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 pub enum ArtifactSource {
     Conversation,
     Archive,
+    Tray,
 }
 
 /// The scoped byte read used by desktop Save As.

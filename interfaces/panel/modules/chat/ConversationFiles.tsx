@@ -28,7 +28,14 @@ function isMarkdown(mime: string | undefined) {
   return mediaType === "text/markdown" || mediaType === "text/x-markdown";
 }
 
-export function ConversationFiles(props: { sessionKey: string; projectId?: string | null; sdk: PanelSdk; close: () => void }) {
+export function ConversationFiles(props: {
+  sessionKey: string;
+  projectId?: string | null;
+  sdk: PanelSdk;
+  pin?: (id: string) => Promise<void>;
+  chinese: () => boolean;
+}) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
@@ -37,6 +44,16 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
   const selected = signal<Artifact | null>(null);
   const failure = signal<string | null>(null);
   const downloading = signal(false);
+  const pinning = signal(false);
+  async function pin(id: string) {
+    if (!props.pin || pinning()) return;
+    pinning.set(true);
+    try {
+      await props.pin(id);
+    } finally {
+      if (active()) pinning.set(false);
+    }
+  }
   const exporting = signal(false);
   const exportStatus = signal<string | null>(null);
   let disposed = false;
@@ -200,12 +217,11 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
   void refresh();
 
   return (
-    <View class="flex-1 gap-2">
+    <View class="min-h-0 flex-1 gap-2 p-3">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="font-medium">Conversation files</Text>
         <If when={props.projectId}>
           <Button onPress={() => workspace.set(!workspace())}>
-            <Text>{showWorkspace() ? "Published files" : "Project workspace"}</Text>
+            <Text>{showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")}</Text>
           </Button>
         </If>
         <If when={!showWorkspace()}>
@@ -213,7 +229,6 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
           <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
           <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
         </If>
-        <Button accessibilityLabel="Close conversation files" onPress={props.close}><Text>Close</Text></Button>
       </View>
       <If when={!showWorkspace()}>
         <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
@@ -235,6 +250,10 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
                   <If when={row().browser_preview && props.sdk.connection().browser_origin}>
                     <Button accessibilityLabel={`Open ${row().filename} in browser`} disabled={openingBrowser()}
                       onPress={() => void openInBrowser(row())}><Text>Open in browser</Text></Button>
+                  </If>
+                  <If when={!!props.pin}>
+                    <Button accessibilityLabel={`${label("固定", "Pin")} ${row().filename}`}
+                      disabled={pinning()} onPress={() => void pin(row().id)}><Text>{label("固定", "Pin")}</Text></Button>
                   </If>
                   <If when={nativeSave || (platform.os === "web" && host.available())}>
                     <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
@@ -273,7 +292,7 @@ export function ConversationFiles(props: { sessionKey: string; projectId?: strin
       </If>
       <If when={showWorkspace()}>
         {(id) => <Each of={[id()]} key={(projectId) => projectId}>
-          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} />}
+          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} chinese={props.chinese} />}
         </Each>}
       </If>
     </View>

@@ -66,7 +66,7 @@ async function decodePixel(page, encoded, x, y) {
 async function main() {
   const { origin, image, upload, html, realtime, generate, annotate } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome' });
-  const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1320, height: 800 } });
   const page = await context.newPage();
   const socketCloses = [];
   await page.addInitScript(() => {
@@ -152,8 +152,10 @@ async function main() {
         if (entry === 'library') {
           await mountedCanvas();
         } else {
-          if (entry === 'direct') await page.goto(`${origin}/v1/panel/#/canvas/${canvasId}`);
-          else await page.reload();
+          if (entry === 'direct') {
+            await page.goto('about:blank');
+            await page.goto(`${origin}/v1/panel/#/canvas/${canvasId}`);
+          } else await page.reload();
           await expect(button('Add rectangle')).toBeEnabled();
           await expect(page.getByLabel('Canvas drawing')).toBeVisible();
           assert(calls.some(call => call.method === 'canvas.get' && call.params.canvas_id === canvasId && call.reply?.result));

@@ -4,10 +4,15 @@ import type { DesignCapture } from "./DesignPreview";
 export const MAX_ATTACHMENT_COUNT = 10;
 export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
-export type DraftFile = { id: number } & ({ file: File } | { capture: DesignCapture });
+export type DraftPayload = { name: string; mime_type: string; data: string };
+export type DraftFile = { id: number } & (
+  { file: File } | { capture: DesignCapture } | { encoded: DraftPayload; size: number }
+);
 
 export function draftAttachmentName(entry: DraftFile) {
-  return "file" in entry ? entry.file.name : entry.capture.locator;
+  if ("file" in entry) return entry.file.name;
+  if ("encoded" in entry) return entry.encoded.name;
+  return entry.capture.locator;
 }
 
 export function draftAttachmentImage(entry: DraftFile) {
@@ -16,6 +21,7 @@ export function draftAttachmentImage(entry: DraftFile) {
 }
 
 function attachmentBytes(entry: DraftFile) {
+  if ("encoded" in entry) return entry.size;
   if ("file" in entry) return entry.file.size;
   const screenshot = entry.capture.screenshot;
   if (screenshot.status !== "image") return 0;
@@ -39,6 +45,19 @@ export function encodeBase64(bytes: Uint8Array) {
     chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
   }
   return btoa(chunks.join(""));
+}
+
+export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPayload | null> {
+  if ("encoded" in entry) return entry.encoded;
+  if ("file" in entry) {
+    const { file } = entry;
+    return { name: file.name, mime_type: file.type || "application/octet-stream",
+      data: encodeBase64(new Uint8Array(await file.arrayBuffer())) };
+  }
+  const screenshot = entry.capture.screenshot;
+  return screenshot.status === "image"
+    ? { name: captureName(entry.id), mime_type: "image/jpeg", data: screenshot.jpeg_base64 }
+    : null;
 }
 
 // IDs survive composer remounts, including files held by an in-flight send.
@@ -121,6 +140,13 @@ export function createDraftAttachments(active: () => boolean,
       if (missing.length) files.set([...current, ...missing]);
     }),
     available: () => remainingCount(files()) > 0 && remainingBytes(files()) > 0,
+    capacity: () => remainingCount(files()) > 0 ? remainingBytes(files()) : -1,
+    addEncoded(encoded: DraftPayload, size: number) {
+      const saved = files();
+      if (!isCurrent() || picking() || remainingCount(saved) <= 0 || size > remainingBytes(saved)) return false;
+      files.set([...saved, { id: ++nextId, encoded, size }]);
+      return true;
+    },
     addDesignCapture(capture: DesignCapture) {
       const entry = { id: nextId + 1, capture };
       const saved = files();
@@ -142,18 +168,9 @@ export function createDraftAttachments(active: () => boolean,
       error.set(null);
     },
     async payload() {
-      if (!attachmentsWithinLimit(files())) throw new Error(ATTACHMENT_LIMIT_ERROR);
-      return (await Promise.all(files().map(async (entry) => {
-        if ("file" in entry) {
-          const { file } = entry;
-          return { name: file.name, mime_type: file.type || "application/octet-stream",
-            data: encodeBase64(new Uint8Array(await file.arrayBuffer())) };
-        }
-        const screenshot = entry.capture.screenshot;
-        return screenshot.status === "image"
-          ? { name: captureName(entry.id), mime_type: "image/jpeg", data: screenshot.jpeg_base64 }
-          : null;
-      }))).filter((attachment) => attachment !== null);
+      const entries = files();
+      if (!attachmentsWithinLimit(entries)) throw new Error(ATTACHMENT_LIMIT_ERROR);
+      return (await Promise.all(entries.map(draftAttachmentPayload))).filter((attachment) => attachment !== null);
     },
   };
 }

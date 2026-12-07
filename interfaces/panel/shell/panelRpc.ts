@@ -22,6 +22,7 @@ export function readConnection(value: unknown): ConnectionState | null {
   if (token_authorization === true) connection.token_authorization = true;
   if (raw.durable_layout_storage === true) connection.durable_layout_storage = true;
   if (raw.native_browser_workspace === true) connection.native_browser_workspace = true;
+  if (state === "connected" && raw.workspace_tray === true) connection.workspace_tray = true;
   if (typeof browser_origin === "string" && browser_origin) connection.browser_origin = browser_origin;
   return state === "connected" && typeof voice_binding === "string" && voice_binding.trim()
     ? { ...connection, voice_binding }
@@ -31,5 +32,5 @@ export function readConnection(value: unknown): ConnectionState | null {
 export function connectionChanged(previous: ConnectionState, next: ConnectionState): boolean {
   return next.state !== previous.state || next.endpoint !== previous.endpoint ||
     next.subject !== previous.subject || next.voice_binding !== previous.voice_binding ||
-    next.native_browser_workspace !== previous.native_browser_workspace;
+    next.native_browser_workspace !== previous.native_browser_workspace || next.workspace_tray !== previous.workspace_tray;
 }

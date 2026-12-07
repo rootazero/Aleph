@@ -129,7 +129,7 @@ function parse(field: MemoryField, draft: boolean | string, chinese: boolean): M
   const number = Number(text);
   let hint: Localized = ["enter a finite number.", "请输入有限数值。"];
   switch (field.kind) {
-    case "list": return text.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+    case "list": return [...new Set(text.split(/[,，]/).map((item) => item.trim()).filter(Boolean))];
     case "clock":
       if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(text)) return text;
       hint = ["enter a local time in HH:MM format.", "请输入 HH:MM 格式的本地时间。"];

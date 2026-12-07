@@ -1,5 +1,6 @@
 // Replays the shared Settings pages in packaged Chrome against an isolated Core.
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { createHash, X509Certificate } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -283,6 +284,70 @@ async function effects(page, out, drain, report) {
   receipts.push('three progressive speeds and Core complete delivery on the same streamed response');
 }
 
+async function verifyPolicySecurityEffects(page, fixture, drain, receipts) {
+  const savePolicies = button(page, 'Save tool permissions');
+  await route(page, 'policies');
+  await wait(savePolicies);
+  assert.equal(await savePolicies.isDisabled(), true);
+  const defaultText = await page.getByText(/^Default tool permission:/).textContent();
+  const defaultPermission = defaultText?.split(':').at(-1)?.trim();
+  assert(defaultPermission && ['allow', 'ask', 'deny'].includes(defaultPermission));
+  const inherit = page.getByRole('button', { name: / inherit$/ }).first();
+  const toolName = (await inherit.getAttribute('aria-label'))?.replace(/ inherit$/, '');
+  assert(toolName, 'the live Core exposes at least one tool permission');
+  await click(button(page, `${toolName} ${defaultPermission}`));
+  assert.equal(await savePolicies.isEnabled(), true);
+  await click(inherit);
+  assert.equal(await savePolicies.isDisabled(), true);
+  await click(button(page, `${toolName} ${defaultPermission}`));
+  await click(button(page, 'Reset tool permissions'));
+  assert.equal(await savePolicies.isDisabled(), true);
+  await click(page.getByRole('button', { name: /: Deny all$/ }).first());
+  await click(savePolicies);
+  await wait(text(page, 'Policies saved.'));
+  assert.equal(await savePolicies.isDisabled(), true);
+  await click(page.getByRole('button', { name: /: Inherit all$/ }).first());
+  await click(savePolicies);
+  await wait(text(page, 'Policies saved.'));
+  receipts.push(`operator ${toolName} explicit default override, inheritance, Reset and two group saves with live Core read-back`);
+
+  const saveSecurity = button(page, 'Save security settings');
+  const redirects = page.getByRole('textbox', { name: 'Maximum redirects', exact: true });
+  await route(page, 'security');
+  await wait(saveSecurity);
+  assert.equal(await saveSecurity.isDisabled(), true);
+  const originalRedirects = await redirects.inputValue();
+  const changedRedirects = originalRedirects === '4' ? '3' : '4';
+  await redirects.fill(changedRedirects);
+  await click(button(page, 'Reset security draft'));
+  assert.equal(await redirects.inputValue(), originalRedirects);
+  await redirects.fill(changedRedirects);
+  await click(saveSecurity);
+  await wait(page.getByText(/^Security settings saved/).first());
+  assert.equal(await saveSecurity.isDisabled(), true);
+
+  drain();
+  const beforeInvalid = await fs.readFile(fixture.configPath, 'utf8');
+  const ruleCount = await page.getByRole('textbox', { name: /^Custom PII rule \d+ pattern$/ }).count();
+  await click(button(page, 'Add custom PII rule'));
+  const ruleName = page.getByRole('textbox', { name: `Custom PII rule ${ruleCount + 1} name`, exact: true });
+  const pattern = page.getByRole('textbox', { name: `Custom PII rule ${ruleCount + 1} pattern`, exact: true });
+  await ruleName.fill('qa-ticket');
+  await pattern.fill('(');
+  await click(saveSecurity);
+  await wait(page.getByText(/Invalid regex pattern\(s\)/i).last());
+  assert.equal(drain().includes('security_config.update'), true);
+  assert.equal(await fs.readFile(fixture.configPath, 'utf8'), beforeInvalid);
+  await pattern.fill('TICKET-[0-9]+');
+  await click(saveSecurity);
+  await wait(text(page, 'Security settings saved.'));
+  assert.equal(await pattern.inputValue(), 'TICKET-[0-9]+');
+  assert.match(await fs.readFile(fixture.configPath, 'utf8'), /TICKET-\[0-9\]\+/);
+  assert.equal(await saveSecurity.isDisabled(), true);
+  await page.screenshot({ path: path.join(fixture.out, 'web-policy-security-effects.png') });
+  receipts.push('security Reset, custom PII save, Core regex rejection without a partial write and Core TOML/read-back verification');
+}
+
 async function checkMember(browser, base, ticket, receipts) {
   const member = await browser.newPage({ viewport: { width: 1100, height: 760 }, locale: 'en-US' });
   try {
@@ -294,6 +359,244 @@ async function checkMember(browser, base, ticket, receipts) {
     await wait(text(member, '100 characters/s'));
     await dragSpeed(member, 400);
     receipts.push('paired member cannot edit Core reply delivery and can change device speed');
+  } finally {
+    await member.close();
+  }
+}
+
+async function waitForFixture(predicate, description) {
+  const deadline = performance.now() + 15000;
+  while (performance.now() < deadline) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.fail(description);
+}
+
+async function probeEmailDetector(page, fixture, phase, addressPresent) {
+  await page.evaluate(() => { location.hash = '#/chat'; });
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill(`QA PII probe ${phase}: ${fixture.piiAddress}`);
+  await composer.press('Enter');
+  await waitForFixture(async () => {
+    const receipts = (await fs.readFile(fixture.piiProbe, 'utf8')).trim().split('\n').filter(Boolean);
+    return receipts.map((receipt) => JSON.parse(receipt)).some((receipt) =>
+      receipt.phase === phase && receipt.address_present === addressPresent &&
+      receipt.email_placeholder === !addressPresent);
+  }, `loopback provider receives the expected synthetic PII probe in phase ${phase}`);
+  await wait(text(page, 'S3 scripted response'));
+  await route(page, 'security');
+}
+
+async function exercisePolicySecurity(page, browser, base, fixture, drain, report) {
+  const viewport = page.viewportSize();
+  const fileId = async () => (await fs.stat(fixture.config, { bigint: true })).ino;
+  const sections = [
+    { id: 'policies', navigation: button(page, 'Settings page: Policies'), probe: text(page, 'Refresh standing grants') },
+    { id: 'security', navigation: button(page, 'Settings page: Security'), probe: text(page, 'Gateway access') },
+  ];
+  const [policies, security] = sections;
+  report.samples = [];
+  await route(page);
+  await wait(text(page, 'Settings overview'));
+  for (let index = 0; index < 7; index++) {
+    for (const section of sections) {
+      await route(page);
+      await wait(text(page, 'Settings overview'));
+      drain();
+      const before = await fileId();
+      const started = performance.now();
+      await click(section.navigation);
+      await wait(section.probe);
+      report.samples.push({ revision: fixture.revision, surface: 'web', viewport,
+        scenario: `open-${section.id}`, observation: index === 0 ? 'first' : 'warm', result: 'passed',
+        milliseconds: performance.now() - started, actions: 1,
+        observed_replacements: Number(await fileId() !== before), methods: drain() });
+    }
+  }
+
+  if (!fixture.baseline) {
+    await route(page, 'policies');
+    const groupDeny = page.getByRole('button', { name: /: Deny all$/ }).first();
+    const reset = button(page, 'Reset tool permissions');
+    const policyFile = await fileId();
+    await click(groupDeny);
+    await wait(page.getByText(/: Deny \(override\)$/).first());
+    await click(reset);
+    assert(await reset.isDisabled());
+    assert.equal(await fileId(), policyFile);
+    report.effects.push('a live tool category can be edited and reset without saving');
+  }
+
+  await route(page, 'security');
+  const redirects = page.getByRole('textbox', { name: 'Maximum redirects', exact: true });
+  const save = button(page, 'Save security settings');
+  const original = await redirects.inputValue();
+  const configBefore = await fileId();
+  drain();
+  await redirects.fill('256');
+  await click(save);
+  await wait(text(page, fixture.baseline ? 'Maximum redirects must be a whole number from 0 to 255.'
+    : 'Check the highlighted security fields.'));
+  assert(!drain().includes('security_config.update'));
+  assert.equal(await fileId(), configBefore);
+  report.effects.push('invalid redirect limit leaves the config file intact');
+
+  let limit = original;
+  for (let index = 0; index < 7; index++) {
+    const next = limit === '5' ? '6' : '5';
+    const before = await fileId();
+    drain();
+    const started = performance.now();
+    await redirects.fill(next);
+    await click(save);
+    await wait(text(page, 'Security settings saved. Restart the Gateway to apply all changes.'));
+    assert.equal(await redirects.inputValue(), next);
+    const methods = drain();
+    assert.equal(methods.filter((method) => method === 'security_config.update').length, 1);
+    report.samples.push({ revision: fixture.revision, surface: 'web', viewport, scenario: 'save-redirect-limit',
+      observation: index === 0 ? 'first' : 'warm', result: 'passed', milliseconds: performance.now() - started,
+      actions: 2, observed_replacements: Number(await fileId() !== before), methods });
+    limit = next;
+  }
+  if (limit !== original) {
+    await redirects.fill(original);
+    await click(save);
+    await wait(text(page, 'Security settings saved. Restart the Gateway to apply all changes.'));
+  }
+  await route(page, 'policies');
+  await wait(policies.probe);
+  await route(page, 'security');
+  await wait(redirects);
+  assert.equal(await redirects.inputValue(), original);
+  report.effects.push('redirect changes report restart and the restored value survives reopening');
+
+  await page.setViewportSize({ width: 390, height: 780 });
+  if (!fixture.baseline) {
+    const beforeRegex = await fileId();
+    await click(button(page, 'Add blocked rule'));
+    const pattern = page.getByRole('textbox', { name: 'Blocked rule 1 pattern', exact: true });
+    await pattern.fill('(');
+    await click(save);
+    await wait(page.getByText(/Invalid regex pattern\(s\)/).first());
+    assert.equal(await fileId(), beforeRegex);
+    assert.equal(await pattern.inputValue(), '(');
+    await click(button(page, 'Remove blocked rule 1'));
+    report.effects.push('Core rejects an invalid rule, leaves the file intact, and preserves the draft');
+
+    await probeEmailDetector(page, fixture, 'off', true);
+    await wait(text(page, 'Built-in PII detection'));
+    const reloads = async () => (await fs.readFile(fixture.gatewayLog, 'utf8'))
+      .split('PII filtering config reloaded (enabled: true)').length;
+    const beforeReload = await reloads();
+    await click(button(page, 'Enable email detection'));
+    await click(save);
+    await wait(text(page, 'Security settings saved.'));
+    await waitForFixture(async () => await reloads() > beforeReload, 'Core reloads the configured email detector');
+    const diskConfig = await fs.readFile(fixture.config, 'utf8');
+    const privacy = diskConfig.split(/^\[privacy\]\r?$/m)[1]?.split(/^\[/m)[0] ?? '';
+    assert(/^email = "block"\r?$/m.test(privacy), 'Core persists the email detector in block mode');
+    await probeEmailDetector(page, fixture, 'on', false);
+    await click(button(page, 'Disable email detection'));
+    await click(save);
+    await wait(text(page, 'Security settings saved.'));
+    report.effects.push('live synthetic email reaches the provider only while the detector is disabled');
+
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: fixture.origin });
+    await page.getByRole('textbox', { name: 'Pairing user ID', exact: true }).fill('u-settings-member');
+    await click(button(page, 'Create pairing ticket'));
+    const qr = labeled(page, 'Pairing QR code');
+    await wait(qr);
+    await click(button(page, 'Copy pairing link'));
+    await wait(text(page, 'Copied.'));
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const advertised = new URL(copied);
+    assert(advertised.hostname === fixture.pairingHost && advertised.protocol === 'https:',
+      'Core advertises the configured fixture address');
+    const bitmap = await qr.screenshot();
+    const decoded = spawnSync(fixture.python, ['-c',
+      'import io,sys,zxingcpp; from PIL import Image; result=zxingcpp.read_barcode(Image.open(io.BytesIO(sys.stdin.buffer.read()))); print(result.text if result else "")'],
+    { input: bitmap, encoding: 'utf8' });
+    assert(decoded.status === 0 && decoded.stdout.trimEnd() === copied && copied.length > 0,
+      'the local QR decodes to the exact copied fixture link');
+    await click(button(page, 'Hide pairing ticket'));
+    await qr.waitFor({ state: 'hidden' });
+    report.effects.push('local QR decodes to the exact copied fixture link and hides on request');
+    await checkPolicyMember(browser, base, fixture.memberTicket, report.effects);
+  }
+  await click(button(page, 'Back to Settings'));
+  await wait(text(page, 'Settings overview'));
+  await click(policies.navigation);
+  await wait(policies.probe);
+  await click(button(page, 'Back to Settings'));
+  await wait(text(page, 'Settings overview'));
+  report.effects.push('both compact routes return to the shared Settings overview');
+  if (!fixture.baseline) {
+    await route(page, 'security');
+    const changed = original === '7' ? '8' : '7';
+    await redirects.fill(changed);
+    await click(save);
+    await wait(text(page, 'Security settings saved. Restart the Gateway to apply all changes.'));
+    report.restart = { original, changed };
+  }
+}
+
+async function verifySecurityRestart(page, fixture, report) {
+  await route(page, 'security');
+  const redirects = page.getByRole('textbox', { name: 'Maximum redirects', exact: true });
+  await wait(redirects);
+  assert.equal(await redirects.inputValue(), fixture.verifyRestart.changed);
+  await redirects.fill(fixture.verifyRestart.original);
+  await click(button(page, 'Save security settings'));
+  await wait(text(page, 'Security settings saved. Restart the Gateway to apply all changes.'));
+  assert.equal(await redirects.inputValue(), fixture.verifyRestart.original);
+  report.effects.push('the changed limit survives a Core restart and the fixture value is restored');
+}
+
+async function checkPolicyMember(browser, base, ticket, effects) {
+  const member = await browser.newPage({ viewport: { width: 1100, height: 760 }, locale: 'en-US' });
+  try {
+    await pair(member, base, ticket);
+    await route(member, 'policies');
+    await wait(text(member, 'Usage mode'));
+    assert.equal(await button(member, 'Tier Full access').count(), 0);
+    await route(member, 'security');
+    const errors = await member.evaluate(() => new Promise((resolve, reject) => {
+      const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
+      const timeout = setTimeout(() => finish(new Error('Member RPC timed out')), 8000);
+      const codes = [];
+      function finish(error) {
+        clearTimeout(timeout);
+        socket.close();
+        if (error) reject(error);
+        else resolve(codes);
+      }
+      function send(id, method, params) {
+        const body = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+        const bytes = new Uint8Array(4 + body.length);
+        new DataView(bytes.buffer).setUint32(0, body.length);
+        bytes.set(body, 4);
+        socket.send(bytes);
+      }
+      socket.binaryType = 'arraybuffer';
+      socket.onopen = () => send(1, 'system.hello', { protocol: { major: 1, minor: 0 },
+        client: { name: 'aleph-panel', version: '0.1.0', platform: 'web', ui_runtime: 'nsh' }, features: ['live_events', 'chat_transcript'] });
+      socket.onerror = () => finish(new Error('Member RPC socket failed'));
+      socket.onmessage = ({ data }) => {
+        const message = JSON.parse(new TextDecoder().decode(data.slice(4)));
+        if (message.id === 1) {
+          if (message.error) return finish(new Error('Member handshake failed'));
+          send(2, 'security_config.get', {});
+          send(3, 'security_config.update', { idempotency_key: crypto.randomUUID() });
+        } else if (message.id === 2 || message.id === 3) {
+          codes.push(message.error?.code ?? null);
+          if (codes.length === 2) finish();
+        }
+      };
+    }));
+    assert.deepEqual(errors, [-32000, -32000]);
+    assert.equal(await button(member, 'Save security settings').count(), 0);
+    effects.push('paired member has read-only Policies and Core denies Security read and write');
   } finally {
     await member.close();
   }
@@ -316,6 +619,15 @@ async function run(filename) {
   try {
     const drain = recordCalls(page, report);
     await pair(page, base, fixture.ticket);
+    if (fixture.verifyRestart) {
+      await verifySecurityRestart(page, fixture, report);
+      return;
+    }
+    if (fixture.policySecurity) {
+      await exercisePolicySecurity(page, browser, base, fixture, drain, report);
+      console.log(`PASS Policies and Security, ${report.samples.length} Web samples, ${report.effects.length} live checks`);
+      return;
+    }
     const probes = {
       general: button(page, 'English'),
       appearance: labeled(page, 'Mode dark'),
@@ -343,12 +655,19 @@ async function run(filename) {
       await checkMemoryExport(page, drain, report.effects);
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await effects(page, fixture.out, drain, report);
+      await verifyPolicySecurityEffects(page, fixture, drain, report.effects);
     }
     console.log(`PASS Web 7 paired visits to each route, ${report.effects.length} live checks`);
+  } catch (error) {
+    console.error('Panel body at failure:\n' + (await page.locator('body').innerText()).slice(-4000));
+    throw error;
   } finally {
-    await page.screenshot({ path: path.join(fixture.out, 'web-last.png') }).catch(() => {});
+    if (!fixture.policySecurity) {
+      await page.screenshot({ path: path.join(fixture.out, 'web-last.png') }).catch(() => {});
+    }
     await browser.close();
-    await fs.writeFile(path.join(fixture.out, 'web-report.json'), JSON.stringify(report, null, 2));
+    const filename = fixture.verifyRestart ? 'web-restart-report.json' : 'web-report.json';
+    await fs.writeFile(path.join(fixture.out, filename), JSON.stringify(report, null, 2));
   }
 }
 

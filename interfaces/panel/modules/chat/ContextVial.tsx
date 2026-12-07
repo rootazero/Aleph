@@ -1,14 +1,10 @@
-import { Canvas, cleanup, effect, Path2D, reduceMotion, signal, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
+import { Canvas, cleanup, effect, Path2D, reduceMotion, signal, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
 import { VIAL_SURFACE_POINTS, createVialSurface } from "./vialSurface";
 
 // The liquid of the context vial, drawn on a native canvas. The level is the
 // measured context occupancy; the surface sloshes when that level moves, for
 // at most two seconds per change.
 
-const LIQUID_TOP = "#6f9bf2";
-const LIQUID_BOTTOM = "#386be1";
-const GLASS = "#9db4d8";
-const GLASS_UNKNOWN = "#77869f";
 const SLOSH_SECONDS = 2;
 const SLOSH_THRESHOLD = 0.005;
 const STILL_SURFACE = new Array<number>(VIAL_SURFACE_POINTS).fill(0);
@@ -62,13 +58,21 @@ export function ContextVial(props: { level: () => number | null }) {
 
   cleanup(stop);
 
+  const colors = () => ({
+    liquid: token("primary"),
+    light: token("primary-foreground"),
+    glass: token("muted-foreground"),
+  });
+
   return (
     <Canvas class="shrink-0" style={{ width: WIDTH, height: HEIGHT }} accessibilityElementsHidden
-      draw={(cx, size) => paint(cx, size, props.level(), wave())} />
+      draw={(cx, size) => paint(cx, size, props.level(), wave(), colors())} />
   );
 }
 
-function paint(cx: CanvasRenderingContext2D, size: CanvasSize, level: number | null, wave: number[]) {
+type VialColors = { liquid: string; light: string; glass: string };
+
+function paint(cx: CanvasRenderingContext2D, size: CanvasSize, level: number | null, wave: number[], colors: VialColors) {
   const width = size.width;
   const height = size.height;
   if (width <= 0 || height <= 0) return;
@@ -88,7 +92,7 @@ function paint(cx: CanvasRenderingContext2D, size: CanvasSize, level: number | n
 
   cx.clearRect(0, 0, width, height);
   cx.globalAlpha = 0.12;
-  cx.fillStyle = LIQUID_BOTTOM;
+  cx.fillStyle = colors.liquid;
   cx.fill(glass);
   cx.globalAlpha = 1;
 
@@ -96,8 +100,9 @@ function paint(cx: CanvasRenderingContext2D, size: CanvasSize, level: number | n
     cx.save();
     cx.clip(glass);
     const gradient = cx.createLinearGradient(0, glassTop, 0, glassBottom);
-    gradient.addColorStop(0, LIQUID_TOP);
-    gradient.addColorStop(1, LIQUID_BOTTOM);
+    gradient.addColorStop(0, colors.light);
+    gradient.addColorStop(0.65, colors.liquid);
+    gradient.addColorStop(1, colors.liquid);
     cx.fillStyle = gradient;
     cx.beginPath();
     cx.moveTo(glassX, glassBottom);
@@ -113,7 +118,7 @@ function paint(cx: CanvasRenderingContext2D, size: CanvasSize, level: number | n
   }
 
   cx.lineWidth = 1;
-  cx.strokeStyle = level === null ? GLASS_UNKNOWN : GLASS;
+  cx.strokeStyle = colors.glass;
   if (level === null) cx.setLineDash([2, 2]);
   cx.stroke(glass);
   cx.stroke(neck);

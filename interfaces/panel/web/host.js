@@ -53,6 +53,22 @@ const MODULE_ROUTES = new Map([
   ["#/teams", { module: "aleph:teams" }],
   ["#/terminal", { module: "aleph:terminal" }],
 ]);
+const AGENT_TABS = new Set(["overview", "files", "skills", "channels", "teams"]);
+const validAgentId = (id) => typeof id === "string" && id.length > 0 && id.length <= 256
+  && !/[\u0000-\u001f\u007f]/.test(id);
+
+function agentRoute(hash) {
+  const match = /^#\/agents\/([^/?#]+)(?:\/([^/?#]+))?$/.exec(hash);
+  if (!match) return null;
+  try {
+    const agent = decodeURIComponent(match[1]);
+    const tab = AGENT_TABS.has(match[2]) ? match[2] : "overview";
+    return validAgentId(agent) ? { module: "aleph:agents", agent, tab } : null;
+  } catch {
+    return null;
+  }
+}
+
 const HEADER_BYTES = 4;
 // The Web v1 endpoint's cap; `system.hello` limits replace it once connected.
 const DEFAULT_MAX_PAYLOAD = 1024 * 1024;
@@ -99,7 +115,7 @@ export function helloPayload(id) {
     params: {
       protocol: { major: 1, minor: 0 },
       client: { name: "aleph-panel", version: "0.1.0", platform: "web", ui_runtime: "nsh" },
-      features: ["live_events", "chat_transcript"],
+      features: ["live_events", "chat_transcript", "workspace_tray"],
     },
   });
 }
@@ -251,7 +267,7 @@ export async function createHost(player, env = globalThis) {
     if (settings) return { settings };
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
-    const moduleRoute = MODULE_ROUTES.get(location.hash);
+    const moduleRoute = MODULE_ROUTES.get(location.hash) ?? agentRoute(location.hash);
     if (moduleRoute) return moduleRoute;
     if (location.hash.startsWith("#/panel/")) return { community: location.hash.slice(1) };
     const canvas = /^#\/canvas\/([a-zA-Z0-9_-]{1,128})$/.exec(location.hash)?.[1];
@@ -279,25 +295,29 @@ export async function createHost(player, env = globalThis) {
   let pageHidden = false;
   const isVisible = () => !pageHidden && env.document?.visibilityState !== "hidden";
   const voice = createVoiceIo(player, env, () => state.state === "connected" && isVisible());
-  async function readArchiveAttachment(data, current) {
+  async function readDownloadChunks(data, current) {
     const chunkSize = 700 * 1024;
     const chunks = [];
     let filename;
     let offset = 0;
     do {
-      const { result } = await rpc({ method: "memory.sessions.preview", params: {
-        session_id: data.session_key, section: "attachment_chunk", attachment_id: data.id, offset,
-      } });
+      const { result } = await rpc(data.source === "tray"
+        ? { method: "artifacts.tray", params: { op: "read", id: data.id, offset } }
+        : { method: "memory.sessions.preview", params: {
+          session_id: data.session_key, section: "attachment_chunk", attachment_id: data.id, offset,
+        } });
       const expected = Math.min(chunkSize, data.size - offset);
+      const encoded = data.source === "tray" && Array.isArray(result?.data) && result.data.every((part) => typeof part === "string")
+        ? result.data.join("") : result?.data;
       if (!current() || result?.size !== data.size || result.offset !== offset ||
           typeof result.filename !== "string" || !result.filename || /[\\/:\x00-\x1f]/.test(result.filename) ||
           (filename !== undefined && filename !== result.filename) ||
-          typeof result.data !== "string" || result.data.length !== Math.ceil(expected / 3) * 4) {
-        throw new Error("Invalid archive download chunk");
+          typeof encoded !== "string" || encoded.length !== Math.ceil(expected / 3) * 4) {
+        throw new Error("Invalid file download chunk");
       }
       filename = result.filename;
-      const bytes = Uint8Array.from(env.atob(result.data), (char) => char.charCodeAt(0));
-      if (bytes.byteLength !== expected) throw new Error("Invalid archive download length");
+      const bytes = Uint8Array.from(env.atob(encoded), (char) => char.charCodeAt(0));
+      if (bytes.byteLength !== expected) throw new Error("Invalid file download length");
       chunks.push(bytes);
       offset += expected;
     } while (offset < data.size);
@@ -326,18 +346,21 @@ export async function createHost(player, env = globalThis) {
     const limit = 8 * 1024 * 1024;
     try {
       let blob, filename;
-      if (kind === "memory") {
+      if (kind === "memory" && (data.format == null || data.format === "json")) {
         blob = new Blob([data.content], { type: "application/json" });
         filename = "aleph-memory.json";
-      } else if (data.format === "svg") {
+      } else if (kind === "memory" && data.format === "markdown") {
+        blob = new Blob([data.content], { type: "text/markdown;charset=utf-8" });
+        filename = "aleph-memory.md";
+      } else if (kind === "canvas" && data.format === "svg") {
         blob = new Blob([data.content], { type: "image/svg+xml" });
         filename = "aleph-canvas.svg";
-      } else if (data.format === "png" && data.content.length <= 4 * Math.ceil(limit / 3)) {
+      } else if (kind === "canvas" && data.format === "png" && data.content.length <= 4 * Math.ceil(limit / 3)) {
         const bytes = Uint8Array.from(atob(data.content), (character) => character.charCodeAt(0));
         blob = new Blob([bytes], { type: "image/png" });
         filename = "aleph-canvas.png";
       } else {
-        return failure(HOST_UNAVAILABLE, "Invalid Canvas export");
+        return failure(HOST_UNAVAILABLE, `Invalid ${kind === "canvas" ? "Canvas" : "memory"} export`);
       }
       if (blob.size > limit) return failure(HOST_UNAVAILABLE, "Panel export is too large");
       return downloadBlob(blob, filename);
@@ -349,15 +372,15 @@ export async function createHost(player, env = globalThis) {
   async function downloadArtifact(data) {
     const boundSocket = socket;
     const current = () => state.state === "connected" && socket === boundSocket && isVisible();
-    if (!current() || !data || typeof data.session_key !== "string" || typeof data.id !== "string" ||
+    if (!current() || !data || (data.source !== "tray" && typeof data.session_key !== "string") || typeof data.id !== "string" ||
         !Number.isSafeInteger(data.size) || data.size < 0 || !env.document?.body) {
       return failure(HOST_UNAVAILABLE, "conversation download unavailable");
     }
     try {
       let blob, filename;
-      if (data.source === "archive") {
-        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "archive attachment is too large");
-        ({ blob, filename } = await readArchiveAttachment(data, current));
+      if (data.source === "archive" || data.source === "tray") {
+        if (data.size > 50 * 1024 * 1024) return failure(HOST_UNAVAILABLE, "file is too large");
+        ({ blob, filename } = await readDownloadChunks(data, current));
       } else {
         const response = await env.fetch("/v1/artifacts/download", {
           method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
@@ -401,7 +424,10 @@ export async function createHost(player, env = globalThis) {
 
   const publish = (next) => {
     state = { ...state, ...next };
-    if (state.state !== "connected") delete state.voice_binding;
+    if (state.state !== "connected") {
+      delete state.voice_binding;
+      delete state.workspace_tray;
+    }
     player.hostEvent("aleph.connection", state);
   };
 
@@ -505,7 +531,8 @@ export async function createHost(player, env = globalThis) {
       const connectionId = message.result.connection_id;
       // Gateway v1 issues a fresh ID per socket. This binding never enters RPC params.
       const voiceBinding = typeof connectionId === "string" && connectionId ? { voice_binding: connectionId } : {};
-      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding });
+      const workspaceTray = Array.isArray(features) && features.includes("workspace_tray") ? { workspace_tray: true } : {};
+      publish({ state: "connected", subject: message.result.subject ?? null, pairing: false, ...voiceBinding, ...workspaceTray });
       pump();
       return;
     }
@@ -772,6 +799,22 @@ export async function createHost(player, env = globalThis) {
             openChat(data.replace === true);
             return Promise.resolve({ result: null });
           }
+          if (data?.module === "aleph:agents") {
+            let path = "/v1/panel/#/agents";
+            if (data.agent !== undefined || data.tab !== undefined) {
+              if (!validAgentId(data.agent) || !AGENT_TABS.has(data.tab)) {
+                return Promise.resolve(failure(INVALID_PARAMS, "invalid Web Panel agent route"));
+              }
+              try {
+                path += `/${encodeURIComponent(data.agent)}/${data.tab}`;
+              } catch {
+                return Promise.resolve(failure(INVALID_PARAMS, "invalid Web Panel agent identifier"));
+              }
+            }
+            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
+            player.hostEvent("aleph.route.changed", currentRoute());
+            return Promise.resolve({ result: null });
+          }
           if (data?.overlay === "more" || data?.overlay === "alerts") {
             const path = data.overlay === "alerts" ? "/v1/panel/#/more/alerts" : "/v1/panel/#/more";
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
@@ -806,6 +849,7 @@ export async function createHost(player, env = globalThis) {
             roundness: storage?.getItem("aleph-roundness"),
             density: storage?.getItem("aleph-density"),
             pixelCompanion: storage?.getItem("aleph-pixel-companion"),
+            workspaceWidth: storage?.getItem("aleph.panel.workspace_w"),
           });
         }
         case "aleph.fontScale":

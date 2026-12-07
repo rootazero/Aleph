@@ -19,9 +19,9 @@ function modifierBits(modifiers: Modifiers) {
     (modifiers.platform ? 4 : 0) | (modifiers.shift ? 8 : 0);
 }
 
-export function BrowserWorkspace(props: { sdk: PanelSdk; close: () => void }) {
+export function BrowserWorkspace(props: { sdk: PanelSdk; selectedTab: string | null; onSelectTab: (id: string | null) => void }) {
   const tabs = signal<Tab[]>([]);
-  const selected = signal<string | null>(null);
+  const selected = signal<string | null>(props.selectedTab);
   const active = () => tabs().find(tab => tab.id === selected());
   const frame = signal<Frame | null>(null);
   const address = signal("");
@@ -47,6 +47,7 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; close: () => void }) {
   function select(tab?: Tab) {
     selection++;
     selected.set(tab?.id ?? null);
+    props.onSelectTab(tab?.id ?? null);
     address.set(tab?.url ?? "");
     frame.set(null);
     problem.set("");
@@ -175,7 +176,6 @@ export function BrowserWorkspace(props: { sdk: PanelSdk; close: () => void }) {
   return (
     <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button onPress={props.close}><Text>Back to Chat</Text></Button>
         <Button disabled={busy()} onPress={() => select()}><Text>New tab</Text></Button>
         <Each of={tabs()} key={(tab) => tab.id}>{(tab) => (
           <Button disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())}>

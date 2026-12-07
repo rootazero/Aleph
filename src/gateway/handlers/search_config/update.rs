@@ -1,5 +1,5 @@
 use super::dto::{resolve_api_key, same_connection, vault_key, SearchBackendDto, SearchConfigDto};
-use crate::config::types::{PiiAction, SearchBackendConfig};
+use crate::config::types::SearchBackendConfig;
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::{
@@ -277,25 +277,43 @@ pub async fn handle_update(
             sections.push("fetch");
         }
 
-        if privacy_changed {
-            sections.push("privacy");
-            let privacy = &mut next.privacy;
-            privacy.pii_filtering = patch.pii_enabled.unwrap_or(privacy.pii_filtering);
-            let apply = |current: &mut PiiAction, value| match value {
-                Some(false) => *current = PiiAction::Off,
-                Some(true) if *current == PiiAction::Off => *current = PiiAction::Block,
-                _ => {}
-            };
-            apply(&mut privacy.email, patch.pii_scrub_email);
-            apply(&mut privacy.phone, patch.pii_scrub_phone);
-            apply(&mut privacy.id_card, patch.pii_scrub_ssn);
-            apply(&mut privacy.bank_card, patch.pii_scrub_credit_card);
-        }
         if CredentialChange::apply_all(&vault, &key_changes).is_err() {
             return internal("Failed to store search API key".into());
         }
+        if privacy_changed {
+            sections.extend(
+                [
+                    (patch.pii_enabled, "privacy.pii_filtering"),
+                    (patch.pii_scrub_email, "privacy.email"),
+                    (patch.pii_scrub_phone, "privacy.phone"),
+                    (patch.pii_scrub_ssn, "privacy.id_card"),
+                    (patch.pii_scrub_credit_card, "privacy.bank_card"),
+                ]
+                .into_iter()
+                .filter_map(|(value, section)| value.map(|_| section)),
+            );
+        }
         if !sections.is_empty() {
-            if let Err(error) = next.save_incremental(&sections) {
+            let saved = if privacy_changed {
+                next.save_search_settings(&sections, |privacy| {
+                    if let Some(enabled) = patch.pii_enabled {
+                        privacy.pii_filtering = enabled;
+                    }
+                    for (action, enabled) in [
+                        (&mut privacy.email, patch.pii_scrub_email),
+                        (&mut privacy.phone, patch.pii_scrub_phone),
+                        (&mut privacy.id_card, patch.pii_scrub_ssn),
+                        (&mut privacy.bank_card, patch.pii_scrub_credit_card),
+                    ] {
+                        if let Some(enabled) = enabled {
+                            action.set_detection_enabled(enabled);
+                        }
+                    }
+                })
+            } else {
+                next.save_incremental(&sections)
+            };
+            if let Err(error) = saved {
                 CredentialChange::restore_all(&vault, &key_changes);
                 return internal(format!("Failed to save config: {error}"));
             }

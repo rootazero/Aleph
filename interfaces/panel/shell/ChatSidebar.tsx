@@ -36,6 +36,15 @@ export function ChatSidebar(props: MoreModulesProps & {
           <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
         </View>
         <Text class="flex-1 text-base font-semibold text-sidebar-foreground">Aleph</Text>
+        <Button accessibilityLabel={label("通知", "Alerts")} onPress={props.openAlerts}
+          accessibilityDescription={label(`${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`,
+            `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`)}
+          class="flex-row items-center gap-1 rounded-(--radius) px-1 py-1 hover:bg-muted focus-visible:bg-muted">
+          <Text class="text-xs text-sidebar-foreground">{label("通知", "Alerts")}</Text>
+          <If when={props.pendingApprovals() + props.alertCount() > 0}>
+            <Text accessibilityElementsHidden class="text-xs font-semibold text-primary">{props.pendingApprovals() + props.alertCount()}</Text>
+          </If>
+        </Button>
         <ThemePicker {...props.theme} />
         <Button accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}
           class="rounded-(--radius) p-1 hover:bg-muted focus-visible:bg-muted">

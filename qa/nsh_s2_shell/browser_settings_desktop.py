@@ -4,15 +4,16 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 import tomllib
 
+from desktop_ipc import desktop_rpc
 from plugin_settings_desktop import observe_ipc, prefs
 from run import Desktop, Gateway, fixture_port, require, sha256, write_config
-from session_restart import desktop_rpc
 
 
 TIMEOUT = 'Navigation timeout'
@@ -89,7 +90,12 @@ def exercise(args, pid, calls, gateway):
         if args.baseline:
             require(params['nav_timeout_secs'] == value, params)
         else:
-            require(params == {'patch': {'nav_timeout_secs': value}}, params)
+            key = params.get('idempotency_key', '')
+            require(re.fullmatch(r'[0-9a-f-]{36}', key), params)
+            require(all(previous['params'].get('idempotency_key') != key for previous in updates()[:offset]),
+                    'Separate edits reused an idempotency key')
+            require({name: field for name, field in params.items() if name != 'idempotency_key'}
+                    == {'patch': {'nav_timeout_secs': value}}, params)
         return {'ms': (row['reply_time'] - start) * 1000,
                 'rpcMs': (row['reply_time'] - row['sent_time']) * 1000,
                 'payloadBytes': len(json.dumps(params, separators=(',', ':')).encode()),

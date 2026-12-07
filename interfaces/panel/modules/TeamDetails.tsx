@@ -15,6 +15,8 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
   const draft = signal<string | null>(null);
   const saving = signal(false);
   const renameError = signal(false);
+  const confirmDisband = signal(false);
+  const disbandError = signal(false);
   let attempt: { name: string; key: string } | null = null;
   let disposed = false;
   cleanup(() => { disposed = true; });
@@ -31,7 +33,9 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
   }
 
   async function load() {
-    if (loading() || draft() !== null) return;
+    if (loading() || saving() || draft() !== null) return;
+    confirmDisband.set(false);
+    disbandError.set(false);
     details.set(null);
     error.set(false);
     loading.set(true);
@@ -77,16 +81,39 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
     }
   }
 
+  async function disband() {
+    if (!current() || !confirmDisband() || saving() || details()?.team.status !== "active") return;
+    saving.set(true);
+    confirmDisband.set(false);
+    try {
+      const reply = await props.sdk.invoke("teams.disband", { team_id: props.teamId,
+        idempotency_key: newIdempotencyKey() }) as { success?: boolean };
+      if (!current()) return;
+      if (reply?.success !== true) throw new Error("Invalid team disband response.");
+      const updated = await readDetails();
+      if (!current()) return;
+      if (updated.team.status !== "disbanded") throw new Error("Team disband was not confirmed.");
+      details.set(updated);
+      props.onName(updated.team.name);
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) props.onUnavailable();
+      else disbandError.set(true);
+    } finally {
+      if (current()) saving.set(false);
+    }
+  }
+
   void load();
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3 p-2">
-      <Button class="self-start" disabled={loading() || draft() !== null} onPress={() => void load()}><Text>Refresh team details</Text></Button>
+      <Button class="self-start" disabled={loading() || saving() || draft() !== null} onPress={() => void load()}><Text>Refresh team details</Text></Button>
       <If when={loading()}><Text class="text-muted-foreground">Loading team details…</Text></If>
       <If when={error()}><Text class="text-destructive">Unable to read team details.</Text></If>
       <If when={details()}>{(data) => <View class="gap-2">
         <Text class="font-semibold text-foreground">{data().team.name}</Text>
         <If when={draft() !== null} else={
-          <Button class="self-start" onPress={() => draft.set(data().team.name)}><Text>Rename team</Text></Button>
+          <Button class="self-start" disabled={saving() || confirmDisband()} onPress={() => draft.set(data().team.name)}><Text>Rename team</Text></Button>
         }>
           <Input accessibilityLabel="Team name" value={draft() ?? ""} disabled={saving() || renameError()}
             onChange={({ value }) => draft.set(value)} />
@@ -102,6 +129,18 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
         </If>
         <If when={data().team.description}><Text class="text-foreground">{data().team.description}</Text></If>
         <Text class="text-muted-foreground">Status · {data().team.status.replaceAll("_", " ")}</Text>
+        <If when={data().team.status === "active" && draft() === null && !disbandError()}>
+          <If when={confirmDisband()} else={
+            <Button class="self-start" disabled={saving()} onPress={() => confirmDisband.set(true)}><Text>Disband team</Text></Button>
+          }>
+            <Text>Disband {data().team.name}?</Text>
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => confirmDisband.set(false)}><Text>Keep team</Text></Button>
+              <Button onPress={() => void disband()}><Text>Confirm disband</Text></Button>
+            </View>
+          </If>
+        </If>
+        <If when={disbandError()}><Text class="text-destructive">Team disband could not be confirmed. Refresh team details before retrying.</Text></If>
         <Text class="text-muted-foreground">Lead · {data().team.leader_id}</Text>
         <Text class="font-semibold text-foreground">Members</Text>
         <If when={data().members.length === 0}><Text class="text-muted-foreground">No team members.</Text></If>

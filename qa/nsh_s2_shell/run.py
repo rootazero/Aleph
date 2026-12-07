@@ -24,8 +24,17 @@ import sys
 import tempfile
 import time
 import tomllib
+import uuid
 
 HERE = Path(__file__).resolve().parent
+
+# Other QA drivers load this fixture by file path.
+sys.path.insert(0, str(HERE))
+try:
+    from desktop_ipc import desktop_rpc
+finally:
+    sys.path.pop(0)
+
 PANEL_APP_ID = 'com.aleph.panel'
 LAYOUT_PREFIX = 'aleph.panel.layout.v1:desktop-ipc:'
 
@@ -80,7 +89,9 @@ def fixture_port():
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
                  cron_enabled=False, preview_bookmarks=False, *, tls_enabled=True):
-    web_path = '' if panel_web_dir is None else f'panel_web_dir = {json.dumps(str(panel_web_dir))}\n'
+    web_path = '' if panel_web_dir is None else (
+        f'panel_web_root = true\npanel_web_dir = {json.dumps(str(panel_web_dir))}\n'
+    )
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
@@ -239,6 +250,35 @@ def seed_raw_memory(aleph):
             db.execute('''INSERT INTO raw_memory_index
                 (id, file_id, agent_id, source, is_processed, created_at) VALUES (?, ?, ?, 'transcript', 1, ?)''',
                        (record_id, file_id, partition, created_at))
+
+
+def verify_raw_delete_ipc(endpoint):
+    with desktop_rpc(endpoint, name='memory-raw-qa') as call:
+        snapshot = call('panel.capabilities.snapshot', {})
+        if not any('memory.delete' in row['descriptor']['permissions']
+                   for row in snapshot['declarations'] if row['descriptor']['key']['tab_id'] == 'memory-nebula'):
+            return {'advertised': False}
+
+        def delete(record_id, key):
+            return call('memory.delete', {'id': record_id, 'idempotency_key': key})
+
+        def denial(record_id):
+            try:
+                delete(record_id, str(uuid.uuid4()))
+            except RuntimeError as error:
+                require('No raw memory found' in str(error), f'unexpected denial: {error}')
+                return
+            raise AssertionError(f'Deleted inaccessible record {record_id}')
+
+        denial('s5-raw-22')
+        denial('s5-raw-99')
+        key = str(uuid.uuid4())
+        require(delete('s5-raw-01', key) == {'ok': True}, 'Owner raw IPC delete failed')
+        require(delete('s5-raw-01', key) == {'ok': True}, 'Owner raw IPC replay changed the result')
+        rows = call('memory.search', {'agent_id': 'main', 'query': 'Owner raw record 01', 'limit': 20, 'offset': 0})
+        require(rows['total'] == 0, 'Owner raw IPC deletion was not visible on readback')
+        return {'advertised': True, 'owner_deleted': True, 'replay_confirmed': True,
+                'hidden_denied': True, 'missing_denied': True, 'readback': rows['total']}
 
 
 def seed_write_decisions(aleph):
@@ -656,7 +696,7 @@ def receipt(args):
     )
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
-            prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
+            prefix='aleph-s2-', dir='/tmp' if sys.platform == 'darwin' and (not args.web_only or args.memory_raw) else None))
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir(mode=0o700)
@@ -664,8 +704,10 @@ def receipt(args):
         port = fixture_port()
         web_override = None if args.embedded_web else args.web
         write_config(aleph, port, web_override,
-                     memory_enabled=(args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory or args.memory_raw
-                     or args.session_history or args.nebula in ('normal', 'dense'),
+                     memory_enabled=args.nebula != 'off' and (
+                         (args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory
+                         or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense')
+                     ),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
         if args.execution_settings and os.environ.get('ALEPH_QA_EXECUTION_READ_SAMPLES') == '1':
@@ -800,10 +842,15 @@ verified = true'''), encoding='utf-8')
             proxy = None
             try:
                 if desktop is None:
-                    gateway.start()
+                    gateway.start('memory.sock' if args.memory_raw and sys.platform == 'darwin' else None)
                     report['desktop'] = 'not run (web-only)'
                 else:
-                    key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
+                    key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view,
+                                         memory_menu=args.desktop_memory_menu)
+                    if args.desktop_memory_menu:
+                        (out / 'desktop-report.json').write_text(f'{json.dumps(report["desktop"], indent=2)}\n', encoding='utf-8')
+                        require(gateway.stop() == 0, 'Gateway did not stop cleanly after the desktop Memory probe')
+                        gateway.start('memory-web.sock' if args.memory_raw else None)
 
                 if args.memory_raw:
                     seed_raw_memory(aleph)
@@ -909,6 +956,8 @@ verified = true'''), encoding='utf-8')
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
                     'nebula': args.nebula,
+                    'nebula_conflict_file': str(aleph / 'memory/note/main__u-owner/reference/nebula-098.md')
+                    if args.nebula_conflict else None,
                     'curated_memory_file': str(aleph / 'agents' / 'main__u-owner' / 'MEMORY.md')
                     if args.nebula == 'normal' else None,
                     'agent_files': args.agent_files,
@@ -931,6 +980,7 @@ verified = true'''), encoding='utf-8')
                     'provider_settings': args.provider_settings,
                     'embedding_settings': args.embedding_settings,
                     'execution_settings': args.execution_settings,
+                    'security_settings': args.security_settings,
                     'skill_settings': args.skill_settings,
                     'memory_settings': args.memory_settings,
                     'memory_member_ticket': memory_member_ticket,
@@ -992,6 +1042,8 @@ verified = true'''), encoding='utf-8')
                 )
                 (out / 'web.log').write_text(web.stdout + web.stderr, encoding='utf-8')
                 require(web.returncode == 0, 'web driver failed; see web.log')
+                if args.memory_raw and gateway.endpoint:
+                    report['raw_delete_ipc'] = verify_raw_delete_ipc(gateway.endpoint)
                 if args.scheduled_job_toggle or args.scheduled_job_action:
                     with sqlite3.connect(cron_db) as db:
                         row = db.execute('SELECT enabled, data FROM cron_jobs WHERE id = ?',
@@ -1091,6 +1143,13 @@ verified = true'''), encoding='utf-8')
                     execution = config.get('execution', {})
                     require(execution.get('default_timeout_secs') == limits['timeout'],
                             'Execution timeout was not persisted')
+                if args.security_settings:
+                    receipt = next(step for step in web_report['steps'] if step['name'] == 'security_settings')
+                    settings = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(settings['security']['custom_blocked'] == [{'pattern': receipt['pattern']}],
+                            'The structured Shell rule was not persisted')
+                    require(settings['sandbox']['rate_limit']['read']['max_requests'] == receipt['rate'],
+                            'The structured Sandbox rate limit was not persisted')
                 if args.chat_approval:
                     files = list(root.rglob(fixture_provider.APPROVAL_FILE))
                     require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
@@ -1129,7 +1188,7 @@ verified = true'''), encoding='utf-8')
                             WHERE channel_id = 's5-channel-fixture' ORDER BY project_id''').fetchall()
                     require(bindings == [('p-s5-private', 'C-S5-PRIVATE'), ('p-s5-visible', 'C-S5-ROOM')],
                             'Unbinding did not preserve the two independent fixture conversations')
-                if desktop is not None:
+                if desktop is not None and key is not None:
                     web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 if args.legacy_credentials:
@@ -1153,12 +1212,12 @@ verified = true'''), encoding='utf-8')
     print(json.dumps(report), flush=True)
 
 
-def desktop_nebula_action(desktop, native_view, fixture, evidence):
+def desktop_nebula_action(desktop, native_view, fixture, evidence, *, from_menu=False):
     def action(pid):
         image = desktop.out / 'desktop-nebula-probe.png'
         evidence['interaction_peak_rss_kib'] = desktop.rss_kib(pid)
 
-        def visible_text(text, refresh_overview=False):
+        def visible_text(text, refresh_overview=False, language='read', *, exact=False):
             deadline = time.monotonic() + 45
             next_refresh = time.monotonic() + 2
             while time.monotonic() < deadline:
@@ -1169,15 +1228,15 @@ def desktop_nebula_action(desktop, native_view, fixture, evidence):
                 subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(image)],
                                check=True, timeout=10)
                 try:
-                    observed = subprocess.check_output([native_view, 'read', image], text=True, timeout=10)
+                    observed = subprocess.check_output([native_view, language, image], text=True, timeout=25)
                 except subprocess.TimeoutExpired:
                     continue
                 rows = json.loads(observed)
                 for row in rows:
-                    if text in row['text']:
+                    if (row['text'].strip() == text if exact else text in row['text']):
                         return row
                 if refresh_overview and time.monotonic() >= next_refresh:
-                    refresh = next((row for row in rows if 'Refresh graph' in row['text']), None)
+                    refresh = next((row for row in rows if 'Refresh notes' in row['text'] or 'Refresh graph' in row['text']), None)
                     if refresh is not None:
                         click(refresh)
                         evidence['overview_refreshes'] += 1
@@ -1189,6 +1248,10 @@ def desktop_nebula_action(desktop, native_view, fixture, evidence):
             subprocess.run([native_view, 'click', str(pid), str(row['x']), str(row['y'])],
                            check=True, timeout=10)
 
+        if from_menu:
+            # The workbench pins its page menu to the lower left of the fixture window.
+            click({'x': 0.03, 'y': 0.977})
+            click(visible_text('记忆', language='read-zh', exact=True))
         started = time.monotonic()
         if fixture == 'off':
             visible_text('memory_unavailable')
@@ -1211,7 +1274,18 @@ def desktop_nebula_action(desktop, native_view, fixture, evidence):
     return action
 
 
-def desktop_phases(desktop, gateway, phases, report, nebula, native_view=None):
+def desktop_phases(desktop, gateway, phases, report, nebula, native_view=None, *, memory_menu=False):
+    if memory_menu:
+        gateway.start('gw-1.sock')
+        for name in ('memory-nebula', 'memory-nebula-remount'):
+            evidence = {}
+            action = desktop_nebula_action(desktop, native_view, nebula, evidence, from_menu=True)
+            phase = desktop.run(name, {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}, settle=3, action=action)
+            phases.append({**phase, **evidence})
+        report['desktop'] = {'phases': phases}
+        print('PASS desktop: workbench Memory menu and relaunch', flush=True)
+        return None
+
     # Desktop without a Desktop IPC target: an honest unavailable state.
     phases.append(desktop.run('unavailable', {}, settle=4))
 
@@ -1286,6 +1360,7 @@ def main():
                         help='test the legacy URL for the selected preview surface, defaulting to Memory')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
+    parser.add_argument('--security-settings', action='store_true', help='verify structured Shell and Sandbox settings and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
     parser.add_argument('--embedding-settings', action='store_true', help='verify the redacted embedding directory and persisted active selection')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
@@ -1328,6 +1403,7 @@ def main():
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')
     parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
+    parser.add_argument('--nebula-conflict', action='store_true', help='change the fixture note between draft creation and save in the normal case')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--web-source-sha', help='source SHA used when building --web, to record with the asset digests')
     parser.add_argument('--web-source-dirty', action='store_true', help='the --web build included uncommitted source changes')
@@ -1335,6 +1411,7 @@ def main():
                         help='serve the Core-embedded Web assets and use --web for the reference digest only')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
     parser.add_argument('--native-view', type=Path, help='compiled qa/nsh_s3_chat/native-view.swift for native Nebula checks')
+    parser.add_argument('--desktop-memory-menu', action='store_true', help='open Memory via the native workbench menu')
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
@@ -1345,6 +1422,10 @@ def main():
                            or args.scheduled_job_action is not None or args.scheduled_job_editor)
     if args.legacy_credentials and (not args.web_only or not args.preview_bookmarks):
         parser.error('--legacy-credentials requires --web-only and --preview-bookmarks')
+    if args.nebula_conflict and args.nebula != 'normal':
+        parser.error('--nebula-conflict requires --nebula normal')
+    if args.desktop_memory_menu and (args.web_only or not (args.nebula and args.native_view)):
+        parser.error('--desktop-memory-menu requires desktop, --nebula and --native-view')
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'skills_provider', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):

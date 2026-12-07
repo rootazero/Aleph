@@ -10,9 +10,14 @@ import sqlite3
 import subprocess
 import sys
 import time
+import tomllib
+from urllib.parse import parse_qs, urlsplit
 
 
 HERE = Path(__file__).resolve().parent
+PAIRING_FIXTURE_HOST = 'pairing-fixture.example.invalid'
+# The detector intentionally allowlists RFC 2606 email fixtures such as example.com.
+PII_FIXTURE_ADDRESS = 'qa-privacy-probe@aleph-qa.internal'
 
 
 def load_fixture(name, source):
@@ -62,20 +67,20 @@ def port_is_open(port):
 
 
 def pair_desktop(window, ticket, wait, click, find):
-    from pywinauto import keyboard
-
     window.set_focus()
     wait('Authorize this device')
     edit = until(lambda: next((field for field in window.descendants(control_type='Edit')
                               if field.element_info.element.CurrentIsPassword), None), 'masked native pairing input')
-    edit.click_input()
-    keyboard.send_keys(ticket)
+    edit.set_focus()
+    edit.iface_value.SetValue(ticket)
     click('Authorize')
     until(lambda: find('Connected') or find('正常'), 'paired Desktop chat')
 
 
-def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False):
+def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, policy_security=False, revision=None):
+    from comtypes import COMError
     from pywinauto import Desktop, keyboard
+    from pywinauto.controls.hwndwrapper import HwndWrapper
     from pywinauto.uia_defines import NoPatternInterfaceError
     import pywinauto.timings
 
@@ -89,8 +94,15 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False):
     window = until(find_window, 'native Aleph window', timeout=45)
     window.set_focus()
 
-    def find(name, actionable=False, enabled=False):
-        for node in window.descendants():
+    def find(name, actionable=False, enabled=False, control_type=None):
+        try:
+            nodes = window.descendants(control_type=control_type) if control_type else window.descendants()
+        except KeyError as error:
+            # UIA can invalidate a virtualized row while pywinauto wraps it.
+            if error.args != (None,):
+                raise
+            return None
+        for node in nodes:
             if node.element_info.name != name:
                 continue
             if actionable and node.element_info.control_type not in {'Button', 'ListItem', 'TabItem', 'RadioButton'}:
@@ -104,15 +116,16 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False):
         try:
             return until(lambda: find(name, actionable, enabled), f'UI Automation control {name!r}')
         except TimeoutError:
-            tree = [(node.element_info.control_type, node.element_info.name) for node in window.descendants()]
-            (out / 'desktop-last-tree.json').write_text(json.dumps(tree, ensure_ascii=False), encoding='utf-8')
-            image = window.capture_as_image()
-            if image is not None:
-                image.save(out / 'desktop-last.png')
+            if not policy_security:
+                tree = [(node.element_info.control_type, node.element_info.name) for node in window.descendants()]
+                (out / 'desktop-last-tree.json').write_text(json.dumps(tree, ensure_ascii=False), encoding='utf-8')
+                image = window.capture_as_image()
+                if image is not None:
+                    image.save(out / 'desktop-last.png')
             raise
 
     def activate(control):
-        if mcp_settings:
+        if mcp_settings or policy_security:
             try:
                 control.invoke()
                 return
@@ -215,6 +228,156 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False):
     if mcp_settings:
         return replay_mcp()
     wide = window.rectangle()
+    if policy_security:
+        probes = {'Policies': 'Refresh standing grants', 'Security': 'Gateway access'}
+        size = [wide.width(), wide.height()]
+        config = out / 'profile' / 'aleph' / 'config.toml'
+        samples = []
+        for index in range(7):
+            for page, probe in probes.items():
+                click('Settings page: Overview')
+                control = wait(f'Settings page: {page}', actionable=True, enabled=True)
+                before = config.stat().st_ino
+                started = time.perf_counter_ns()
+                activate(control)
+                wait(probe)
+                samples.append({'revision': revision, 'surface': 'desktop', 'viewport': size,
+                                'scenario': f'open-{page.lower()}', 'result': 'passed',
+                                'observation': 'first' if index == 0 else 'warm',
+                                'milliseconds': (time.perf_counter_ns() - started) / 1e6,
+                                'actions': 1, 'observed_replacements': int(config.stat().st_ino != before)})
+        (out / 'desktop-timings.json').write_text(json.dumps(samples, indent=2), encoding='utf-8')
+        def detail_scroll():
+            panes = []
+            for node in window.descendants(control_type='Pane'):
+                try:
+                    scroll = node.iface_scroll
+                except NoPatternInterfaceError:
+                    continue
+                if scroll.CurrentVerticallyScrollable:
+                    panes.append((node.rectangle().width(), scroll))
+            return max(panes, key=lambda pane: pane[0])[1] if panes else None
+
+        def set_detail_scroll(position, *, required=True):
+            def scroll_at_position():
+                try:
+                    scroll = detail_scroll()
+                    if scroll is None:
+                        return not required
+                    scroll.SetScrollPercent(-1, position)
+                    return True
+                except COMError as error:
+                    # A route change can invalidate the UIA element during the call.
+                    if error.hresult & 0xffffffff != 0x80040201:
+                        raise
+                    return False
+
+            until(scroll_at_position, f'native Settings scroll position {position}', timeout=5)
+
+        def find_visible(name, actionable=False, enabled=False, control_type=None):
+            try:
+                control = find(name, actionable, enabled, control_type)
+                if control is not None and not control.element_info.element.CurrentIsOffscreen:
+                    return control
+            except COMError as error:
+                if error.hresult & 0xffffffff != 0x80040201:
+                    raise
+            return None
+
+        def visible_control(name, positions, *, actionable=False, enabled=False, control_type=None):
+            for position in positions:
+                set_detail_scroll(position)
+                try:
+                    return until(lambda: find_visible(name, actionable, enabled, control_type),
+                                 f'visible native control {name!r}', timeout=1)
+                except TimeoutError:
+                    continue
+            raise TimeoutError(f'visible native control {name!r}')
+
+        def redirect_control():
+            return visible_control('Maximum redirects', (0, 14, 28), control_type='Edit')
+
+        def set_redirect_limit(value):
+            redirect = redirect_control()
+            redirect.iface_value.SetValue(value)
+            until(lambda: redirect.get_value() == value, 'native redirect draft value')
+            activate(visible_control('Save security settings', (100, 97), actionable=True, enabled=True))
+            set_detail_scroll(0)
+
+        def saved_redirect_limit():
+            with config.open('rb') as handle:
+                return tomllib.load(handle).get('ssrf', {}).get('max_redirects')
+
+        effects = ['paired wide Policies and Security navigation']
+        original = int(redirect_control().get_value())
+        original_bytes = config.read_bytes()
+        set_redirect_limit('256')
+        wait('Maximum redirects must be a whole number from 0 to 255.' if baseline
+             else 'Check the highlighted security fields.')
+        assert config.read_bytes() == original_bytes
+        changed = 6 if original == 5 else 5
+        for value in (changed, original):
+            set_redirect_limit(str(value))
+            wait('Security settings saved. Restart the Gateway to apply all changes.')
+            until(lambda: saved_redirect_limit() == value, 'native redirect change committed to the fixture')
+        effects.append('native Security rejects the invalid limit, then saves and restores the fixture value')
+        if not baseline:
+            click('Settings page: Policies')
+            wait('Execution tier')
+            click('Tier Full access')
+            wait('Apply the Full execution tier?')
+            click('Cancel tier change')
+            assert find('Confirm Full tier') is None
+            effects.append('Full execution tier requires confirmation and can be cancelled')
+            click('Settings page: Security')
+            wait('Gateway access')
+            scroll = until(detail_scroll, 'native Security scroll pane')
+            scroll.SetScrollPercent(-1, 97)
+            for name in ('Built-in PII detection', 'Save security settings'):
+                until(lambda: (node := find(name)) is not None
+                      and not node.element_info.element.CurrentIsOffscreen, f'visible native control {name!r}')
+            scroll.SetScrollPercent(-1, 0)
+            effects.append('scrolling exposes typed Security controls in the native accessibility tree')
+
+            import zxingcpp
+
+            principal = visible_control('Pairing user ID', (100, 97), control_type='Edit')
+            principal.iface_value.SetValue('u-settings-member')
+            activate(visible_control('Create pairing ticket', (100, 97), actionable=True, enabled=True))
+            qr = visible_control('Pairing QR code', (100, 97, 90))
+            barcode = zxingcpp.read_barcode(qr.capture_as_image())
+            assert barcode is not None, 'Native pairing QR is decodable'
+            link = urlsplit(barcode.text)
+            assert link.hostname == PAIRING_FIXTURE_HOST and link.scheme == 'http'
+            pairing_code = parse_qs(link.query).get('bt', [None])[0]
+            assert pairing_code is not None
+            until(lambda: find(pairing_code), 'matching native manual pairing code')
+            activate(visible_control('Hide pairing ticket', (100, 97), actionable=True, enabled=True))
+            until(lambda: find('Pairing QR code') is None, 'native pairing QR is hidden')
+            effects.append('native QR decodes to the advertised fixture address and displayed pairing code')
+        HwndWrapper(window.handle).move_window(x=20, y=20, width=460, height=820, repaint=True)
+
+        def compact_click(name, positions):
+            for position in positions:
+                control = find_visible(name, actionable=True, enabled=True)
+                if control is None:
+                    set_detail_scroll(position, required=False)
+                    try:
+                        control = until(lambda: find_visible(name, actionable=True, enabled=True), name, timeout=1)
+                    except TimeoutError:
+                        continue
+                activate(control)
+                return
+            raise TimeoutError(f'compact Settings control {name!r}')
+
+        compact_click('Back to Settings', (0, 0, 0))
+        compact_click('Settings page: Policies', (0, 25, 50, 75, 100))
+        wait(probes['Policies'])
+        compact_click('Back to Settings', (0, 0))
+        compact_click('Settings page: Security', (0, 25, 50, 75, 100))
+        wait(probes['Security'])
+        effects.append('compact Policies and Security navigation uses the shared Back control')
+        return {'window_px': size, 'effects': effects}
     timings = {page: [] for page in routes}
     for _ in range(7):
         for page, (probe, _, _) in routes.items():
@@ -311,7 +474,10 @@ def main():
     parser.add_argument('--session-count', type=int, choices=(100, 1000))
     parser.add_argument('--web-benchmark', action='store_true', help='measure one paired Web workload')
     parser.add_argument('--mcp-settings', action='store_true', help='replay MCP settings in the paired Windows shell')
+    parser.add_argument('--policy-security', action='store_true', help='replay Policies and Security against a paired Core')
     args = parser.parse_args()
+    if args.policy_security and (args.mcp_settings or args.web_benchmark or args.session_count):
+        parser.error('--policy-security selects a standalone Settings replay')
     if args.web_benchmark and (not args.web or not args.session_count):
         parser.error('--web-benchmark needs --web and --session-count')
     if args.mcp_settings and (not args.shell or args.baseline):
@@ -336,8 +502,13 @@ def main():
     port = s2.fixture_port()
     env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home), 'APPDATA': str(roaming),
            'LOCALAPPDATA': str(local), 'ALEPH_HOME': str(aleph), 'NO_PROXY': '127.0.0.1,localhost'}
-    replay_memory_export = bool(args.web and not args.web_benchmark and not args.baseline)
+    replay_memory_export = bool(args.web and not args.web_benchmark and not args.baseline and not args.policy_security)
     s2.write_config(aleph, port, args.web, memory_enabled=replay_memory_export, tls_enabled=bool(args.web))
+    if args.policy_security:
+        config_path = aleph / 'config.toml'
+        contents = config_path.read_text(encoding='utf-8')
+        config_path.write_text(contents.replace('host = "127.0.0.1"', f'host = "{PAIRING_FIXTURE_HOST}"', 1),
+                               encoding='utf-8')
     with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
         config.write('\n[general]\nlanguage = "en"\n')
         if args.web:
@@ -345,11 +516,40 @@ def main():
             for scope in ('auth', 'rpc_default', 'rpc_heavy', 'rpc_write'):
                 config.write(f'\n[gateway.rate_limit.{scope}]\nmax_requests = 2000\n')
     report = {'baseline': args.baseline, 'platform': sys.platform, 'server_sha256': s2.sha256(args.server)}
+    revision = ('4c86ef2a58' if args.baseline else subprocess.check_output(
+        ['git', 'rev-parse', 'HEAD'], cwd=HERE, text=True).strip()) if args.policy_security else None
+    if revision:
+        report.update(revision=revision, result='failed')
     provider = None
-    session_count = args.session_count or (100 if args.web and not args.baseline else None)
+    session_count = args.session_count or (100 if args.web and not args.baseline and not args.policy_security else None)
     if session_count is not None:
         report['session_fixture_sha256'] = s2.seed_panel_filter_sessions(aleph, session_count)
-    if args.web and not args.web_benchmark:
+    pii_probe = None
+    if args.web and args.policy_security:
+        pii_probe = out / 'provider-pii-probe.jsonl'
+        pii_probe.write_text('', encoding='utf-8')
+        with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+            config.write('\n[privacy]\npii_filtering = true\nemail = "off"\n')
+
+        def observe_pii_probe(messages):
+            # The provider can append a synthetic user message after the chat input.
+            for message in reversed(messages):
+                if message['role'] != 'user':
+                    continue
+                content = json.dumps(message.get('content', ''))
+                for phase in ('off', 'on'):
+                    _, marker, payload = content.rpartition(f'QA PII probe {phase}: ')
+                    if marker:
+                        receipt = {'phase': phase, 'address_present': payload.startswith(PII_FIXTURE_ADDRESS),
+                                   'email_placeholder': payload.startswith('[EMAIL]')}
+                        with pii_probe.open('a', encoding='utf-8') as probe_log:
+                            probe_log.write(json.dumps(receipt) + '\n')
+                        return
+
+        provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
+                                            root / 'web-release', out / 'provider.log',
+                                            observe_messages=observe_pii_probe)
+    elif args.web and not args.web_benchmark and not args.policy_security:
         provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
                                             root / 'web-release', out / 'provider.log')
     core_argv = [str(args.server), '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only', 'start']
@@ -360,6 +560,10 @@ def main():
                 until(lambda: core.poll() is not None or port_is_open(port), 'Gateway HTTPS listener', timeout=90)
                 if core.poll() is not None:
                     raise RuntimeError(f'Gateway exited with {core.returncode}, see gateway.log')
+                if not args.baseline and not args.web_benchmark and (args.web or args.policy_security):
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as database:
+                        database.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                         "VALUES ('u-settings-member', 'Settings QA', 'member', 'active', 1700000000)")
                 if args.shell:
                     shell_env = {**env, 'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
                     ticket = s2.pairing_ticket(args.server, root, env)
@@ -376,22 +580,27 @@ def main():
                             return child
 
                         try:
-                            report['desktop'] = desktop_replay(restart(), out, args.baseline, ticket, restart,
-                                                               mcp_settings=args.mcp_settings)
+                            report['desktop'] = desktop_replay(
+                                restart(), out, args.baseline, ticket, restart, mcp_settings=args.mcp_settings,
+                                policy_security=args.policy_security, revision=revision)
                         finally:
                             if child is not None:
                                 stop(child)
                 if args.web:
                     fixture = {'origin': f'https://127.0.0.1:{port}', 'out': str(out), 'baseline': args.baseline,
+                               'configPath': str(aleph / 'config.toml'),
                                'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                                'ticket': s2.pairing_ticket(args.server, root, env)}
+                    if args.policy_security:
+                        fixture.update(policySecurity=True, revision=revision, python=sys.executable,
+                                       pairingHost=PAIRING_FIXTURE_HOST, config=str(aleph / 'config.toml'))
+                        if pii_probe is not None:
+                            fixture.update(piiProbe=str(pii_probe), piiAddress=PII_FIXTURE_ADDRESS,
+                                           gatewayLog=str(out / 'gateway.log'))
                     if args.web_benchmark:
                         fixture.update(count=session_count, digest=report['session_fixture_sha256'],
                                        chrome=os.environ.get('ALEPH_BROWSER_LIVE_CHROME_PATH'))
                     elif not args.baseline:
-                        with sqlite3.connect(aleph / 'data' / 'security.db') as database:
-                            database.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
-                                             "VALUES ('u-settings-member', 'Settings QA', 'member', 'active', 1700000000)")
                         fixture['memberTicket'] = s2.pairing_ticket(args.server, root, env, 'u-settings-member')
                     fixture_path = root / 'web-fixture.json'
                     fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
@@ -401,10 +610,27 @@ def main():
                     try:
                         subprocess.run(['node', str(HERE / driver), str(fixture_path)],
                                        env=node_env, check=True, timeout=420)
+                        if args.policy_security and not args.baseline:
+                            web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
+                            stop(core)
+                            core = subprocess.Popen(core_argv, env=env, cwd=root, stdout=log,
+                                                    stderr=subprocess.STDOUT)
+                            until(lambda: core.poll() is not None or port_is_open(port),
+                                  'restarted Gateway HTTPS listener', timeout=90)
+                            if core.poll() is not None:
+                                raise RuntimeError(f'Restarted Gateway exited with {core.returncode}, see gateway.log')
+                            fixture.update(verifyRestart=web_report['restart'],
+                                           ticket=s2.pairing_ticket(args.server, root, env),
+                                           certificate=(aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'))
+                            fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
+                            subprocess.run(['node', str(HERE / driver), str(fixture_path)],
+                                           env=node_env, check=True, timeout=120)
                     finally:
                         fixture_path.unlink()
             finally:
                 stop(core)
+        if args.policy_security:
+            report['result'] = 'passed'
     finally:
         if provider is not None:
             provider.shutdown()
