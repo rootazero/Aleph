@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
 
 type ProjectChoice = { id: string; name: string };
 
@@ -46,11 +46,11 @@ export function ComposerProjects(props: { sdk: PanelSdk; chinese: boolean }) {
       <Button class={composerActionClass}><Text class="text-xs text-foreground">{label("进入项目工作", "Open projects")}</Text></Button>
     }>
       <View class="gap-1">
-        <Button onPress={() => navigate()}><Text>{label("所有项目", "All projects")}</Text></Button>
+        <ComposerChoice title={label("所有项目", "All projects")} onPress={() => navigate()} />
         <Scroll class="max-h-48" scrollbar>
           <Each of={projects() ?? []} key={(project) => project.id}>
-            {(project) => <Button accessibilityLabel={`${label("打开项目 ", "Open project ")}${project().name}`}
-              onPress={() => navigate(project())}><Text>{project().name}</Text></Button>}
+            {(project) => <ComposerChoice accessibilityLabel={`${label("打开项目 ", "Open project ")}${project().name}`}
+              title={project().name} onPress={() => navigate(project())} />}
           </Each>
         </Scroll>
         <If when={failed()}>

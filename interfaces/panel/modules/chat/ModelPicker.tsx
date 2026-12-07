@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
 
 export type ChatModelChoice = {
   provider: string;
@@ -63,10 +63,8 @@ export function ModelPicker(props: {
         </Button>
       }>
         <View class="gap-1">
-          <View class="flex-row flex-wrap gap-2">
-            <Button onPress={() => pick(null)} disabled={props.disabled}><Text>{useAgent()}</Text></Button>
-            <Button onPress={close}><Text>{props.chinese ? "关闭模型选择" : "Close model picker"}</Text></Button>
-          </View>
+          <ComposerChoice title={useAgent()} onPress={() => pick(null)} disabled={props.disabled}
+            selected={props.selected === null} />
           <If when={failed()}>
             <Text>{props.chinese ? "模型暂不可用。" : "Chat models are unavailable."}</Text>
             <Button onPress={() => void open()} disabled={props.disabled}><Text>{props.chinese ? "重试读取模型" : "Retry chat models"}</Text></Button>
@@ -80,15 +78,17 @@ export function ModelPicker(props: {
           <If when={(choices()?.length ?? 0) > 0}>
             <Scroll class="max-h-48" scrollbar>
               <Each of={choices() ?? []} key={(choice) => JSON.stringify([choice.provider, choice.model])}>
-                {(choice) => (
-                  <Button accessibilityLabel={`Choose ${choice().provider_label} ${choice().model_label}`} disabled={props.disabled}
-                    onPress={() => pick(choice())}>
-                    <Text>{`${choice().provider_label} · ${choice().model_label}`}</Text>
-                  </Button>
-                )}
+                {(choice) => <ComposerChoice
+                  accessibilityLabel={`${props.chinese ? "选择" : "Choose "}${choice().provider_label} ${choice().model_label}`}
+                  title={`${choice().provider_label} · ${choice().model_label}`} disabled={props.disabled}
+                  selected={props.selected?.provider === choice().provider && props.selected?.model === choice().model}
+                  onPress={() => pick(choice())} />}
               </Each>
             </Scroll>
           </If>
+          <Button class="self-end rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={close}>
+            <Text class="text-xs text-foreground">{props.chinese ? "关闭模型选择" : "Close model picker"}</Text>
+          </Button>
         </View>
     </ComposerPopover>
   );

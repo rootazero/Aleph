@@ -10967,6 +10967,10 @@ test("desktop composer action buttons open selectable menus above the toolbar", 
     const anchor = app.layout(trigger)!;
     await app.press(trigger);
     await app.waitFor(choice);
+    if (choice === "label:Mode Work") {
+      expect(app.shows("Multi-step work with the standard tool set.")).toBe(true);
+      expect(app.shows("Execution permissions govern approvals. Mode changes apply from the next turn.")).toBe(true);
+    }
     const item = app.layout(choice)!;
     expect(app.layout(trigger)).toEqual(anchor);
     expect(item.y + item.height).toBeLessThanOrEqual(anchor.y);

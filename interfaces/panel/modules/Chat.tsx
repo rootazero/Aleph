@@ -5,6 +5,7 @@ import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelAction, PanelTabs } from "../shell/panelLook";
+import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
@@ -32,7 +33,7 @@ import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions } from "./chat/ChatSessionOptions";
 import { modeLabel, readModeCatalog } from "./chat/modeCommands";
 import { parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand } from "./chat/sessionModes";
-import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
+import { ComposerPopover, composerActionClass, composerIconClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
@@ -1216,8 +1217,8 @@ export function Chat(props: {
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const attach = () => <Button disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}
-    class={desktop() ? "size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted" : undefined}>
-    <Text class={desktop() ? "text-sm text-muted-foreground" : undefined}>{desktop() ? "📎" : "Attach files"}</Text>
+    class={desktop() ? composerIconClass : `${composerIconClass} size-10`}>
+    <WorkbenchIcon name="attach" color="muted-foreground" />
   </Button>;
   const sendButton = () => <If when={activeRun()} else={
     <Button disabled={sending() || savingSessionOption() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()}
@@ -1592,8 +1593,9 @@ export function Chat(props: {
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <View class={fullscreen() ? "hidden" : desktop()
-          ? `${PANEL_CARD} gap-2 p-2` : "flex-row items-end gap-2"}>
+          ? `${PANEL_CARD} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!desktop()}>{companion}</If>
+          <If when={!desktop() && attachments.available()}>{attach}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -1626,15 +1628,16 @@ export function Chat(props: {
             placeholder={chinese() ? "发送消息…" : "Message Aleph"}
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class={desktop() ? "min-h-7 px-1 py-1 text-foreground" : `flex-1 ${PANEL_FIELD}`}
+            class={desktop() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${PANEL_FIELD}`}
           />
           <If when={desktop()} else={sendButton}>
             <View class="flex-row items-end gap-2">
-              <View class="min-w-0 flex-1 flex-row flex-wrap items-end gap-2">
+              <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
                 <ComposerPopover open={voiceOpen()} change={voiceOpen.set} trigger={
-                  <Button class={composerActionClass} accessibilityLabel={chinese() ? "语音对话" : "Voice conversation"}>
-                    <Text class="text-xs text-foreground">{chinese() ? "语音" : "Voice"}</Text>
+                  <Button class={composerIconClass} accessibilityLabel={chinese() ? "语音对话" : "Voice conversation"}
+                    tooltip={chinese() ? "语音对话" : "Voice conversation"}>
+                    <WorkbenchIcon name="voice" color="muted-foreground" />
                   </Button>
                 }>
                   <If when={voiceOpen()}>
