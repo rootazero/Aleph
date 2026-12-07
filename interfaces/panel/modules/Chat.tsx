@@ -1194,6 +1194,7 @@ export function Chat(props: {
   const contextStatus = () => vialStatus(occupancy(), props.chinese());
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
+  const wideComposer = () => horizontalSizeClass() !== "compact" && (props.desktop !== undefined || platform.os === "web");
   const showCommands = () => desktop() && !fullscreen() && !sending()
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
@@ -1261,7 +1262,7 @@ export function Chat(props: {
     };
   };
   const voiceLabel = () => chinese() ? "语音对话" : "Voice conversation";
-  const voiceButtonClass = () => desktop() ? composerIconClass : `${composerIconClass} size-10`;
+  const composerToolbarIconClass = () => wideComposer() ? composerIconClass : `${composerIconClass} size-10`;
   const startVoiceHold = () => {
     if (voiceOpen() || composersBlocked() || !props.voiceAvailable()) return;
     const phase = signal<"held" | "released">("held");
@@ -1282,12 +1283,12 @@ export function Chat(props: {
     if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
   }} trigger={platform.os === "macos" ?
-    <View role="button" focusable class={voiceButtonClass()} disabled={composersBlocked()}
+    <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
       <WorkbenchIcon name="voice" color="muted-foreground" />
     </View> :
-    <Button class={voiceButtonClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
+    <Button class={composerToolbarIconClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
       <WorkbenchIcon name="voice" color="muted-foreground" />
     </Button>
   }>
@@ -1342,7 +1343,7 @@ export function Chat(props: {
       conversationActionsOpen.set(open);
       confirmingClear.set(false);
     }} trigger={
-      <Button class={desktop() ? composerIconClass : `${composerIconClass} size-10`}
+      <Button class={composerToolbarIconClass()}
         accessibilityLabel={chinese() ? "会话操作" : "Conversation actions"}>
         <WorkbenchIcon name="more" color="muted-foreground" />
       </Button>
@@ -1368,15 +1369,15 @@ export function Chat(props: {
     </ComposerPopover>
   </If>;
   const pickModel = () => <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
-    disabled={composersBlocked()} compact={desktop()} chinese={desktop() && chinese()} />;
-  const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={desktop()} chinese={desktop() && chinese()}
+    disabled={composersBlocked()} compact={wideComposer()} chinese={desktop() && chinese()} />;
+  const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={wideComposer()} chinese={desktop() && chinese()}
     select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} chinese={chinese()} inherited={inheritedMode.set}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const attach = () => <Button disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}
-    class={desktop() ? composerIconClass : `${composerIconClass} size-10`}>
+    class={composerToolbarIconClass()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </Button>;
   const sendButton = () => <If when={activeRun()} else={
@@ -1717,14 +1718,11 @@ export function Chat(props: {
           <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
-          <If when={!desktop()}>{pickModel}{pickMode}{pickReasoning}</If>
+          <If when={!wideComposer()}>{pickModel}{pickMode}{pickReasoning}</If>
           <View class="gap-1">
-            <View class="flex-row items-center gap-2">
-              <If when={!desktop()}>{attach}</If>
-              <If when={attachments.files().length > 0}>
-                <Text class="text-muted-foreground">512 KiB per message</Text>
-              </If>
-            </View>
+            <If when={attachments.files().length > 0}>
+              <Text class="text-muted-foreground">512 KiB per message</Text>
+            </If>
             <Each of={attachments.files()} key={(entry) => entry.id}>
               {(entry) => (
                 <View class="flex-row items-center gap-2">
@@ -1752,11 +1750,11 @@ export function Chat(props: {
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
-        <View class={fullscreen() ? "hidden" : desktop()
+        <View class={fullscreen() ? "hidden" : wideComposer()
           ? `${PANEL_CARD} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
-          <If when={!desktop()}>{companion}</If>
-          <If when={!desktop() && attachments.available()}>{attach}</If>
-          <If when={!desktop() && props.voiceAvailable()}>{voice}</If>
+          <If when={!wideComposer()}>{companion}</If>
+          <If when={!wideComposer()}>{attach}</If>
+          <If when={!wideComposer() && props.voiceAvailable()}>{voice}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -1789,9 +1787,9 @@ export function Chat(props: {
             placeholder={chinese() ? "发送消息…" : "Message Aleph"}
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class={desktop() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${PANEL_FIELD}`}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${PANEL_FIELD}`}
           />
-          <If when={desktop()} else={<View class="flex-row items-center gap-1">{conversationActions()}{sendButton()}</View>}>
+          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{sendButton()}</View>}>
             <View class="flex-row items-end gap-2">
               <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
