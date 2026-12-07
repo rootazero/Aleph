@@ -1,6 +1,6 @@
 import { cleanup, createAnimatedValue, effect, reduceMotion, Text, View, type JSX, type Theme } from "nsh";
-import { Tab, Tabs } from "nsh/base";
-import { NavigationRow, PaneFrame } from "./PanelChrome";
+import { Button, Input, Tab, Tabs, type ButtonProps, type InputProps } from "nsh/base";
+import { NavigationRow, PaneFrame, touchLayout } from "./PanelChrome";
 export { NavigationRow, PANEL_CONTENT, PANEL_DIVIDER, PANEL_NAVIGATION } from "./PanelChrome";
 export { localizedTabLabel as tabLabel } from "./view";
 
@@ -11,6 +11,41 @@ export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 
 export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-card";
 export const PANEL_POPOVER = "rounded-(--radius) border border-border bg-popover shadow-lg";
+
+const controlSize = () => touchLayout() ? "min-h-11" : "min-h-8";
+const CONTROL_BORDER = "rounded-(--radius) border px-2 py-1 focus-visible:border-ring disabled:opacity-40";
+const ACTION_CLASSES = {
+  neutral: PANEL_CONTROL,
+  primary: `${CONTROL_BORDER} border-primary bg-primary active:opacity-85`,
+  quiet: `${CONTROL_BORDER} border-transparent hover:bg-muted active:bg-accent`,
+  danger: `${CONTROL_BORDER} border-border hover:bg-accent active:opacity-85`,
+};
+
+export type PanelActionTone = keyof typeof ACTION_CLASSES;
+export const PANEL_CHOICE = "selected:border-primary selected:bg-accent";
+export const panelInputClass = () => `${PANEL_FIELD} ${controlSize()} min-w-0 disabled:opacity-40`;
+
+type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "accessibilityHint" | "accessibilityLabel" |
+  "accessibilityState" | "busy" | "children" | "class" | "disabled" | "expanded" | "onPress" | "ref" |
+  "selected" | "testID" | "tooltip"> & { tone?: PanelActionTone };
+
+export function PanelAction(props: ActionProps) {
+  return <Button class={`${controlSize()} items-center justify-center ${ACTION_CLASSES[props.tone ?? "neutral"]} ${props.class ?? ""}`}
+    accessibilityDescription={props.accessibilityDescription} accessibilityHint={props.accessibilityHint}
+    accessibilityLabel={props.accessibilityLabel} accessibilityState={props.accessibilityState}
+    busy={props.busy} disabled={props.disabled} expanded={props.expanded} onPress={props.onPress}
+    ref={props.ref} selected={props.selected} testID={props.testID} tooltip={props.tooltip}>{props.children}</Button>;
+}
+
+type FieldProps = Pick<InputProps, "accessibilityLabel" | "autoComplete" | "class" | "disabled" | "masked" |
+  "multiline" | "onChange" | "onSubmit" | "placeholder" | "readonly" | "value">;
+
+export function PanelInput(props: FieldProps) {
+  return <Input class={`${panelInputClass()} ${props.class ?? ""}`} accessibilityLabel={props.accessibilityLabel}
+    autoComplete={props.autoComplete} disabled={props.disabled} masked={props.masked} multiline={props.multiline}
+    onChange={props.onChange} onSubmit={props.onSubmit} placeholder={props.placeholder}
+    readonly={props.readonly} value={props.value} />;
+}
 
 export function PanelHeader(props: { title: string; children?: JSX.Element }) {
   return <View role="header" accessible={!props.children} accessibilityLevel={1} accessibilityLabel={props.title}
@@ -41,7 +76,7 @@ export function PanelTabs<Key extends string>(props: {
       <Each of={props.items} key={(item) => item.key}>
         {(item) => <Tab selected={props.selected === item().key} accessibilityLabel={item().accessibilityLabel}
           onPress={() => props.select(item().key)}
-          class="rounded-(--radius) border border-transparent px-3 py-2 hover:bg-muted focus-visible:border-ring">
+          class={`${controlSize()} rounded-(--radius) border border-transparent px-3 py-2 hover:bg-muted focus-visible:border-ring selected:bg-accent`}>
           <Text class={props.selected === item().key ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
             {item().label}
           </Text>

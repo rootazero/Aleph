@@ -5,6 +5,7 @@ import { NavigationRow, PaneFrame } from "./PanelChrome";
 import { PANEL_POPOVER } from "./panelLook";
 import { glassChrome } from "./prefs";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
+import { WorkbenchIcon } from "./WorkbenchIcon";
 
 export type ChatSidebarContent = {
   agent: () => JSX.Element;
@@ -40,7 +41,7 @@ export function ChatSidebar(props: MoreModulesProps & {
           accessibilityDescription={label(`${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`,
             `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`)}
           class="flex-row items-center gap-1 rounded-(--radius) px-1 py-1 hover:bg-muted focus-visible:bg-muted">
-          <Text class="text-xs text-sidebar-foreground">{label("通知", "Alerts")}</Text>
+          <WorkbenchIcon name="alerts" />
           <If when={props.pendingApprovals() + props.alertCount() > 0}>
             <Text accessibilityElementsHidden class="text-xs font-semibold text-primary">{props.pendingApprovals() + props.alertCount()}</Text>
           </If>
@@ -48,7 +49,7 @@ export function ChatSidebar(props: MoreModulesProps & {
         <ThemePicker {...props.theme} />
         <Button accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}
           class="rounded-(--radius) p-1 hover:bg-muted focus-visible:bg-muted">
-          <Text class="text-base text-sidebar-foreground" accessibilityElementsHidden>⚙</Text>
+          <WorkbenchIcon name="settings" />
         </Button>
       </View>
       <If when={props.chat()} else={props.children}>
@@ -56,19 +57,19 @@ export function ChatSidebar(props: MoreModulesProps & {
           <View class="gap-0.5">
             <If when={live("aleph:teams")}>
               <NavigationRow label={label("团队群聊", "Team chats")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:teams")}>
-                <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>♧</Text>
+                <WorkbenchIcon name="teams" color="muted-foreground" />
                 <Text class="text-sm text-sidebar-foreground">{label("团队群聊", "Team chats")}</Text>
               </NavigationRow>
             </If>
             <If when={live("aleph:projects")}>
               <NavigationRow label={label("项目管理", "Projects")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:projects")}>
-                <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>▱</Text>
+                <WorkbenchIcon name="projects" color="muted-foreground" />
                 <Text class="text-sm text-sidebar-foreground">{label("项目管理", "Projects")}</Text>
               </NavigationRow>
             </If>
             <If when={live("aleph:overview")}>
               <NavigationRow label="Aleph Hub" selected={false} density={props.density()} onPress={props.openHub}>
-                <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>◇</Text>
+                <WorkbenchIcon name="overview" color="muted-foreground" />
                 <Text class="text-sm text-sidebar-foreground">Aleph Hub</Text>
               </NavigationRow>
             </If>
@@ -77,7 +78,7 @@ export function ChatSidebar(props: MoreModulesProps & {
             {chat().agent()}
             <Button accessibilityLabel={label("开始新对话", "Start new conversation")} disabled={chat().disabled()}
               onPress={() => chat().newConversation()} class="size-8 items-center justify-center rounded-(--radius) bg-primary disabled:opacity-40">
-              <Text class="text-xl text-primary-foreground" accessibilityElementsHidden>+</Text>
+              <WorkbenchIcon name="plus" color="primary-foreground" />
             </Button>
           </View>
           {chat().sessions()}
@@ -99,7 +100,7 @@ export function ChatSidebar(props: MoreModulesProps & {
             <NavigationRow label={label("聊天工具与页面", "Chat tools and pages")} selected={false}
               expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>
               <Text class="flex-1 text-sm text-sidebar-foreground">{props.currentLabel() ?? label("对话", "Chat")}</Text>
-              <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>{menuOpen() ? "⌄" : "⌃"}</Text>
+              <WorkbenchIcon name={menuOpen() ? "collapse" : "expand"} color="muted-foreground" />
             </NavigationRow>
           }>
           <Scroll class="max-h-80" scrollbar onMouseLeave={closeMenu}>

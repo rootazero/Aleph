@@ -1,7 +1,7 @@
 import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
-import { Button, Input, TextView } from "nsh/base";
+import { Button, TextView } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
-import { PANEL_CONTROL, PANEL_PAGE_BODY } from "../shell/panelLook";
+import { PANEL_CONTROL, PANEL_PAGE_BODY, PanelInput } from "../shell/panelLook";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
 import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
@@ -590,7 +590,7 @@ export function MemoryNebula(props: {
                   {(pending) => (
                     <View class="gap-2">
                       <If when={pending().action === "delete"} else={
-                        <Input
+                        <PanelInput
                           value={pending().value}
                           onChange={({ value }) => changeDraft(value)}
                           multiline={pending().action === "update"}

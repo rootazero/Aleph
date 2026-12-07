@@ -4973,17 +4973,18 @@ test("Terminal controls follow the Gateway language", async () => {
   expect(rpcCalls(app, "pty.spawn")).toBe(0);
 });
 
-test("Opening an empty project conversation reads and sends with the claimed room", async () => {
+test("An inline project conversation retains the project and sends to the claimed room", async () => {
   const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
   const key = "agent:main:main:p-room";
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
   let persistedMode: string | null = null;
+  let visible = true;
   const { handlers } = chatGateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
-    "projects.get": () => ({ project }),
+    "projects.get": () => visible ? { project } : new FixtureRefusal("Project unavailable", -32009),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }] }),
     "commands.list": () => ({ commands: coreModeCommands("chat", "work", "code", "design") }),
@@ -4998,11 +4999,17 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.waitFor("Open project chat");
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  await app.waitFor("Release project");
+  expect(app.shows("All projects")).toBe(true);
+  expect(app.shows("New conversation")).toBe(false);
+  await app.type("label:Message", "Draft in the room");
   await app.press("Back to project");
   await app.waitFor("Open project chat");
-  expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }, { id: project.id }]);
+  expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
   await app.press("Open project chat");
   await app.waitFor("label:Message");
+  expect(app.value("label:Message")).toBe("Draft in the room");
+  await app.clear("label:Message");
   await app.type("label:Message", "/work");
   await app.submit("label:Message");
   await app.waitFor("Mode · Work");
@@ -5018,6 +5025,92 @@ test("Opening an empty project conversation reads and sends with the claimed roo
   await app.host.send("aleph.event", { topic: "stream.session_updated", data: { type: "session_updated", session_key: key } });
   await app.waitFor("Mode · Code");
   expect(rpcParams(app, "chat.history").at(-1)).toMatchObject({ session_key: key, limit: 1, room_project_id: project.id });
+  visible = false;
+  await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: project.id } });
+  await app.waitFor("This project is unavailable.");
+  expect(app.shows("label:Message")).toBe(false);
+});
+
+test("Leaving an inline project room fences a pending send acknowledgement", async () => {
+  const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const key = "agent:main:main:p-room";
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let acknowledge!: (result: unknown) => void;
+  const held = new Promise((resolve) => { acknowledge = resolve; });
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.room_session": () => ({ id: project.id, session_key: key }),
+    "chat.history": () => ({ session_key: key, messages: [], active_run: null }),
+    "chat.send": () => held,
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  const enterRoom = async () => {
+    await app.press("label:Open project Release project");
+    await app.press("Open project chat");
+    await app.waitFor("label:Message");
+  };
+  await enterRoom();
+  await app.type("label:Message", "Pending project message");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("All projects");
+    await enterRoom();
+  } finally {
+    acknowledge({ run_id: "late-room", session_key: key, streaming: true });
+    await submitted;
+  }
+  await app.waitFor("A send may have reached Aleph. Check Sessions before sending again.");
+  expect(app.shows("Pending project message")).toBe(false);
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(rpcParams(app, "chat.history").every(({ session_key, room_project_id }) =>
+    session_key === key && room_project_id === project.id)).toBe(true);
+});
+
+test("An earlier project claim cannot replace the active inline room", async () => {
+  const project = { id: "p-a", name: "First project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], manageable: true };
+  const other = { ...project, id: "p-b", name: "Second project" };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const claim = (id: string) => ({ id, session_key: `agent:main:main:${id}` });
+  let finish = (_result: ReturnType<typeof claim>) => {};
+  const held = new Promise<ReturnType<typeof claim>>(resolve => { finish = resolve; });
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project, other] }),
+    "projects.get": (params) => ({ project: (params as { id: string }).id === project.id ? project : other }),
+    "projects.room_session": (params) => (params as { id: string }).id === project.id ? held : claim(other.id),
+    "chat.history": () => ({ session_key: claim(other.id).session_key, messages: [], active_run: null }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project First project");
+  await app.press("label:Open project First project");
+  await app.waitFor("Open project chat");
+  const firstClaim = app.press("Open project chat");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "projects.room_session") === 1);
+    await app.press("All projects");
+    await app.waitFor("label:Open project Second project");
+    await app.press("label:Open project Second project");
+    await app.waitFor("Second project");
+    await app.press("Open project chat");
+    await app.waitFor("label:Message");
+  } finally {
+    finish(claim(project.id));
+    await firstClaim;
+  }
+  await app.waitFor("Second project");
+  const histories = rpcParams(app, "chat.history");
+  expect(histories.length).toBe(1);
+  expect(histories[0]).toMatchObject({ room_project_id: other.id, session_key: claim(other.id).session_key });
+  expect(app.shows("First project")).toBe(false);
 });
 
 test("Creating a project waits for Core and refreshes the returned project", async () => {
@@ -5496,7 +5589,7 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   ]);
 });
 
-test("Teams creates an unassigned task with a stable submission key", async () => {
+test("Teams creates an assigned task with a stable submission key", async () => {
   let submitted = 0;
   let tasks: { id: string; subject: string; status: string }[] = [];
   const handlers = gateway({
@@ -5504,8 +5597,7 @@ test("Teams creates an unassigned task with a stable submission key", async () =
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: `cut-${submitted}`, truncated: false, tasks } }),
     "teams.create_task": (params) => {
-      expect(params).toMatchObject({ team_id: "team-1", subject: "Ship notes", description: "Review before release", priority: "high" });
-      expect((params as { owner?: unknown }).owner).toBeUndefined();
+      expect(params).toMatchObject({ team_id: "team-1", subject: "Ship notes", description: "Review before release", priority: "high", owner: "reviewer" });
       tasks = [{ id: "task-1", subject: "Ship notes", status: "pending" }];
       return { task: { ...tasks[0], team_id: "team-1" } };
     },
@@ -5525,6 +5617,7 @@ test("Teams creates an unassigned task with a stable submission key", async () =
   await app.press("New task");
   await app.type("label:Task title", "  Ship notes  ");
   await app.type("label:Task description", "Review before release");
+  await app.type("label:Task owner", "  reviewer  ");
   await app.press("High");
   await app.press("Create task");
   await app.waitFor("Task creation could not be confirmed.");
@@ -5534,6 +5627,41 @@ test("Teams creates an unassigned task with a stable submission key", async () =
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
   expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
+});
+
+test("Teams writes a rejection reason only after confirmation and retains it on retry", async () => {
+  const task = { id: "task-1", subject: "Ship notes", status: "waiting_review" };
+  let attempts = 0;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [task] } }),
+    "teams.workflow.reject_step": () => {
+      if (++attempts === 1) return new FixtureRefusal("Reply lost");
+      task.status = "failed";
+      return { status: task.status };
+    },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("label:Open task Ship notes");
+  await app.press("label:Open task Ship notes");
+  await app.press("Reject task");
+  await app.type("label:Rejection reason", "Cancelled edit");
+  await app.press("Cancel");
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+  await app.press("Reject task");
+  await app.type("label:Rejection reason", "  Missing revision  ");
+  await app.press("Confirm rejection");
+  await app.waitFor("Task status change could not be confirmed.");
+  await app.press("Reject task");
+  expect(app.value("label:Rejection reason")).toBe("Missing revision");
+  await app.press("Confirm rejection");
+  await app.waitFor("Retry task");
+  const calls = rpcParams(app, "teams.workflow.reject_step");
+  expect(calls[0]).toMatchObject({ task_id: task.id, comment: "Missing revision" });
+  expect(calls[1]).toEqual(calls[0]);
 });
 
 test("Teams renames the selected team and reads back the canonical name", async () => {
@@ -5651,6 +5779,7 @@ test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
   await app.press("label:Open task Ship notes");
+  await app.waitFor("Pause task");
   await app.press("Pause task");
   await app.waitFor("Resume task");
   const pause = rpcParams(app, "teams.task.pause");
@@ -7551,6 +7680,42 @@ test("context separates sent prompt, pre-trim skill and estimated tool results",
   expect(app.texts()).toContain("Tool results · 9 estimated tokens");
   expect(app.texts()).toContain("Provider input · Unknown");
   expect(rpcParams(app, "context.breakdown")).toEqual([{ session_key: "s-1" }]);
+});
+
+test("Context restores trigger focus and ignores replies after closing or changing conversation", async () => {
+  const replies: ((result: unknown) => void)[] = [];
+  const { handlers } = chatGateway({ "context.breakdown": () => new Promise((resolve) => { replies.push(resolve); }) });
+  const app = await openChat(handlers);
+  const result = { session_key: "s-1", turn: 7, dynamic_bytes_sent: 0, layers: [], tools: [],
+    messages: { tool_results: 0, reasoning: 0, other: 0 } };
+  const waitRequest = (count: number) => app.waitUntil(() => replies.length === count);
+  const close = async () => {
+    await app.press("Close Context");
+    await app.waitFor("Close Context", { state: "gone" });
+  };
+  const opened = app.press("label:Context");
+  try {
+    await waitRequest(1);
+    await close();
+    replies[0](result);
+    await opened;
+    const reopened = app.keyboard.press("enter");
+    await waitRequest(2);
+    await close();
+    replies[1](result);
+    await reopened;
+    const beforeSwitch = app.keyboard.press("enter");
+    await waitRequest(3);
+    await app.press("label:Start new conversation");
+    await app.waitFor("Close Context", { state: "gone" });
+    replies[2](result);
+    await beforeSwitch;
+  } finally {
+    for (const reply of replies) reply(result);
+    await opened;
+  }
+  expect(app.shows("Last measured request · turn 7")).toBe(false);
+  expect(rpcParams(app, "context.breakdown")).toEqual(Array.from({ length: 3 }, () => ({ session_key: "s-1" })));
 });
 
 test("assistant Markdown uses callouts and bounded Mermaid with source fallback", async () => {

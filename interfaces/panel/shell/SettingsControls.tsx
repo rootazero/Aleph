@@ -1,6 +1,5 @@
 import { Text, View, type JSX } from "nsh";
-import { Button, Input, type InputProps } from "nsh/base";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
+import { PANEL_CARD, PANEL_CHOICE, PanelAction, PanelInput, type PanelActionTone } from "./panelLook";
 
 export type SettingChoice = {
   value: string;
@@ -41,10 +40,10 @@ export function SettingsChoices(props: {
           const label = () => props.chinese() ? choice().chinese : choice().label;
           const colors = () => props.swatch?.(choice().value) ?? [];
           return (
-            <Button accessibilityLabel={props.chinese() ? `${props.chineseTitle} ${label()}` : `${props.title} ${choice().value}`}
-              accessibilityState={{ selected: chosen() }}
+            <PanelAction accessibilityLabel={props.chinese() ? `${props.chineseTitle} ${label()}` : `${props.title} ${choice().value}`}
+              selected={chosen()} accessibilityState={{ selected: chosen() }}
               onPress={() => props.change(choice().value)}
-              class={`flex-row items-center gap-2 ${PANEL_CONTROL} px-3 ${chosen() ? "border-primary" : ""}`}>
+              class={`flex-row gap-2 px-3 ${PANEL_CHOICE}`}>
               <If when={colors().length > 0}>
                 <View testID={`swatch-${choice().value}`} class="h-4 w-5 flex-row overflow-hidden rounded-sm border border-border" accessibilityElementsHidden>
                   <Each of={colors()} key={(color) => color}>
@@ -55,7 +54,7 @@ export function SettingsChoices(props: {
               <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
                 {chosen() ? `${label()} ✓` : label()}
               </Text>
-            </Button>
+            </PanelAction>
           );
         }}
       </Each>
@@ -67,27 +66,18 @@ type SettingsButtonProps = {
   label: string;
   accessibilityLabel?: string;
   selected?: boolean;
-  tone?: "primary" | "danger";
+  tone?: PanelActionTone;
   class?: string;
   disabled?: boolean;
   onPress?: () => void;
 };
 
 export function SettingsButton(props: SettingsButtonProps) {
-  return <Button accessibilityLabel={props.accessibilityLabel ?? props.label}
-    accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }}
-    disabled={props.disabled} onPress={props.onPress}
-    class={`min-h-8 items-center justify-center ${props.tone === "primary"
-      ? "rounded-(--radius) border border-primary bg-primary px-2 py-1 focus-visible:border-ring disabled:opacity-40"
-      : PANEL_CONTROL} ${props.class ?? ""}`}>
+  return <PanelAction accessibilityLabel={props.accessibilityLabel ?? props.label}
+    selected={props.selected} accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }}
+    disabled={props.disabled} onPress={props.onPress} tone={props.tone} class={props.class}>
     <Text class={props.tone === "primary" ? "text-primary-foreground" : props.tone === "danger" ? "text-destructive" : "text-foreground"}>{props.label}</Text>
-  </Button>;
+  </PanelAction>;
 }
 
-export function SettingsInput(props: Pick<InputProps,
-  "accessibilityLabel" | "placeholder" | "value" | "onChange" | "onSubmit" | "disabled" | "masked" | "autoComplete" | "multiline">) {
-  return <Input accessibilityLabel={props.accessibilityLabel} placeholder={props.placeholder} value={props.value}
-    onChange={props.onChange} onSubmit={props.onSubmit} disabled={props.disabled} masked={props.masked}
-    autoComplete={props.autoComplete} multiline={props.multiline}
-    class={`min-h-8 min-w-0 disabled:opacity-40 ${PANEL_FIELD}`} />;
-}
+export const SettingsInput = PanelInput;

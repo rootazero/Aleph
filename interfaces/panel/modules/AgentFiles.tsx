@@ -1,5 +1,6 @@
 import { cleanup, List, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { PanelInput } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type WorkspaceFile = { filename: string; size_bytes: number };
@@ -151,7 +152,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
               <Text class="font-mono text-foreground">{content() || "Empty file"}</Text>
             </Scroll>
           </If>}>
-            <Input
+            <PanelInput
               value={draft() ?? ""}
               onChange={({ value }) => draft.set(value)}
               readonly={saving()}

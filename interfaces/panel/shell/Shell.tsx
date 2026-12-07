@@ -26,7 +26,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -825,6 +825,11 @@ export function Shell() {
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
                           desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
+                          chatAvailable={() => {
+                            const chat = tabOf("aleph:chat");
+                            return chat?.status === "enabled" && chat.renderer === "tsx";
+                          }}
+                          createRoomSdk={(room) => createSdk("aleph:chat", item().generation, access, room)}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")} />;
@@ -924,6 +929,8 @@ function ModuleSlot(props: {
   navigateAgent?: (route: AgentRoute) => void;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  chatAvailable: () => boolean;
+  createRoomSdk: (room: ProjectRoom) => PanelSdk;
   setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
   memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
   openMemorySettings: () => void;
@@ -967,7 +974,15 @@ function ModuleSlot(props: {
     case "aleph:teams":
       return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
     case "aleph:projects":
-      return workspace(<Projects sdk={sdk} chinese={props.chinese} />);
+      return workspace(<Projects sdk={sdk} chinese={props.chinese} chatAvailable={props.chatAvailable}
+        renderRoom={(room, draft, back, unavailable) => {
+          const roomSdk = props.createRoomSdk(room);
+          cleanup(() => roomSdk.dispose());
+          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode}
+            projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
+            workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
+            fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
+        }} />);
     case "aleph:terminal":
       return workspace(<Terminal sdk={sdk} chinese={props.chinese} />);
     case "aleph:voice":

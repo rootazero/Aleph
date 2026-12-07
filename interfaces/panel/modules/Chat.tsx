@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, Scroll, s
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelTabs } from "../shell/panelLook";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelAction, PanelTabs } from "../shell/panelLook";
 import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
@@ -117,6 +117,7 @@ export function Chat(props: {
   chinese: () => boolean;
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
+  projectRoom?: { draft: Signal<string>; back: () => void; unavailable: () => void };
   showPixelCompanion: () => boolean;
   desktop?: {
     chinese: () => boolean;
@@ -136,6 +137,11 @@ export function Chat(props: {
   const fullscreen = signal<string | null>(null);
   const thoughtTarget = signal<{ session: string; run: string } | null>(null);
   const showContext = signal(false);
+  let contextTrigger: ViewRef | undefined;
+  const closeContext = () => {
+    showContext.set(false);
+    contextTrigger?.focus();
+  };
   const occupancy = signal<Occupancy | null>(null);
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
@@ -265,7 +271,7 @@ export function Chat(props: {
   const canResume = signal(false);
   const limited = signal(false);
   const notice = signal<string | null>(null);
-  const draft = signal("");
+  const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active);
   const desktopDrafts = new Map<string | null, {
@@ -422,6 +428,7 @@ export function Chat(props: {
       thoughtTarget.set(null);
       setFullscreen(null);
     });
+    props.projectRoom?.unavailable();
   };
 
   const loadDetails = async (key: string, messages: NonNullable<History["messages"]>, fromTail: boolean) => {
@@ -1097,7 +1104,7 @@ export function Chat(props: {
 
   const conversationName = () => sessionTitle() ?? sessionKey() ?? "New conversation";
   const contextLevel = () => vialLevel(occupancy());
-  const contextStatus = () => vialStatus(occupancy());
+  const contextStatus = () => vialStatus(occupancy(), props.chinese());
 
   const desktop = () => props.desktop !== undefined && horizontalSizeClass() !== "compact";
   const showCommands = () => desktop() && !fullscreen() && !sending()
@@ -1284,7 +1291,7 @@ export function Chat(props: {
 
   return (
     <View class="flex-1 min-w-0 flex-row bg-background">
-      <If when={!desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
+      <If when={!props.projectRoom && !desktop() && horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <PaneFrame role="navigation" class="w-60">{sessionWorkspace()}</PaneFrame>
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese}
@@ -1304,10 +1311,13 @@ export function Chat(props: {
             <View class="flex-row items-center gap-2">
               <If when={desktop()}>{sidebarToggle}</If>
               <If when={roomProjectId()}>{(id) =>
-                <Button class={PANEL_CONTROL} disabled={!canChangeConversation()}
-                  onPress={() => sdk.navigate("aleph:projects", { project_id: id() })}>
+                <PanelAction tone="quiet" disabled={!canChangeConversation()}
+                  onPress={() => {
+                    if (props.projectRoom) props.projectRoom.back();
+                    else sdk.navigate("aleph:projects", { project_id: id() });
+                  }}>
                   <Text>{chinese() ? "返回项目" : "Back to project"}</Text>
-                </Button>
+                </PanelAction>
               }</If>
               <If when={horizontalSizeClass() === "compact" && !roomProjectId()}>
                 <Button accessibilityLabel="Back to sessions" disabled={!canChangeConversation()}
@@ -1361,17 +1371,17 @@ export function Chat(props: {
                 <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
               </If>
               <If when={sessionKey()}>
-                <If when={!desktop() || !props.desktop?.showSidebar()}>
+                <If when={!props.projectRoom && (!desktop() || !props.desktop?.showSidebar())}>
                   <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={startConversation}
                     class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"><Text>New conversation</Text></Button>
                 </If>
                 <If when={historyReady() && !waitingForAdmission()}>
-                  <Button class="shrink-0 flex-row items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted"
-                    accessibilityLabel="Context" accessibilityDescription={contextStatus()} tooltip={contextStatus()}
+                  <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
+                    accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextStatus()} tooltip={contextStatus()}
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
                     <ContextVial level={contextLevel} />
-                    <Text>Context</Text>
-                  </Button>
+                    <Text class="text-sm font-medium text-foreground">{chinese() ? "上下文" : "Context"}</Text>
+                  </PanelAction>
                   <Button ref={rememberOpener("files")} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                     onPress={() => selectWorkspace("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
                     expanded={visibleWorkspace() === "files"}><Text>{chinese() ? "文件" : "Files"}</Text></Button>
@@ -1402,18 +1412,14 @@ export function Chat(props: {
         <If when={showContext() && sessionKey()}>
           <View class="gap-1">
             <View class="flex-row flex-wrap gap-2">
-              <If when={occupancy()}>{(measure) => <Text class="text-muted-foreground">
-                {() => {
-                  const { used, window } = measure();
-                  return used === undefined ? `${window.toLocaleString()} token window` :
-                    `${used.toLocaleString()} / ${window.toLocaleString()} tokens`;
-                }}
-              </Text>}</If>
+              <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{contextStatus()}</Text>
               <If when={cachePercentage() !== null}>
-                <Text class="text-muted-foreground">{() => "Cache " + cachePercentage() + "%"}</Text>
+                <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
+                  {() => `${chinese() ? "缓存" : "Cache"} ${cachePercentage()}%`}
+                </Text>
               </If>
             </View>
-            <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
+            <ContextSheet session={sessionKey} sdk={sdk} chinese={chinese} project={(raw) => model.contextView(raw)} close={closeContext} />
           </View>
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>

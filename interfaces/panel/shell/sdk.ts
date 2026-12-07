@@ -50,6 +50,7 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
+export type ProjectRoom = { room_project_id: string; session_key: string };
 export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents" | "heartbeat" | "trace" | "tasks" | "extensions";
 export const AGENT_TABS = ["overview", "files", "skills", "channels", "teams"] as const;
 export type AgentTab = typeof AGENT_TABS[number];
@@ -217,8 +218,9 @@ function scopeForConnection(shell: ShellAccess, generation: number): object {
   return scope;
 }
 
-export function createSdk(key: string, generation: number, shell: ShellAccess): PanelSdk {
+export function createSdk(key: string, generation: number, shell: ShellAccess, room?: ProjectRoom): PanelSdk {
   let disposed = false;
+  let roomPosition: ObservationPosition | null = null;
   let disposing = false;
   const releases = new Set<() => void>();
   const invalidators = new Set<() => void>();
@@ -468,14 +470,19 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     navigateSection(section) {
       if (current()) shell.navigateSection(section);
     },
-    intent: () => current() ? shell.intent(key) : null,
-    rememberChat: (sessionKey) => ownsChat() && shell.rememberChat(sessionKey),
-    observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
+    intent: () => current() ? room ?? shell.intent(key) : null,
+    rememberChat: (sessionKey) => ownsChat() && (room ? sessionKey === room.session_key : shell.rememberChat(sessionKey)),
+    observationPosition: () => ownsObservation() ? (room ? roomPosition : shell.observationPosition(key)) : null,
     rememberObservation(position) {
-      if (ownsObservation()) shell.rememberObservation(key, position);
+      if (!ownsObservation()) return;
+      if (room) roomPosition = position;
+      else shell.rememberObservation(key, position);
     },
     async sendChat(params) {
       if (!ownsChat()) throw new Error("disposed");
+      if (room && (params.session_key !== room.session_key || params.project_id !== room.room_project_id)) {
+        throw new Error("Chat send does not match the selected project room");
+      }
       const finish = shell.beginChatSend();
       if (!finish) throw new Error("A send is already pending");
       let unknown = true;
@@ -483,7 +490,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
         const result = (await shell.rpc("chat.send", params)) as ChatSendAcknowledgement | null;
         if (!current()) throw new Error("disposed");
         if (typeof result?.session_key !== "string" || !result.session_key ||
-            typeof result.run_id !== "string" || !result.run_id) {
+            typeof result.run_id !== "string" || !result.run_id || (room && result.session_key !== room.session_key)) {
           throw new Error("Invalid chat.send acknowledgement");
         }
         unknown = false;
