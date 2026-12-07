@@ -536,10 +536,16 @@ mod tests {
     fn the_configured_default_provider_wins_over_the_first_of_its_type() {
         let mut registry = GenerationProviderRegistry::new();
         registry
-            .register("aaa-image".to_string(), create_test_provider("aaa-image"))
+            .register(
+                "aaa-image".to_string(),
+                Arc::new(MockGenerationProvider::image_only("aaa-image")),
+            )
             .unwrap();
         registry
-            .register("zzz-image".to_string(), create_test_provider("zzz-image"))
+            .register(
+                "zzz-image".to_string(),
+                Arc::new(MockGenerationProvider::image_only("zzz-image")),
+            )
             .unwrap();
 
         // Without a default the tools fall back to the alphabetically first
