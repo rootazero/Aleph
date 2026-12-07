@@ -10942,6 +10942,70 @@ test("the first turn reports a mode write confirmed missing at completion", asyn
   await app.waitFor("Mode · Chat");
 });
 
+test("desktop composer queues a follow-up and follows its server admission", async () => {
+  let active = "active";
+  let pending: { run_id: string; ahead: number; owned: boolean; message: string }[] = [];
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: active, pending,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": (params) => {
+      const { message } = params as { message: string };
+      pending = [{ run_id: "next", ahead: 0, owned: true, message }];
+      return { session_key: "s-1", run_id: "next", queue_controls: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Follow this reply");
+  await app.submit("label:Message");
+  await app.waitFor("Queued follow-ups (1)");
+  await app.waitFor("Follow this reply");
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Follow this reply", queue_mode: "queue" });
+  expect(rpcParams(app, "chat.abort")).toEqual([]);
+
+  pending = [];
+  active = "next";
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: "active" } });
+  await app.host.send("aleph.event", { topic: "stream.run_accepted", data: { run_id: "next", session_key: "s-1" } });
+  await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { run_id: "next", seq: 1, delta: "Follow-up answer" } });
+  await app.waitFor("Follow-up answer");
+  expect(app.shows("Queued follow-ups (1)")).toBe(false);
+  await app.press("label:Stop");
+  expect(rpcParams(app, "chat.abort").at(-1)).toMatchObject({ run_id: "next", session_key: "s-1" });
+});
+
+test("desktop composer force insert keeps the draft on a stale target", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": () => new FixtureRefusal("The run has changed. Try again.", -32004),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Retain my draft");
+  await app.press("label:Force insert");
+  await app.waitFor("The run has changed. Try again.");
+  expect(app.value("label:Message")).toBe("Retain my draft");
+  expect(app.shows("Existing follow-up")).toBe(true);
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Retain my draft",
+    queue_mode: "force_insert", interrupt_run_id: "observed" });
+  expect(rpcParams(app, "chat.abort")).toEqual([]);
+});
+
+test("desktop composer keeps its draft when the connected Core has no queue controls", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: "active",
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep my follow-up draft");
+  await app.submit("label:Message");
+  expect(app.shows("label:Queue follow-up")).toBe(false);
+  expect(app.shows("label:Force insert")).toBe(false);
+  expect(app.value("label:Message")).toBe("Keep my follow-up draft");
+  expect(rpcParams(app, "chat.send")).toEqual([]);
+});
+
 for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ? "desktop" : "web"} composer action buttons open selectable menus above the toolbar`, async () => {
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{ provider: "fixture", model: "fast", provider_label: "Fixture", model_label: "Fast" }] }),

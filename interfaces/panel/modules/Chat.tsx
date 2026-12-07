@@ -50,10 +50,15 @@ const HISTORY_LIMIT = 200;
 const COMMIT_REREAD_MS = 350;
 const DETAIL_RUN_LIMIT = 12;
 
+type QueuedFollowUp = { run_id: string; ahead: number; owned?: boolean; message?: string };
+type QueueMode = "queue" | "force_insert";
+
 type History = {
   session_key: string;
   messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
+  pending?: QueuedFollowUp[];
+  queue_controls?: boolean;
   session?: { think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; memory_mode?: string | null; project_id?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
@@ -160,6 +165,10 @@ export function Chat(props: {
   const occupancy = signal<Occupancy | null>(null);
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
+  const queuedFollowUps = signal<QueuedFollowUp[]>([]);
+  const queueControls = signal(false);
+  let queueRevision = 0;
+  let submittingFollowUp = false;
   const routeCanvas = () => props.canvasRoute?.() ?? null;
   const workspace = signal<"files" | "canvas" | "browser" | "design" | "activity" | "approvals" | "tray" | null>(routeCanvas() ? "canvas" : null);
   const inspectTool = signal<{ key: string } | null>(null);
@@ -514,6 +523,7 @@ export function Chat(props: {
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const modeRequest = ++modeRead;
     const revision = liveRevision;
+    const currentQueueRevision = queueRevision;
     const currentPlanRevision = planRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
     if (recovering() && historyFailed()) {
@@ -552,6 +562,8 @@ export function Chat(props: {
         sessionMemory.set(history.session.memory_mode ?? null);
       }
       batch(() => {
+        if (queueRevision === currentQueueRevision) queuedFollowUps.set(history.pending ?? []);
+        if (history.queue_controls !== undefined) queueControls.set(history.queue_controls === true);
         const projectId = history.session?.project_id ?? room;
         projectScope.set(projectId ? { key, id: projectId } : null);
         if (liveRevision === revision) {
@@ -667,12 +679,26 @@ export function Chat(props: {
   };
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as { run_id?: string; summary?: object; event?: { kind?: string } } | undefined;
+    const data = event.data as { run_id?: string; session_key?: string; ahead?: number; error_code?: string; error?: string; summary?: object; event?: { kind?: string } } | undefined;
     const run = activeRun();
     const terminal = event.topic === "stream.run_complete";
+    const failed = event.topic === "stream.run_error";
+    const queued = queuedFollowUps().find((entry) => entry.run_id === data?.run_id);
+    const admitted = (queued || submittingFollowUp) && event.topic === "stream.run_accepted" && data?.session_key === sessionKey();
+    if (data?.run_id && data.session_key === sessionKey() && event.topic === "stream.run_queued" && typeof data.ahead === "number") {
+      const entry = { ...queued, run_id: data.run_id, ahead: data.ahead };
+      ++queueRevision;
+      queuedFollowUps.update((entries) => [...entries.filter((item) => item.run_id !== entry.run_id), entry]
+        .sort((left, right) => left.ahead - right.ahead));
+    } else if (queued && (admitted || terminal || failed)) {
+      ++queueRevision;
+      queuedFollowUps.update((entries) => entries.filter((entry) => entry !== queued));
+      if (failed && data?.error_code !== "CANCELLED" && data?.run_id !== run && queued.owned) {
+        notice.set(data?.error ?? (chinese() ? "队列消息发送失败。" : "A queued message failed."));
+      }
+    }
     const halt = terminal && data?.summary ? model.haltLabel(data.summary) ?? null : null;
     if (run && data?.run_id === run) {
-      ++liveRevision;
       if (terminal) {
         companionComplete.set(true);
         haltLabel.set(halt);
@@ -687,16 +713,23 @@ export function Chat(props: {
         if (next) occupancy.set(next);
       }
     }
+    if (event.topic === "stream.run_accepted" && !admitted) return;
+    if (admitted || (run && data?.run_id === run)) ++liveRevision;
     const patch = model.accept({ ...event, nowMs: Date.now() }) as Patch;
     batch(() => {
-      const failed = event.topic === "stream.run_error" || halt !== null;
-      if (failed && data?.run_id && data.run_id === settling()?.run) flushReveal();
+      if ((failed || halt !== null) && data?.run_id && data.run_id === settling()?.run) flushReveal();
       if (run && patch.terminalRun === run) {
         const key = keys().at(-1);
-        if (key && !failed && revealPhase(key) === "live" && pendingReveals.has(key)) settling.set({ key, run });
+        if (key && !failed && halt === null && revealPhase(key) === "live" && pendingReveals.has(key)) settling.set({ key, run });
         else flushReveal();
       }
       apply(patch, true);
+      if (admitted) {
+        haltLabel.set(null);
+        companionComplete.set(false);
+        if (settling()) flushReveal();
+        else void load();
+      }
     });
   };
   sdk.on("stream.", onStream);
@@ -718,6 +751,7 @@ export function Chat(props: {
       childRequest = null;
       ++childNavigation;
       recovering.set(true);
+      queueControls.set(false);
       void refreshTitle();
       flushReveal();
       apply(model.interrupt() as Patch);
@@ -774,6 +808,8 @@ export function Chat(props: {
       occupancy.set(null);
       cachePercentage.set(null);
       haltLabel.set(null);
+      queuedFollowUps.set([]);
+      queueControls.set(false);
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
@@ -982,9 +1018,14 @@ export function Chat(props: {
     if (await selectSessionOption("session_mode", resolved.value) && isCurrent()) draft.set("");
   };
 
-  const canSend = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
-    !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown() &&
+  const canSubmit = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
+    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown() &&
     (clearing() === null || clearing() !== sessionKey());
+  const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
+  const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
+  const canSend = () => canSubmit() && !hasQueuedWork();
+  const canForceInsert = () => canQueue() && !!activeRun() &&
+    (!!draft().trim() || queuedFollowUps().some((entry) => entry.owned));
 
   let draftRevision = 0;
   effect(() => { draft(); ++draftRevision; });
@@ -1014,9 +1055,12 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
-    if (!text || !canSend()) return "refused";
+  const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode): Promise<CanvasSendResult> => {
     const key = sessionKey();
+    const interruptRun = queueMode === "force_insert" ? activeRun() : null;
+    if (queueMode === "force_insert" && (!interruptRun || !canForceInsert())) return "refused";
+    if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
+    if (!text && queueMode !== "force_insert") return "refused";
     const submittedFiles = [...attachments.files()];
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
       notice.set(ATTACHMENT_LIMIT_ERROR);
@@ -1037,6 +1081,8 @@ export function Chat(props: {
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
+    if (queueMode) params.queue_mode = queueMode;
+    if (interruptRun) params.interrupt_run_id = interruptRun;
     const room = roomProjectId();
     if (room) params.project_id = room;
     ++childNavigation;
@@ -1075,12 +1121,18 @@ export function Chat(props: {
       attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
     }
     lease.clearSubmittedText();
-    apply(model.beginSend(message, Date.now()) as Patch);
+    if (!queueMode) apply(model.beginSend(message, Date.now()) as Patch);
     if (!canvasAttachments) draft.set("");
     try {
+      submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
       if (sendIsStale()) return "refused";
       if (!sdk.rememberChat(result.session_key)) return "unknown";
+      if (result.queue_controls === true) queueControls.set(true);
+      if (queueMode) {
+        void load();
+        return "sent";
+      }
       ++historyRequest;
       if (result.session_key !== sessionKey()) ++conversationEpoch;
       batch(() => {
@@ -1103,14 +1155,15 @@ export function Chat(props: {
     } catch (failure) {
       if (!sdk.active()) return "unknown";
       if (sendIsStale()) return "refused";
-      apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
+      if (!queueMode) apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
-        if (failure.code === RESOURCE_NOT_FOUND && key) {
+        if (failure.code === RESOURCE_NOT_FOUND && key && !queueMode) {
           ++historyRequest;
           denyHistory(key);
           historyFailed.set(true);
         }
         notice.set(failure.message);
+        if (queueMode) void load();
         return "refused";
       }
       if (sdk.chatSendUnknown()) {
@@ -1120,6 +1173,7 @@ export function Chat(props: {
       }
       return "unknown";
     } finally {
+      submittingFollowUp = false;
       if (sdk.active()) sending.set(false);
     }
   };
@@ -1135,12 +1189,14 @@ export function Chat(props: {
     return promise;
   };
 
+  const sendDraftMessage = (text: string) => sendMessage(text, undefined, hasQueuedWork() ? "queue" : undefined);
+  const forceInsert = () => sendMessage(draft().trim(), undefined, "force_insert");
   const send = async () => {
     const text = draft().trim();
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
-    if (!match) return sendMessage(text);
+    if (!match) return sendDraftMessage(text);
     const epoch = conversationEpoch;
     const unchanged = () => sdk.active() && epoch === conversationEpoch && draft().trim() === text;
     let entries: CommandGroup[];
@@ -1152,7 +1208,7 @@ export function Chat(props: {
     }
     if (!unchanged()) return;
     const mode = entries.find((entry) => entry.name === match[1].toLowerCase())?.mode_action;
-    if (mode?.kind !== "set") return sendMessage(text);
+    if (mode?.kind !== "set") return sendDraftMessage(text);
     const argument = match[2]?.trim();
     const modes = entries.flatMap((entry) => entry.mode_action?.kind === "set" ? [entry.mode_action.id] : []);
     const usage = `/mode ${[...modes, "default"].join(" | ")}`;
@@ -1182,7 +1238,8 @@ export function Chat(props: {
     if (!runId) return;
     flushReveal();
     try {
-      await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() });
+      const receipt = await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() }) as { dropped?: number } | null;
+      if (receipt?.dropped) void load();
     } catch (failure) {
       report(failure);
     }
@@ -1380,13 +1437,26 @@ export function Chat(props: {
     class={composerToolbarIconClass()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </Button>;
-  const sendButton = () => <If when={activeRun()} else={
-    <Button disabled={sending() || savingSessionOption() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() ||
-      (clearing() !== null && clearing() === sessionKey()) || !draft().trim()}
-      onPress={() => void send()} accessibilityLabel={chinese() ? "发送" : "Send"}
-      class={desktop() ? "size-7 items-center justify-center rounded-full bg-primary disabled:opacity-40" : "rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40"}>
-      <Text class="text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
+  const submitFollowUp = () => <If when={queueControls() && hasQueuedWork()}>
+    <Button disabled={!canSubmit() || !draft().trim()} onPress={() => void send()}
+      accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"} class={composerToolbarIconClass()}>
+      <WorkbenchIcon name="queue" color="foreground" />
     </Button>
+    <If when={activeRun()}>
+      <Button disabled={!canForceInsert()} onPress={() => void forceInsert()}
+        accessibilityLabel={chinese() ? "强制插入" : "Force insert"} class={composerToolbarIconClass()}>
+        <WorkbenchIcon name="forceInsert" color="foreground" />
+      </Button>
+    </If>
+  </If>;
+  const sendButton = () => <If when={activeRun()} else={
+    <If when={!hasQueuedWork()}>
+      <Button disabled={!canSubmit() || !draft().trim()} onPress={() => void send()}
+        accessibilityLabel={chinese() ? "发送" : "Send"}
+        class={desktop() ? "size-7 items-center justify-center rounded-full bg-primary disabled:opacity-40" : "rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40"}>
+        <Text class="text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
+      </Button>
+    </If>
   }>
     <Button onPress={() => void stop()} accessibilityLabel={chinese() ? "停止" : "Stop"}
       class={desktop() ? "size-7 items-center justify-center rounded-full border border-input" : "rounded-(--radius) border border-input px-4 py-2"}>
@@ -1750,6 +1820,16 @@ export function Chat(props: {
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
+        <If when={!fullscreen() && queuedFollowUps().length > 0}>
+          <Scroll class="max-h-24 rounded-(--radius) border border-input bg-muted/30 px-3 py-1.5">
+            <Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">
+              {() => chinese() ? `待发送 ${queuedFollowUps().length} 条` : `Queued follow-ups (${queuedFollowUps().length})`}
+            </Text>
+            <Each of={queuedFollowUps().filter((entry) => !!entry.message)} key={(entry) => entry.run_id}>
+              {(entry) => <Text class="line-clamp-1 text-sm text-foreground">{entry().message}</Text>}
+            </Each>
+          </Scroll>
+        </If>
         <View class={fullscreen() ? "hidden" : wideComposer()
           ? `${PANEL_CARD} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!wideComposer()}>{companion}</If>
@@ -1774,7 +1854,8 @@ export function Chat(props: {
             onKeyPress={({ key }) => {
               if (key !== "Escape" || composing) return;
               if (showCommands()) dismissedCommandDraft.set(draft());
-              else showAndFocusSessions(false);
+              else if (canForceInsert()) void forceInsert();
+              else if (!activeRun()) showAndFocusSessions(false);
             }}
             onSubmit={() => {
               // GTK submits only after its input method declines Enter. IBus
@@ -1789,7 +1870,7 @@ export function Chat(props: {
             autoFocus
             class={wideComposer() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${PANEL_FIELD}`}
           />
-          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{sendButton()}</View>}>
+          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{submitFollowUp()}{sendButton()}</View>}>
             <View class="flex-row items-end gap-2">
               <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
@@ -1805,6 +1886,7 @@ export function Chat(props: {
                   select={(value) => selectSessionOption("memory_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
               </View>
               {conversationActions()}
+              {submitFollowUp()}
               {sendButton()}
             </View>
           </If>

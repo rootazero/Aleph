@@ -18,6 +18,8 @@ const paths = {
   terminal: "M2 3h12v10H2zm3 3 2 2-2 2m4 0h2",
   voice: "M6 4a2 2 0 0 1 4 0v4a2 2 0 0 1-4 0zm-2 4a4 4 0 1 0 8 0m-4 4v2m-2 0h4",
   more: "M4 8h.1m3.9 0h.1m3.9 0h.1",
+  queue: "M3 4h10M3 7h10M8 10v4m-2.5-2.5L8 14l2.5-2.5",
+  forceInsert: "m8.5 2-5 7H7l-.5 5 6-7H9l.5-5Z",
   check: "m3.5 8 3 3 6-6",
   attach: "M11.5 5 6 10.5a1.45 1.45 0 0 1-2-2L9.5 3a2.5 2.5 0 0 1 3.5 3.5L6.7 12.8a3.4 3.4 0 0 1-4.8-4.8l5.3-5.3",
 } as const;

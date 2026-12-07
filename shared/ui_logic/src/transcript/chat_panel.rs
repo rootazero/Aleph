@@ -109,6 +109,7 @@ struct ChatFrame {
 #[derive(Deserialize)]
 struct FrameData {
     run_id: String,
+    session_key: Option<String>,
     seq: Option<u64>,
     delta: Option<Value>,
     content: Option<String>,
@@ -326,7 +327,8 @@ impl ChatState {
         };
         if !matches!(
             topic,
-            "stream.response_chunk"
+            "stream.run_accepted"
+                | "stream.response_chunk"
                 | "stream.chat_tool"
                 | "stream.run_complete"
                 | "stream.run_error"
@@ -346,6 +348,24 @@ impl ChatState {
         let Ok(mut frame) = serde_json::from_value::<ChatFrame>(event) else {
             return encode(patch);
         };
+        if frame.topic == "stream.run_accepted" {
+            if self.pending.is_none()
+                && frame.data.session_key.as_deref() == Some(self.session.as_str())
+                && self
+                    .live
+                    .as_ref()
+                    .is_none_or(|run| run.id != frame.data.run_id)
+                && self.last_ended.as_ref() != Some(&frame.data.run_id)
+                && !self.sealed.iter().any(|run| run.id == frame.data.run_id)
+            {
+                // Core has admitted a successor. Preserve any predecessor rows
+                // that still await history, including after a missed terminal.
+                self.retain_live_preview(&mut patch, true);
+                self.live = Some(LiveRun::new(frame.data.run_id, now_ms, false));
+            }
+            self.finish_patch(&mut patch);
+            return self.encode_patch(patch);
+        }
         if frame.topic == "stream.agent_trace" {
             let Some(AgentTraceEvent::ToolCallCompleted {
                 call,
