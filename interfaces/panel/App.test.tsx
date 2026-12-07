@@ -8903,7 +8903,34 @@ test("inline filter matches tabs without changing the active route", async () =>
   await app.waitFor("label:Open Overview");
 });
 
+test("Chat sidebar displays the latest authorized running-session snapshot", async () => {
+  let active = ["s-1"];
+  let snapshotSequence = 7;
+  const { handlers } = chatGateway({
+    "gateway.metrics.run_concurrency": () => ({ running_seq: snapshotSequence, running_sessions: active }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.setViewport(1440, 844);
+  await app.waitFor("1 active session");
+  expect(rpcCalls(app, "gateway.metrics.run_concurrency")).toBe(1);
+  const push = (seq: number, running: string[]) => app.host.send("aleph.event", {
+    topic: "stream.running_set_changed", data: { seq, running },
+  });
+  await push(8, ["s-1", "s-2"]);
+  await app.waitFor("2 active sessions");
+  await push(7, ["s-1"]);
+  expect(app.shows("2 active sessions")).toBe(true);
+  active = [];
+  snapshotSequence = 9;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor("0 active sessions");
+  expect(rpcCalls(app, "gateway.metrics.run_concurrency")).toBe(2);
+  await app.host.send("aleph.connection", { state: "disconnected" });
+  expect(app.shows("0 active sessions")).toBe(false);
+});
+
 test("desktop team previews only enrich teams from the authorized directory", async () => {
+  let subject = "Verify release";
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }, { id: "team-2", name: "Support team" }] }),
     "agents.teams": () => ({ teams: [
@@ -8912,7 +8939,7 @@ test("desktop team previews only enrich teams from the authorized directory", as
     ] }),
     "teams.chat.history": () => ({ items: [] }),
     "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "release-cursor", truncated: false,
-      tasks: [{ id: "release-task", subject: "Verify release", status: "pending" }] } }),
+      tasks: [{ id: "release-task", subject, status: "pending" }] } }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.waitFor("Release is ready");
@@ -8926,9 +8953,17 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("Team tasks");
   await app.waitFor("label:Open task Verify release");
   expect(app.shows("label:Message team")).toBe(true);
-  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
+  expect(rpcParams(app, "teams.list_tasks")[0]).toEqual({ team_id: "team-1", observation: {} });
+  await app.press("Team pages");
+  await app.press("label:Overview");
   await app.press("label:Close team tasks");
   expect(app.shows("label:Open task Verify release")).toBe(false);
+  subject = "Publish release";
+  await app.host.send("aleph.event", { topic: "team.team-1.task.updated", data: {} });
+  await app.waitFor("label:Show task status for Publish release");
+  await app.press("label:Show task status for Publish release");
+  await app.waitFor("Back to tasks");
+  expect(rpcParams(app, "teams.list_tasks").every(({ team_id }) => team_id === "team-1")).toBe(true);
 });
 
 test("team mentions match authorized member names and complete by keyboard", async () => {
@@ -9954,6 +9989,109 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   await app.waitFor("Mermaid source · unsupported diagram");
   await app.waitFor("Do not open");
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");
+});
+
+test("Chat toggles the workspace and restores its selected view", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Close conversation files");
+  await app.press("label:Collapse workspace");
+  await app.press("label:Open Canvas library");
+  await app.waitFor("label:Close Canvas library");
+  await app.press("label:Collapse workspace");
+  await app.setViewport(390, 844);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Close Canvas library");
+  expect(app.shows("label:Message")).toBe(false);
+  await app.press("Back");
+  await app.waitFor("label:Open workspace");
+  expect(app.shows("label:Message")).toBe(true);
+});
+
+test("Chat counts distinct conversation files from live invalidations without reopening the workspace", async () => {
+  let filenames = ["existing.txt"];
+  const { handlers } = chatGateway({
+    "artifacts.summary": (params) => ({ session_key: (params as { session_key: string }).session_key,
+      items: filenames.map((filename) => ({ id: filename, filename, size: 1, text_preview: true })) }),
+  });
+  const app = await openChat(handlers);
+  await app.waitUntil(() => rpcCalls(app, "artifacts.summary") === 1);
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(app.shows("1")).toBe(false);
+  filenames = [...filenames, "new.txt"];
+  await app.host.send("aleph.event", { topic: "session.artifact", data: { session_key: "unrelated" } });
+  expect(rpcCalls(app, "artifacts.summary")).toBe(1);
+  const arrival = { topic: "session.artifact", data: { session_key: "s-1" } };
+  await app.host.send("aleph.event", arrival);
+  await app.waitFor("1");
+  await app.host.send("aleph.event", arrival);
+  await app.waitUntil(() => rpcCalls(app, "artifacts.summary") === 3);
+  expect(app.shows("1")).toBe(true);
+  expect(app.shows("2")).toBe(false);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Preview new.txt");
+  expect(app.shows("1")).toBe(false);
+  expect(rpcCalls(app, "artifacts.summary")).toBe(3);
+});
+
+test("Chat reveals live Canvas output and respects dismissal within that run", async () => {
+  const canvas = (id: string) => ({ id, title: id, revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 });
+  let run = "first-run";
+  let running: string | null = null;
+  let admit: (() => void) | null = null;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: running,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": async () => {
+      running = run;
+      if (run === "second-run") await new Promise<void>((resolve) => { admit = resolve; });
+      return { session_key: "s-1", run_id: run, streaming: true };
+    },
+    "canvas.list": () => ({ canvases: [] }),
+    "canvas.get": (params) => ({ canvas: canvas((params as { canvas_id: string }).canvas_id), selection: [] }),
+  });
+  const app = await openChat(handlers);
+  const completion = (run_id: string, seq: number, id: string, session_key?: string) =>
+    app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id, seq, session_key,
+      event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+        result: { Success: { output: JSON.stringify({ canvas_id: id }) } } } } });
+  await completion("historical", 2, "old");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  await app.type("label:Message", "Draw a square");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await completion(run, 2, "unrelated", "other-session");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  await completion(run, 2, "first-drawing");
+  await app.waitFor("Back to canvases");
+  await completion(run, 3, "new-drawing");
+  await app.waitUntil(() => rpcCalls(app, "canvas.get") === 2);
+  await app.press("label:Close Canvas library");
+  await completion(run, 4, "same-run-drawing");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }]);
+  running = null;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: run, seq: 5 } });
+  await app.waitUntil(() => !app.shows("Stop"));
+  run = "second-run";
+  await app.type("label:Message", "Draw a circle");
+  const sending = app.press("Send");
+  try {
+    await app.waitUntil(() => admit !== null);
+    await completion(run, 1, "second-drawing");
+    await completion("another-run", 2, "another-drawing");
+    expect(app.shows("label:Open workspace")).toBe(true);
+  } finally {
+    (admit as (() => void) | null)?.();
+    await sending;
+  }
+  await app.waitFor("Back to canvases");
+  await app.waitUntil(() => rpcCalls(app, "canvas.get") === 3);
+  expect(rpcParams(app, "canvas.get")).toEqual([
+    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "second-drawing" },
+  ]);
 });
 
 test("conversation file previews render Markdown and preserve literal text", async () => {

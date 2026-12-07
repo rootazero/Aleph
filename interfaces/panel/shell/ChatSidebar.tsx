@@ -20,6 +20,8 @@ export function ChatSidebar(props: MoreModulesProps & {
   openHub: () => void;
   toggleSettings: () => void;
   theme: ThemePickerProps;
+  runningSessions: number | null;
+  connected: boolean;
   onWidth: (width: number) => void;
   children: JSX.Element;
 }) {
@@ -85,8 +87,13 @@ export function ChatSidebar(props: MoreModulesProps & {
         </View>}
       </If>
       <View class="flex-row items-center gap-1.5 border-t border-sidebar-border px-1 py-2">
-        <View class="size-1.5 rounded-full bg-emerald-600" />
-        <Text class="text-xs text-muted-foreground">{label("正常", "Connected")}</Text>
+        <View class={props.connected ? "size-1.5 rounded-full bg-emerald-600" : "size-1.5 rounded-full bg-muted-foreground"} />
+        <Text class="flex-1 text-xs text-muted-foreground">{props.connected ? label("已连接", "Connected") : label("未连接", "Disconnected")}</Text>
+        <If when={props.connected && props.runningSessions !== null}>
+          <Text class="text-xs text-muted-foreground" testID="sidebar-running-sessions">
+            {label(`${props.runningSessions} 个会话运行中`, `${props.runningSessions} active ${props.runningSessions === 1 ? "session" : "sessions"}`)}
+          </Text>
+        </If>
       </View>
       <View onLayout={({ bounds }) => menuWidth.set(bounds.size.width)}>
         <Popover open={menuOpen()} onOpenChange={({ open, reason }) => {
