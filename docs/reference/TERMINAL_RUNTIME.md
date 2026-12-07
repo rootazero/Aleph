@@ -10,18 +10,18 @@ Core owns public sessions, ownership and lifecycle in `src/gateway/pty/`. The na
 
 保留的主要入口：
 
-- RPC：`pty.spawn`、`pty.list`、`pty.attach`、`pty.input`、`pty.resize`、`pty.close`
+- RPC：`pty.spawn`、`pty.list`、`pty.attach`、`pty.input`、`pty.resize`、`pty.history`、`pty.close`
 - 事件：`pty.screen`、`pty.exit`
 - 协议：`shared/protocol/src/pty.rs`
 - Gateway handler：`src/gateway/handlers/pty.rs`
-- Webchat：`interfaces/webchat/src/platform/wide/views/terminal/`
+- NSH Panel：`interfaces/panel/modules/Terminal.tsx` · `interfaces/panel/src/terminal.rs`
 - TUI：终端 tabs、PTY 事件、输入、resize 和 attach 路径
 
 `pty.attach` 仍执行 session ownership 校验并返回 attach snapshot。客户端卸载不会销毁服务端 screen；重新 attach 可以恢复当前 screen。退出事件只驱动客户端清理 tab，不会创建新的 shell。
 
-默认宽屏与可选模块化 Panel 共用 `DashboardState` 的 `PtyTopicLease`，仅订阅 `pty.screen` 和 `pty.exit`。每个 UI owner 先注册自己的事件接收队列，再等待 Gateway 确认当前连接世代的租约；同一 topic 的首个持有者建立订阅，最后一个持有者释放订阅。单个终端租约队列超出 256 个事件或 8 MiB 上限时丢弃不完整队列并持续报告丢失，直至释放租约；不能把溢出当作一次正常的空读取。重连需取得新世代覆盖并重新 attach 选中的 session。
+桌面与 Web 的 NSH 终端通过 `PanelSdk` 监听宿主转发的 PTY 事件。重新连接后，Rust 端 `TerminalModel` 按新的连接世代处理事件，重新读取会话列表并附着选中的会话。
 
-The default wide Panel and optional modular Panel share `DashboardState`'s `PtyTopicLease` for `pty.screen` and `pty.exit`. Each UI owner registers its queue before the Gateway confirms coverage for the current connection epoch. The first holder subscribes and the last holder releases the subscription. A terminal lease queue that exceeds either 256 events or 8 MiB discards the incomplete queue and reports loss until released, rather than returning a successful empty drain. Reconnect requires coverage for the new epoch and re-attaching the selected session.
+On Desktop and Web, the NSH terminal listens through `PanelSdk` for PTY events forwarded by the host. On reconnect, the Rust `TerminalModel` tracks events in the new connection epoch, lists sessions and reattaches the selection.
 
 ## Capability wiring / Capability 连线
 
@@ -61,17 +61,35 @@ On macOS, the guardian runs with the Provider's existing OS privileges. The OS m
 
 ## Panel module lifecycle / Panel 模块生命周期
 
-The shared NSH Terminal view subscribes to PTY events, connection warnings and connection state. Unmount removes those subscriptions and clears the input and resize timers. The Core owns the PTY session and maintains its attach state across view remounts.
+Desktop and Web mount `interfaces/panel/modules/Terminal.tsx` in the shared NSH Shell. The screen measures its font and usable viewport, coalesces resize requests, and scopes queued input to the current session and connection. The native editor reports full text snapshots. The terminal sends newly committed text and clears the input buffer through a native edit after submission. The current Terminal settings use `GatewayPolicies.tsx` and `TerminalSettings.tsx`. Font family and size come from the optional `appearance` projection on the authorized `pty.list` response. Web v1 allows Admin requests to read `config.get` with `section: "policies.terminal"` and to write the six user-facing fields through `config.patch` at that same path.
 
-NSH 共用的 Terminal 视图订阅 PTY 事件、连接警告和连接状态。卸载时清除订阅及输入、尺寸调整定时器。PTY 会话和重新挂载时使用的 attach 状态由 Core 管理。
+桌面与 Web 通过共用的 NSH Shell 挂载 `interfaces/panel/modules/Terminal.tsx`。终端测量字体和有效视口，合并尺寸更新，并将输入队列限定在当前会话与连接。原生编辑器上报完整文本快照。终端只发送新增的已提交文本，并在提交命令后通过原生编辑清空输入缓冲。终端设置位于 `GatewayPolicies.tsx` 和 `TerminalSettings.tsx`。字体与字号来自经授权的 `pty.list` 响应中的可选 `appearance`。Web v1 依照现有 Admin 策略，仅允许这张设置卡用 `config.get` 读取 `policies.terminal`，并用 `config.patch` 修改该路径的六个界面字段。
+
+The reusable `PanelRightWorkspace` uses the shared panel controls, width preference and compact layout. Subagents, artifacts, tray, capabilities, browser and approvals use their existing Core operations. Artifacts use the current connection’s remembered Chat context. Team context enables Deliverables and Tasks. Browser requires an advertised same-account native workspace and a valid binding. Approvals appear when there is pending work visible to the current operator.
+
+可复用的 `PanelRightWorkspace` 沿用 Panel 控件、宽度偏好与紧凑布局。子代理、制品、托盘、能力、浏览器与审批走既有 Core 操作。制品读取当前连接记住的 Chat 上下文。团队上下文提供交付物与任务入口。浏览器依赖同账户原生工作区及有效绑定。审批随操作者可见的待处理项出现。
+
+To host the workspace on another Tab, follow the Terminal route in `Shell.tsx`. Mount its main content as the `PanelRightWorkspace` child and supply Shell's authorized conversation, capability and preference projections. The workspace owns the slot layout, visibility and focus.
+
+其他 Tab 接入右栏时，沿用 `Shell.tsx` 的 Terminal 路由写法。把主内容传作 `PanelRightWorkspace` 的子组件，传入 Shell 已有的授权会话、能力和偏好投影。工作区负责槽位布局、可见性和焦点。
+
+The shared NSH Terminal view subscribes to PTY events, connection warnings and connection state. Unmount removes those subscriptions and clears the recovery and resize timers. The Core owns the PTY session and maintains its attach state across view remounts.
+
+NSH 共用的 Terminal 视图订阅 PTY 事件、连接警告和连接状态。卸载时清除订阅及恢复、尺寸调整定时器。PTY 会话和重新挂载时使用的 attach 状态由 Core 管理。
+
+Gateway counts `pty.input` and `pty.resize` against its bounded realtime allowance. Session creation, attachment and other terminal requests continue to use the ordinary request allowance.
+
+Gateway 对 `pty.input` 和 `pty.resize` 使用有上限的实时请求额度。新建、attach 和其他终端请求继续使用普通请求额度。
 
 The default wide Panel unmounts the terminal when leaving its route, rather than hiding a running view. Leaving a route, disabling a tab, or replacing a module releases UI resources without closing its PTY session. Only an explicit New or Close gesture sends `pty.spawn` or `pty.close`; an empty list, remount, and reconnect never do. Capacity eviction, provider disable, and daemon shutdown can end sessions independently. On return, the Panel lists surviving sessions and attaches to the selection. Gateway viewport registration remains connection-scoped; UI unmount does not send a viewport detach.
 
 默认宽屏 Panel 离开终端路由时卸载视图，而非用 CSS 隐藏仍在运行的视图。离开路由、禁用标签或替换模块只释放 UI 资源，不关闭 PTY 会话。只有明确的新建或关闭手势才发送 `pty.spawn` 或 `pty.close`；空列表、重挂载和重连不会发送。容量淘汰、provider 停用与 daemon 关闭仍可独立结束会话。返回时重新 list，随后 attach 选中的存活会话。Gateway 的 viewport 仍以连接为生命周期，卸载 UI 不发送 detach。
 
-History reads up to 32 rows on demand through the existing Terminal Capability. Both Panel mounts share the view and keep one page at a time. Older follows the Core cursor. Back to live restores the latest confirmed Canvas and input focus. The view suppresses input while browsing history and closes on alternate-screen entry, session change or loss of the live connection. Only `-32601` produces the older-Gateway compatibility message. The modular bridge preserves that error code and checks the verified built-in tab and `pty.history` permission before and after the read.
+History reads up to 32 rows on demand through the existing Terminal Capability. The shared view keeps one page at a time. Older follows the Core cursor. Close history restores the latest confirmed screen and input focus. The view suppresses input during history and exits it on alternate-screen entry, session change or loss of the live connection. RPC code `-32601` selects the older Gateway compatibility message.
 
-History 通过既有 Terminal Capability 按需读取，每页最多 32 行。两个 Panel 入口共用同一视图，每次保留一页。Older 沿用 Core 游标，Back to live 恢复最新确认的 Canvas 和输入焦点。查看期间暂停输入，进入备用屏幕、切换会话或断开连接时退出。只有 `-32601` 显示旧 Gateway 兼容提示。模块化桥接保留错误码，读取前后均核对内置标签的可信状态与 `pty.history` 权限。
+History 通过既有 Terminal Capability 按需读取，每页最多 32 行。共享视图每次保留一页。Older 沿用 Core 游标，Close history 恢复最新确认的屏幕和输入焦点。查看期间暂停输入，进入备用屏幕、切换会话或断开连接时退出。RPC 错误码 `-32601` 对应旧版 Gateway 的兼容提示。
+
+### Historical community module host / 社区模块宿主历史
 
 The host-owned source/snapshot/projection path is the boundary between capability facts, route selection, and module loading. The serializable `PanelUiCapabilityDeclaration`, `PanelUiCapabilityOrigin`, and `PanelUiCapabilitySnapshot` live in `shared/protocol/src/panel.rs`; `shared/ui_logic/src/panel/source.rs` provides source implementations and built-in/fixture construction. Core derives explicit community declarations in `src/extension/panel.rs`, admits bounded SRI-verified bytes in `src/extension/panel_publication/`, and atomically replaces declaration/bytes/scope/revision through `src/extension/projection.rs` only from `src/extension/lifecycle.rs::after_transition`. Snapshot and asset reads share that state and `visible_to`; contextless discovery is Global-only. The optional `panel` manifest section is explicit and is never inferred from generic plugin entry, kind, permissions, `capabilities_v2`, or `wasm_capabilities`. `shared/ui_logic/src/panel/projection.rs::PanelProjection::{from_snapshot,replace_snapshot}` validates every declaration with stable fail-closed reason codes and atomically accepts only a newer valid snapshot. Community entries require `./tabs/<plugin_id>/<plugin_version>/<file>` plus SRI-shaped sha256 integrity and an explicit supported public base. The validated optional integrity travels through the existing projection → `TabRegistry` → `PanelLoader` path. `PanelTabDescriptor` remains the only browser projection shape; `PanelShell` and `PanelLoader` remain browser-side consumers. Discovery contract evidence and deferred boundaries are recorded in [panel-community-manifest-discovery-validation.md](../reports/panel-community-manifest-discovery-validation.md).
 
@@ -89,9 +107,11 @@ host-owned source/snapshot/projection 路径是 capability facts、route selecti
 
 生产 discovery bridge 复用已认证的 `/ws` WebSocket JSON-RPC control plane。`panel.capabilities.snapshot` 通过现有 handler registry 注册，并且每次只读取一次 Core canonical snapshot；webchat 在授权连接和重连后把结果写入独立 discovery state，并显式保留 error/disconnected 状态以及 epoch/revision fencing。snapshot arrival 本身不触发 selection、asset fetch、module import 或 mount；显式 `/panel/<plugin_id>/<tab_id>` 使用既有 `PanelProjection`、`PanelShell` 与 `PanelLoader`；production HTTP publication 与 credential handoff 已独立实现，运行证据与 deterministic fixture 分层记录。由于 EventBus 广播路径可丢失且只具 advisory 语义，live notification 仍 deferred；reconnect 与 explicit refresh 通过完整 snapshot query 恢复。install/update/uninstall、多文件 graph 与 external WASM 仍不在本阶段。
 
-The shared controller waits for both topics in the current connection epoch before listing or attaching. It checks the connection epoch and selection revision before applying async results. Attach stages at most 256 frames and 8 MiB, then publishes a snapshot only after its full remaining replay is contiguous. Gaps, decode failure, and overflow keep the last confirmed paint marked stale, disable input, and schedule retry at 100, 250, 500 and 1,000 ms even when the shell is quiet. After exhaustion the user can retry explicitly. A disposed owner or old epoch cannot apply its response to the current view. An explicit pending New or Close remains reserved across same-scope mounts; late settlement can invalidate the current list, but never carries the old result or triggers a retry of the write. The modular reservation is scoped to the Dashboard and its project context, not to a short-lived Panel shell.
+### PTY view recovery / PTY 视图恢复
 
-共享控制器先确认当前连接世代的两个 topic，再 list 或 attach。应用异步结果前校验连接世代与选择版本；等待 attach 时最多暂存 256 帧和 8 MiB，只有快照后的回放完整连续才一起发布。缺帧、解码失败或溢出时保留上次确认的画面并标为过期，停用输入，即使终端无新输出也会在 100、250、500 和 1,000 ms 后重试；耗尽后可手动重试。已卸载 owner 或旧世代的响应不能写入当前视图。同一作用域重挂载仍保留待完成的新建或关闭操作锁。迟到的结算只能让当前列表重新读取，不传递旧结果也不重放写操作。模块化宿主的操作锁归 Dashboard 和项目上下文，不归短暂的 Panel 外壳。
+The shared controller lists or attaches after the view registers its PTY event listeners on the v1 feed. It checks the connection epoch and selection revision before applying async results. Attach stages at most 256 frames and 8 MiB, then publishes a snapshot only after its full remaining replay is contiguous. Gaps, decode failure, and overflow keep the last confirmed paint marked stale, disable input, and schedule retry at 100, 250, 500 and 1,000 ms even when the shell is quiet. After exhaustion the user can retry explicitly. A disposed owner or old epoch cannot apply its response to the current view. Each mounted view allows one pending New or Close. The view discards replies after teardown. The next mount reconciles with Core's session list.
+
+视图先在 v1 事件流上注册 PTY 监听，再由共享控制器 list 或 attach。控制器在应用异步结果前校验连接世代与选择版本。等待 attach 时最多暂存 256 帧和 8 MiB，只有快照后的回放完整连续才一起发布。缺帧、解码失败或溢出时保留上次确认的画面并标为过期，停用输入，即使终端无新输出也会在 100、250、500 和 1,000 ms 后重试；耗尽后可手动重试。已卸载 owner 或旧世代的响应不能写入当前视图。每次挂载只允许一个待完成的新建或关闭操作。视图卸载后丢弃迟到的响应，下次挂载时重新读取 Core 的会话列表。
 
 ## 已移除代码的归档 / Archive for removed code
 
@@ -104,7 +124,7 @@ Removed terminal-agent and model-routing code is archived under the repository r
 
 The terminal no longer detects foreground processes or infers agent state. The corresponding runtime-agent lookup and event APIs, observation tools, views, shared state, translations and historical QA are outside the current terminal.
 
-因此，`pty.list` 只报告 PTY session 本身的协议字段：session id、shell、cwd、创建时间和 closed 状态。它不推断其中运行的程序、agent、工作状态或 quiet 时间。
+`pty.list` reports the session ID, shell, working directory, creation time and closed state. Gateway responses may also include effective font settings. / `pty.list` 报告会话 ID、Shell、工作目录、创建时间和关闭状态。Gateway 响应还可包含生效的字体设置。
 
 ## 变更规则
 
@@ -120,7 +140,8 @@ VT 行为继续扩展 `crates/aleph-terminal-provider/src/screen/` 的唯一实�
 cargo check --workspace
 cargo test -p alephcore --lib gateway::pty
 cargo test -p aleph-terminal-provider -p aleph-terminal-provider-ipc
-cargo test -p aleph-panel --lib
+cargo test -p aleph-panel-ui --lib
+just panel-tsx-test
 ```
 
 Run `cargo test -p alephcore --lib gateway::capability_terminal_tests` for
@@ -131,20 +152,50 @@ receipt. A shared test lock orders access but does not undo a one-shot binding.
 验证 Terminal Capability 接线时运行 `cargo test -p alephcore --lib gateway::capability_terminal_tests`。
 测试若要给真实的进程全局 manager 绑定 source，应在精确匹配用例的子进程中运行，并校验该用例的完成回执；共享测试锁只能约束访问顺序，不能撤销一次性绑定。
 
-从仓库根目录构建模块化 Panel，再将本次制品的根目录同时传给两个浏览器夹具。 / From the repository root, build the modular Panel and point both browser fixtures at that build's output:
+`just panel-tsx-test` runs the NSH component suite, type checks and Web host tests. Build the Web artifacts with `just panel-tsx-stage`, then pass the Core binary, staged `Aleph Panel` assets and matching Terminal provider to the disposable fixture. Use the same viewport and `--benchmark` workload for comparisons. Use `--workspace` for the right pane, `--width 390` for the compact layout and `--transport native` for paired HTTPS admission and revocation. Run desktop verification separately through the supported host target. Windows NSH currently supports Remote, and Local desktop IPC is available on Unix. [Desktop shell](DESKTOP_SHELL.md)
+
+`just panel-tsx-test` 运行 NSH 组件、类型及 Web 宿主测试。用 `just panel-tsx-stage` 构建 Web 制品，再将 Core 可执行文件、`Aleph Panel` 静态制品和匹配的 Terminal provider 交给一次性夹具。性能对照保持视口与 `--benchmark` 负载一致。用 `--workspace` 回放右栏，`--width 390` 检查紧凑布局，`--transport native` 检查 HTTPS 配对授权与撤销。桌面验收用平台支持的连接方式单独执行。Windows NSH 当前支持 Remote，Local 桌面 IPC 在 Unix 可用。[桌面宿主](DESKTOP_SHELL.md)
 
 ```sh
-just wasm-modular
-cd interfaces/webchat
-PANEL_OUTPUT_ROOT=.panel-modular-dist node tests/panel-terminal-protocol.test.mjs
-PANEL_OUTPUT_ROOT=.panel-modular-dist node tests/panel-terminal-host.test.mjs
+python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --benchmark
+python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --workspace --transport native --font-size 18
+python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --windows-shell <aleph-nsh-shell.exe>
 ```
 
-The first mounts the generated Terminal module against a deterministic SDK fixture. The second boots the staged host WASM and real loader/SDK against a simulated Gateway over HTTP/WS. Both require `PANEL_OUTPUT_ROOT` and cannot silently consume old artifacts. Neither replaces testing a current default Panel served by a disposable real Gateway. Without an authorized disposable target, report that live check as blocked.
+HTTPS pairing with `--font-size` also saves a new font size through the settings page, checks the same PTY after returning to Terminal, and verifies that a Member is denied both reads and writes to the terminal settings.
 
-前者把实际生成的 Terminal 模块挂到确定性的 SDK 夹具上；后者用真实 loader/SDK 启动模块化 host WASM，经 HTTP/WS 连接模拟 Gateway。两者都必须设置 `PANEL_OUTPUT_ROOT`，不会静默使用旧制品。默认 Panel 必须另用可销毁的真实 Gateway 提供和验证；没有获授权的测试目标即报告阻塞。
+HTTPS 配对回放加上 `--font-size` 时，还会通过设置页保存新字号、返回终端检查原 PTY，并验证 Member 的终端设置读写请求均被拒绝。
 
-The generic host boundary delivery is recorded in [`2026-10-27-panel-shell-projection-delivery.md`](../superpowers/plans/2026-10-27-panel-shell-projection-delivery.md). This stage adds only a controlled, explicitly trusted, self-contained community ES module fixture to the existing loader. It does not claim a second built-in Tab, community install/update/uninstall, production discovery, arbitrary multi-file JS/WASM loading, production ExtensionManager or ZahirFacade mounting, live Gateway parity, a safe same-origin sandbox, or a default release flip.
+Windows 原生夹具使用 `pywinauto`，在该次运行拥有的 Win32 NSH 子窗口中连发按键，经同一用户的配对观察连接核对真实 PTY 回显，并通过 UI Automation 核对工作区制品页。Web 的 HTTPS 配对单独验证。
+
+The Windows native fixture uses `pywinauto`, posts a burst to the owned Win32 NSH child window, verifies real PTY output through a paired observer for the same user, and checks the Artifacts workspace via UI Automation. Web HTTPS pairing is verified separately.
+
+### 本次恢复实测 / Restoration measurements
+
+基线为 `ce9589c2b37be8eb733f0e59b5d3d49b7d5002e3` 的现役 NSH Panel。前后交替在同一台 Windows 主机上运行三轮。两组都使用 Chrome、1100×800 视口、debug Core 和同一个 PowerShell Terminal provider。采样与本次编译串行，使用 `--benchmark --width 1100`。
+
+The baseline is the active NSH Panel at `ce9589c2b37be8eb733f0e59b5d3d49b7d5002e3`. The two versions alternated for three runs each on the same Windows host. Both used Chrome, a 1100×800 viewport, debug Core and the same PowerShell Terminal provider. Sampling ran separately from the task's builds with `--benchmark --width 1100`.
+
+| 指标 / Metric | 基线 / Before | 恢复后 / After | 后 ÷ 前 / After ÷ before |
+|---|---:|---:|---:|
+| 导航至空态 / Navigation to empty state, median | 1,206.11 ms | 1,175.22 ms | 0.97× |
+| 新建至可输入 / Spawn to enabled input, median | 94.31 ms | 93.92 ms | 1.00× |
+| 切换至原会话内容 / Switch to prior session paint, median | 171.93 ms | 145.48 ms | 0.85× |
+| 输入至回显 / Input to echo, p50 (36 samples each) | 355.41 ms | 345.47 ms | 0.97× |
+| 输入至回显 / Input to echo, p95 (nearest rank) | 401.88 ms | 441.04 ms | 1.10× |
+| 160 行输出至末行 / 160 lines to final paint, median | 400.52 ms | 349.83 ms | 0.87× |
+| 160 行对应画面事件 / Screen events for 160 lines, median | 9 | 7 | 0.78× |
+| Web JS 制品 / Web JS artifact | 900,751 bytes | 918,286 bytes | 1.02× |
+| Web 制品目录 / Full Web staging tree | 22,580,554 bytes | 22,613,514 bytes | 1.001× |
+| 21 个改动的产品源码，含空行 / Lines across 21 changed production paths, including blank lines | 15,609 | 16,488 | 1.06× |
+
+1100px 下，基线为 35×108，恢复后在显示右栏时为 34×60。390px 下通过剪贴板、工作区覆盖层和 32×40 网格回放。HTTPS 配对回放从 18px、27×47 网格开始，通过设置保存字号并重新挂载同一会话，验证了 Member 拒绝和设备撤销。
+
+At 1100px the baseline measured 35×108, and the restored Panel measured 34×60 with the right pane shown. The 390px replay verified clipboard input, the workspace overlay and a 32×40 grid. The paired HTTPS replay began with an 18px font and a 27×47 grid, saved a new font size in Settings, reattached the same session, and verified Member denial and device revocation.
+
+The historical generic host boundary and its trusted ES module fixture are documented in [Panel shell projection delivery](../superpowers/plans/2026-10-27-panel-shell-projection-delivery.md).
+
+历史模块宿主边界与受信 ES module 夹具见 [Panel shell projection delivery](../superpowers/plans/2026-10-27-panel-shell-projection-delivery.md)。
 
 Use `qa/terminal/provider_lifecycle.py` with `--server`, `--companion` and the matching `--revision` from one build. The disposable Gateway verifies native process ownership, cold reads, retained detached sessions, idle cleanup and the next generation. The script checks the PID and the process creation identity.
 

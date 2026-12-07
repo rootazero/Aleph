@@ -8,6 +8,7 @@ import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
+import type { TeamConversation } from "../modules/chat/TeamConversation";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
@@ -33,6 +34,7 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
+import { PanelRightWorkspace } from "./PanelRightWorkspace";
 import { PanelWorkspace, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -123,6 +125,8 @@ export function Shell() {
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
+  const rememberedChatKey = signal<string | null>(null);
+  const rememberedTeam = signal<TeamConversation | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   const observationPositions = new Map<string, ObservationPosition>();
@@ -132,6 +136,8 @@ export function Shell() {
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
+    rememberedChatKey.set(null);
+    rememberedTeam.set(null);
     observationPositions.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
@@ -349,7 +355,10 @@ export function Shell() {
       const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
         && current.layout.active === "aleph:sessions" && key === "aleph:chat"
         && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
-      if (intent) intents.set(key, intent);
+      if (intent) {
+        intents.set(key, intent);
+        if (key === CHAT) rememberedChatKey.set(typeof intent.session_key === "string" ? intent.session_key : null);
+      }
       view.set(next);
       if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
       if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
@@ -373,6 +382,7 @@ export function Shell() {
     },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
+      rememberedChatKey.set(sessionKey);
       if (sessionKey === null) intents.delete("aleph:chat");
       else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
         intents.set("aleph:chat", { session_key: sessionKey });
@@ -473,6 +483,12 @@ export function Shell() {
     const current = prefs();
     if (!current || current.workspaceWidth === width) return;
     keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
+  };
+  const changeRightWorkspaceSlot = (slot: string) => {
+    const current = prefs();
+    if (!current || current.rightWorkspaceSlot === slot) return;
+    const stored = PanelModel.setRightWorkspaceSlot(current.stored, slot);
+    if (stored) keepPrefs(stored);
   };
   const changeTypingSpeed = (speed: number) => {
     const current = prefs();
@@ -801,9 +817,16 @@ export function Shell() {
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
+                          rightWorkspaceSlot={() => prefs()?.rightWorkspaceSlot ?? null} changeRightWorkspaceSlot={changeRightWorkspaceSlot}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
-                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} />;
+                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
+                          conversationKey={() => rememberedChatKey()} clearConversationKey={() => access.rememberChat(null)}
+                          team={() => rememberedTeam()} rememberTeam={rememberedTeam.set}
+                          canvasIntent={() => {
+                            const intent = access.intent(CHAT);
+                            return typeof intent?.canvas_id === "string" ? intent.canvas_id : null;
+                          }} />;
                       }}
                     </Each>
                   </View>
@@ -893,12 +916,19 @@ function ModuleSlot(props: {
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
   workspaceWidth: () => number | null;
+  rightWorkspaceSlot: () => string | null;
+  changeRightWorkspaceSlot: (slot: string) => void;
   changeWorkspaceWidth: (width: number | null) => void;
   typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
+  conversationKey: () => string | null;
+  clearConversationKey: () => void;
+  team: () => TeamConversation | null;
+  rememberTeam: (team: TeamConversation | null) => void;
+  canvasIntent: () => string | null;
   registerFilterFocus: FilterFocusRegistration;
 }) {
   const { slot, tab, sdk } = props;
@@ -926,9 +956,9 @@ function ModuleSlot(props: {
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
-        fontFactor={props.fontFactor} canvasRoute={() => {
+        fontFactor={props.fontFactor} rememberTeam={props.rememberTeam} canvasRoute={() => {
         const route = props.route();
-        return route && "canvas" in route ? route.canvas : null;
+        return route && "canvas" in route ? route.canvas : props.canvasIntent();
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
       return workspace(<Agents sdk={sdk} chinese={props.chinese} />);
@@ -937,7 +967,14 @@ function ModuleSlot(props: {
     case "aleph:projects":
       return workspace(<Projects sdk={sdk} />);
     case "aleph:terminal":
-      return workspace(<Terminal sdk={sdk} />);
+      return <PanelRightWorkspace sdk={sdk} chinese={props.chinese}
+        conversationKey={props.conversationKey} team={props.team} clearConversationKey={props.clearConversationKey}
+        clearTeam={() => props.rememberTeam(null)}
+        width={props.workspaceWidth} changeWidth={props.changeWorkspaceWidth}
+        preferredSlot={props.rightWorkspaceSlot} changeSlot={props.changeRightWorkspaceSlot}
+        tabs={() => props.tabs}>
+        <Terminal sdk={sdk} />
+      </PanelRightWorkspace>;
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

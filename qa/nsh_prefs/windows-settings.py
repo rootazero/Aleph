@@ -66,10 +66,20 @@ def port_is_open(port):
         return False
 
 
+def uia_descendants(window, control_type=None):
+    try:
+        return window.descendants(control_type=control_type) if control_type else window.descendants()
+    except KeyError as error:
+        # UIA can invalidate a virtualized row while pywinauto wraps it.
+        if error.args != (None,):
+            raise
+        return []
+
+
 def pair_desktop(window, ticket, wait, click, find):
     window.set_focus()
     wait('Authorize this device')
-    edit = until(lambda: next((field for field in window.descendants(control_type='Edit')
+    edit = until(lambda: next((field for field in uia_descendants(window, 'Edit')
                               if field.element_info.element.CurrentIsPassword), None), 'masked native pairing input')
     edit.set_focus()
     edit.iface_value.SetValue(ticket)
@@ -95,14 +105,7 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, po
     window.set_focus()
 
     def find(name, actionable=False, enabled=False, control_type=None):
-        try:
-            nodes = window.descendants(control_type=control_type) if control_type else window.descendants()
-        except KeyError as error:
-            # UIA can invalidate a virtualized row while pywinauto wraps it.
-            if error.args != (None,):
-                raise
-            return None
-        for node in nodes:
+        for node in uia_descendants(window, control_type):
             if node.element_info.name != name:
                 continue
             if actionable and node.element_info.control_type not in {'Button', 'ListItem', 'TabItem', 'RadioButton'}:
