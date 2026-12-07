@@ -2463,6 +2463,7 @@ async fn start_server_body(
         // rather than serving a convincing empty hot tier.
         agent_result.memory_context_provider.clone(),
         &memory_runtime,
+        &auth_bundle.auth_ctx.shared_token_mgr,
         args.daemon,
     );
     register_session_management_handlers(

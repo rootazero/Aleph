@@ -3,8 +3,9 @@ import { Button, Input } from "nsh/base";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { Teams } from "../Teams";
-import { PanelTabs } from "../../shell/panelLook";
-import { WorkspacePane } from "../../shell/WorkspacePane";
+import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
+import { PanelAction, PanelTabs } from "../../shell/panelLook";
+import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 import { TeamDeliverables } from "./TeamDeliverables";
 
 export type TeamConversation = { id: string; name: string; description?: string };
@@ -125,10 +126,18 @@ export function TeamConversationView(props: {
   const { sdk } = props;
   const messages = signal<Message[] | null>(null);
   const workspace = signal<"tasks" | "deliverables" | null>(null);
+  const tasks = signal<TeamTask[] | null>(null);
+  const salientTask = computed(() => mostSalientTask(tasks() ?? []));
+  const taskRequest = signal<{ id: string } | null>(null);
   let workspaceButton: ViewRef | undefined;
+  let summaryButton: ViewRef | undefined;
   function closeWorkspace() {
+    const fromSummary = taskRequest() !== null;
     workspace.set(null);
-    requestAnimationFrame(() => { if (active) workspaceButton?.focus(); });
+    taskRequest.set(null);
+    requestAnimationFrame(() => {
+      if (active && !workspace()) (fromSummary && salientTask() ? summaryButton ?? workspaceButton : workspaceButton)?.focus();
+    });
   }
   const draft = signal("");
   const selection = signal({ start: 0, end: 0 });
@@ -202,6 +211,8 @@ export function TeamConversationView(props: {
     if (id === teamId) return;
     teamId = id;
     workspace.set(null);
+    taskRequest.set(null);
+    tasks.set(null);
     settled.clear();
     changeDraft("");
     run.set(null);
@@ -282,9 +293,14 @@ export function TeamConversationView(props: {
     <View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-foreground font-medium">{props.team().name}</Text>
-        <Button ref={(node) => { workspaceButton = node; }} expanded={workspace() !== null} onPress={() => workspace.set("tasks")}>
-          <Text>{props.chinese() ? "团队任务" : "Team tasks"}</Text>
-        </Button>
+        <WorkspaceToggle buttonRef={(node) => { workspaceButton = node; }} open={workspace() !== null} chinese={props.chinese()}
+          text={props.chinese() ? "团队任务" : "Team tasks"}
+          openLabel={props.chinese() ? "团队任务" : "Team tasks"}
+          closeLabel={props.chinese() ? "收起团队任务" : "Collapse team tasks"}
+          onPress={() => {
+            if (workspace()) closeWorkspace();
+            else workspace.set("tasks");
+          }} />
         <Button disabled={pending()} onPress={props.close}><Text>Back to conversation</Text></Button>
       </View>
       <If when={notice()}>{(text) => <Text accessibilityLiveRegion="polite">{text()}</Text>}</If>
@@ -311,6 +327,18 @@ export function TeamConversationView(props: {
         <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}
           dismiss={() => dismissedMention.set(draft())} select={selectMention} />
       </If>
+      <If when={salientTask()}>{(task) =>
+        <PanelAction tone="quiet" class="self-start flex-row gap-2 max-w-full"
+          ref={(node) => { summaryButton = node; }} expanded={workspace() === "tasks"}
+          accessibilityLabel={props.chinese() ? `查看任务状态 ${task().subject}` : `Show task status for ${task().subject}`}
+          onPress={() => { taskRequest.set({ id: task().id }); workspace.set("tasks"); }}>
+          <Text class="min-w-0 truncate text-foreground">{task().subject}</Text>
+          <Text class="shrink-0 text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+          <If when={(tasks()?.length ?? 0) > 1}>
+            <Text class="shrink-0 text-muted-foreground">+{(tasks()?.length ?? 1) - 1}</Text>
+          </If>
+        </PanelAction>}
+      </If>
       <View class="flex-row gap-2">
         <Input ref={(node) => { composer = node; }} class="flex-1" value={draft()}
           onChange={({ value }) => changeDraft(value)} onSelectionChange={selection.set}
@@ -321,17 +349,20 @@ export function TeamConversationView(props: {
           onPress={() => void send()}><Text>Send to team</Text></Button>
       </View>
     </View>}>
-      <If when={workspace()}>{(page) => <View class="min-h-0 flex-1 gap-2">
-        <PanelTabs<"tasks" | "deliverables"> label={props.chinese() ? "团队工作区视图" : "Team workspace views"}
-          selected={page()} select={workspace.set} items={[
-            { key: "tasks", label: props.chinese() ? "任务" : "Tasks", accessibilityLabel: props.chinese() ? "任务" : "Tasks" },
-            { key: "deliverables", label: props.chinese() ? "交付物" : "Deliverables", accessibilityLabel: props.chinese() ? "交付物" : "Deliverables" },
-          ]} />
+      <View class="min-h-0 flex-1 gap-2">
+        <If when={workspace()}>{(page) =>
+          <PanelTabs<"tasks" | "deliverables"> label={props.chinese() ? "团队工作区视图" : "Team workspace views"}
+            selected={page()} select={(next) => { taskRequest.set(null); workspace.set(next); }} items={[
+              { key: "tasks", label: props.chinese() ? "任务" : "Tasks", accessibilityLabel: props.chinese() ? "任务" : "Tasks" },
+              { key: "deliverables", label: props.chinese() ? "交付物" : "Deliverables", accessibilityLabel: props.chinese() ? "交付物" : "Deliverables" },
+            ]} />
+        }</If>
         <Each of={[props.team()]} key={(team) => team.id}>{(team) => <>
-          <If when={page() === "tasks"}><Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()} /></If>
-          <If when={page() === "deliverables"}><TeamDeliverables sdk={sdk} teamId={team().id} chinese={props.chinese} /></If>
+          <Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()}
+            visible={workspace() === "tasks"} onTasks={tasks.set} taskRequest={taskRequest()} />
+          <If when={workspace() === "deliverables"}><TeamDeliverables sdk={sdk} teamId={team().id} chinese={props.chinese} /></If>
         </>}</Each>
-      </View>}</If>
+      </View>
     </WorkspacePane>
   );
 }

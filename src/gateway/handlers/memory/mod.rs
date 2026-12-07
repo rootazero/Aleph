@@ -815,57 +815,31 @@ pub struct ReembedParams {
     /// Target dimension (optional, defaults to current embedder's dimension)
     #[serde(default)]
     pub target_dim: Option<usize>,
+    /// Reject a delayed request whose intended provider is no longer live.
+    #[serde(default)]
+    pub expected_provider_id: Option<String>,
 }
 
-pub(crate) async fn handle_owned_reembed(
-    request: JsonRpcRequest,
+pub(crate) fn handle_owned_reembed(
+    request_id: Option<serde_json::Value>,
+    params: ReembedParams,
     operation: crate::memory::runtime::MemoryOperation,
     memory_dir: std::path::PathBuf,
     embedder: Arc<dyn EmbeddingProvider>,
     event_bus: Arc<GatewayEventBus>,
     reembed_state: Arc<ReembedState>,
 ) -> JsonRpcResponse {
-    start_reembed(
-        request,
-        operation.backend().clone(),
-        memory_dir,
-        embedder,
-        event_bus,
-        reembed_state,
-        Some(operation),
-    )
-}
-
-/// Start a background reembed migration.
-fn start_reembed(
-    request: JsonRpcRequest,
-    db: MemoryBackend,
-    memory_dir: std::path::PathBuf,
-    embedder: Arc<dyn EmbeddingProvider>,
-    event_bus: Arc<GatewayEventBus>,
-    reembed_state: Arc<ReembedState>,
-    operation: Option<crate::memory::runtime::MemoryOperation>,
-) -> JsonRpcResponse {
+    let db = operation.backend().clone();
     // Re-entrancy guard
     if reembed_state
         .running
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
         .is_err()
     {
-        return JsonRpcResponse::error(
-            request.id,
-            -32001,
-            "Reembed already in progress".to_string(),
-        );
+        return JsonRpcResponse::error(request_id, -32001, "Reembed already in progress");
     }
 
     let guard = RunningGuard(reembed_state.running.clone());
-    let params: ReembedParams = request
-        .params
-        .as_ref()
-        .and_then(|p| serde_json::from_value(p.clone()).ok())
-        .unwrap_or_default();
-
     let target_dim = params.target_dim.unwrap_or_else(|| embedder.dimensions());
     let task_id = format!("reembed-{}", chrono::Utc::now().timestamp_millis());
     let task_id_clone = task_id.clone();
@@ -912,15 +886,8 @@ fn start_reembed(
             ));
         }
     };
-    match &operation {
-        Some(operation) => {
-            if let Err(error) = operation.spawn(crate::memory::runtime::carry(forwarder)) {
-                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string());
-            }
-        }
-        None => {
-            tokio::spawn(forwarder);
-        }
+    if let Err(error) = operation.spawn(crate::memory::runtime::carry(forwarder)) {
+        return JsonRpcResponse::error(request_id, INTERNAL_ERROR, error.to_string());
     }
 
     // Spawn background reembed task
@@ -958,6 +925,7 @@ fn start_reembed(
                         "task_id": task_id_clone,
                         "facts_updated": r.facts_updated,
                         "facts_total": r.facts_total,
+                        "facts_skipped": r.facts_skipped,
                         "errors": r.errors,
                         "cancelled": r.cancelled,
                     }),
@@ -974,19 +942,12 @@ fn start_reembed(
             }
         }
     };
-    match &operation {
-        Some(operation) => {
-            if let Err(error) = operation.spawn(crate::memory::runtime::carry(migration)) {
-                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string());
-            }
-        }
-        None => {
-            tokio::spawn(migration);
-        }
+    if let Err(error) = operation.spawn(crate::memory::runtime::carry(migration)) {
+        return JsonRpcResponse::error(request_id, INTERNAL_ERROR, error.to_string());
     }
 
     JsonRpcResponse::success(
-        request.id,
+        request_id,
         json!({ "status": "started", "task_id": task_id }),
     )
 }

@@ -221,9 +221,9 @@ After hybrid fusion and any configured cross-encoder rerank, `NoteFactRetrieval`
 
 The old six-stage scoring pipeline and its tuning knobs were removed. Salience factors above adjust ranking; they do not assign durable confidence or importance to a note.
 
-## 6. Reranker (Optional, configured)
+## 6. Reranker (Optional, configured) / 重排序（按需配置）
 
-`src/memory/rerank/` implements HTTP cross-encoder reranking against five providers. The trait (from `provider.rs`):
+`src/memory/rerank/` implements HTTP cross-encoder reranking against six providers. / `src/memory/rerank/` 通过 HTTP 接入六种交叉编码器重排序提供商。
 
 ```rust
 #[async_trait]
@@ -247,8 +247,11 @@ pub trait RerankProvider: Send + Sync {
 | `src/memory/rerank/voyage.rs` | `voyage` | *(from `RerankConfig.models[0]`)* |
 | `src/memory/rerank/pinecone.rs` | `pinecone` | *(from `RerankConfig.models[0]`)* |
 | `src/memory/rerank/vllm.rs` | `vllm` | *(from `RerankConfig.models[0]`)* |
+| `src/memory/rerank/cohere.rs` | `cohere` | *(from `RerankConfig.models[0]`)* |
 
 Config (`RerankConfig` in `provider.rs`) carries `enabled: bool` (default `false`), `provider`, `api_base`, `api_key` (vault-backed, never serialized), `models: Vec<String>`, `timeout_ms: 5000`, `rerank_weight: 0.6`. The `blend_scores` helper (`src/memory/rerank/mod.rs`) computes `final = rerank_weight * rerank_score + (1 - rerank_weight) * original_score` for sorted pairing. ⚠️ This paragraph claimed until 2026-08-23 that reranking was **not** wired into `NoteFactRetrieval`, and pointed at a file that does not exist. It is wired: `with_reranker` / `with_rerank_config` install it and `pipeline.rs::apply_rerank` is the stage, over-fetching by `RERANK_CANDIDATE_MULTIPLIER` (capped at `RERANK_MAX_CANDIDATES`) so the cross-encoder has a pool to reorder.
+
+`memory.rerank` stores one selected connection. For `vllm`, a `custom_name` string marks a custom connection, and an empty string uses the localized default name. `rerank_config.update` accepts an explicit `null` when switching to the vLLM preset. Older clients that omit the field preserve the name when updating `vllm`. `rerank_config.get` exposes only the selected provider’s key presence. `rerank_config.test` records verification only for the saved connection and its effective Vault credential. The Memory runtime resolves that same credential when it activates and vLLM sends it as an optional Bearer token. `rerank_config.update` returns the structured `reload_impact` when runtime settings change. / `memory.rerank` 保存一条选中的连接。`vllm` 配置中的 `custom_name` 字符串标识自定义连接，空字符串使用本地化默认名称。切回 vLLM 预设时，`rerank_config.update` 接受显式 `null`。旧客户端更新 `vllm` 时省略该字段会保留名称。`rerank_config.get` 仅返回所查提供商是否存有密钥。`rerank_config.test` 按已保存连接及其实际使用的 Vault 密钥确认验证状态。Memory 运行时在激活时解析同一密钥，vLLM 在配置密钥时通过 Bearer 认证发送。影响运行时的保存返回结构化 `reload_impact`。 [Gateway handler / 网关处理器](../../../src/gateway/handlers/rerank_config.rs) · [Memory activation / 运行时激活](../../../src/memory/runtime/services.rs)
 
 ## 7. Query Expander (Removed)
 
@@ -256,7 +259,7 @@ The unwired query expander was removed. It exported `fn expand(query: &str) -> E
 
 ## 8. Embedding Provider
 
-### 7.1 Trait
+### 8.1 Trait
 
 From `src/memory/embedding_provider.rs`:
 
@@ -271,13 +274,13 @@ pub trait EmbeddingProvider: Send + Sync {
 }
 ```
 
-### 7.2 RemoteEmbeddingProvider and `create_provider`
+### 8.2 RemoteEmbeddingProvider and `create_provider`
 
-`RemoteEmbeddingProvider` is the only production implementation. It wraps a `reqwest::Client` with a per-request timeout, stores `api_base`, `api_key`, `model`, `dimension`, `batch_size`, and `provider_id`, and posts to the OpenAI-compatible `/v1/embeddings` endpoint. `call_api` normalizes the URL (appending `/v1` if missing), sets `Authorization: Bearer {api_key}` when the key is non-empty, sends `{"input": texts, "model": self.model, "dimensions": self.dimension}`, verifies the response content-type is JSON (catches misconfigured base URLs), and runs each returned vector through `truncate_and_normalize` to trim oversized vectors down to the configured dimension with L2 renormalization.
+`RemoteEmbeddingProvider` is the only production implementation. It wraps a `reqwest::Client` with a per-request timeout, stores `api_base`, `api_key`, `model`, `dimension`, `batch_size`, and `provider_id`, and posts to the OpenAI-compatible `/v1/embeddings` endpoint. `call_api` normalizes the URL (appending `/v1` if missing), sets `Authorization: Bearer {api_key}` when the key is non-empty, sends the input and model with `dimensions` for presets that support that request parameter, verifies the response content-type is JSON (catches misconfigured base URLs), and runs each returned vector through `truncate_and_normalize` to trim oversized vectors down to the configured dimension with L2 renormalization.
 
 `pub fn create_provider(config: &EmbeddingProviderConfig) -> Result<Arc<dyn EmbeddingProvider>, AlephError>` is the single factory — it just wraps `RemoteEmbeddingProvider::from_config(config)` in an `Arc`. There is no local-process fallback; all embeddings are remote.
 
-### 7.2.1 Local-first `auto` resolution
+### 8.2.1 Local-first `auto` resolution
 
 `src/memory/embedding_resolver.rs` maps `EmbeddingSettings.active_provider_id` onto a concrete provider before `create_provider` is called. `EmbeddingManager::init` uses `resolve(&settings) -> EmbeddingDecision { requested_id, effective, reason }`:
 
@@ -287,7 +290,7 @@ pub trait EmbeddingProvider: Send + Sync {
 
 `reason.as_str()` is emitted in the init log so the chosen backend and *why* are observable. This is pure deterministic routing (no heavy dependency, no LLM reasoning) — the R3-safe half of "本地嵌入": Ollama already keeps data on-device, and `auto` makes it the default without manual config. A bundled in-process ONNX backend remains deliberately out of core (see [MEMORY_SYSTEM.md](../MEMORY_SYSTEM.md) §Embeddings, redline R3).
 
-### 7.3 Provider Presets
+### 8.3 Provider Presets
 
 From `src/config/types/memory/embed.rs`:
 
@@ -303,6 +306,12 @@ From `src/config/types/memory/embed.rs`:
 Until 2026-08-05 the set was spelled out in five places and stopped at {768, 1024, 1536}. A 384-dim provider (`all-MiniLM-L6-v2`, the most common local embedder) or a 3072-dim one (`text-embedding-3-large`) produced a deployment with **no note vectors at all**: every `upsert_embedding` failed into a swallowed `warn!` and every hybrid read failed outright. The two halves read together as "semantic search is broken" rather than "a table is missing". `CREATE VIRTUAL TABLE IF NOT EXISTS` is idempotent, so an existing database picks up a newly supported dimension on the next open.
 
 **Embed freshness.** `notes_vec_map` carries `embedded_hash` + `embedded_at`: the note's `content_hash` at the moment its vector was computed. Embed-on-write logs and swallows its failures by design (the note is already on disk), so without this nothing could tell a current vector from one left behind by a network blip, and `reembed_all` had to redo the whole corpus to be sure. `NoteStore::stale_vector_paths` is the read side; `reembed_all` skips fresh notes and `full_rebuild` reports `IndexStats.stale_vectors`. An empty hash means provenance unknown and reads as stale, so a caller that cannot vouch for what it embedded errs toward re-embedding. The skip is suppressed whenever the embedding **signature** (provider + model + dimension) changed: an equal content hash then says the text is unchanged, which is not the question once the vector space itself has moved.
+
+### 8.4 Panel Settings and re-embedding / Panel 设置与重嵌入
+
+- 管理员通过 `embedding_providers.list`、`presets` 和相关写入 RPC 管理配置。测试草稿使用 `{ config }`，测试已保存连接使用 `{ id }`。只有后者可持久验证状态，Core 会再次比对保存的参数和 Vault 凭据。保存和读回只在 Panel 显示凭据存在与否。 / Administrators manage providers through the Embedding RPCs. A test with `{ config }` probes a draft. A test with `{ id }` can persist verification after Core rechecks the saved parameters and Vault credentials. Panel readback exposes credential presence. [Core handlers](../../../src/gateway/handlers/embedding_providers.rs)
+- `embedding_providers.runtimeStatus` 返回 `saved_selector`、`desired_provider_id`、`live_provider_id` 和状态 `ready`、`restart_required` 或 `unavailable`。当选择或同一服务商的有效运行参数发生变化时，重启 Gateway 后应用。名称或验证徽标变化独立生效。 / The RPC reports the saved selector, resolved desired ID, live ID, and runtime state. Restarting Gateway applies changes to the selection or the effective parameters of the same provider. Name and verification metadata apply independently. [EmbeddingManager](../../../src/memory/embedding_manager.rs)
+- Panel 发出 `memory.reembed { expected_provider_id }`。Core 在 Memory 接纳后检查目标，把同一个运行实例交给后台任务，并按 `task_id` 发布 `memory.reembed.progress` 和 `memory.reembed.completed`。`memory.reembed.cancel` 请求取消，终态事件确认结果。 / Panel sends the expected provider ID. After Memory admission, Core validates the target, hands the same live instance to the job, and reports progress and completion by task ID. Cancellation is confirmed by the terminal event. [Runtime admission](../../../src/gateway/handlers/memory/runtime.rs) · [Panel job](../../../interfaces/panel/shell/reembedJob.ts)
 
 ## 9. Context Assembly
 
@@ -339,7 +348,7 @@ pub struct RippleResult {
 
 ## 12. Memory Tools
 
-### 11.1 `memory_search`
+### 12.1 `memory_search`
 
 Source: `src/builtin_tools/memory_search.rs`. The primary recall tool. Args: `query`, `max_results` (default 10), optional `workspace` / `workspaces` / `cross_workspace` (single / list / all), and `scope: "all" | "current_session" | "both"`.
 
@@ -347,7 +356,7 @@ Execution: (1) If scope includes `current_session`, queries `RawMemoryStore::get
 
 Output: `MemorySearchOutput { facts, transcripts, query, tokens_saved, path_clusters, cross_workspace, smart_recall_triggered }`.
 
-### 11.2 `memory_browse`
+### 12.2 `memory_browse`
 
 Source: `src/builtin_tools/memory_browse.rs`. Filesystem-only browser, no database. Args: `action: "list" | "read"` and optional `path`.
 
@@ -357,13 +366,13 @@ Source: `src/builtin_tools/memory_browse.rs`. Filesystem-only browser, no databa
 
 Output: `MemoryBrowseOutput { success, message, entries, content }`. This replaces the old VFS-backed browse model — notes are real files, so listing and reading are plain `tokio::fs` calls.
 
-### 11.3 `memory_explore`
+### 12.3 `memory_explore`
 
 Source: `src/builtin_tools/memory_explore.rs`. Wraps `RippleTask` for multi-hop discovery. Args: `query`, `max_hops` (default 2, clamped to 4), `max_per_hop` (default 5, clamped to 10).
 
 Execution: embed query → `NoteStore::vector_search_notes_with_content` for three seed notes → load each seed's stored embedding via `NoteStore::get_embedding` so RippleTask has vectors to expand with → `RippleTask::new(backend, RippleConfig { max_hops, max_facts_per_hop: max_per_hop, similarity_threshold: 0.7, .. }, agent_id).explore(seeds)`. Output: `MemoryExploreOutput { seed_facts, expanded_facts, hops_performed, summary }` where each `ExploredFact` carries `{ id, content, path, relevance_score }`.
 
-### 11.4 `recall_context`
+### 12.4 `recall_context`
 
 Source: `src/builtin_tools/recall_context.rs`. Retrieves pre-compression conversation raw chunks. Args: `query` (string for the LLM's reference, not used as a filter) and `max_results` (default 3). Execution: builds `path_prefix = "aleph://session/{session_id}/raw/"` and calls `RawMemoryStore::get_raw_by_path_prefix(prefix, "default", max_results)`. Output: `RecallContextResult { fragments: Vec<RecalledFragment { content, relevance_score, source_path }>, query }`. This is how the LLM fetches specific code snippets or error text that existed in the transcript before session compression. See `RAW_MEMORY.md` §7.2 for the raw-memory store contract this tool sits on top of.
 

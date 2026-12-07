@@ -17,10 +17,16 @@ struct PendingItem {
     body: String,
 }
 
-/// Manages embedding provider lifecycle
+#[derive(Clone)]
+pub(crate) struct ActiveEmbeddingProvider {
+    pub(crate) embedder: Arc<dyn EmbeddingProvider>,
+    pub(crate) config: Option<Arc<EmbeddingProviderConfig>>,
+}
+
+/// Manages embedding provider lifecycle.
 pub struct EmbeddingManager {
     settings: Arc<RwLock<EmbeddingSettings>>,
-    active_provider: Arc<RwLock<Option<Arc<dyn EmbeddingProvider>>>>,
+    active_provider: RwLock<Option<ActiveEmbeddingProvider>>,
     /// Pending notes awaiting asynchronous embedding.
     ///
     /// Producers push via `push_pending`; the ingest tail drains via
@@ -39,7 +45,7 @@ impl EmbeddingManager {
     pub fn new(settings: EmbeddingSettings) -> Self {
         Self {
             settings: Arc::new(RwLock::new(settings)),
-            active_provider: Arc::new(RwLock::new(None)),
+            active_provider: RwLock::new(None),
             pending: Mutex::new(Vec::new()),
         }
     }
@@ -64,7 +70,10 @@ impl EmbeddingManager {
         if let Some(config) = config {
             match create_provider(&config) {
                 Ok(provider) => {
-                    *self.active_provider.write().await = Some(provider);
+                    *self.active_provider.write().await = Some(ActiveEmbeddingProvider {
+                        embedder: provider,
+                        config: Some(Arc::new(config)),
+                    });
                     info!(
                         provider_id = effective_id.as_deref().unwrap_or(""),
                         reason = reason.as_str(),
@@ -94,7 +103,14 @@ impl EmbeddingManager {
 
     /// Get the currently active provider. Returns None if not configured.
     pub async fn get_active_provider(&self) -> Option<Arc<dyn EmbeddingProvider>> {
-        // rust-doctor-disable-next-line excessive-clone
+        self.active_provider
+            .read()
+            .await
+            .as_ref()
+            .map(|active| Arc::clone(&active.embedder))
+    }
+
+    pub(crate) async fn active_snapshot(&self) -> Option<ActiveEmbeddingProvider> {
         self.active_provider.read().await.clone()
     }
 
@@ -130,7 +146,10 @@ impl EmbeddingManager {
         // rust-doctor-disable-next-line excessive-clone
         let old_id = self.settings.read().await.active_provider_id.clone();
         self.settings.write().await.active_provider_id = new_id.to_string();
-        *self.active_provider.write().await = Some(provider);
+        *self.active_provider.write().await = Some(ActiveEmbeddingProvider {
+            embedder: provider,
+            config: Some(Arc::new(config)),
+        });
 
         info!(old = %old_id, new = %new_id, "Embedding provider switched");
 
@@ -277,7 +296,10 @@ impl EmbeddingManager {
     /// provider so `flush_pending` can be exercised end-to-end.
     #[cfg(test)]
     pub(crate) async fn install_provider_for_test(&self, provider: Arc<dyn EmbeddingProvider>) {
-        *self.active_provider.write().await = Some(provider);
+        *self.active_provider.write().await = Some(ActiveEmbeddingProvider {
+            embedder: provider,
+            config: None,
+        });
     }
 }
 

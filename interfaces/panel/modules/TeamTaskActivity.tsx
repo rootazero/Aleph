@@ -1,20 +1,15 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button, Input } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
+import { formatTeamTaskTime, teamTaskTimestamp, type TeamTaskJournal } from "./teamTasks";
 
-type Run = { id: string; agent_id: string; status: string; summary?: string | null; error?: string | null };
-type Comment = { id: string; author: string; body: string };
-type TaskEvent = { id: string; event_type: string; agent_id: string; timestamp: string };
-type Journal = {
-  task_id: string;
-  agent_id: string;
-  summary: string;
-  decisions: string[];
-  artifacts_ref: string[];
-  next_steps: string[];
-  confidence: number | null;
+type Run = {
+  id: string; agent_id: string; status: string; summary?: string | null; error?: string | null;
+  started_at?: number; ended_at?: number | null;
 };
+type Comment = { id: string; author: string; body: string; created_at?: number };
+type TaskEvent = { id: string; event_type: string; agent_id: string; timestamp: string };
 type TaskDetails = {
   id: string;
   team_id: string;
@@ -27,18 +22,50 @@ type TaskDetails = {
   started_at: number | null;
   completed_at: number | null;
 };
-type Activity = { runs: Run[]; comments: Comment[]; events: TaskEvent[]; journal: Journal | null; task: TaskDetails | null };
+type Activity = { runs: Run[]; comments: Comment[]; events: TaskEvent[]; journal: TeamTaskJournal | null; task: TaskDetails | null };
 
 function validTaskTime(value: number) {
-  return Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000;
+  return typeof value === "number" && teamTaskTimestamp(value) !== undefined;
 }
 
-function formatTaskTime(seconds: number) {
-  return new Date(seconds * 1000).toLocaleString();
+function runDuration(run: Run, chinese: boolean): string | undefined {
+  const start = teamTaskTimestamp(run.started_at);
+  const end = teamTaskTimestamp(run.ended_at);
+  if (start === undefined || end === undefined || end < start) return undefined;
+  const seconds = (end - start) / 1000;
+  const parts = [];
+  if (seconds >= 3600) parts.push(`${Math.floor(seconds / 3600)} ${chinese ? "小时" : "h"}`);
+  if (seconds >= 60) parts.push(`${Math.floor(seconds / 60) % 60} ${chinese ? "分钟" : "min"}`);
+  parts.push(`${seconds % 60} ${chinese ? "秒" : "s"}`);
+  return parts.join(" ");
 }
 
-export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId: string; chinese: () => boolean }) {
+export function TeamTaskJournalView(props: { journal: TeamTaskJournal; chinese: () => boolean }) {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const journal = () => props.journal;
+  return <View class="gap-1 border-b border-border pb-2">
+    <Text class="font-semibold text-foreground">{t("Exit journal", "退出日志")}</Text>
+    <If when={journal().agent_id}><Text class="text-muted-foreground">{journal().agent_id}</Text></If>
+    <If when={formatTeamTaskTime(journal().created_at, props.chinese())}>{(time) =>
+      <Text class="text-muted-foreground">{t("Recorded", "记录时间")} · {time()}</Text>
+    }</If>
+    <Text class="text-foreground">{journal().summary}</Text>
+    <If when={typeof journal().confidence === "number"}>
+      <Text class="text-muted-foreground">{t("Confidence", "置信度")} {journal().confidence}%</Text>
+    </If>
+    <Each of={[[t("Decisions", "决策"), journal().decisions], [t("Next steps", "后续步骤"), journal().next_steps],
+      [t("Artifact references", "产物引用"), journal().artifacts_ref]] as const} key={([label]) => label}>{(section) =>
+      <If when={section()[1]?.length}>
+        <Text class="font-semibold text-foreground">{section()[0]}</Text>
+        <Text class="text-foreground">{section()[1]?.join("\n")}</Text>
+      </If>
+    }</Each>
+  </View>;
+}
+
+export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId: string; chinese: () => boolean; header?: JSX.Element }) {
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
+  const formatTaskTime = (value: unknown) => formatTeamTaskTime(value, props.chinese());
   const activity = signal<Activity | null>(null);
   const loading = signal(false);
   const error = signal<string | null>(null);
@@ -67,7 +94,7 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
         props.sdk.invoke("teams.task.journal.get", address).catch((failure) => {
           if (failure instanceof RpcError && failure.code === -32601) return { journal: null };
           throw failure;
-        }) as Promise<{ journal: Journal | null }>,
+        }) as Promise<{ journal: TeamTaskJournal | null }>,
       ]);
       if (!current()) return;
       const [runs, comments, events] = await Promise.all([
@@ -152,6 +179,7 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
   void load();
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3 p-2">
+      {props.header}
       <Button class="self-start" disabled={loading() || posting()} onPress={() => void load()}><Text>{t("Refresh task activity", "刷新任务活动")}</Text></Button>
       <If when={loading()}><Text class="text-muted-foreground">{t("Loading task activity…", "正在加载任务活动…")}</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
@@ -169,30 +197,14 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
             <Text class="text-foreground">{task().result}</Text>
           </If>
         </View>}</If>
-        <If when={data().journal}>{(journal) => <View class="gap-1 border-b border-border pb-2">
-          <Text class="font-semibold text-foreground">{t("Exit journal", "退出日志")}</Text>
-          <Text class="text-muted-foreground">{journal().agent_id}</Text>
-          <Text class="text-foreground">{journal().summary}</Text>
-          <If when={journal().confidence !== null}>
-            <Text class="text-muted-foreground">{t("Confidence", "置信度")} {journal().confidence}%</Text>
-          </If>
-          <If when={journal().decisions.length > 0}>
-            <Text class="font-semibold text-foreground">{t("Decisions", "决策")}</Text>
-            <Text class="text-foreground">{journal().decisions.join("\n")}</Text>
-          </If>
-          <If when={journal().next_steps.length > 0}>
-            <Text class="font-semibold text-foreground">{t("Next steps", "后续步骤")}</Text>
-            <Text class="text-foreground">{journal().next_steps.join("\n")}</Text>
-          </If>
-          <If when={journal().artifacts_ref.length > 0}>
-            <Text class="font-semibold text-foreground">{t("Artifact references", "产物引用")}</Text>
-            <Text class="text-foreground">{journal().artifacts_ref.join("\n")}</Text>
-          </If>
-        </View>}</If>
+        <If when={data().journal}>{(journal) => <TeamTaskJournalView journal={journal()} chinese={props.chinese} />}</If>
         <Text class="font-semibold text-foreground">{t("Runs", "运行记录")}</Text>
         <If when={data().runs.length === 0}><Text class="text-muted-foreground">{t("No runs.", "暂无运行记录。")}</Text></If>
         <Each of={data().runs} key={(run) => run.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
           <Text class="text-foreground">{row().agent_id} · {row().status.replaceAll("_", " ")}</Text>
+          <If when={formatTaskTime(row().started_at)}>{(time) => <Text class="text-muted-foreground">{t("Started", "开始时间")} · {time()}</Text>}</If>
+          <If when={formatTaskTime(row().ended_at)}>{(time) => <Text class="text-muted-foreground">{t("Ended", "结束时间")} · {time()}</Text>}</If>
+          <If when={runDuration(row(), props.chinese())}>{(duration) => <Text class="text-muted-foreground">{t("Duration", "耗时")} · {duration()}</Text>}</If>
           <If when={row().summary}><Text class="text-muted-foreground">{row().summary}</Text></If>
           <If when={row().error}><Text class="text-destructive">{row().error}</Text></If>
         </View>}</Each>
@@ -200,6 +212,7 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
         <If when={data().comments.length === 0}><Text class="text-muted-foreground">{t("No comments.", "暂无评论。")}</Text></If>
         <Each of={data().comments} key={(comment) => comment.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
           <Text class="text-muted-foreground">{row().author}</Text>
+          <If when={formatTaskTime(row().created_at)}>{(time) => <Text class="text-muted-foreground">{t("Posted", "发布时间")} · {time()}</Text>}</If>
           <Text class="text-foreground">{row().body}</Text>
         </View>}</Each>
         <Input accessibilityLabel={t("Task comment", "任务评论")} placeholder={t("Write a comment", "撰写评论")} multiline
@@ -212,7 +225,7 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
         <If when={data().events.length === 0}><Text class="text-muted-foreground">{t("No events.", "暂无事件。")}</Text></If>
         <Each of={data().events} key={(event) => event.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
           <Text class="text-foreground">{row().event_type.replaceAll("_", " ")} · {row().agent_id}</Text>
-          <Text class="text-muted-foreground">{row().timestamp}</Text>
+          <If when={formatTaskTime(row().timestamp)}>{(time) => <Text class="text-muted-foreground">{time()}</Text>}</If>
         </View>}</Each>
       </View>}</If>
     </View>

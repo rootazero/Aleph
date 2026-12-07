@@ -57,6 +57,17 @@ pub enum RerankProviderType {
     Cohere,
 }
 
+pub(crate) fn provider_name(provider: &RerankProviderType) -> String {
+    serde_json::to_value(provider)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "jina".to_string())
+}
+
+pub(crate) fn vault_key(provider_name: &str) -> String {
+    format!("rerank:{provider_name}")
+}
+
 /// Configuration for cross-encoder reranking
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RerankConfig {
@@ -67,6 +78,10 @@ pub struct RerankConfig {
     /// Which provider to use
     #[serde(default)]
     pub provider: RerankProviderType,
+
+    /// Display name of a custom vLLM connection. An empty name uses the UI default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
 
     /// API base URL (provider-specific default if empty)
     #[serde(default)]
@@ -115,6 +130,7 @@ impl Default for RerankConfig {
         Self {
             enabled: false,
             provider: RerankProviderType::default(),
+            custom_name: None,
             api_base: String::new(),
             api_key: String::new(),
             models: default_rerank_models(),

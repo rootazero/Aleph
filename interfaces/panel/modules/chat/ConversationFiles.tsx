@@ -1,4 +1,4 @@
-import { cleanup, host, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, host, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
@@ -36,10 +36,71 @@ export async function exportConversationArtifact(sdk: PanelSdk, sessionKey: stri
   return result.filename;
 }
 
+
+export function createConversationFiles(sdk: PanelSdk, session: () => string | null, onArrival?: (count: number) => void) {
+  const rows = signal<Artifact[] | null>(null);
+  const failure = signal<string | null>(null);
+  let scope: { key: string; connection: object; known: Set<string> | null; loading: boolean; pending: boolean } | null = null;
+  const active = (current: NonNullable<typeof scope>) =>
+    scope === current && session() === current.key && sdk.active() && sdk.connectionScope() === current.connection;
+
+  async function refresh() {
+    const current = scope;
+    if (!current || !active(current)) return;
+    if (current.loading) { current.pending = true; return; }
+    current.loading = true;
+    try {
+      const result = await sdk.invoke("artifacts.summary", { session_key: current.key }) as
+        { session_key?: string; items?: Artifact[] } | null;
+      if (!active(current)) return;
+      if (result?.session_key !== current.key || !Array.isArray(result.items)) throw new Error();
+      const ids = new Set(result.items.map(({ id }) => id));
+      const previous = current.known;
+      current.known = ids;
+      rows.set(result.items);
+      failure.set(null);
+      if (onArrival && previous) {
+        const count = [...ids].filter((id) => !previous.has(id)).length;
+        if (count) onArrival(count);
+      }
+    } catch {
+      if (!active(current)) return;
+      rows.set(null);
+      failure.set("Could not load the conversation files.");
+    } finally {
+      current.loading = false;
+      if (current.pending && active(current)) { current.pending = false; void refresh(); }
+    }
+  }
+
+  effect(() => {
+    const key = session();
+    const connection = sdk.connectionScope();
+    if (scope?.key === key && scope.connection === connection) return;
+    scope = key === null ? null : { key, connection, known: null, loading: false, pending: false };
+    rows.set(null);
+    failure.set(null);
+    if (scope) void refresh();
+  });
+  cleanup(sdk.on("session.artifact", ({ data }) => {
+    if (scope && (data as { session_key?: string } | null)?.session_key === scope.key) void refresh();
+  }));
+  cleanup(sdk.on("connection.", ({ topic }) => {
+    if (scope && (topic === "connection.warning" || topic === "connection.stale")) {
+      scope.known = null;
+      rows.set(null);
+      void refresh();
+    }
+  }));
+  cleanup(() => { scope = null; });
+  return { rows, failure, refresh };
+}
+
 export function ConversationFiles(props: {
   sessionKey: string;
   projectId?: string | null;
   sdk: PanelSdk;
+  files?: ReturnType<typeof createConversationFiles>;
   pin?: (id: string) => Promise<void>;
   chinese: () => boolean;
 }) {
@@ -47,7 +108,7 @@ export function ConversationFiles(props: {
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
-  const rows = signal<Artifact[] | null>(null);
+  const { rows, failure: listFailure, refresh } = props.files ?? createConversationFiles(props.sdk, () => props.sessionKey);
   const preview = signal<Preview | null>(null);
   const selected = signal<Artifact | null>(null);
   const failure = signal<string | null>(null);
@@ -65,8 +126,6 @@ export function ConversationFiles(props: {
   const exporting = signal(false);
   const exportStatus = signal<string | null>(null);
   let disposed = false;
-  let loading = false;
-  let pending = false;
   let previewRequest = 0;
 
   const active = () => !disposed && props.sdk.active();
@@ -90,29 +149,11 @@ export function ConversationFiles(props: {
     failure.set("Could not preview this file.");
   }
 
-  async function refresh() {
-    if (loading) { pending = true; return; }
-    if (!active()) return;
-    loading = true;
-    try {
-      const result = await props.sdk.invoke("artifacts.summary", { session_key: props.sessionKey }) as
-        { session_key?: string; items?: Artifact[] } | null;
-      if (!active()) return;
-      if (result?.session_key !== props.sessionKey || !Array.isArray(result.items)) throw new Error();
-      const items = result.items;
-      if (!items.some(({ id }) => id === selected()?.id)) clearPreview();
-      rows.set(items);
-      failure.set(null);
-    } catch {
-      if (!active()) return;
-      clearPreview();
-      rows.set(null);
-      failure.set("Could not load the conversation files.");
-    } finally {
-      loading = false;
-      if (pending) { pending = false; void refresh(); }
-    }
-  }
+  effect(() => {
+    const items = rows();
+    const id = selected()?.id;
+    if (id && !items?.some((item) => item.id === id)) clearPreview();
+  });
 
   async function open(row: Artifact) {
     if (!row.text_preview && !row.image_preview) return;
@@ -208,17 +249,7 @@ export function ConversationFiles(props: {
     }
   }
 
-  const stopFiles = props.sdk.on("session.artifact", ({ data }) => {
-    if ((data as { session_key?: string } | null)?.session_key === props.sessionKey) void refresh();
-  });
-  const stopConnection = props.sdk.on("connection.", ({ topic }) => {
-    if (topic !== "connection.warning" && topic !== "connection.stale") return;
-    clearPreview();
-    rows.set(null);
-    void refresh();
-  });
-  cleanup(() => { disposed = true; stopFiles(); stopConnection(); });
-  void refresh();
+  cleanup(() => { disposed = true; });
 
   return (
     <View class="min-h-0 flex-1 gap-2 p-3">
@@ -229,17 +260,17 @@ export function ConversationFiles(props: {
           </Button>
         </If>
         <If when={!showWorkspace()}>
-          <Button accessibilityLabel="Refresh conversation files" onPress={() => void refresh()}><Text>Refresh</Text></Button>
+          <Button accessibilityLabel="Refresh conversation files" onPress={() => { failure.set(null); void refresh(); }}><Text>Refresh</Text></Button>
           <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
           <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
         </If>
       </View>
       <If when={!showWorkspace()}>
-        <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
+        <If when={failure() ?? listFailure()}>{(error) => <Text class="text-destructive">{error()}</Text>}</If>
         <If when={exportStatus()}><Text accessibilityLiveRegion="polite">{exportStatus()}</Text></If>
         <If when={selected()} else={
           <Scroll class="flex-1" scrollbar>
-            <If when={!failure() && rows() === null}><Text>Loading files…</Text></If>
+            <If when={!failure() && !listFailure() && rows() === null}><Text>Loading files…</Text></If>
             <If when={rows()?.length === 0}><Text>No files in this conversation.</Text></If>
             <Each of={rows() ?? []} key={(row) => row.id}>
               {(row) => (

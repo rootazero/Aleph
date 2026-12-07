@@ -2,7 +2,14 @@ import { Scroll, signal, Text, View } from "nsh";
 import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
 import { PanelInput } from "../shell/panelLook";
 
-export type TeamSummary = { id: string; name: string; status?: string; leader_id?: string; description?: string };
+export type TeamSummary = {
+  id: string;
+  name: string;
+  status?: string;
+  leader_id?: string;
+  description?: string;
+  member_count?: number;
+};
 
 const TEAM_PAGES = [
   ["overview", "Overview", "概览"],
@@ -53,7 +60,9 @@ export function TeamNavigation(props: {
           <View class="gap-0.5">
             <Each of={matches()} key={(team) => team.id}>{(team) => <NavigationRow
               label={t(`Select team ${team().name}`, `选择团队 ${team().name}`)} selected={props.team?.id === team().id}
+              accessibilityDescription={team().status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}
               onPress={() => props.onTeam(team())}>
+              <View class={`h-2 w-2 shrink-0 rounded-full ${team().status === "disbanded" ? "bg-muted-foreground" : "bg-emerald-500"}`} />
               <Text class="truncate text-sm text-sidebar-foreground">{team().name}</Text>
             </NavigationRow>}</Each>
             <If when={props.teams && !matches().length}><Text class="p-2 text-sm text-muted-foreground">

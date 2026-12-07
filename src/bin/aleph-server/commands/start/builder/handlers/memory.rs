@@ -10,6 +10,7 @@ pub(in crate::commands::start) fn register_memory_handlers(
         std::sync::Arc<alephcore::thinker::memory_context_provider::RuntimeMemoryContext>,
     >,
     memory_runtime: &std::sync::Arc<alephcore::memory::runtime::MemoryRuntime>,
+    vault: &std::sync::Arc<alephcore::gateway::security::SharedTokenManager>,
     daemon: bool,
 ) {
     register_handler!(
@@ -36,88 +37,88 @@ pub(in crate::commands::start) fn register_memory_handlers(
         "memory.stats",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "memory.listFacts",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "projects.memory.list",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "memory.list_corrections",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "memory.trace",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "memory.compress",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "memory.reembed",
-        memory_handlers::runtime::handle_memory,
+        memory_handlers::runtime::handle_embedding_runtime,
         memory_runtime,
         app_config,
-        event_bus
+        event_bus,
+        vault
+    );
+    register_handler!(
+        server,
+        "embedding_providers.runtimeStatus",
+        memory_handlers::runtime::handle_embedding_runtime,
+        memory_runtime,
+        app_config,
+        event_bus,
+        vault
     );
     register_handler!(
         server,
         "memory.reembed.cancel",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "memory.retrieve_with_trace",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "dreaming.list_insights",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
     register_handler!(
         server,
         "dreaming.run_now",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
-        app_config,
-        event_bus
+        app_config
     );
 
     // These handlers preserve their visibility gate before resolving a scoped

@@ -11,8 +11,54 @@ export type TeamTask = {
   dependencies?: string[];
   dispatcher_managed?: boolean;
   require_grounding?: boolean;
+  completed_at?: number;
+  started_at?: number;
+  created_at?: number;
   metadata?: { managed_by?: string; require_grounding?: boolean };
 };
+
+export type TeamTaskJournal = {
+  task_id: string;
+  agent_id: string;
+  summary: string;
+  decisions: string[];
+  artifacts_ref: string[];
+  next_steps: string[];
+  confidence: number | null;
+  created_at?: number;
+};
+
+export function teamTaskTimestamp(value: unknown): number | undefined {
+  const millis = typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+    ? value * 1000 : typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(millis) && Math.abs(millis) <= 8_640_000_000_000_000 ? millis : undefined;
+}
+
+export function formatTeamTaskTimestamp(millis: number | undefined, chinese: boolean): string | undefined {
+  return millis === undefined ? undefined : new Date(millis).toLocaleString(chinese ? "zh-CN" : "en-US");
+}
+
+export function formatTeamTaskTime(value: unknown, chinese: boolean): string | undefined {
+  return formatTeamTaskTimestamp(teamTaskTimestamp(value), chinese);
+}
+
+function taskAttention(status: string) {
+  switch (status) {
+    case "waiting_review": return 0;
+    case "in_progress": return 1;
+    case "completed": case "failed": case "cancelled": case "skipped": case "unsatisfiable": return 3;
+    default: return 2;
+  }
+}
+
+export function mostSalientTask(tasks: TeamTask[]) {
+  const time = (task: TeamTask) => task.completed_at ?? task.started_at ?? task.created_at ?? 0;
+  return tasks.reduce<TeamTask | null>((best, task) => {
+    if (!best) return task;
+    const order = taskAttention(task.status) - taskAttention(best.status) || time(best) - time(task) || task.id.localeCompare(best.id);
+    return order < 0 ? task : best;
+  }, null);
+}
 
 export const BOARD_COLUMNS = [
   ["pending", "Pending", "待处理", "bg-muted-foreground"],
@@ -33,6 +79,10 @@ export function taskStatusLabel(status: string, chinese: boolean) {
   if (status === "unsatisfiable") return chinese ? "依赖无法满足" : "Unsatisfiable";
   const column = BOARD_COLUMNS.find(([key]) => key === status);
   return column ? column[chinese ? 2 : 1] : status.replaceAll("_", " ");
+}
+
+export function taskStatusColor(status: string) {
+  return BOARD_COLUMNS.find(([key]) => key === taskColumn(status))?.[3] ?? "bg-muted-foreground";
 }
 
 const UPDATE = "teams.update_task";
