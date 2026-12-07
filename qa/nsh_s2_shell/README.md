@@ -151,6 +151,20 @@ Add `--web-only --agent-files` to browse a synthetic persona file, or use `--age
 
 Add `--observation` to exercise the actual Teams board through Chromium. The fixture writes into the isolated Gateway databases, checks the displayed scoped task and its refresh, exhausts the observation window, and verifies the `resync_required` exchange and cursor-free snapshot at 390 px. / 加 `--observation` 在 Chromium 验证真实任务板、可见范围、游标过期后的重取快照及 390 px 视口。写入仅发生在隔离 Gateway 的夹具数据库。
 
+## Teams workspace / 团队工作台
+
+Run `--web-only --teams-workspace --viewport-width 1100`, then repeat at `390` with a fresh `--out` directory. The isolated Gateway fixture uses strict idempotency and starts without a model provider. It verifies all five destinations, task lifecycle readback, measured approval, replay, template creation and retry, disband and deletion, and requests that should be denied. The driver records RPC responses and takes a screenshot of each destination. Run `--team-task-activity` separately for the full task activity fixture.
+
+先运行 `--web-only --teams-workspace --viewport-width 1100`，再以 `390` 和新的 `--out` 目录复跑。隔离 Gateway 启用严格幂等校验，并在没有模型供应商的情况下启动。用例覆盖五个页面、任务生命周期回读、带实测证据的审批、回放、模板创建与重试、解散和删除，以及应拒绝的请求。脚本保存 RPC 回包与各页截图。用 `--team-task-activity` 单独运行完整任务活动夹具。
+
+On Linux with Wayland, `teams_native_linux.py --server … --shell … --out …` uses AT-SPI to open the same pages and verify Pause and Resume through Desktop IPC. Run `just panel-tsx-bundle`, then build the external-Gateway shell with `cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel`. The driver requires Python with `pyatspi` and `websockets`. If the session accessibility bus is unavailable, run the driver in `dbus-run-session` with `GTK_A11Y=atspi`, `NO_AT_BRIDGE=0`, a fresh `XDG_RUNTIME_DIR`, and the original Wayland socket's absolute path as `WAYLAND_DISPLAY`.
+
+Linux 的 Wayland 会话可运行 `teams_native_linux.py --server … --shell … --out …`，通过 AT-SPI 打开相同页面，并经 Desktop IPC 验证暂停和恢复。先运行 `just panel-tsx-bundle`，再运行 `cargo build --locked -p aleph-nsh-shell --no-default-features --features tsx-panel` 构建连接外部 Gateway 的宿主。Python 需安装 `pyatspi` 和 `websockets`。如果会话辅助功能总线不可用，可用 `dbus-run-session` 启动驱动，设置 `GTK_A11Y=atspi`、`NO_AT_BRIDGE=0`、新的 `XDG_RUNTIME_DIR`，并将原 Wayland 套接字的绝对路径设为 `WAYLAND_DISPLAY`。
+
+Use `--teams-board-profile` instead of `--teams-workspace` to capture the common board path. Each run records one board opening and 30 explicit refreshes, together with Protocol v1 frame sizes. For a paired comparison, supply the same `--server`, browser and viewport, and point `--web` at each version’s packaged Panel in turn.
+
+将 `--teams-workspace` 换成 `--teams-board-profile` 可测量共同的看板路径。每轮记录一次打开看板和 30 次显式刷新，同时采集 Protocol v1 帧大小。对照测量使用相同的 `--server`、浏览器和视口，通过 `--web` 分别指定两版 Panel 产物。
+
 ## Memory Nebula fixtures / 记忆星云夹具
 
 `--gateway-behavior` 在 390 px 验证外观与回复模式书签、浏览器前进后退和刷新，再检查管理员提交的 Core 写入、即时读回及隔离配置内的 `behavior.output_mode`。/ At 390 px, `--gateway-behavior` checks the Appearance and Behavior bookmarks, browser history and reload, then verifies the administrator’s write, Core readback and persisted `behavior.output_mode`.

@@ -196,6 +196,10 @@ pub(super) const V1_METHODS: &[&str] = &[
     "exec.grants.list",
     "exec.grant.revoke",
     "teams.list",
+    "teams.list_templates",
+    "teams.create_from_template",
+    "teams.disband",
+    "teams.delete",
     "teams.chat.history",
     "teams.chat.send",
     "teams.chat.cancel",
@@ -204,14 +208,21 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.rename",
     "teams.list_tasks",
     "teams.create_task",
+    "teams.update_task",
     "teams.task.pause",
     "teams.task.resume",
+    "teams.task.retry",
+    "teams.task.skip",
+    "teams.workflow.approve_step",
+    "teams.workflow.reject_step",
     "teams.list_task_runs",
     "teams.list_task_comments",
     "teams.add_task_comment",
     "teams.list_task_events",
     "teams.task.get",
+    "teams.task.trace",
     "teams.task.journal.get",
+    "teams.task.journal.list",
     "goal.list",
     "loop.list",
     "loop.wakeup.manage",
@@ -434,6 +445,51 @@ fn activity_stats_is_a_v1_operator_query() {
     assert_eq!(
         crate::gateway::lane::Lane::for_method("activity.stats"),
         crate::gateway::lane::Lane::Query
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
+    use crate::gateway::protocol::JsonRpcRequest;
+
+    for method in [
+        "teams.list_templates",
+        "teams.create_from_template",
+        "teams.disband",
+        "teams.delete",
+        "teams.update_task",
+        "teams.task.retry",
+        "teams.task.skip",
+        "teams.workflow.approve_step",
+        "teams.workflow.reject_step",
+        "teams.task.trace",
+        "teams.task.journal.list",
+    ] {
+        assert!(
+            v1_request_mounted(&JsonRpcRequest::notification(method, None)),
+            "{method}"
+        );
+    }
+    for method in ["tools.invoke", "teams.create", "teams.unsupported"] {
+        assert!(
+            !v1_request_mounted(&JsonRpcRequest::notification(method, None)),
+            "{method}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_team_changed_projects_a_directory_invalidation() {
+    let wire = serde_json::json!({"topic":"team.changed", "data":{"team_id":"t1"}}).to_string();
+    let projected =
+        v1_event_wire(wire, true, "fixture-viewer").expect("team invalidation is mounted");
+    let frame: serde_json::Value = serde_json::from_str(&projected).unwrap();
+    assert_eq!(frame["method"], "event");
+    assert_eq!(
+        frame["params"],
+        serde_json::json!({"topic":"team.changed", "data":{}})
     );
 }
 
@@ -677,6 +733,44 @@ fn v1_frame_admitted(frame: &serde_json::Value, has_session_store: bool) -> bool
                 TeamTopicKind::Activity => false,
             }
         })
+}
+
+fn v1_event_wire(wire: String, has_session_store: bool, conn_id: &str) -> Option<String> {
+    let frame = serde_json::from_str::<serde_json::Value>(&wire).ok()?;
+    let (topic, payload) = extract_topic_and_data(&frame);
+    if topic == "team.changed" {
+        // Each client re-reads its authorized team directory.
+        let params = serde_json::json!({"topic": topic, "data": {}});
+        return serde_json::to_string(&JsonRpcRequest::notification(
+            aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+            Some(params),
+        ))
+        .ok();
+    }
+    if !v1_frame_admitted(&frame, has_session_store) {
+        return None;
+    }
+    if !matches!(topic, "presence.joined" | "presence.left") {
+        return Some(wire);
+    }
+    // Presence producers include connection IDs for legacy subscribers.
+    if payload
+        .and_then(|data| data.get("conn_id"))
+        .and_then(serde_json::Value::as_str)
+        == Some(conn_id)
+    {
+        return None;
+    }
+    let mut data = serde_json::json!({});
+    if let Some(timestamp) = frame.pointer("/params/timestamp") {
+        data["timestamp"] = timestamp.clone();
+    }
+    let params = serde_json::json!({"topic": topic, "data": data});
+    serde_json::to_string(&JsonRpcRequest::notification(
+        aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD,
+        Some(params),
+    ))
+    .ok()
 }
 
 // Bring every helper used by the orchestrator into this module's scope.

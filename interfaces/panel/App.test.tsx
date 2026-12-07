@@ -4962,26 +4962,40 @@ test("Agent settings update only edited fields and confirm them through Core", a
   expect(app.texts()).toContain("Model · legacy-model");
 });
 
-test("Teams plan shows dependency layers and opens their task details", async () => {
+async function openTeamsPage(app: Awaited<ReturnType<typeof openPanel>>, page: string) {
+  if (app.shows("id:team-pages-button")) await app.press("id:team-pages-button");
+  await app.press(`label:${page}`);
+}
+
+test("Teams plan reads past the board limit and shows dependency layers and faults", async () => {
   const tasks = [
     { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
     { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+    ...Array.from({ length: 253 }, (_, index) => ({
+      id: `fixture-${index}`, team_id: "team-1", subject: `Fixture task ${index}`, status: "completed", dependencies: [], created_at: index + 3,
+    })),
+    { id: "orphan", team_id: "team-1", subject: "Orphan", status: "blocked", dependencies: ["missing"], created_at: 256 },
+    { id: "cycle", team_id: "team-1", subject: "Cycle", status: "blocked", dependencies: ["cycle"], created_at: 257 },
   ];
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
-      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: true, tasks: tasks.slice(0, 256) } } : { tasks },
     "teams.list_task_runs": () => ({ runs: [] }),
     "teams.list_task_comments": () => ({ comments: [] }),
     "teams.list_task_events": () => ({ events: [] }),
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press("Plan DAG");
+  await app.waitFor("Load all tasks");
+  await openTeamsPage(app, "Plan");
   await app.waitFor("Layer 1");
   await app.waitFor("Layer 2");
   await app.waitFor("Review release → Publish release");
+  await app.waitFor("Missing task missing → Orphan");
+  await app.waitFor("Dependency cycle or blocked by a cycle");
+  await app.waitFor("label:Open plan task Cycle");
   expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
   await app.press("label:Open plan task Publish release");
   await app.waitFor("No runs.");
@@ -5011,7 +5025,7 @@ test("Teams replay marks journals and refreshes the selected activity only for i
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press("Replay");
+  await openTeamsPage(app, "Replay");
   await app.waitFor("Journal recorded");
   expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
   await app.press("label:Replay task Ship notes");
@@ -5051,19 +5065,15 @@ test("Teams plan discards late team reads and clears denied content before retry
   const app = await openPanel({ host: { handlers } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  const opening = app.press("Plan DAG");
+  const opening = openTeamsPage(app, "Plan");
   try {
     await app.waitUntil(() => finish !== undefined);
     await app.waitFor("Loading plan…");
-    const directory = app.press("All teams");
-    await app.waitFor("label:Open team Other");
-    const other = app.press("label:Open team Other");
-    await app.waitFor("Plan DAG");
-    const otherPlan = app.press("Plan DAG");
+    const other = openTeamsPage(app, "Select team Other");
     await app.waitFor("No tasks");
     held = false;
     finish({ tasks });
-    await Promise.all([directory, other, otherPlan]);
+    await other;
   } finally {
     held = false;
     finish?.({ tasks });
@@ -5072,9 +5082,7 @@ test("Teams plan discards late team reads and clears denied content before retry
   await app.press("Refresh plan");
   await app.waitFor("No tasks");
   expect(app.shows("Private plan")).toBe(false);
-  await app.press("All teams");
-  await app.press("label:Open team Release");
-  await app.press("Plan DAG");
+  await openTeamsPage(app, "Select team Release");
   await app.waitFor("Private plan");
   denied = true;
   await app.press("Refresh plan");
@@ -5083,11 +5091,11 @@ test("Teams plan discards late team reads and clears denied content before retry
   denied = false;
   await app.press("Refresh teams");
   await app.press("label:Open team Release");
-  await app.press("Plan DAG");
+  await openTeamsPage(app, "Plan");
   await app.waitFor("Private plan");
 });
 
-for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
+for (const view of ["Plan", "Replay"]) test(`Teams ${view} drops withdrawn connection replies and reloads on reentry`, async () => {
   let declarations: unknown[] = [TEAMS_TAB];
   let finish!: (value: unknown) => void;
   let hold = false;
@@ -5102,7 +5110,7 @@ for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn c
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press(view);
+  await openTeamsPage(app, view);
   await app.waitFor("Private audit");
   hold = true;
   const refreshing = app.press(view === "Replay" ? "Refresh replay" : "Refresh plan");
@@ -5124,7 +5132,7 @@ for (const view of ["Plan DAG", "Replay"]) test(`Teams ${view} drops withdrawn c
   await app.host.send("aleph.connection", CONNECTED);
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
-  await app.press(view);
+  await openTeamsPage(app, view);
   await app.waitFor("Private audit");
 });
 
@@ -5145,11 +5153,11 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   await app.press("label:Open Teams");
   await app.waitFor("label:Open team Release");
   await app.press("label:Open team Release");
-  await app.waitFor("pending");
+  await app.waitFor("Pending · 1");
   await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
   expect(rpcParams(app, "teams.list_tasks").length).toBe(1);
   await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
-  await app.waitFor("completed");
+  await app.waitFor("Completed · 1");
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   await app.host.send("aleph.connection", CONNECTED);
   await app.waitFor("Ship notes");
@@ -5237,7 +5245,6 @@ test("Teams renames the selected team and reads back the canonical name", async 
   expect(writes).toHaveLength(2);
   expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
   expect(writes[1]).toEqual(writes[0]);
-  await app.press("All teams");
   await app.waitFor("label:Open team Release readiness");
 });
 
@@ -5272,32 +5279,107 @@ test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   expect(resume[0].idempotency_key === pause[0].idempotency_key).toBe(false);
 });
 
-test("Teams Workers distinguishes dormant associations and asks Core to shut down", async () => {
+test("Teams shares drag and keyboard task transitions with confirmation and read-back", async () => {
+  let status = "pending";
+  const task = () => ({ id: "drag-task", subject: "Move this task", status });
+  const app = await openPanel({ width: 1440, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: `cut-${status}`, truncated: false, tasks: [task()] } }),
+    "teams.update_task": (params) => {
+      expect((params as { task_id: string }).task_id).toBe("drag-task");
+      expect(typeof (params as { idempotency_key: string }).idempotency_key).toBe("string");
+      status = (params as { status: string }).status;
+      return { task: task() };
+    },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("id:drag-team-task-drag-task");
+  const moveTo = async (column: string) => {
+    const start = app.layout("id:drag-team-task-drag-task")!;
+    const target = app.layout(`id:team-column-${column}`)!;
+    expect(target.clipped).toBe(false);
+    await app.drag("id:drag-team-task-drag-task", {
+      x: target.x + target.width / 2 - start.x - start.width / 2,
+      y: target.y + 24 - start.y - start.height / 2,
+    });
+  };
+  await moveTo("blocked");
+  expect(rpcCalls(app, "teams.update_task")).toBe(0);
+  await moveTo("in_progress");
+  await app.waitFor("In progress · 1");
+  expect(rpcParams(app, "teams.update_task").map((params) => params.status)).toEqual(["in_progress"]);
+  await app.press("Complete task");
+  await app.press("Keep task status");
+  expect(rpcCalls(app, "teams.update_task")).toBe(1);
+  await app.press("Complete task");
+  await app.press("id:confirm-task-action");
+  await app.waitFor("Completed · 1");
+  expect(rpcParams(app, "teams.update_task").map((params) => params.status)).toEqual(["in_progress", "completed"]);
+});
+
+test("Teams delegates managed starts to Core and sends measured approval evidence", async () => {
+  const app = await openPanel({ width: 1440, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [
+      { id: "managed", subject: "Scheduled work", status: "pending", dispatcher_managed: true },
+      { id: "review", subject: "Review output", status: "waiting_review", require_grounding: true },
+    ] } }),
+    "teams.workflow.approve_step": () => ({ status: "completed" }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("Starts when scheduled");
+  expect(app.shows("Start task")).toBe(false);
+  await app.press("Approve task");
+  await app.waitFor("Approval requires a measured result.");
+  expect(rpcCalls(app, "teams.workflow.approve_step")).toBe(0);
+  await app.press("label:Evidence type");
+  await app.press("role:option[Exit code]");
+  await app.type("label:Evidence source", "  check release output  ");
+  await app.type("label:Measured result", "0");
+  await app.press("id:confirm-task-action");
+  const [write] = rpcParams(app, "teams.workflow.approve_step");
+  expect(write?.task_id).toBe("review");
+  expect(write?.grounding).toEqual({ kind: "exit_code", source: "check release output", value: "0" });
+  expect(typeof write?.idempotency_key).toBe("string");
+});
+
+test("Teams Workers cancels live work and shuts down dormant associations", async () => {
   const worker = { harness_id: "fixture-harness", cwd: "/workspace", session_name: "saved", state: "dormant", alive: false };
+  const address = { harness: "fixture-harness", cwd: "/workspace", session_name: "saved" };
   let rows = [worker];
   const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [] }),
     "acp.sessions.list": () => rows,
+    "acp.sessions.cancel": () => { rows = [{ ...worker, state: "idle", alive: true }]; return { success: true }; },
     "acp.sessions.shutdown": () => { rows = []; return { success: true }; },
   }) } });
   await app.press("label:Open Teams");
-  await app.press("ACP Workers");
+  await openTeamsPage(app, "ACP Workers");
   await app.waitFor("dormant");
   expect(app.shows("Offline")).toBe(false);
   expect(rpcCalls(app, "acp.sessions.cancel")).toBe(0);
   rows = [{ ...worker, state: "busy", alive: true }];
   await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
   await app.waitFor("Online");
+  await app.press("Cancel turn");
+  await app.waitFor("idle");
+  const cancel = rpcParams(app, "acp.sessions.cancel")[0];
+  expect(cancel).toMatchObject(address);
+  expect(cancel.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
   rows = [worker];
   await app.host.send("aleph.event", { topic: "acp.sessions.changed", data: null });
   await app.waitFor("dormant");
   await app.press("Shut down");
   await app.press("Confirm shut down");
   await app.waitFor("No ACP workers.");
-  expect(rpcParams(app, "acp.sessions.shutdown")[0]).toMatchObject({
-    harness: "fixture-harness", cwd: "/workspace", session_name: "saved",
-  });
+  const shutdown = rpcParams(app, "acp.sessions.shutdown")[0];
+  expect(shutdown).toMatchObject(address);
+  expect(shutdown.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 
 test("Team details display the admitted roster and clear the board on denial", async () => {
@@ -5327,7 +5409,7 @@ test("Team details display the admitted roster and clear the board on denial", a
   await app.press("Team details");
   await app.waitFor("Coordinate releases");
   await app.waitFor("qa-agent");
-  await app.press("Show tasks");
+  await openTeamsPage(app, "Kanban");
   await app.waitFor("Ship notes");
   await app.press("Team details");
   await app.waitFor("qa-agent");

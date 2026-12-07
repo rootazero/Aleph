@@ -8,7 +8,11 @@ type TeamDetail = {
   members: { agent_id: string; role: string }[];
 };
 
-export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailable: () => void; onName: (name: string) => void }) {
+export function TeamDetails(props: {
+  sdk: PanelSdk; teamId: string; chinese: () => boolean; inline?: boolean;
+  onUnavailable: () => void; onName: (name: string) => void;
+}) {
+  const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const details = signal<TeamDetail | null>(null);
   const loading = signal(false);
   const error = signal(false);
@@ -78,33 +82,32 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
   }
 
   void load();
-  return <Scroll class="flex-1" style={{ minHeight: 0 }}>
-    <View class="gap-3 p-2">
-      <Button class="self-start" disabled={loading() || draft() !== null} onPress={() => void load()}><Text>Refresh team details</Text></Button>
-      <If when={loading()}><Text class="text-muted-foreground">Loading team details…</Text></If>
-      <If when={error()}><Text class="text-destructive">Unable to read team details.</Text></If>
+  const content = <View class="gap-3 p-2">
+      <Button class="self-start" disabled={loading() || draft() !== null} onPress={() => void load()}><Text>{t("Refresh team details", "刷新团队详情")}</Text></Button>
+      <If when={loading()}><Text class="text-muted-foreground">{t("Loading team details…", "正在加载团队详情…")}</Text></If>
+      <If when={error()}><Text class="text-destructive">{t("Unable to read team details.", "无法读取团队详情。")}</Text></If>
       <If when={details()}>{(data) => <View class="gap-2">
         <Text class="font-semibold text-foreground">{data().team.name}</Text>
         <If when={draft() !== null} else={
-          <Button class="self-start" onPress={() => draft.set(data().team.name)}><Text>Rename team</Text></Button>
+          <Button class="self-start" onPress={() => draft.set(data().team.name)}><Text>{t("Rename team", "重命名团队")}</Text></Button>
         }>
-          <Input accessibilityLabel="Team name" value={draft() ?? ""} disabled={saving() || renameError()}
+          <Input accessibilityLabel={t("Team name", "团队名称")} value={draft() ?? ""} disabled={saving() || renameError()}
             onChange={({ value }) => draft.set(value)} />
           <View class="flex-row flex-wrap gap-2">
             <Button disabled={saving() || !draft()?.trim() || draft()?.trim() === data().team.name} onPress={() => void rename()}>
-              <Text>{renameError() ? "Retry team rename" : "Save team name"}</Text>
+              <Text>{renameError() ? t("Retry team rename", "重试重命名") : t("Save team name", "保存团队名称")}</Text>
             </Button>
             <Button disabled={saving()} onPress={() => { draft.set(null); attempt = null; renameError.set(false); }}>
-              <Text>{renameError() ? "Close rename" : "Cancel rename"}</Text>
+              <Text>{renameError() ? t("Close rename", "关闭重命名") : t("Cancel rename", "取消重命名")}</Text>
             </Button>
           </View>
-          <If when={renameError()}><Text class="text-destructive">Team rename could not be confirmed.</Text></If>
+          <If when={renameError()}><Text class="text-destructive">{t("Team rename could not be confirmed.", "无法确认团队名称已变更。")}</Text></If>
         </If>
         <If when={data().team.description}><Text class="text-foreground">{data().team.description}</Text></If>
-        <Text class="text-muted-foreground">Status · {data().team.status.replaceAll("_", " ")}</Text>
-        <Text class="text-muted-foreground">Lead · {data().team.leader_id}</Text>
-        <Text class="font-semibold text-foreground">Members</Text>
-        <If when={data().members.length === 0}><Text class="text-muted-foreground">No team members.</Text></If>
+        <Text class="text-muted-foreground">{t("Status", "状态")} · {data().team.status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}</Text>
+        <Text class="text-muted-foreground">{t("Lead", "组长")} · {data().team.leader_id}</Text>
+        <Text class="font-semibold text-foreground">{t("Members", "成员")}</Text>
+        <If when={data().members.length === 0}><Text class="text-muted-foreground">{t("No team members.", "暂无团队成员。")}</Text></If>
         <Each of={data().members} key={(member) => member.agent_id}>{(row) =>
           <View class="flex-row flex-wrap justify-between gap-2 border-b border-border py-2">
             <Text class="text-foreground">{row().agent_id}</Text>
@@ -112,6 +115,6 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
           </View>}
         </Each>
       </View>}</If>
-    </View>
-  </Scroll>;
+    </View>;
+  return props.inline ? content : <Scroll class="min-h-0 flex-1">{content}</Scroll>;
 }
