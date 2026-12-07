@@ -15,7 +15,7 @@ type Preset = { id: string; display_name: string; provider_type: string; base_ur
 type ProviderConfig = {
   provider_type: string; models: string[]; enabled: boolean; base_url?: string | null;
   edit_url?: string | null; voices_url?: string | null; timeout_seconds?: number | null;
-  capabilities?: Modality[]; verified?: boolean;
+  capabilities?: Modality[]; verified?: boolean; color?: string;
   defaults?: { voice?: string | null; speed?: number | null; language?: string | null; format?: string | null; [key: string]: unknown };
 };
 type Provider = { name: string; config: ProviderConfig; generation_type: Modality; is_default_for: Modality[]; has_api_key: boolean };
@@ -220,12 +220,13 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       const persisted = recovered.page.kind === "existing" || recovered.acknowledged;
       const detail = persisted ? await sdk.invoke("generation_providers.get", { name }) as Provider : undefined;
       if (!sdk.active()) return;
-      if (persisted && (detail?.name !== name || detail.generation_type !== recovered.modality)) {
+      const stillListed = rows()?.some((row) => row.name === name && row.generation_type === recovered.modality);
+      if (persisted && (detail?.name !== name || !stillListed)) {
         throw new Error(t(["Could not reload the provider for the retained draft.", "无法重新读取保留草稿所属的服务商。"]));
       }
-      modality.set(detail?.generation_type ?? recovered.modality);
+      modality.set(recovered.modality);
       page.set(detail ? { kind: "existing", name } : recovered.page);
-      const initial = detail ? fields(detail) : recovered.initial;
+      const initial = detail ? fields({ ...detail, generation_type: recovered.modality }) : recovered.initial;
       const restored = recoverEdits(initial, recovered.initial, recovered.draft, recoveryExcludedFields);
       applyDraft(initial, restored);
       if (recovered.acknowledged) acknowledgedDraft = restored;
@@ -274,9 +275,10 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       const detail = row ? await sdk.invoke("generation_providers.get", { name: row.name }) as Provider : undefined;
       if (row && detail?.name !== row.name) throw new Error(t(["Could not read the selected provider.", "无法读取所选服务商。"]));
       if (!sdk.active()) return;
-      if (detail) modality.set(detail.generation_type);
-      page.set(detail ? { kind: "existing", name: detail.name } : preset ? { kind: "preset", preset } : { kind: "custom" });
-      const next = fields(detail, preset);
+      const saved = row && detail ? { ...detail, generation_type: row.generation_type } : undefined;
+      if (saved) modality.set(saved.generation_type);
+      page.set(saved ? { kind: "existing", name: saved.name } : preset ? { kind: "preset", preset } : { kind: "custom" });
+      const next = fields(saved, preset);
       if (!row && !preset) next.type = modality() === "speech" ? "openai_tts" : modality() === "image" ? "openai" : "openai_compat";
       applyDraft(next);
     }));
@@ -356,7 +358,8 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     void run(async () => {
       const receipt = await write(remove ? "generation_providers.delete" : "generation_providers.setDefault",
         remove ? { name: row.name } : { name: row.name, generation_type: modality() });
-      const confirmed = (await directory()).find((record) => record.name === row.name);
+      const confirmed = (await directory()).find((record) =>
+        record.name === row.name && (remove || record.generation_type === modality()));
       if (!sdk.active()) return;
       if (remove ? !!confirmed : !confirmed?.is_default_for.includes(modality())) {
         throw new Error(t(["Gateway read-back did not confirm the change.", "网关回读未确认更改。"]));
@@ -445,7 +448,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     title={row().name} subtitle={[row().config.models[0] || row().config.provider_type,
       row().config.verified ? t(["Verified", "已验证"]) : null,
       !row().config.enabled && row().is_default_for.includes(modality()) ? t(["Disabled", "已禁用"]) : null].filter(Boolean).join(" · ")}
-    mark={modalityMarks[modality()]}
+    color={row().config.color} mark={modalityMarks[modality()]}
     badge={row().is_default_for.includes(modality()) ? t(["Default", "默认"]) : !row().config.enabled ? t(["Disabled", "已禁用"]) : undefined}
     selected={selectedProvider() === row().name} disabled={locked()} onPress={() => openProvider(row())} />}</Each>;
   const list = () => <View class="gap-4">

@@ -2279,18 +2279,27 @@ test("generation saves retry the readback without repeating an acknowledged writ
   expect(writes).toBe(1);
 });
 
-test("generation recovers only changed non-secret fields for the same Gateway identity", async () => {
-  const saved = { name: "Fixture", generation_type: "image", is_default_for: [], has_api_key: true,
-    config: { provider_type: "openai", models: ["original"], enabled: true, edit_url: null as string | null } };
+test("generation recovers changed non-secret fields in the chosen legacy modality", async () => {
+  const saved = { name: "Fixture", generation_type: "speech", is_default_for: [] as string[], has_api_key: true,
+    config: { provider_type: "openai", models: ["original"], enabled: true,
+      capabilities: ["speech", "audio"], verified: true, base_url: null as string | null } };
   const app = await openPanel({ host: { handlers: gateway({
-    "generation_providers.list": () => [saved],
+    "generation_providers.list": () => [saved, { ...saved, generation_type: "audio" }],
     "generation_providers.list_presets": () => [],
     "generation_providers.get": () => saved,
+    "generation_providers.setDefault": (raw) => {
+      saved.is_default_for = [(raw as { generation_type: string }).generation_type];
+      return { success: true };
+    },
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Generation");
+  await app.press("label:Audio");
   await app.press("label:Fixture");
-  await app.type("label:Image edit URL", "https://images.test/edits");
+  await app.press("Set default generation provider");
+  await app.waitFor("Default generation provider saved.");
+  expect(saved.is_default_for).toEqual(["audio"]);
+  await app.type("label:Generation API base URL", "https://audio.test/v1");
   await app.type("label:Generation API key", "unsaved-draft-key");
   await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
   saved.config.models = ["updated-elsewhere"];
@@ -2299,15 +2308,16 @@ test("generation recovers only changed non-secret fields for the same Gateway id
   await app.press("label:Settings");
   await app.press("label:Settings page: Generation");
   await app.waitFor("Recovered unsaved generation settings.");
-  expect(app.value("label:Image edit URL")).toBe("https://images.test/edits");
+  expect(app.value("label:Generation API base URL")).toBe("https://audio.test/v1");
   expect(app.value("label:Generation models")).toBe("updated-elsewhere");
   expect(app.value("label:Generation API key")).toBe("");
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
   await app.waitFor("Connected");
   await app.press("label:Settings");
   await app.press("label:Settings page: Generation");
-  await app.press("label:Fixture");
-  expect(app.value("label:Image edit URL")).toBe("");
+  await app.press("label:Audio");
+  await app.press("label:Fixture · Default");
+  expect(app.value("label:Generation API base URL")).toBe("");
 });
 
 test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
