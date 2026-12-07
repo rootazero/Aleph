@@ -168,9 +168,9 @@ case "launch":
         exit(0)
     }
     RunLoop.main.run()
-case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds", "drag":
+case "list", "press", "choose", "focus-text", "replace-text", "submit-text", "arrow-from-text", "size", "bounds", "drag":
     let operation = args[0]
-    let count = operation == "list" ? 2 : ["press", "focus-text", "bounds"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
+    let count = operation == "list" ? 2 : ["press", "choose", "focus-text", "bounds"].contains(operation) ? 3 : operation == "drag" ? 5 : 4
     guard args.count == count, let pid = Int32(args[1]) else { fail("Invalid accessibility command arguments") }
     guard let running = NSRunningApplication(processIdentifier: pid), !running.isTerminated else {
         fail("NSH process \(pid) exited before the \(operation) action")
@@ -212,6 +212,12 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
         }
         guard let start else { fail("No accessible bounds for \(args[2])") }
         drag(from: start, to: CGPoint(x: start.x + dx, y: start.y + dy))
+    } else if operation == "choose" {
+        let popups = windows.flatMap { attribute($0, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+            .filter { (attribute($0, kAXRoleAttribute) as? String) == kAXListRole }
+        _ = accessibilityTree(popups, target: args[2]) { element, _ in
+            AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+        }
     } else if operation == "list" {
         let rows = accessibilityTree(windows, target: nil, action: nil)
         print(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
@@ -238,5 +244,5 @@ case "list", "press", "focus-text", "replace-text", "submit-text", "arrow-from-t
         }
     }
 default:
-    fail("Expected check, launch, list, press, focus-text, replace-text, submit-text, arrow-from-text, size, bounds, or drag")
+    fail("Expected check, launch, list, press, choose, focus-text, replace-text, submit-text, arrow-from-text, size, bounds, or drag")
 }

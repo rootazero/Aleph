@@ -166,9 +166,9 @@ python3 qa/nsh_s2_shell/agents_native.py \
   --out target/qa-agents-native --workflows --mutations
 ```
 
-To replay at a specific window width, use `--width 1200` or `--width 390`. Add `--layout` to check that resizing keeps the selected Agent and Files page, with a persistent roster at 1200 points and a back action at 390 points. Add `--benchmark` in a separate run with a fresh `--out` for each width. The driver records 10 warmups and 30 measured samples per action by default. It waits for the empty Channel category, selects Quality Agent from the same Main Agent starting state, then opens Files and waits for `SOUL.md`. Latency covers the accessibility action, including target lookup, and the wait for the expected accessible result. Gateway RPC counts use a 150 ms settling window before the counter starts and after the accessible result. Both benchmark fixtures use the same temporary RPC rate limit to accommodate repeated input. Run both widths against each checkout using its own binaries and the same AX helper binary and display session.
+To replay at a specific window width, use `--width 1200` or `--width 390`. Add `--layout` to check that resizing keeps the selected Agent and Files page, with a persistent roster at 1200 points and a back action at 390 points. Add `--benchmark` in a separate run with a fresh `--out` for each width. The driver defaults to 10 warmups and 30 measured samples per action. It measures filtering, selecting Quality Agent from Main Agent, opening Files until `SOUL.md` is visible, and opening Channels until the binding state is visible. Latency includes accessibility lookup, input, and the wait for the expected result. On the desktop dropdown this includes opening and selecting the category. Gateway counts use a 150 ms settling window before the starting counter and after the accessible result. Both fixtures use the same temporary RPC rate limit. Compare builds using the same Gateway and AX binaries in the same display session when Core is unchanged.
 
-使用 `--width 1200` 或 `--width 390` 在指定窗口宽度回放。加上 `--layout` 可验证调整窗口宽度后，智能体和 Files 仍处于选中状态，1200 点显示常驻目录，390 点提供返回入口。独立执行基准测试时加 `--benchmark`，每个宽度使用新的 `--out`。默认每项操作预热 10 次、采样 30 次。依次等待通道分类的空状态、从相同的 Main Agent 起点选择 Quality Agent，再打开 Files 等待 `SOUL.md`。延迟从开始查找并触发辅助功能操作计至辅助功能树显示预期结果。Gateway RPC 次数在操作前、预期结果出现后各留 150 毫秒，分别读取计数。两端基准夹具使用相同的临时 RPC 限额，以支持重复操作。在同一显示会话下复用同一个 AX 辅助二进制，用每个检出各自的产品二进制跑两个宽度。
+使用 `--width 1200` 或 `--width 390` 在指定窗口回放。加上 `--layout` 验证调整窗口宽度后保留智能体与 Files 页，1200 点显示常驻目录，390 点提供返回入口。独立执行基准时加 `--benchmark`，每个宽度使用新的 `--out`。默认每项预热 10 次、采样 30 次。测量筛选、从 Main Agent 选择 Quality Agent、打开 Files 直至出现 `SOUL.md`、打开 Channels 直至出现绑定状态。延迟计入辅助功能元素查找、操作和等待预期结果。桌面下拉菜单计入打开和选择分类两步。每次 Gateway 计数在操作前后各留 150 毫秒的稳定窗口。两个夹具用相同的临时 RPC 限额。Core 无变更时在同一显示会话复用 Gateway 和 AX 二进制。
 
 The Chromium replay covers the shared layout, file and settings readback, Skills and Teams, and the Agents lifecycle. It verifies that switching back to the system model and removing the last allowed user clears the two Core fields and updates the Overview controls. It pairs a separate member to verify that Core allows their roster and denies binding reads and settings writes. Pass the Skills companion so the dormant provider can start on refresh. / Chromium 回放验证共享布局、文件和设置回读、技能、团队及智能体生命周期。切回系统模型、移除最后一名获准用户后，验证 Core 清除相应字段并更新概览控件。另配对一个普通成员，验证 Core 允许读取目录并拒绝绑定读取和设置写入。传入 Skills 进程，使处于休眠状态的 Provider 可经刷新启动。
 
@@ -179,10 +179,16 @@ cargo build --locked -p aleph-skills-provider
 python3 qa/nsh_s2_shell/run.py --web-only \
   --server target/debug/aleph-server --node-modules /path/to/playwright/node_modules \
   --web 'interfaces/panel/out-web/Aleph Panel' --web-source-sha "$(git rev-parse HEAD)" \
-  --skills-provider target/debug/aleph-skills-provider \
   --out target/qa-agents-web --agent-file-edit --agent-file-create \
-  --agent-settings --agent-catalog --agent-manage --scheduled-jobs
+  --agent-settings --agent-manage --scheduled-jobs
+python3 qa/nsh_s2_shell/run.py --web-only \
+  --server target/debug/aleph-server --node-modules /path/to/playwright/node_modules \
+  --web 'interfaces/panel/out-web/Aleph Panel' --web-source-sha "$(git rev-parse HEAD)" \
+  --skills-provider target/debug/aleph-skills-provider --agent-catalog \
+  --out target/qa-agents-catalog
 ```
+
+Run the legacy Files bookmark with `--preview-bookmarks --agent-files` and a separate output directory. / 旧版 Files 书签使用 `--preview-bookmarks --agent-files` 和独立的输出目录回放。
 
 `--agent-catalog --skills-provider <binary>` 检查 Agent 的频道和团队范围，以及 Skills 从休眠到刷新、保存和回读的流程。从源码运行时，先用 `cargo build --locked -p aleph-skills-provider` 构建夹具要暂存的伴随程序。 / This replay checks scoped channels and teams, refreshes the dormant Skills provider, and saves and reads back an Agent skill choice. For a source build, build the companion with `cargo build --locked -p aleph-skills-provider` so the fixture can stage it.
 

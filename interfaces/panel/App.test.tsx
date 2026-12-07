@@ -6986,7 +6986,9 @@ test("Agent settings retry preserves unrelated roster reads and fences only chan
   });
   const app = await fixture.open();
   await app.press("label:Open agent Release reviewer");
+  await app.waitFor("The user roster is empty. Use al users create <name> to create a user.");
   await app.type("label:Agent name", " confirmed"); await app.press("Save Agent settings");
+  await app.waitFor("Retry Agent settings confirmation");
   hold = true;
   const refresh = app.press("label:Refresh agents");
   let retry: Promise<void> | undefined;
@@ -7060,6 +7062,7 @@ for (const denialCode of [null, -32000, -32008]) test(`Agent directory ${denialC
   const fixture = agentReconciliationFixture({
     "agents.list": () => hold ? list : { agents: fixture.rows() },
     "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name }, file_count: 0 }),
+    "providers.catalog": () => ({ items: [] }), "users.list": () => ({ users: [] }),
     "agents.update": async (params) => {
       await write;
       if (denialCode !== null) return new FixtureRefusal("write denied", denialCode);
@@ -7069,6 +7072,7 @@ for (const denialCode of [null, -32000, -32008]) test(`Agent directory ${denialC
   });
   const app = await fixture.open();
   await app.press("label:Open agent Release reviewer");
+  await app.waitFor("The user roster is empty. Use al users create <name> to create a user.");
   await app.type("label:Agent name", " confirmed");
   hold = true;
   const refresh = app.press("label:Refresh agents");
