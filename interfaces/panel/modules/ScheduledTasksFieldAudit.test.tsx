@@ -31,7 +31,7 @@ function gateway(answers: Record<string, (params: unknown) => unknown> = {}) {
   };
 }
 
-const openPanel = (options: OpenOptions) => open("./App.tsx", {
+const openPanel = (options: OpenOptions) => open("../App.tsx", {
   platform: "macos", width: 1024, height: 768,
   storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT },
   ...options,
@@ -76,11 +76,44 @@ test("Heartbeat editor updates the selected Agent without replacing its probe", 
   await app.waitFor("Heartbeat task updated.");
   await app.waitFor("Agent quality-v2 · Enabled");
 
-  expect(updates).toEqual([{ task_id: task.id, agent_id: "quality-v2" }]);
+  expect(updates).toEqual([{ task_id: task.id, name: "Inbox monitor", agent_id: "quality-v2" }]);
   expect(task.interval_ms).toBe(300000);
   expect(task.probe).toEqual({
     tool_name: "mail.unread_count",
     tool_params: { folder: "inbox", unread_only: true },
     trigger_condition: { type: "GreaterThan", value: 4 },
   });
+});
+
+test("Cron editor offers Core Agents and preserves the read-only source channel", async () => {
+  const job = {
+    id: "cron-source", name: "Imported job", agent_id: "retired", source_channel_id: "fixture-room",
+    enabled: false, parked: false, prompt: "Audit inventory", session_target: "isolated",
+    schedule_kind: { kind: "every", every_ms: 60_000 },
+  };
+  const updates: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "agents.list": () => ({ agents: [{ id: "quality", name: "Quality" }] }),
+    "cron.list": () => ({ jobs: [job] }),
+    "cron.runs": () => ({ runs: [] }),
+    "cron.update": (params) => {
+      updates.push(params);
+      Object.assign(job, params);
+      return { job };
+    },
+  }) } });
+
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.press("label:Open scheduled job Imported job");
+  await app.press("Edit scheduled job");
+  await app.waitFor("Source channel · fixture-room");
+  expect(app.value("label:Scheduled job Agent ID")).toBe("retired");
+  await app.press("label:Choose scheduled job Agent");
+  await app.press("Quality · quality");
+  expect(app.value("label:Scheduled job Agent ID")).toBe("quality");
+  await app.press("Save job changes");
+  await app.waitFor("Scheduled job updated.");
+  expect(updates).toEqual([{ job_id: "cron-source", agent_id: "quality" }]);
+  expect(job.source_channel_id).toBe("fixture-room");
 });
