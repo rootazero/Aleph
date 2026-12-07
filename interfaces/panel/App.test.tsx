@@ -8304,34 +8304,79 @@ test("Memory reads the Curated budget from the active Core snapshot", async () =
 test("Nebula opens exact search addresses without assuming graph membership", async () => {
   const inGraph = { id: "concept/same", path: "concept/same", tags: [], link_count: 0, agent_id: "org-a", name: "In graph", category: "concept" };
   const outside = { ...inGraph, agent_id: "org-b", name: "Search only" };
+  const second = { ...inGraph, id: "concept/second", path: "concept/second", name: "Second search result" };
   const paramsSeen: unknown[] = [];
-  const app = await open("./App.tsx", { host: { handlers: gateway({
+  const target = { agent_id: "org-b", node_id: "concept/same" };
+  const secondTarget = { agent_id: "org-a", node_id: second.id };
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
-    "graph.query": () => ({ nodes: [inGraph], edges: [] }),
-    "graph.search": () => ({ results: [outside] }),
+    "graph.query": (params) => ({ nodes: [inGraph], edges: [], focus: (params as { focus?: unknown }).focus }),
+    "graph.search": () => ({ results: [outside, second] }),
     "graph.node_detail": (params) => {
       paramsSeen.push(params);
-      return { node: outside, content: "Body from org-b", backlinks: [], outgoing: [] };
+      return (params as { node_id: string }).node_id === outside.id
+        ? { node: outside, content: "Body from org-b", backlinks: [], outgoing: [] }
+        : { node: second, content: "Body from second result", backlinks: [], outgoing: [] };
     },
   }) } });
   await app.waitFor("label:Open Memory Nebula");
   await app.press("label:Open Memory Nebula");
+  await app.press("label:Graph notes");
   await app.waitFor("In graph");
   await app.type("text:Search notes", "same");
   await app.press("Search");
   await app.waitFor("Search only");
-  await app.press("Search only");
   await app.waitFor("Body from org-b");
   expect(app.texts()).toContain("Not in the current graph");
-  expect(paramsSeen).toEqual([{ agent_id: "org-b", node_id: "concept/same" }]);
+  expect(paramsSeen).toEqual([target]);
+  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ limit: 500, focus: target });
   expect(app.texts()).not.toContain("Edit Markdown");
+  await app.press("Second search result");
+  await app.waitFor("Body from second result");
+  expect(paramsSeen).toEqual([target, secondTarget]);
+  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ limit: 500, focus: secondTarget });
+});
+
+test("Nebula wiki links use active relations and refuse ambiguous fallback results", async () => {
+  const source = { id: "reference/source", agent_id: "main", name: "Source note", category: "reference", path: "reference/source.md", tags: ["guide"], link_count: 1 };
+  const destination = { ...source, id: "reference/destination", name: "Destination note" };
+  const target = { agent_id: destination.agent_id, node_id: destination.id };
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [source, destination], edges: [] }),
+    "graph.search": () => ({ results: [
+      { ...destination, id: "reference/ambiguous", name: "Ambiguous", agent_id: "main" },
+      { ...destination, id: "reference/ambiguous", name: "Ambiguous", agent_id: "main__u-owner" },
+    ] }),
+    "graph.node_detail": (params) => (params as { node_id: string }).node_id === source.id
+      ? { node: source, content: "---\ncategory: reference\npreview_marker: raw metadata\n---\n\n[[destination|Open destination]] · [[Ambiguous|Find ambiguous]]", backlinks: [], outgoing: [
+        { to: destination.id, raw: "destination", status: "active", target },
+      ] }
+      : { node: destination, content: "Destination body", backlinks: [], outgoing: [] },
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.press("label:Graph notes");
+  await app.press("Source note");
+  await app.waitFor("reference › source.md");
+  await app.waitFor("Open destination");
+  expect(app.texts()).toContain("guide");
+  expect(app.texts().join("\n")).not.toContain("preview_marker");
+  await app.press("Find ambiguous");
+  await app.waitFor("This wiki link matches several notes. Select one through search.");
+  expect(rpcCalls(app, "graph.node_detail")).toBe(1);
+  await app.press("Open destination");
+  await app.waitFor("Destination body");
+  expect(rpcParams(app, "graph.search")).toEqual([{ query: "Ambiguous", agent_id: "main" }]);
+  expect(rpcParams(app, "graph.node_detail").at(-1)).toEqual(target);
 });
 
 test("Compact Nebula keeps a conflicting Markdown draft and retries with an explicit revision", async () => {
   const node = { id: "concept/note", path: "concept/note", tags: [], link_count: 0, agent_id: "org-a", name: "Draft target", category: "concept" };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["graph.mutate_note"] } };
   const attempts: Record<string, unknown>[] = [];
-  let content = "Original Markdown";
+  const frontmatter = "---\ncategory: concept\ntags: [preserve-me]\n---\n\n";
+  let content = frontmatter + "Original Markdown";
   let revision = "old";
   const handlers = gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
@@ -8355,6 +8400,7 @@ test("Compact Nebula keeps a conflicting Markdown draft and retries with an expl
   } } });
   await app.press("label:More");
   await app.press("label:More: Memory Nebula");
+  await app.press("label:Graph notes");
   await app.waitFor("Draft target");
   await app.press("Draft target");
   await app.waitFor("Back to notes");
@@ -8370,7 +8416,9 @@ test("Compact Nebula keeps a conflicting Markdown draft and retries with an expl
   await app.waitFor("Edit Markdown");
   expect(attempts).toHaveLength(2);
   expect(attempts[0]).toMatchObject({ address: { agent_id: "org-a", node_id: "concept/note" }, action: { type: "update" }, revision: "old" });
-  expect(String((attempts[0].action as { content: string }).content)).toContain(" Draft");
+  const submitted = (attempts[0].action as { content: string }).content;
+  expect(submitted.startsWith(frontmatter)).toBe(true);
+  expect(submitted).toContain(" Draft");
   expect(attempts[1]).toMatchObject({ revision: "current", action: attempts[0].action });
   expect(attempts[1].idempotency_key).not.toEqual(attempts[0].idempotency_key);
   await app.press("Back to notes");
@@ -8408,6 +8456,7 @@ test("Nebula resumes a partial rename using the original request after opening i
   } } });
   await app.waitFor("label:Open Memory Nebula");
   await app.press("label:Open Memory Nebula");
+  await app.press("label:Graph notes");
   await app.press("Original note");
   await app.press("Rename");
   await app.type("label:New note title", " revised");
@@ -8440,6 +8489,7 @@ test("Nebula follows addressed relationships and focuses an off-window note", as
   }) } });
   await app.waitFor("label:Open Memory Nebula");
   await app.press("label:Open Memory Nebula");
+  await app.press("label:Graph notes");
   await app.waitFor("Root");
   await app.press("Root");
   await app.waitFor("→ Follow neighbor");
@@ -8475,6 +8525,7 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   }) } });
   await app.waitFor("label:Open Memory Nebula");
   await app.press("label:Open Memory Nebula");
+  await app.press("label:Graph notes");
   await app.waitFor("First note");
   const openFirst = app.press("First note");
   await app.waitUntil(() => rpcCalls(app, "graph.node_detail") === 1);
@@ -8501,6 +8552,7 @@ test("Nebula discovery is not carried across connection identities", async () =>
   }) } });
   await app.waitFor("label:Open Memory Nebula");
   await app.press("label:Open Memory Nebula");
+  await app.press("label:Graph notes");
   await app.waitFor("Original note");
   declarations = [];
   await app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });

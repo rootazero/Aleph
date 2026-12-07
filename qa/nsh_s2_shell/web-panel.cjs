@@ -180,6 +180,7 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     }
   }
   step('memory_table_route', { hash: new URL(page.url()).hash });
+  await page.setViewportSize({ width: 1200, height: 850 });
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/memory`);
   const openStarted = performance.now();
   if (fixture.nebula === 'off') {
@@ -211,6 +212,60 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   assert.ok(edgeCount >= (fixture.nebula === 'dense' ? 1200 : 90), `only ${edgeCount} edges arrived`);
   const canvas = page.locator('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
   await canvas.waitFor();
+  if (process.env.ALEPH_NEBULA_PAIRED_SAMPLE === '1') {
+    const record = async (sample, record) => step(sample, {
+      nodes: record.response.result.nodes.length, edges: record.response.result.edges.length,
+      graphBytes: record.bytes, viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...await sampleZoomFrames(page),
+    });
+    await expectGraphPixel();
+    await record('nebula_paired_overview', graph);
+    if (fixture.nebula === 'dense') {
+      const nodeId = 'reference/nebula-000';
+      await page.getByPlaceholder('Search notes').fill('nebula-000');
+      await page.getByText('Search', { exact: true }).click();
+      const result = page.getByRole('button').filter({ has: page.getByText('nebula-000', { exact: true }) })
+        .filter({ hasText: 'main__u-owner · reference' });
+      await result.click();
+      await page.getByText('Personal note fixture only.', { exact: false }).first().waitFor();
+      const overviewButton = page.getByText('Back to overview', { exact: true });
+      if (await overviewButton.isVisible()) await overviewButton.click();
+      await page.getByText('Show neighborhood', { exact: true }).click();
+      await page.getByText(/^500 notes in this neighborhood/).waitFor();
+      const neighborhood = frames.findLast(({ request, response }) => request.method === 'graph.query'
+        && request.params.focus?.node_id === nodeId && request.params.focus.agent_id === 'main__u-owner' && response.result?.nodes.length === 500);
+      assert.ok(neighborhood);
+      assert.equal(neighborhood.response.result.edges.length, 4096);
+      await expectGraphPixel();
+      await record('nebula_paired_neighborhood', neighborhood);
+    }
+    return;
+  }
+  const density = page.getByRole('slider', { name: 'Link density' });
+  await density.waitFor({ timeout: 5000 });
+  assert.equal(await density.getAttribute('aria-valuemin'), '0');
+  assert.equal(await density.getAttribute('aria-valuemax'), '10');
+  const queriesBeforeDensity = graphRequests.filter(({ method }) => method === 'graph.query').length;
+  await density.press('Home');
+  assert.equal(await density.getAttribute('aria-valuenow'), '0');
+  await density.press('End');
+  assert.equal(await density.getAttribute('aria-valuenow'), '10');
+  for (let step = 0; step < 5; step += 1) await density.press('ArrowLeft');
+  assert.equal(await density.getAttribute('aria-valuenow'), '5');
+  assert.equal(graphRequests.filter(({ method }) => method === 'graph.query').length, queriesBeforeDensity);
+  const galaxyRow = await page.getByRole('button', { name: 'Galaxy', exact: true }).boundingBox();
+  const vaultRow = await page.getByRole('button', { name: 'Browse notes', exact: true }).boundingBox();
+  assert.ok(galaxyRow && vaultRow && vaultRow.y >= galaxyRow.y + galaxyRow.height,
+    'Galaxy and Vault are stacked navigation rows');
+  const agentSelector = page.getByRole('button', { name: /^Choose Agent:/ });
+  await agentSelector.click();
+  assert.equal(await agentSelector.getAttribute('aria-expanded'), 'true');
+  const activeAgent = await agentSelector.getAttribute('aria-label');
+  const currentAgent = page.getByRole('button', { name: activeAgent.slice('Choose Agent: '.length), exact: true });
+  assert.ok(['true', '1'].includes(await currentAgent.getAttribute('aria-pressed') ?? await currentAgent.getAttribute('aria-selected')));
+  await agentSelector.click();
+  assert.equal(await agentSelector.getAttribute('aria-expanded'), 'false');
+  await page.getByRole('button', { name: 'Memory settings', exact: true }).waitFor();
+  step('nebula_sidebar_layout', { density: [0, 10], stacked: true, agentDisclosure: true });
   await expectGraphPixel();
   const readyMs = Math.round(performance.now() - readyStarted);
   if (refreshes) step('nebula_fixture_indexing', { refreshes });
@@ -264,6 +319,29 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     await page.getByText('Reset view', { exact: true }).click();
     await waitForGraphPaint();
     step('nebula_orbit_shift_pan_and_wheel');
+
+    const bounds = await canvas.boundingBox();
+    assert.ok(bounds && bounds.width > 200 && bounds.height > 150, 'pinch needs a visible graph');
+    const x = Math.round(bounds.x + bounds.width / 2);
+    const y = Math.round(bounds.y + bounds.height / 2);
+    const fingers = (distance) => [{ x: x - distance, y, id: 0 }, { x: x + distance, y, id: 1 }];
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(24) });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(40) });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(80) });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await waitForGraphPaint();
+      assert.ok(await snapshot() !== fitted, 'a two-finger pinch must repaint the graph');
+      assert.equal(reads(), readsBeforeDrag, 'releasing a pinch must not open a note');
+    } finally {
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      await cdp.detach();
+    }
+    await page.getByText('Reset view', { exact: true }).click();
+    await waitForGraphPaint();
+    step('nebula_touch_pinch');
   }
   await page.getByLabel('Zoom in').click();
   await waitForGraphPaint();
@@ -295,6 +373,18 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   // The inspector can resize the canvas. Pick inside it so edges stay visible.
   const interiorPoint = await graphPixel(canvas, [0x93, 0xc5, 0xfd], 0.2);
   assert.ok(interiorPoint, 'the zoomed canvas must contain an interior node');
+  await page.mouse.move(0, 0);
+  await canvas.evaluate((element) => {
+    const context = element.getContext('2d');
+    const fillText = context.fillText;
+    context.fillText = function (text, ...args) {
+      element.dataset.nebulaHoverLabel = text;
+      this.fillText = fillText;
+      return fillText.call(this, text, ...args);
+    };
+  });
+  await page.mouse.move(interiorPoint.x, interiorPoint.y);
+  await page.waitForFunction(() => Boolean(document.querySelector('canvas[data-nebula-hover-label]')));
   await page.mouse.click(interiorPoint.x, interiorPoint.y);
   await page.waitForFunction(() => {
     const canvas = document.querySelector('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
@@ -311,10 +401,65 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   assert.ok(graph.response.result.nodes.some((node) => node.id === picked.request.params.node_id));
   step('nebula_zoomed_canvas_pick', { readyMs, address: picked.request.params });
 
+  const graphViewport = page.getByLabel('Graph viewport', { exact: true });
+  await graphViewport.press('Shift+Digit1');
+  await waitForGraphPaint();
+  await graphViewport.press('Shift+Digit2');
+  await waitForGraphPaint();
+  const focusedStar = await graphPixel(canvas, [0xfb, 0xbf, 0x24]);
+  const canvasBounds = await canvas.boundingBox();
+  assert.ok(focusedStar && Math.hypot(focusedStar.x - canvasBounds.x - canvasBounds.width / 2,
+    focusedStar.y - canvasBounds.y - canvasBounds.height / 2) < 8, 'Shift+2 should center the selected star');
+  const noteDetails = page.getByLabel('Note details', { exact: true });
+  assert.equal(await noteDetails.getByText('category: reference', { exact: false }).count(), 0,
+    'note metadata should render through the category and tags, outside the Markdown body');
+  await page.getByRole('button', { name: 'Fit graph', exact: true }).click({ trial: true });
+  await page.getByRole('button', { name: 'Focus note', exact: true }).click({ trial: true });
+  for (const width of [800, 720, 600, 599]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.getByRole('button', { name: 'Back to notes', exact: true }).waitFor();
+    await canvas.waitFor({ state: 'hidden' });
+    await noteDetails.waitFor();
+  }
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await page.getByRole('button', { name: 'Close note', exact: true }).waitFor();
+  await canvas.waitFor();
+  await graphViewport.press('Escape');
+  await noteDetails.waitFor({ state: 'hidden' });
+  await page.getByText('Recently viewed', { exact: true }).waitFor();
+  await page.getByRole('button', { name: picked.response.result.node.name, exact: true }).click();
+  await noteDetails.waitFor();
+  await page.getByText('Loading note…', { exact: true }).waitFor({ state: 'hidden' });
+  await waitForGraphPaint();
+  const detailReads = graphRequests.filter(({ method }) => method === 'graph.node_detail').length;
+  const blank = await canvas.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const context = element.getContext('2d');
+    const background = [8, 8, 24, 255];
+    for (const xFraction of [0.1, 0.2, 0.3]) {
+      for (const yFraction of [0.35, 0.45, 0.55, 0.65]) {
+        const x = Math.round(bounds.width * xFraction);
+        const y = Math.round(bounds.height * yFraction);
+        const pixelX = Math.round(x * element.width / bounds.width);
+        const pixelY = Math.round(y * element.height / bounds.height);
+        const { data } = context.getImageData(pixelX - 8, pixelY - 8, 17, 17);
+        if (data.every((channel, index) => channel === background[index % 4])) return { x, y };
+      }
+    }
+    return null;
+  });
+  assert.ok(blank, 'the graph should have a visible blank area to click');
+  await canvas.click({ position: blank });
+  await noteDetails.waitFor({ state: 'hidden' });
+  assert.equal(graphRequests.filter(({ method }) => method === 'graph.node_detail').length, detailReads);
+  step('nebula_hover_and_shortcuts', { detailPageWidths: [800, 720, 600, 599], blankClick: true });
+
   const input = page.getByPlaceholder('Search notes');
   const search = page.getByText('Search', { exact: true });
   const searchCount = () => graphRequests.filter(({ method }) => method === 'graph.search').length;
   const initialSearchCount = searchCount();
+  await input.press('0');
+  assert.equal(await input.inputValue(), '0', 'search input must receive 0 before canvas shortcuts');
   await input.fill('nebula-000');
   assert.equal(searchCount(), initialSearchCount, 'typing should not send a graph search');
   await search.click();
@@ -323,6 +468,11 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   const orgNote = results.filter({ hasText: 'main · reference' });
   await orgNote.waitFor();
   const hits = frames.find(({ request }) => request.method === 'graph.search');
+  const firstMatch = hits.response.result.results.find(({ id, agent_id }) => id && agent_id);
+  await page.getByLabel('Note details', { exact: true }).waitFor();
+  await page.getByText('Loading note…', { exact: true }).waitFor({ state: 'hidden' });
+  assert.ok(frames.some(({ request }) => request.method === 'graph.node_detail' &&
+    request.params.node_id === firstMatch.id && request.params.agent_id === firstMatch.agent_id));
   const exactMatches = hits?.response.result.results.filter((note) => note.id === 'reference/nebula-000');
   assert.deepEqual(exactMatches?.map((note) => note.agent_id).sort(), ['main', 'main__u-owner']);
   assert.equal(searchCount() - initialSearchCount, 1);
@@ -331,9 +481,8 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   await ownNote.click();
   await page.getByText('Personal note fixture only.', { exact: false }).first().waitFor();
   assert.equal(await page.getByText('Foreign twin.', { exact: false }).count(), 0);
-  const detail = frames.find(({ request, response }) => request.method === 'graph.node_detail'
-    && request.params.node_id === 'reference/nebula-000' && response.result);
-  assert.equal(detail?.request.params.agent_id, 'main__u-owner');
+  const detail = frames.find(({ request, response }) => request.method === 'graph.node_detail' &&
+    request.params.node_id === 'reference/nebula-000' && request.params.agent_id === 'main__u-owner' && response.result);
   assert.equal(detail?.response.result.node.agent_id, 'main__u-owner');
   const provenance = () => vaultFrames.filter(({ request }) => request.method === 'memory.trace');
   const viewport = page.viewportSize();
@@ -341,13 +490,13 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     assert.equal(provenance().length, 0);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByText('Show sources', { exact: true }).click();
-    await page.getByText('reference/nebula-001', { exact: true }).waitFor();
-    await page.getByText('reference/nebula-000 · Available', { exact: true }).waitFor();
+    await noteDetails.getByText('reference/nebula-000 · Available', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
   }
   await orgNote.click();
   await page.getByText('Organization twin.', { exact: false }).waitFor();
-  await page.getByText('Not in the current graph').waitFor();
+  assert.ok(frames.some(({ request }) => request.method === 'graph.query' &&
+    request.params.focus?.agent_id === 'main' && request.params.focus.node_id === 'reference/nebula-000'));
   const orgDetail = frames.find(({ request, response }) => request.method === 'graph.node_detail'
     && request.params.node_id === 'reference/nebula-000' && request.params.agent_id === 'main' && response.result);
   assert.equal(orgDetail?.response.result.node.agent_id, 'main');
@@ -443,13 +592,16 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   if (fixture.nebula === 'dense') {
     await ownNote.click();
     await page.getByText('Personal note fixture only.', { exact: false }).first().waitFor();
+    const backToOverview = page.getByText('Back to overview', { exact: true });
+    if (await backToOverview.isVisible()) await backToOverview.click();
     const focusStarted = performance.now();
     await page.getByText('Show neighborhood', { exact: true }).click();
     await page.getByText(/^500 notes in this neighborhood/).waitFor();
     await expectGraphPixel();
     const focusReadyMs = Math.round(performance.now() - focusStarted);
-    const focus = frames.find(({ request, response }) => request.method === 'graph.query'
-      && request.params.focus?.node_id === 'reference/nebula-000' && response.result);
+    const focus = frames.findLast(({ request, response }) => request.method === 'graph.query'
+      && request.params.focus?.agent_id === 'main__u-owner'
+      && request.params.focus.node_id === 'reference/nebula-000' && response.result);
     assert.equal(focus?.response.result.nodes.length, 500);
     assert.equal(focus.response.result.truncated, true);
     assert.equal(focus.response.result.edges.filter((edge) => edge.from === 'reference/nebula-000').length, 499);
@@ -462,7 +614,6 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
 
   await input.fill('nebula-oversize');
   await search.click();
-  await page.getByRole('button').filter({ hasText: 'nebula-oversize' }).click();
   await page.getByText('response exceeds Web v1 limits', { exact: false }).waitFor();
   const oversized = frames.filter(({ request }) => request.method === 'graph.node_detail' && request.params.node_id.includes('oversize'));
   assert.equal(oversized.length, 1);
@@ -504,6 +655,8 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     await page.screenshot({ path: shot('memory-vault-narrow') });
     step('memory_vault_pagination', { total, pages: pages.length, narrowWidth: 390 });
     await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
+    await page.getByText(`31–60 of ${total}`, { exact: true }).waitFor();
+    assert.equal(vaultFrames.filter(({ request }) => request.method === 'memory.listFacts').length, pages.length);
     const selectItems = page.getByText('Select items', { exact: true });
     if (await selectItems.isVisible()) {
       await selectItems.click();
@@ -526,7 +679,7 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     await waitForGraphPaint();
     await input.fill('nebula-098');
     await search.click();
-    await page.getByRole('button').filter({ hasText: 'nebula-098' }).click();
+    await page.getByLabel('Note details', { exact: true }).getByText('nebula-098', { exact: true }).first().waitFor();
     await page.getByText('Edit Markdown', { exact: true }).click();
     const markdown = page.getByLabel('Note Markdown');
     await markdown.fill(`${await markdown.inputValue()}\n\nNebula QA updated this note.\n`);
@@ -548,7 +701,8 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     await page.getByText('nebula-qa-renamed', { exact: true }).first().waitFor();
     await page.getByText('Delete', { exact: true }).click();
     await page.getByText('Confirm delete', { exact: true }).click();
-    await page.getByText('nebula-qa-renamed', { exact: true }).waitFor({ state: 'hidden' });
+    await noteDetails.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: /^nebula-qa-renamed main__u-owner/ }).waitFor({ state: 'hidden' });
     const writes = frames.filter(({ request }) => request.method === 'graph.mutate_note');
     if (fixture.nebula_conflict_file) {
       const rejected = writes.shift();
