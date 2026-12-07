@@ -536,13 +536,26 @@ pub async fn handle_test(
         Err(e) => return e,
     };
 
-    // Resolve the provider config to test
-    let provider_config = if let Some(mut cfg) = params.config {
-        // If inline config has no api_key, try resolving from vault
-        if cfg.api_key.is_none() || cfg.api_key.as_deref() == Some("") {
-            cfg.api_key = resolve_api_key(&cfg.id, &vault);
+    let provider_config = if let Some(mut draft) = params.config {
+        if draft
+            .api_key
+            .as_deref()
+            .is_none_or(|key| key.trim().is_empty())
+        {
+            draft.api_key = None;
+            let saved = config.read().await;
+            let draft_origin = url::Url::parse(&draft.api_base)
+                .ok()
+                .map(|url| url.origin());
+            if saved.memory.embedding.providers.iter().any(|provider| {
+                provider.id == draft.id
+                    && url::Url::parse(&provider.api_base)
+                        .is_ok_and(|url| Some(url.origin()) == draft_origin)
+            }) {
+                draft.api_key = resolve_api_key(&draft.id, &vault);
+            }
         }
-        cfg
+        draft
     } else if let Some(id) = params.id {
         let cfg = config.read().await;
         match cfg.memory.embedding.providers.iter().find(|p| p.id == id) {
@@ -589,17 +602,29 @@ pub async fn handle_test(
             // record must not mark the persisted record as verified.
             {
                 let mut cfg = config.write().await;
-                if let Some(p) = cfg.memory.embedding.providers.iter_mut().find(|p| {
-                    p.id == provider_config.id
+                if let Some(index) = cfg.memory.embedding.providers.iter().position(|p| {
+                    !p.verified
+                        && p.id == provider_config.id
+                        && p.name == provider_config.name
+                        && p.enabled == provider_config.enabled
                         && p.api_base == provider_config.api_base
                         && p.models == provider_config.models
                         && p.dimensions == provider_config.dimensions
                         && p.preset == provider_config.preset
+                        && p.batch_size == provider_config.batch_size
+                        && p.timeout_ms == provider_config.timeout_ms
+                        && p.max_input_chars == provider_config.max_input_chars
                         && resolve_api_key(&p.id, &vault) == provider_config.api_key
                 }) {
-                    p.verified = true;
-                    if let Err(e) = cfg.save_incremental(&["memory"]) {
-                        tracing::error!(error = %e, "Failed to save config after embedding test");
+                    cfg.memory.embedding.providers[index].verified = true;
+                    if let Err(error) = save_config(&cfg) {
+                        cfg.memory.embedding.providers[index].verified = false;
+                        tracing::error!(%error, "Failed to save config after embedding test");
+                        return JsonRpcResponse::error(
+                            request.id,
+                            INTERNAL_ERROR,
+                            "Could not persist embedding provider verification",
+                        );
                     }
                 }
             }
@@ -615,13 +640,23 @@ pub async fn handle_test(
                 }),
             )
         }
-        Err(e) => JsonRpcResponse::success(
-            request.id,
-            serde_json::json!({
-                "success": false,
-                "message": format!("Connection test failed: {}", e),
-            }),
-        ),
+        Err(error) => {
+            let mut detail = error.to_string();
+            if let Some(key) = provider_config
+                .api_key
+                .as_deref()
+                .filter(|key| !key.is_empty())
+            {
+                detail = detail.replace(key, "[redacted]");
+            }
+            JsonRpcResponse::success(
+                request.id,
+                serde_json::json!({
+                    "success": false,
+                    "message": format!("Connection test failed: {detail}"),
+                }),
+            )
+        }
     }
 }
 /// Return preset embedding provider configurations.
@@ -785,8 +820,17 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]
             })))
-            .expect(1)
+            .expect(3)
             .mount(&endpoint)
+            .await;
+        let other_endpoint = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/embeddings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]
+            })))
+            .expect(1)
+            .mount(&other_endpoint)
             .await;
         vault
             .store_secret(&vault_key("siliconflow"), "embedding-fixture")
@@ -797,16 +841,40 @@ mod tests {
         provider.api_base = endpoint.uri();
         provider.dimensions = 3;
         assert!(provider.api_key.is_none());
+        let mut draft = provider.clone();
         let config = Arc::new(RwLock::new(config));
-        let request = JsonRpcRequest::with_id(
-            "embedding_providers.test",
-            Some(json!({ "id": "siliconflow" })),
-            json!(1),
-        );
-        let response = handle_test(request, Arc::clone(&config), vault).await;
+        let run = |params| {
+            handle_test(
+                JsonRpcRequest::with_id("embedding_providers.test", Some(params), json!(1)),
+                config.clone(),
+                vault.clone(),
+            )
+        };
+
+        draft.models = vec!["another-model".to_string()];
+        let same_origin = run(json!({"config": draft})).await;
+        assert_eq!(same_origin.result.unwrap()["success"], true);
+        assert!(!config.read().await.memory.embedding.providers[0].verified);
+
+        draft.api_base = other_endpoint.uri();
+        let other_origin = run(json!({"config": draft})).await;
+        assert_eq!(other_origin.result.unwrap()["success"], true);
+        let requests = other_endpoint.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].headers.contains_key("authorization"));
+        assert!(!config.read().await.memory.embedding.providers[0].verified);
+
+        let config_path = home.path().join("config.toml");
+        std::fs::create_dir(&config_path).unwrap();
+        let save_failure = run(json!({"id": "siliconflow"})).await;
+        assert!(save_failure.is_error());
+        assert!(!config.read().await.memory.embedding.providers[0].verified);
+        std::fs::remove_dir(&config_path).unwrap();
+
+        let response = run(json!({"id": "siliconflow"})).await;
         assert_eq!(response.result.unwrap()["success"], true);
         assert!(config.read().await.memory.embedding.providers[0].verified);
-        let saved = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
+        let saved = std::fs::read_to_string(config_path).unwrap();
         assert!(saved.contains("verified = true"));
         assert!(!saved.contains("embedding-fixture"));
     }
