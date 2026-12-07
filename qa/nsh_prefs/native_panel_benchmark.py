@@ -65,6 +65,7 @@ def main():
         parser.add_argument(f'--{key}', required=True, type=lambda p: Path(p).resolve())
     parser.add_argument("--session-count", required=True, type=int, choices=(100, 1000))
     parser.add_argument("--samples", type=int, default=30)
+    parser.add_argument('--cold-only', action='store_true', help='Measure process launch through a visible session row')
     args = parser.parse_args()
     if args.samples < 1:
         parser.error('--samples must be positive')
@@ -91,11 +92,35 @@ def main():
                 print(json.dumps({'host': 'macOS native', 'count': args.session_count, 'fixture': digest,
                                   'shell_sha256': s2.sha256(args.shell), 'core_sha256': s2.sha256(args.server)}), flush=True)
                 gateway.start('benchmark.sock')
-                desktop.run('native-benchmark', {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}, 0,
-                            lambda pid: verify(args, desktop, pid))
+                shell_env = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
+                if args.cold_only:
+                    for sample in range(1, args.samples + 1):
+                        started = time.perf_counter()
+                        elapsed = None
+
+                        def measure(pid):
+                            nonlocal elapsed
+                            deadline = time.monotonic() + 15
+                            while time.monotonic() < deadline:
+                                if any(label.startswith('Open chat ') for label in labels(args.ax, pid)):
+                                    elapsed = (time.perf_counter() - started) * 1000
+                                    return
+                                time.sleep(.03)
+                            raise RuntimeError('No conversation row after native startup')
+
+                        error = None
+
+                        try:
+                            desktop.run(f'startup-{sample}', shell_env, 0, measure, capture_screen=False)
+                        except RuntimeError as failure:
+                            error = str(failure)
+                        print(json.dumps({'operation': 'process-to-chat', 'sample': sample, 'warmup': False,
+                                          'milliseconds': elapsed, 'error': error}), flush=True)
+                else:
+                    desktop.run('native-benchmark', shell_env, 0, lambda pid: verify(args, desktop, pid))
             finally:
                 gateway.stop()
-    receipt = {'ok': True, 'host': 'macOS native', 'samples': args.samples, 'warmups': 5,
+    receipt = {'ok': True, 'host': 'macOS native', 'samples': args.samples, 'warmups': 0 if args.cold_only else 5,
                'count': args.session_count, 'fixture': digest, 'viewport': [1100, 760],
                'core_sha256': s2.sha256(args.server), 'shell_sha256': s2.sha256(args.shell)}
     (args.out / 'report.json').write_text(json.dumps(receipt, indent=2) + '\n')

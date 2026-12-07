@@ -7,7 +7,7 @@ Use `windows-settings.py --policy-security` for the paired Policies and Security
 For Panel latency, run each revision with the same pinned Core binary and run Chrome and Windows serially. The drivers use isolated profiles and seed identical directories of 100 or 1,000 conversations. Redirect stdout to a separate log per revision and fixture. / Panel 延迟测试使用同一个固定的 Core 二进制，Chrome 与 Windows 串行运行。驱动使用隔离资料目录，并写入相同的 100 或 1,000 条会话。按版本和夹具分别保留标准输出日志。[Panel 恢复验收 / Panel restoration verification](../../docs/superpowers/runs/2026-12-05-nsh-panel-ui-restoration-verification.md)
 
 - Chrome Web uses `windows-settings.py --web-benchmark --web <packaged-panel-directory> --node-modules <playwright-node-modules> --server <core-exe> --out <output>` with `--session-count 100` and `--session-count 1000` in separate invocations. Set `ALEPH_BROWSER_LIVE_CHROME_PATH` to the chosen Chrome executable. / Chrome 两次分别传入会话规模，并通过该环境变量固定 Chrome 二进制。
-- macOS 使用 `native_panel_benchmark.py --server <core-exe> --shell <shell-exe> --web <packaged-panel-directory> --winlist <winlist> --ax <prefs-ax> --session-count 100 --out <output>`。基线和候选分别运行 100、1,000 条会话，使用同一个 Core 和同一份 Web 夹具路径。测量开始于无障碍驱动发起操作，结束于匹配的会话行可见。默认每次 5 次预热、30 个样本。将标准输出保存到日志。 / Run both 100 and 1,000 conversations for each macOS shell with the same Core and Web fixture path. The timing starts when the accessibility driver initiates the action and ends when the matching conversation rows are visible. Each invocation defaults to five warmups and 30 samples. Save stdout to retain the samples.
+- macOS 使用 `native_panel_benchmark.py --server <core-exe> --shell <shell-exe> --web <packaged-panel-directory> --winlist <winlist> --ax <prefs-ax> --session-count 100 --out <output>`。基线和候选分别运行 100、1,000 条会话，使用同一个 Core 和同一份 Web 夹具路径。测量开始于无障碍驱动发起操作，结束于匹配的会话行可见。默认每次 5 次预热、30 个样本。加 `--cold-only --samples 10` 测新进程启动至首条会话可见。将标准输出保存到日志。 / Run both fixture sizes for each shell with the same Core and Web fixture path. Warm timing starts when the accessibility driver initiates the action and ends when matching rows are visible. The default is five warmups and 30 samples. Use `--cold-only --samples 10` to measure launch of a fresh shell process through the first visible conversation row. Save stdout to retain the samples.
 - Windows uses `uv run --no-project --python 3.14 --with pywinauto==0.6.9 --with pillow python qa/nsh_prefs/desktop-panel-benchmark.py --shell <shell-exe> --server <core-exe> --out <output>`. The default covers both fixture sizes and all three metrics. `--warm-only` measures filtering and tab switching. `--cold-only` measures fresh-process startup. / Windows 默认覆盖两种规模和三项指标。`--warm-only` 测过滤和页签切换，`--cold-only` 测新进程启动。
 
 Real-device check of the two-column TSX Panel and its personal preferences
@@ -54,6 +54,18 @@ Recording (window captures) permission. Do not touch the keyboard or mouse
 while it runs.
 
 运行它的终端需要“辅助功能”（按键、点击）与“屏幕录制”（窗口截图）权限；运行期间不要操作键鼠。
+
+Use `settings_routes.py --web-only` with the same binaries and browser path for the responsive Settings replay. It checks all 25 Settings routes at 390, 768, 1,024, and 1,440 px, then captures light, dark, and Glass in English and Chinese at the maximum text size. See `web-routes.json` and the `web-appearance-*.png` screenshots. / 响应式设置回放使用相同的二进制和浏览器路径，运行 `settings_routes.py --web-only`。它在 390、768、1,024 和 1,440 px 分别遍历 25 条设置路由，再检查中英文浅色、深色及 Glass 的最大字号并截图。结果见 `web-routes.json` 和 `web-appearance-*.png`。
+
+## Native project room replay / 项目房间原生回放
+
+Use the same compiled helpers to open the project room within Projects, send a fixture message through Core, and check that reopening restores the reply along with an unsent draft. The driver records screenshots and `report.json`. / 使用同一组已编译的辅助程序，在 Projects 中打开项目房间，由 Core 发送测试消息，重开后校验已保存回复和未发送草稿。脚本保存截图和 `report.json`。
+
+```sh
+python3 qa/nsh_prefs/project_room.py --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell \
+  --web "interfaces/panel/out-web/Aleph Panel" --winlist /tmp/winlist --ax /tmp/prefs-ax \
+  --out /tmp/project-room-run
+```
 
 ## Native Teams board replay / Teams 看板原生回放
 

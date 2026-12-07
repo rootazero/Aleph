@@ -35,7 +35,7 @@ def main():
         aleph.mkdir()
         write_config(aleph, port, args.panel_web, reverse_proxy=not args.tls)
         config = aleph / 'config.toml'
-        text = config.read_text(encoding='utf-8').replace('[gateway]\n', '[gateway]\npanel_web_root = true\n')
+        text = config.read_text(encoding='utf-8')
         if not args.tls:
             text = text.replace('[gateway.trusted_proxy]\nenabled = true', '[gateway.trusted_proxy]\nenabled = false')
         config.write_text(text, encoding='utf-8')

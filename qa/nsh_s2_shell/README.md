@@ -132,6 +132,8 @@ Add `--web-only --agent-files` to browse a synthetic persona file, or use `--age
 
 加 `--web-only --agent-files` 浏览合成的 persona 文件。使用 `--agent-file-edit` 保存后，驱动验证 `agents.files` 请求、Core 回读和隔离 Gateway 的 UTF-8 文件内容。两条路径都使用 390 像素视口。`--preview-bookmarks` 与 `--agent-files` 一起使用时，验证旧路径重定向、编码后的 ID、未知页签、无效 ID，以及通过旧详情地址打开文件。
 
+`--agent-catalog --skills-provider <binary>` 检查 Agent 的频道和团队范围，以及 Skills 从休眠到刷新、保存和回读的流程。从源码运行时，先用 `cargo build --locked -p aleph-skills-provider` 构建夹具要暂存的伴随程序。 / This replay checks scoped channels and teams, refreshes the dormant Skills provider, and saves and reads back an Agent skill choice. For a source build, build the companion with `cargo build --locked -p aleph-skills-provider` so the fixture can stage it.
+
 ## Task observation / 任务观察
 
 Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. It filters by task title and checks Core readback and persisted status after Start and Complete. At 1,600 px it drags the task between columns, verifies that cancelling a completion sends zero writes, and reads the confirmed result from Core. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。脚本另在 1,600 px 跨列拖动，检查取消完成时没有写请求，并从 Core 回读确认后的状态。

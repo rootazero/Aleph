@@ -302,6 +302,40 @@ async function measureLanguageSaves(page, readCalls) {
   return receipts;
 }
 
+async function verifyResponsiveAppearance(page, out) {
+  const receipts = [];
+  const themes = [['light', 'Light', '浅色'], ['dark', 'Dark', '深色'], ['glass', 'Glass', '玻璃']];
+  for (const width of [1440, 1024, 768, 390]) {
+    await page.setViewportSize({ width, height: 780 });
+    for (const language of ['en', 'zh']) {
+      await route(page, '#/settings/general');
+      const choice = language === 'en' ? /^(English|英语)$/ : /^(Chinese|简体中文)$/;
+      const selected = text(page, language === 'en' ? 'English ✓' : '简体中文 ✓');
+      const languageButton = page.getByRole('button', { name: choice });
+      await wait(languageButton);
+      if (!await selected.isVisible()) await languageButton.click();
+      await wait(selected);
+      await route(page, '#/settings/appearance');
+      const largest = text(page, language === 'en' ? 'Largest ✓' : '特大 ✓');
+      const sizeButton = page.getByLabel(/^(Text size largest|文字大小 特大)$/);
+      await wait(sizeButton);
+      if (!await largest.isVisible()) await sizeButton.click();
+      await wait(largest);
+      await page.waitForFunction(() => Math.abs(parseFloat(document.documentElement.style.fontSize) - 22.4) < 0.01);
+      const fontSize = await page.evaluate(() => parseFloat(document.documentElement.style.fontSize));
+      for (const [mode, english, chinese] of themes) {
+        const label = language === 'en' ? `Mode ${mode}` : `模式 ${chinese}`;
+        const active = text(page, `${language === 'en' ? english : chinese} ✓`);
+        if (!await active.isVisible()) await page.getByLabel(label, { exact: true }).click();
+        await wait(active);
+        receipts.push({ width, language, mode, fontSize });
+        await page.screenshot({ path: path.join(out, `web-appearance-${width}-${language}-${mode}.png`) });
+      }
+    }
+  }
+  return receipts;
+}
+
 async function measureModels(page, fixture, readCalls, report) {
   report.saves = [];
   const reset = async () => {
@@ -437,6 +471,7 @@ async function run(filename) {
         await page.screenshot({ path: path.join(fixture.out, `web-settings-${width}.png`) });
         report.responsiveRoutes[width] = await verifyRoutes();
       }
+      report.responsiveAppearance = await verifyResponsiveAppearance(page, fixture.out);
     }
     console.log(`PASS Web ${report.warm.length} warm cycles, ${report.routes.length} desktop routes, and ${report.compactRoutes.length} compact routes`);
   } finally {
