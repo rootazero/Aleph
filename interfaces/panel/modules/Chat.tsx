@@ -1028,8 +1028,8 @@ export function Chat(props: {
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
   const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
   const canSend = () => canSubmit() && !hasQueuedWork();
-  const canForceInsert = () => canQueue() && !!activeRun() &&
-    (!!draft().trim() || queuedFollowUps().some((entry) => entry.owned));
+  const hasFollowUpDraft = () => !!draft().trim() || attachments.files().length > 0;
+  const canForceInsert = () => canQueue() && (hasFollowUpDraft() || queuedFollowUps().some((entry) => entry.owned));
 
   let draftRevision = 0;
   effect(() => { draft(); ++draftRevision; });
@@ -1064,10 +1064,10 @@ export function Chat(props: {
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode): Promise<CanvasSendResult> => {
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
-    if (queueMode === "force_insert" && (!interruptRun || !canForceInsert())) return "refused";
+    if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
-    if (!text && queueMode !== "force_insert") return "refused";
     const submittedFiles = [...attachments.files()];
+    if (!text && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
       notice.set(ATTACHMENT_LIMIT_ERROR);
       return "refused";
@@ -1461,16 +1461,14 @@ export function Chat(props: {
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </Button>;
   const submitFollowUp = () => <If when={queueControls() && hasQueuedWork()}>
-    <Button disabled={!canSubmit() || !draft().trim()} onPress={() => void send()}
+    <Button disabled={!canSubmit() || !hasFollowUpDraft()} onPress={() => void send()}
       accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"} class={composerToolbarIconClass()}>
       <WorkbenchIcon name="queue" color="foreground" />
     </Button>
-    <If when={activeRun()}>
-      <Button disabled={!canForceInsert()} onPress={() => void forceInsert()}
-        accessibilityLabel={chinese() ? "强制插入" : "Force insert"} class={composerToolbarIconClass()}>
-        <WorkbenchIcon name="forceInsert" color="foreground" />
-      </Button>
-    </If>
+    <Button disabled={!canForceInsert()} onPress={() => void forceInsert()}
+      accessibilityLabel={chinese() ? "强制插入" : "Force insert"} class={composerToolbarIconClass()}>
+      <WorkbenchIcon name="forceInsert" color="foreground" />
+    </Button>
   </If>;
   const sendButton = () => <If when={activeRun()} else={
     <If when={!hasQueuedWork()}>
@@ -1848,8 +1846,10 @@ export function Chat(props: {
             <Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">
               {() => chinese() ? `待发送 ${queuedFollowUps().length} 条` : `Queued follow-ups (${queuedFollowUps().length})`}
             </Text>
-            <Each of={queuedFollowUps().filter((entry) => !!entry.message)} key={(entry) => entry.run_id}>
-              {(entry) => <Text class="line-clamp-1 text-sm text-foreground">{entry().message}</Text>}
+            <Each of={queuedFollowUps().filter((entry) => entry.message || entry.owned)} key={(entry) => entry.run_id}>
+              {(entry) => <Text class="line-clamp-1 text-sm text-foreground">
+                {entry().message || (chinese() ? "仅附件" : "Attachments only")}
+              </Text>}
             </Each>
           </Scroll>
         </If>

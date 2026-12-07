@@ -673,10 +673,13 @@ mod tests {
         assert!(!command.is_cancelled());
         assert!(force.input.is_empty());
         drop(command);
-        assert!(engine
+        let file_only = engine
             .register_panel_draft(&mut force, "alice".into(), 3, ForceInsert, None)
             .await
-            .is_err());
+            .unwrap();
+        assert!(force.input.is_empty());
+        assert_eq!(force.attachments[0].id, "current.txt");
+        drop(file_only);
 
         let mut first = draft(&session, "first", "alice", "first body");
         first.attachments = (0..10).map(|i| attachment(&i.to_string())).collect();
