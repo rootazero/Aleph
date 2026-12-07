@@ -1,4 +1,4 @@
-import { openUrl, signal, Text, View } from "nsh";
+import { cleanup, openUrl, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import { AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
 import { GenerationRange } from "./GenerationSettingsControls";
@@ -30,6 +30,11 @@ type Voice = { id: string; name: string };
 type Label = readonly [string, string];
 type Page = { kind: "empty" } | { kind: "picker" } | { kind: "preset"; preset: Preset } |
   { kind: "custom" } | { kind: "existing"; name: string } | { kind: "media" };
+type ProviderPage = Extract<Page, { kind: "custom" | "existing" | "preset" }>;
+type RecoveredDraft =
+  | { page: ProviderPage; modality: Modality; initial: Draft; draft: Draft; acknowledged: boolean }
+  | { page: { kind: "media" }; modality: Modality; initial: MediaDraft; draft: MediaDraft };
+export type GenerationDraftRecovery = { current: RecoveredDraft | null };
 
 const speechFormats = [{ value: "mp3", title: "MP3" }, { value: "opus", title: "Opus" },
   { value: "aac", title: "AAC" }, { value: "flac", title: "FLAC" }];
@@ -64,8 +69,16 @@ function fields(row?: Provider, preset?: Preset): Draft {
   };
 }
 
-export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
-  const sdk = props.sdk;
+function recoverEdits<T extends object>(persisted: T, initial: T, draft: T, excluded: ReadonlySet<string>) {
+  const changed = Object.entries(draft).filter(([name, value]) =>
+    !excluded.has(name) && value !== initial[name as keyof T]);
+  return { ...persisted, ...Object.fromEntries(changed) };
+}
+
+const recoveryExcludedFields = new Set(["row", "key"]);
+
+export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: PanelSdk; recovery: GenerationDraftRecovery }) {
+  const { sdk, recovery } = props;
   const t = ([en, zh]: Label) => props.chinese() ? zh : en;
   const modality = signal<Modality>("image");
   const rows = signal<Provider[] | null>(null);
@@ -85,6 +98,19 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   let acknowledgedDraft: Draft | null = null;
   let savedMedia: MediaDraft | null = null;
   const locked = () => pending() || !!discard();
+
+  cleanup(() => {
+    const current = page();
+    const provider = draft();
+    const changedMedia = media();
+    if ((current.kind === "custom" || current.kind === "existing" || current.kind === "preset") &&
+        original && provider && provider !== original) {
+      recovery.current = { page: current, modality: modality(), initial: original,
+        draft: { ...provider, key: "" }, acknowledged: acknowledgedDraft === provider };
+    } else if (current.kind === "media" && savedMedia && changedMedia && changedMedia !== savedMedia) {
+      recovery.current = { page: current, modality: modality(), initial: savedMedia, draft: changedMedia };
+    }
+  });
 
   async function run(action: () => Promise<void>) {
     if (locked() || !sdk.active()) return;
@@ -175,13 +201,46 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     }
   }
 
-  function applyDraft(next: Draft | null) {
+  async function loadPage() {
+    await refresh();
+    if (sdk.active()) await restoreDraft();
+  }
+
+  async function restoreDraft() {
+    const recovered = recovery.current;
+    if (!recovered) return;
+    if (!("acknowledged" in recovered)) {
+      await refreshMedia();
+      if (!sdk.active() || !savedMedia) return;
+      modality.set(recovered.modality);
+      page.set({ kind: "media" });
+      media.set(recoverEdits(savedMedia, recovered.initial, recovered.draft, recoveryExcludedFields));
+    } else {
+      const name = recovered.draft.name.trim();
+      const persisted = recovered.page.kind === "existing" || recovered.acknowledged;
+      const detail = persisted ? await sdk.invoke("generation_providers.get", { name }) as Provider : undefined;
+      if (!sdk.active()) return;
+      if (persisted && (detail?.name !== name || detail.generation_type !== recovered.modality)) {
+        throw new Error(t(["Could not reload the provider for the retained draft.", "无法重新读取保留草稿所属的服务商。"]));
+      }
+      modality.set(detail?.generation_type ?? recovered.modality);
+      page.set(detail ? { kind: "existing", name } : recovered.page);
+      const initial = detail ? fields(detail) : recovered.initial;
+      const restored = recoverEdits(initial, recovered.initial, recovered.draft, recoveryExcludedFields);
+      applyDraft(initial, restored);
+      if (recovered.acknowledged) acknowledgedDraft = restored;
+    }
+    recovery.current = null;
+    status.set(["Recovered unsaved generation settings.", "已恢复未保存的生成设置。"]);
+  }
+
+  function applyDraft(next: Draft | null, edited = next) {
     original = next;
     acknowledgedDraft = null;
-    draft.set(next);
+    draft.set(edited);
     clearVoices();
     deleting.set(false);
-    if (next) void loadVoices(next);
+    if (edited) void loadVoices(edited);
   }
 
   function navigate(action: () => void) {
@@ -425,7 +484,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       })}>
         <Text class="text-lg font-semibold">{t(["Generated media settings", "生成媒体设置"])}</Text>
       </Button>
-      <Button class={`${modelSettingsButton} self-start`} disabled={locked()} onPress={() => navigate(() => void run(refresh))}>
+      <Button class={`${modelSettingsButton} self-start`} disabled={locked()} onPress={() => navigate(() => void run(loadPage))}>
         <Text>{t(["Refresh generation settings", "刷新生成设置"])}</Text>
       </Button>
     </View>
@@ -490,7 +549,13 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
           <Text>{t(["Open signup page", "打开注册页面"])}</Text></Button></If>
       </View>}</If>
       {field(["Generation provider name", "生成服务商名称"], () => value().name, (name) => patch({ name }), () => !!value().row || !!selectedPreset())}
+      <If when={page().kind === "custom"}>
+        <Text class="text-xs text-muted-foreground">{t(["Use a name that is unique across all generation modalities.", "使用在所有生成模态中唯一的名称。"])}</Text>
+      </If>
       {field(["Generation provider type", "生成服务商类型"], () => value().type, (type) => patch({ type }), () => !!selectedPreset())}
+      <If when={page().kind === "custom" && modality() === "speech"}>
+        <Text class="text-xs text-muted-foreground">{t(["Use the type supported by your speech service, such as openai_tts or elevenlabs.", "使用语音服务支持的类型，例如 openai_tts 或 elevenlabs。"])}</Text>
+      </If>
       {field(["Generation API base URL", "生成 API 基础地址"], () => value().endpoint, (endpoint) => patch({ endpoint }))}
       <If when={page().kind === "custom"}>
         <Text class="text-xs text-muted-foreground">{t(["Enter the provider’s API base or a complete operation endpoint.", "输入服务商的 API 基础地址或完整操作端点。"])}</Text>
@@ -500,6 +565,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         <Text class="text-xs text-muted-foreground">{t(["Optional endpoint for editing existing images.", "可选，用于编辑已有图像的端点。"])}</Text>
       </If>
       {field(["Generation models", "生成模型"], () => value().models, (models) => patch({ models }))}
+      <Text class="text-xs text-muted-foreground">{t(["Separate model IDs with commas.", "用逗号分隔模型 ID。"])}</Text>
       <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} disabled={locked()}
         checked={value().automaticTimeout} onChange={({ checked }) => patch({ automaticTimeout: checked })}>
         <Text>{t(["Automatic generation timeout", "自动生成超时"])}</Text>
@@ -574,7 +640,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     </View>}</If>
   </View>;
 
-  void run(refresh);
+  void run(loadPage);
   return <View class="min-h-0 flex-1">
     <ModelSettingsLayout page="generation" chinese={props.chinese} wide={props.wide} detailOpen={() => page().kind !== "empty"} backDisabled={locked}
       backLabel={() => t(["Back to generation providers", "返回生成服务商"])}
