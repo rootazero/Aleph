@@ -1,7 +1,9 @@
 //! Shared ordinary JSON-RPC execution; transport control stays with the adapter.
 
 use aleph_protocol::desktop_capability::ACT as DESKTOP_ACT_METHOD;
-use aleph_protocol::memory_graph::{GraphMutateNoteParams, GRAPH_MUTATE_NOTE_METHOD};
+use aleph_protocol::memory_graph::{
+    GraphMutateNoteParams, PartialNoteMutation, GRAPH_MUTATE_NOTE_METHOD,
+};
 use aleph_protocol::panel_voice::{is_capture_control, VOICE_TURN_CANCEL_METHOD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -210,14 +212,32 @@ impl RpcExecutor {
             }
             AcquireResult::Proceed(slot) => {
                 let response = dispatch().await;
-                if let Ok(parsed) = serde_json::from_str::<JsonRpcResponse>(&response) {
-                    if parsed.is_success() {
+                if let Ok(mut parsed) = serde_json::from_str::<JsonRpcResponse>(&response) {
+                    if let Some(operation) = &plan.note_mutation {
+                        let applied_partial = parsed
+                            .error
+                            .as_ref()
+                            .filter(|error| error.code == INTERNAL_ERROR)
+                            .and_then(|error| error.data.as_ref())
+                            .and_then(|data| PartialNoteMutation::deserialize(data).ok())
+                            .is_some_and(|partial| {
+                                partial.reconciliation_required
+                                    && partial.address.agent_id == operation.partition
+                            });
+                        if parsed.is_success() || applied_partial {
+                            // A partial note mutation has already changed the file.
+                            // Preserve its structured outcome for same-key retries.
+                            parsed.id = None;
+                            if let Ok(receipt) = serde_json::to_value(parsed) {
+                                slot.complete(receipt);
+                            }
+                        }
+                    } else if parsed.is_success() {
                         if let Some(result) = parsed.result {
                             slot.complete(result);
                         }
                     }
                 }
-                // Any non-success drops the open slot rather than caching it.
                 return response;
             }
             AcquireResult::Cached(value) => {
@@ -259,7 +279,22 @@ impl RpcExecutor {
             ))
             .unwrap_or_default();
         }
-        serde_json::to_string(&JsonRpcResponse::success(req.id.clone(), value)).unwrap_or_default()
+        if plan.note_mutation.is_none() {
+            return serde_json::to_string(&JsonRpcResponse::success(req.id.clone(), value))
+                .unwrap_or_default();
+        }
+        match serde_json::from_value::<JsonRpcResponse>(value) {
+            Ok(mut receipt) => {
+                receipt.id = req.id.clone();
+                serde_json::to_string(&receipt).unwrap_or_default()
+            }
+            Err(_) => serde_json::to_string(&JsonRpcResponse::error(
+                req.id.clone(),
+                INTERNAL_ERROR,
+                "Invalid mutation receipt",
+            ))
+            .unwrap_or_default(),
+        }
     }
 }
 

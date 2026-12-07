@@ -1,8 +1,8 @@
-import { cleanup, Scroll, signal, Text, View, type InputRef, type KeyEvent } from "nsh";
+import { cleanup, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
 import { Button, Input } from "nsh/base";
 import { TerminalModel } from "aleph/panel";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
 import { RpcError, type PanelSdk } from "../shell/sdk";
-import { PANEL_CONTROL, PANEL_FIELD } from "../shell/panelLook";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type Tab = { session_id: string; title: string; closed: boolean };
@@ -27,8 +27,6 @@ const capturedKeys = [
 ];
 const defaultFontSize = 14;
 const cellSample = "0000000000000000";
-const screenBackground = "#161616";
-const screenForeground = "#e6e6e6";
 const ansi = ["#000000", "#cc3434", "#17a36b", "#c79c36", "#3977d7", "#a153ad", "#25a4a4", "#d4d4d4",
   "#737373", "#f45858", "#49cf92", "#f7cc65", "#749ffd", "#d488e2", "#60c9cb", "#ffffff"];
 
@@ -45,11 +43,11 @@ function color(value: Color | undefined, fallback: string) {
   return `rgb(${channel(Math.floor((index - 16) / 36))},${channel(Math.floor((index - 16) / 6) % 6)},${channel((index - 16) % 6)})`;
 }
 
-function textStyle(run: Run) {
+function textStyle(run: Run, foregroundDefault: string, backgroundDefault: string) {
   const attrs = run.attrs ?? 0;
   const reverse = (attrs & 8) !== 0;
-  const foreground = color(run.fg, screenForeground);
-  const background = color(run.bg, screenBackground);
+  const foreground = color(run.fg, foregroundDefault);
+  const background = color(run.bg, backgroundDefault);
   return {
     color: reverse ? background : foreground,
     backgroundColor: reverse ? foreground : background,
@@ -59,7 +57,11 @@ function textStyle(run: Run) {
   };
 }
 
-export function Terminal({ sdk }: { sdk: PanelSdk }) {
+export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
+  const sdk = props.sdk;
+  const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
+  const foreground = () => token("foreground");
+  const background = () => token("background");
   const model = new TerminalModel();
   const state = signal(model.view() as TerminalView);
   const inputError = signal("");
@@ -240,7 +242,7 @@ export function Terminal({ sdk }: { sdk: PanelSdk }) {
           session_id: target.session_id, data, base64: true, idempotency_key: newIdempotencyKey(),
         });
       } catch {
-        if (sameTarget(target)) inputError.set("Terminal input could not be sent.");
+        if (sameTarget(target)) inputError.set(t("Terminal input could not be sent.", "无法发送终端输入。"));
       }
     });
   }
@@ -287,15 +289,13 @@ export function Terminal({ sdk }: { sdk: PanelSdk }) {
   }
 
   return (
-    <View class="min-h-0 min-w-0 flex-1 gap-2 p-3">
-      <View class="shrink-0 flex-row items-center gap-2">
-        <Button class={PANEL_CONTROL} disabled={!state().covered || state().mutation_pending}
-          onPress={() => gesture()}><Text>New terminal</Text></Button>
-        <Button class={PANEL_CONTROL} disabled={!state().screen || state().screen?.alt_screen}
-          onPress={() => void history()}><Text>History</Text></Button>
+    <View class={PANEL_PAGE_BODY}>
+      <View class="shrink-0 flex-row flex-wrap items-center gap-2">
+        <Button class={PANEL_CONTROL} disabled={!state().covered || state().mutation_pending} onPress={() => gesture()}><Text>{t("New terminal", "新建终端")}</Text></Button>
+        <Button class={PANEL_CONTROL} disabled={!state().screen || state().screen?.alt_screen} onPress={() => void history()}><Text>{t("History", "历史记录")}</Text></Button>
       </View>
       <If when={state().tabs.length > 0}>
-        <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel="Terminal sessions">
+        <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel={t("Terminal sessions", "终端会话")}>
           <View class="flex-row items-center gap-2">
             <Each of={state().tabs} key={(tab) => tab.session_id}>{(tab) => (
               <View class="shrink-0 flex-row items-center gap-1">
@@ -307,34 +307,33 @@ export function Terminal({ sdk }: { sdk: PanelSdk }) {
                     inputError.set("");
                     advance();
                   }}
-                  class={`${PANEL_CONTROL} selected:bg-accent`}>
+                  class={state().selected === tab().session_id ? `${PANEL_CONTROL} bg-accent` : PANEL_CONTROL}>
                   <Text class="truncate" style={{ maxWidth: 240 }}>{tab().title}</Text>
                 </Button>
                 <Button class={PANEL_CONTROL} disabled={state().mutation_pending || !state().covered || tab().closed}
-                  accessibilityLabel={`Close ${tab().title}`} onPress={() => gesture(tab().session_id)}><Text>Close</Text></Button>
+                  accessibilityLabel={t(`Close ${tab().title}`, `关闭 ${tab().title}`)} onPress={() => gesture(tab().session_id)}><Text>{t("Close", "关闭")}</Text></Button>
               </View>
             )}</Each>
           </View>
         </Scroll>
       </If>
       <If when={resizeError()}>
-        <Text class="text-destructive" accessibilityLiveRegion="polite">Terminal size could not be changed.</Text>
+        <Text class="text-destructive" accessibilityLiveRegion="polite">{t("Terminal size could not be changed.", "无法调整终端大小。")}</Text>
         <Button class={PANEL_CONTROL} onPress={() => { resizeFailure = undefined; resizeError.set(false); resize(); }}>
-          <Text>Retry resize</Text>
+          <Text>{t("Retry resize", "重试调整大小")}</Text>
         </Button>
       </If>
       <If when={state().error || inputError()}>
         <Text class="text-destructive" accessibilityLiveRegion="assertive">{state().error || inputError()}</Text>
       </If>
       <If when={state().stopped}><Button class={PANEL_CONTROL}
-        onPress={() => { lastSize = ""; model.retry(); advance(); }}><Text>Retry</Text></Button></If>
-      <If when={!state().connected}><Text class="text-muted-foreground">Reconnecting…</Text></If>
+        onPress={() => { lastSize = ""; model.retry(); advance(); }}><Text>{t("Retry", "重试")}</Text></Button></If>
+      <If when={!state().connected}><Text class="text-muted-foreground">{t("Reconnecting…", "正在重新连接…")}</Text></If>
       <If when={state().connected && !state().selected && state().covered && !state().error}>
-        <Text class="text-muted-foreground">No terminal sessions</Text>
+        <Text class="text-muted-foreground">{t("No terminal sessions", "没有终端会话")}</Text>
       </If>
-      <View class={state().history ? "hidden" : "relative min-h-0 min-w-0 flex-1 overflow-hidden"}
-        style={{ backgroundColor: screenBackground }}
-        accessibilityLabel="Terminal screen" onPress={() => inputRef?.focus()}
+      <View class={state().history ? "hidden" : "relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-(--radius) border border-border bg-background"}
+        accessibilityLabel={t("Terminal screen", "终端屏幕")} onPress={() => inputRef?.focus()}
         onLayout={({ bounds }) => { viewport = bounds.size; resize(); }}>
         <Text class="absolute left-0 top-0" accessibilityElementsHidden
           style={{ ...font(), opacity: 0, pointerEvents: "none" }}
@@ -347,14 +346,14 @@ export function Terminal({ sdk }: { sdk: PanelSdk }) {
         <If when={state().screen}>{(screen) => (
           <>
             <Each of={screen().rows}>{(row) => (
-              <Text style={{ ...font(), color: screenForeground }}>
-                {row().map((run) => <Text style={textStyle(run)}>{run.text.replaceAll(" ", "\u00a0")}</Text>)}
+              <Text style={{ ...font(), color: foreground() }}>
+                {row().map((run) => <Text style={textStyle(run, foreground(), background())}>{run.text.replaceAll(" ", "\u00a0")}</Text>)}
               </Text>
             )}</Each>
             <If when={cell()}>{(measured) => (
               <If when={screen().cursor}>{(cursor) => (
                 <View class="absolute" style={{ top: cursor()[0] * measured().height, left: cursor()[1] * measured().width,
-                  width: measured().width, height: measured().height, backgroundColor: screenForeground,
+                  width: measured().width, height: measured().height, backgroundColor: foreground(),
                   opacity: 0.6, pointerEvents: "none" }} />
               )}</If>
             )}</If>
@@ -386,19 +385,19 @@ export function Terminal({ sdk }: { sdk: PanelSdk }) {
           clearInput();
         }}
         pasteBehavior="report" onPaste={({ text }) => { if (text) send(model.paste(text) as number[]); }}
-        placeholder="Terminal input" accessibilityLabel="Terminal input" submitBehavior="submit"
+        placeholder={t("Terminal input", "终端输入")} accessibilityLabel={t("Terminal input", "终端输入")} submitBehavior="submit"
         class={state().history ? "hidden" : PANEL_FIELD} style={font()} />
       <If when={state().history}>{(view) => (
-        <View class="flex-1 gap-2 rounded border border-input p-2">
-          <View class="flex-row items-center gap-2">
-            <Text class="font-semibold">Terminal history</Text>
+        <View class={`${PANEL_CARD} min-h-0 flex-1 gap-2 p-2`}>
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="font-semibold">{t("Terminal history", "终端历史记录")}</Text>
             <Button class={PANEL_CONTROL} disabled={view().loading || !view().page?.older_before}
-              onPress={() => void history(true)}><Text>Older</Text></Button>
+              onPress={() => void history(true)}><Text>{t("Older", "更早记录")}</Text></Button>
             <Button class={PANEL_CONTROL} onPress={() => { focusRequested = true; model.closeHistory(); publish(); }}>
-              <Text>Close history</Text>
+              <Text>{t("Close history", "关闭历史记录")}</Text>
             </Button>
           </View>
-          <If when={view().loading}><Text>Loading history…</Text></If>
+          <If when={view().loading}><Text>{t("Loading history…", "正在加载历史记录…")}</Text></If>
           <If when={view().error}><Text class="text-destructive">{view().error}</Text></If>
           <Scroll class="flex-1"><Each of={view().page?.rows ?? []} key={(row) => row.index}>
             {(row) => <Text style={font()}>{row().text}</Text>}

@@ -67,6 +67,9 @@ function standIn() {
     navigateSection: () => {},
     intent: () => null,
     rememberChat: () => true,
+    chatComposer: () => null,
+    rememberChatComposer: () => {},
+    acquireChatSend: () => null,
     observationPosition: () => null,
     rememberObservation: () => {},
     beginChatSend() {

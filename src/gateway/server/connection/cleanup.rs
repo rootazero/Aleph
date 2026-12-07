@@ -35,6 +35,40 @@ pub(super) async fn touch_device_last_seen(
     }
 }
 
+/// Record a verified V1 peer after its hello reply has been sent.
+pub(super) fn join_v1_presence(
+    ctx: &ConnectionContext,
+    conn_id: &str,
+    device_id: Option<String>,
+    platform: &str,
+) {
+    use crate::gateway::{
+        event_bus::TopicEvent,
+        presence::{ConnectionRole, PresenceEntry},
+    };
+
+    let now = chrono::Utc::now();
+    ctx.presence.upsert(
+        conn_id.to_owned(),
+        PresenceEntry {
+            conn_id: conn_id.to_owned(),
+            device_id,
+            device_name: platform.to_owned(),
+            platform: platform.to_owned(),
+            role: ConnectionRole::User,
+            connected_at: now,
+            last_heartbeat: now,
+        },
+    );
+    ctx.state_versions.bump_presence();
+    if let Err(error) = ctx.event_bus.publish_json(
+        &TopicEvent::new("presence.joined", serde_json::json!({"conn_id": conn_id}))
+            .with_state_version(ctx.state_versions.snapshot()),
+    ) {
+        warn!(%error, %conn_id, "failed to publish presence.joined event");
+    }
+}
+
 /// Disconnect-side cleanup shared by every termination path inside
 /// `handle_connection`.
 ///

@@ -1,135 +1,197 @@
+use super::dto::{resolve_api_key, same_connection, vault_key, SearchBackendDto, SearchConfigDto};
+use crate::config::types::SearchBackendConfig;
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
-use crate::gateway::handlers::normalize_optional_string;
-use crate::gateway::handlers::search_config::dto::{vault_key, SearchConfigDto};
+use crate::gateway::handlers::{
+    fetch_config::invalidate_shared_firecrawl, normalize_optional_string, present, CredentialChange,
+};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::Arc;
+use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashSet;
 use tokio::sync::RwLock;
-use tracing::error;
 
-/// Update search configuration
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackendPatch {
+    name: String,
+    provider_type: Option<String>,
+    api_key: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    base_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    engine_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    engines: Option<Option<String>>,
+    allow_private_upstream: Option<bool>,
+}
+
+impl From<SearchBackendDto> for BackendPatch {
+    fn from(dto: SearchBackendDto) -> Self {
+        Self {
+            name: dto.name,
+            provider_type: dto.provider_type,
+            api_key: dto.api_key,
+            base_url: Some(dto.base_url),
+            engine_id: Some(dto.engine_id),
+            engines: Some(dto.engines),
+            allow_private_upstream: Some(dto.allow_private_upstream),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchPatch {
+    enabled: Option<bool>,
+    default_provider: Option<String>,
+    max_results: Option<usize>,
+    timeout_seconds: Option<u64>,
+    pii_enabled: Option<bool>,
+    pii_scrub_email: Option<bool>,
+    pii_scrub_phone: Option<bool>,
+    pii_scrub_ssn: Option<bool>,
+    pii_scrub_credit_card: Option<bool>,
+    #[serde(default)]
+    backends: Vec<BackendPatch>,
+}
+
+impl From<SearchConfigDto> for SearchPatch {
+    fn from(dto: SearchConfigDto) -> Self {
+        Self {
+            enabled: Some(dto.enabled),
+            default_provider: Some(dto.default_provider),
+            max_results: Some(usize::try_from(dto.max_results).unwrap_or(usize::MAX)),
+            timeout_seconds: Some(dto.timeout_seconds),
+            pii_enabled: Some(dto.pii_enabled),
+            pii_scrub_email: Some(dto.pii_scrub_email),
+            pii_scrub_phone: Some(dto.pii_scrub_phone),
+            pii_scrub_ssn: Some(dto.pii_scrub_ssn),
+            pii_scrub_credit_card: Some(dto.pii_scrub_credit_card),
+            backends: dto.backends.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// Update a Search configuration, accepting both complete legacy forms and targeted patches.
 pub async fn handle_update(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
-    let params = match request.params {
-        Some(p) => p,
-        None => {
-            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing params".to_string())
-        }
+    let invalid =
+        |message: String| JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, message);
+    let internal =
+        |message: String| JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, message);
+    let Some(mut params) = request.params else {
+        return invalid("Missing params".into());
     };
-
-    let dto: SearchConfigDto = match serde_json::from_value(params) {
-        Ok(d) => d,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!("Invalid params: {e}"),
-            )
-        }
+    let is_patch = params.get("patch").is_some();
+    let fields = if is_patch {
+        &mut params["patch"]
+    } else {
+        &mut params
     };
-
-    // Validate max_results against the same ceiling the request side clamps
-    // to (`SearchOptions::validated_max_results`), so a value the Panel can
-    // save is a value a search will actually honour.
-    if dto.max_results == 0 || dto.max_results > crate::search::MAX_SEARCH_RESULTS as u64 {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            format!(
-                "max_results must be between 1 and {}",
-                crate::search::MAX_SEARCH_RESULTS
-            ),
-        );
+    let patch: SearchPatch = match if is_patch {
+        serde_json::from_value(fields.clone())
+    } else {
+        serde_json::from_value::<SearchConfigDto>(fields.clone()).map(Into::into)
+    } {
+        Ok(patch) => patch,
+        Err(_) => return invalid("Invalid Search configuration parameters".into()),
+    };
+    let max_results = crate::search::MAX_SEARCH_RESULTS;
+    if patch
+        .max_results
+        .is_some_and(|value| !(1..=max_results).contains(&value))
+    {
+        return invalid(format!("max_results must be between 1 and {max_results}"));
+    }
+    if patch
+        .timeout_seconds
+        .is_some_and(|value| !(1..=300).contains(&value))
+    {
+        return invalid("timeout_seconds must be between 1 and 300".into());
     }
 
-    // Validate timeout
-    if dto.timeout_seconds == 0 || dto.timeout_seconds > 300 {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            "timeout_seconds must be between 1 and 300".to_string(),
-        );
-    }
-
+    let search_changed = patch.enabled.is_some()
+        || patch.default_provider.is_some()
+        || patch.max_results.is_some()
+        || patch.timeout_seconds.is_some()
+        || !patch.backends.is_empty();
+    let privacy_changed = [
+        patch.pii_enabled,
+        patch.pii_scrub_email,
+        patch.pii_scrub_phone,
+        patch.pii_scrub_ssn,
+        patch.pii_scrub_credit_card,
+    ]
+    .iter()
+    .any(Option::is_some);
+    let mut sections = Vec::new();
+    let mut key_changes = Vec::new();
     {
         let mut cfg = config.write().await;
+        let mut next = cfg.clone();
+        let mut shared_firecrawl_changed = false;
+        if search_changed {
+            sections.push("search");
+            let search = next.search.get_or_insert_with(Default::default);
+            search.enabled = patch.enabled.unwrap_or(search.enabled);
+            let default_change = patch
+                .default_provider
+                .filter(|name| *name != search.default_provider);
+            search.max_results = patch.max_results.unwrap_or(search.max_results);
+            search.timeout_seconds = patch.timeout_seconds.unwrap_or(search.timeout_seconds);
 
-        // Structural prerequisites, checked BEFORE any mutation. These mirror
-        // config::validate — the loader hard-fails on a searxng backend
-        // without base_url (or google without engine_id), so persisting such
-        // an entry would brick every subsequent config load ("brick-on-save",
-        // 2026-07-02 incident). Effective provider_type follows the upsert
-        // semantics below: an existing entry keeps its type, a new entry
-        // derives it from the DTO name.
-        {
-            let empty = std::collections::HashMap::new();
-            let existing = cfg.search.as_ref().map(|s| &s.backends).unwrap_or(&empty);
-            for backend_dto in &dto.backends {
-                let provider_type = existing
-                    .get(&backend_dto.name)
-                    .map(|e| e.provider_type.as_str())
-                    .unwrap_or(backend_dto.name.as_str());
-                match provider_type {
-                    "searxng"
-                        if normalize_optional_string(backend_dto.base_url.clone()).is_none() =>
-                    {
-                        return JsonRpcResponse::error(
-                            request.id,
-                            INVALID_PARAMS,
-                            format!(
-                                "Search backend '{}' (SearXNG) requires a base_url — to remove \
-                                 the provider, delete it instead of saving it with an empty URL",
-                                backend_dto.name
-                            ),
-                        );
-                    }
-                    "google"
-                        if normalize_optional_string(backend_dto.engine_id.clone()).is_none() =>
-                    {
-                        return JsonRpcResponse::error(
-                            request.id,
-                            INVALID_PARAMS,
-                            format!(
-                                "Search backend '{}' (Google) requires an engine_id",
-                                backend_dto.name
-                            ),
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        let mut search = cfg.search.clone().unwrap_or_default();
-        search.enabled = dto.enabled;
-        search.default_provider = dto.default_provider.clone();
-        search.max_results = dto.max_results as usize;
-        search.timeout_seconds = dto.timeout_seconds;
-
-        for backend_dto in &dto.backends {
-            // Store API key in vault if provided
-            if let Some(ref api_key) = normalize_optional_string(backend_dto.api_key.clone()) {
-                if let Err(e) = vault.store_secret(&vault_key(&backend_dto.name), api_key) {
-                    error!(error = %e, "Failed to store search API key in vault");
-                    return JsonRpcResponse::error(
-                        request.id,
-                        INTERNAL_ERROR,
-                        format!("Failed to store API key: {e}"),
+            let factories = is_patch.then(crate::search::ProviderFactoryRegistry::with_defaults);
+            let known_types = factories
+                .as_ref()
+                .map(|registry| registry.known_provider_types());
+            let mut unique = HashSet::new();
+            for change in patch.backends {
+                if is_patch
+                    && (change.name.trim().is_empty()
+                        || change.name != change.name.trim()
+                        || !unique.insert(change.name.clone()))
+                {
+                    return invalid(
+                        "Search backend names must be nonempty, trimmed and unique".into(),
                     );
                 }
-            }
-
-            let entry = search
-                .backends
-                .entry(backend_dto.name.clone())
-                .or_insert_with(|| crate::config::types::SearchBackendConfig {
-                    provider_type: backend_dto.name.clone(),
+                let stored = search.backends.get(&change.name);
+                let provider_type = stored
+                    .map(|row| row.provider_type.as_str())
+                    .or(change.provider_type.as_deref())
+                    .unwrap_or(&change.name);
+                if let Some(known) = &known_types {
+                    if stored.is_none() {
+                        if !known.contains(&provider_type) {
+                            return invalid(format!(
+                                "Unknown search provider type: {provider_type}"
+                            ));
+                        }
+                        if change.name == "firecrawl" && provider_type != "firecrawl" {
+                            return invalid(
+                                "The firecrawl name is reserved for the Firecrawl provider".into(),
+                            );
+                        }
+                    }
+                    if change
+                        .provider_type
+                        .as_deref()
+                        .is_some_and(|value| value != provider_type)
+                    {
+                        return invalid(
+                            "An existing search backend retains its provider type".into(),
+                        );
+                    }
+                }
+                let mut row = stored.cloned().unwrap_or_else(|| SearchBackendConfig {
+                    provider_type: provider_type.into(),
                     api_key: None,
                     base_url: None,
                     engine_id: None,
@@ -138,70 +200,158 @@ pub async fn handle_update(
                     verified: false,
                     allow_private_upstream: false,
                 });
-
-            // api_key stays None in config — vault is the source
-            entry.api_key = None;
-            entry.base_url = backend_dto.base_url.clone();
-            entry.allow_private_upstream = backend_dto.allow_private_upstream;
-            entry.engine_id = backend_dto.engine_id.clone();
-            entry.engines = backend_dto.engines.clone();
-            entry.verified = false; // Config change resets verified
+                let previous_key = resolve_api_key(&change.name, &vault);
+                if let Some(value) = change.base_url {
+                    row.base_url = normalize_optional_string(value);
+                }
+                if let Some(value) = change.engine_id {
+                    row.engine_id = normalize_optional_string(value);
+                }
+                if let Some(value) = change.engines {
+                    row.engines = normalize_optional_string(value);
+                }
+                row.allow_private_upstream = change
+                    .allow_private_upstream
+                    .unwrap_or(row.allow_private_upstream);
+                if let Some(preset) = aleph_protocol::search::preset(provider_type) {
+                    if preset.needs_base_url
+                        && row
+                            .base_url
+                            .as_deref()
+                            .is_none_or(|value| value.trim().is_empty())
+                    {
+                        return invalid(format!(
+                            "Search backend '{}' ({}) requires a base_url",
+                            change.name, preset.display_name
+                        ));
+                    }
+                    if preset.needs_engine_id
+                        && row
+                            .engine_id
+                            .as_deref()
+                            .is_none_or(|value| value.trim().is_empty())
+                    {
+                        return invalid(format!(
+                            "Search backend '{}' ({}) requires an engine_id",
+                            change.name, preset.display_name
+                        ));
+                    }
+                }
+                let new_key = normalize_optional_string(change.api_key)
+                    .filter(|key| previous_key.as_ref().or(row.api_key.as_ref()) != Some(key));
+                row.verified = row.verified
+                    && new_key.is_none()
+                    && stored.is_some_and(|prior| same_connection(prior, &row));
+                if change.name == "firecrawl" {
+                    shared_firecrawl_changed |= new_key.is_some()
+                        || stored.and_then(|prior| prior.base_url.as_ref())
+                            != row.base_url.as_ref();
+                }
+                if let Some(replacement) = new_key {
+                    row.api_key = None;
+                    key_changes.push(CredentialChange {
+                        key: vault_key(&change.name),
+                        previous: previous_key,
+                        replacement,
+                    });
+                }
+                search.backends.insert(change.name, row);
+            }
+            if let Some(name) = default_change {
+                if is_patch && !search.backends.get(&name).is_some_and(|row| row.verified) {
+                    return invalid(
+                        "The default Search backend must have a verified saved connection".into(),
+                    );
+                }
+                search.default_provider = name;
+            }
+            if is_patch && search.enabled && !search.backends.contains_key(&search.default_provider)
+            {
+                return invalid(
+                    "Set a verified default Search backend before enabling Search".into(),
+                );
+            }
         }
 
-        let previous_search = cfg.search.replace(search);
-        if let Err(e) = cfg.save_search_settings(|privacy| {
-            privacy.pii_filtering = dto.pii_enabled;
-            privacy.email.set_detection_enabled(dto.pii_scrub_email);
-            privacy.phone.set_detection_enabled(dto.pii_scrub_phone);
-            privacy.id_card.set_detection_enabled(dto.pii_scrub_ssn);
-            privacy
-                .bank_card
-                .set_detection_enabled(dto.pii_scrub_credit_card);
-        }) {
-            cfg.search = previous_search;
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
+        if shared_firecrawl_changed && invalidate_shared_firecrawl(&mut next) {
+            sections.push("fetch");
+        }
+
+        if CredentialChange::apply_all(&vault, &key_changes).is_err() {
+            return internal("Failed to store search API key".into());
+        }
+        if privacy_changed {
+            sections.extend(
+                [
+                    (patch.pii_enabled, "privacy.pii_filtering"),
+                    (patch.pii_scrub_email, "privacy.email"),
+                    (patch.pii_scrub_phone, "privacy.phone"),
+                    (patch.pii_scrub_ssn, "privacy.id_card"),
+                    (patch.pii_scrub_credit_card, "privacy.bank_card"),
+                ]
+                .into_iter()
+                .filter_map(|(value, section)| value.map(|_| section)),
             );
         }
-
-        // Hot-reload the global PII engine so the new policy takes effect
-        // without a restart (PiiEngine::global() is what the runtime reads).
-        crate::pii::PiiEngine::reload(cfg.privacy.clone());
+        if !sections.is_empty() {
+            let saved = if privacy_changed {
+                next.save_search_settings(&sections, |privacy| {
+                    if let Some(enabled) = patch.pii_enabled {
+                        privacy.pii_filtering = enabled;
+                    }
+                    for (action, enabled) in [
+                        (&mut privacy.email, patch.pii_scrub_email),
+                        (&mut privacy.phone, patch.pii_scrub_phone),
+                        (&mut privacy.id_card, patch.pii_scrub_ssn),
+                        (&mut privacy.bank_card, patch.pii_scrub_credit_card),
+                    ] {
+                        if let Some(enabled) = enabled {
+                            action.set_detection_enabled(enabled);
+                        }
+                    }
+                })
+            } else {
+                next.save_incremental(&sections)
+            };
+            if let Err(error) = saved {
+                CredentialChange::restore_all(&vault, &key_changes);
+                return internal(format!("Failed to save config: {error}"));
+            }
+            *cfg = next;
+        }
+        if privacy_changed {
+            crate::pii::PiiEngine::reload(cfg.privacy.clone());
+        }
     }
 
-    // `[search]` is a declared-live section, so persisting it is only half
-    // the write: the running `SearchRegistry` the `search` tool reads was
-    // captured at boot and would otherwise keep serving the old backends
-    // under a `{"success": true}`. Run the declaration table's executor and
-    // report the verdict VERIFIED — a process with no live handle (or a
-    // rebuild that could not resolve its secrets) downgrades to `restart`
-    // instead of claiming a swap that did not happen. See
-    // `execution_config::handle_update` for the precedent.
-    let impact = {
+    let impact = if search_changed {
         let cfg = config.read().await;
         let landed =
             crate::config::live_apply::apply_live_sections(&cfg, &["search"], None, None).await;
         crate::config::classify_verified("search", &landed)
+    } else {
+        crate::config::ReloadImpact::Live
     };
 
-    // Broadcast config change event
-    let mut sanitized_dto = dto.clone();
-    for backend in sanitized_dto.backends.iter_mut() {
-        if backend.api_key.is_some() {
-            backend.api_key = Some("[REDACTED]".to_string());
+    if let Some(backends) = fields.get_mut("backends").and_then(Value::as_array_mut) {
+        for backend in backends {
+            if let Some(row) = backend.as_object_mut() {
+                row.remove("api_key");
+            }
         }
     }
-    let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
-        section: Some("search".to_string()),
-        value: serde_json::to_value(&sanitized_dto).unwrap_or(Value::Null),
+    if let Some(body) = fields.as_object_mut() {
+        body.remove("idempotency_key");
+    }
+    let _ = event_bus.publish_gateway_event(&GatewayEvent::ConfigChanged(ConfigChangedEvent {
+        section: Some("search".into()),
+        value: fields.clone(),
         timestamp: chrono::Utc::now().timestamp_millis(),
-    });
-    let _ = event_bus.publish_gateway_event(&event);
-
+    }));
     JsonRpcResponse::success(
         request.id,
-        serde_json::json!({ "success": true, "reload_impact": impact.wire(impact.user_hint_zh()) }),
+        serde_json::json!({
+            "success": true, "reload_impact": impact.wire(impact.user_hint_zh())
+        }),
     )
 }

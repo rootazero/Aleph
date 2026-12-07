@@ -522,6 +522,7 @@ const MAX_PANEL_EXPORT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Copy)]
 pub enum PanelExport {
     Memory,
+    MemoryMarkdown,
     CanvasPng,
     CanvasSvg,
 }
@@ -530,6 +531,7 @@ impl PanelExport {
     pub fn filename(self) -> &'static str {
         match self {
             Self::Memory => "aleph-memory.json",
+            Self::MemoryMarkdown => "aleph-memory.md",
             Self::CanvasPng => "aleph-canvas.png",
             Self::CanvasSvg => "aleph-canvas.svg",
         }
@@ -675,6 +677,11 @@ impl PanelModel {
                     "name": preset.name,
                     "label": preset.display_name,
                     "defaultBaseUrl": preset.default_base_url,
+                    "needsApiKey": preset.needs_api_key,
+                    "needsBaseUrl": preset.needs_base_url,
+                    "needsEngineId": preset.needs_engine_id,
+                    "supportsEngines": preset.supports_engines,
+                    "apiKeyPlaceholder": preset.api_key_placeholder,
                 })
             })
             .collect();
@@ -749,8 +756,16 @@ impl PanelModel {
     }
 
     /// Returns false if the user cancels the native save dialog.
-    pub async fn save_native_memory_export(content: String) -> Result<bool, String> {
-        save_panel_export(PanelExport::Memory, content.into_bytes()).await
+    pub async fn save_native_memory_export(
+        content: String,
+        format: Option<String>,
+    ) -> Result<bool, String> {
+        let kind = match format.as_deref() {
+            None | Some("json") => PanelExport::Memory,
+            Some("markdown") => PanelExport::MemoryMarkdown,
+            _ => return Err("Invalid memory export".into()),
+        };
+        save_panel_export(kind, content.into_bytes()).await
     }
 
     pub async fn save_native_canvas_export(format: String, content: String) -> Result<bool, String> {
@@ -1177,7 +1192,7 @@ impl NebulaModel {
         for _ in 0..8 {
             layout.step(&mut positions);
         }
-        let points: Vec<_> = positions.iter().map(|point| [point.x, point.y]).collect();
+        let points: Vec<_> = positions.iter().map(|point| [point.x, point.y, point.z]).collect();
         fn pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
             if a <= b {
                 (a, b)
@@ -1262,6 +1277,13 @@ mod tests {
             ]
         }));
         assert_eq!(scene["points"].as_array().unwrap().len(), 2);
+        let points = scene["points"].as_array().unwrap();
+        assert_eq!(points.len(), 2);
+        for point in points {
+            let position = point.as_array().unwrap();
+            assert_eq!(position.len(), 3);
+            assert!(position.iter().all(|value| value.as_f64().is_some_and(f64::is_finite)));
+        }
         assert_eq!(scene["communities"], json!([12, null]));
         assert_eq!(scene["bridges"], json!([true, false]));
         assert_eq!(

@@ -79,7 +79,7 @@ async function main() {
   const faults = [];
   const consoleErrors = [];
   let inputEvidence = null;
-  const context = await browser.newContext({ viewport: { width, height: 800 } });
+  const context = await browser.newContext({ viewport: { width, height: 800 }, locale: 'en-US' });
   if (operator) await pair(context, operator);
   const page = await context.newPage();
   page.on('pageerror', error => faults.push(error.message));
@@ -268,7 +268,7 @@ async function main() {
     }
     let memberDenied = null;
     if (member) {
-      const foreign = await browser.newContext({ viewport: { width, height: 800 } });
+      const foreign = await browser.newContext({ viewport: { width, height: 800 }, locale: 'en-US' });
       await pair(foreign, member);
       const memberPage = await foreign.newPage();
       await memberPage.goto(bookmark ? `${origin}/terminal` : destination);

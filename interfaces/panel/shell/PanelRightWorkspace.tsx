@@ -192,7 +192,7 @@ export function PanelRightWorkspace(props: {
       </If>
       <View class="min-h-0 min-w-0 flex-1">
         <If when={selected() === "subagents"}>
-          <Subagents sdk={props.sdk} onClose={close} />
+          <Subagents sdk={props.sdk} />
         </If>
         <Artifacts hidden={!open() || selected() !== "artifacts"} sdk={props.sdk}
           chinese={props.chinese} conversationKey={conversationKey} team={props.team}
@@ -288,7 +288,7 @@ function Artifacts(props: {
         onOpenInChat={key() ? props.openCanvas : undefined} hidden={props.hidden || current() !== "canvas"} />
       <If when={!props.hidden && current() === "files"}>
         <If when={key()}>
-          {(session) => <ConversationFiles sdk={props.sdk} sessionKey={session()} chinese={props.chinese()} />}
+          {(session) => <ConversationFiles sdk={props.sdk} sessionKey={session()} chinese={props.chinese} />}
         </If>
         <If when={!key()}><View class="flex-1 items-center justify-center p-4">
           <Text class="text-muted-foreground">{props.chinese() ? "没有最近的对话文件。" : "No recent conversation files."}</Text>

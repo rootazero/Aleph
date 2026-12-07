@@ -8,6 +8,12 @@ mod credentials;
 mod deep_link;
 mod gateway_probe;
 mod launch;
+#[cfg(all(
+    feature = "embedded-core",
+    any(test, feature = "tsx-panel"),
+    any(target_os = "linux", target_os = "macos")
+))]
+mod local_restart;
 #[cfg(feature = "embedded-core")]
 mod local_service;
 mod platform;
