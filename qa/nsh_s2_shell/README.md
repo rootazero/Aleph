@@ -28,7 +28,16 @@ python3 qa/nsh_s2_shell/run.py --server target/debug/aleph-server \
   --viewport-width 1100 --out target/qa-overview-wide
 ```
 
-Repeat with `--viewport-width 390 --out target/qa-overview-compact`. The combined fixture raises the authentication and default RPC limits in its temporary Gateway configuration. / 将宽度改为 `390`，输出改为 `target/qa-overview-compact` 复跑。组合测试会在临时 Gateway 配置中提高认证和普通 RPC 上限。
+Repeat with `--viewport-width 390 --out target/qa-overview-compact`. The combined fixture raises the authentication and default RPC limits in its temporary Gateway configuration. Run the log filter and severity check separately with `--gateway-logs --preview-bookmarks`. `ALEPH_BROWSER_LIVE_CHROME_PATH` can select an installed Chromium executable. / 将宽度改为 `390`，输出改为 `target/qa-overview-compact` 复跑。组合测试会在临时 Gateway 配置中提高认证和普通 RPC 上限。日志筛选和标色用 `--gateway-logs --preview-bookmarks` 单独验证。可用 `ALEPH_BROWSER_LIVE_CHROME_PATH` 指定本机 Chromium。
+
+For paired performance measurements, build the prior and restored Web packages and pass both to the same fixture. Each width uses one disposable Gateway, eight disabled jobs with 20 scripted history rows each, and one paired Chromium context. The fixture alternates build order across 15 pairs and marks the first three as warmups in `overview-benchmark.json`. / 配对性能测量需要构建基线和恢复版 Web 包。每个宽度共用同一个临时 Gateway、同一个已配对的 Chromium 会话，以及八个各有 20 条运行记录的停用任务。夹具交替运行 15 对样本，并在 `overview-benchmark.json` 中标记前三对热身样本。
+
+```bash
+python3 qa/nsh_s2_shell/run.py --server target/debug/aleph-server \
+  --web 'interfaces/panel/out-web/Aleph Panel' --overview-baseline '/path/to/prior/Aleph Panel' \
+  --node-modules /path/to/node_modules --web-only --viewport-width 1100 \
+  --out target/qa-overview-benchmark-wide
+```
 
 ## Native restart regression
 
