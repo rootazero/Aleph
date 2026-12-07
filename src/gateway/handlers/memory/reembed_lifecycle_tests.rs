@@ -1,5 +1,6 @@
-use super::{handle_owned_reembed, ReembedParams, ReembedState};
+use super::{handle_owned_reembed, handle_reembed_cancel, handle_reembed_status, ReembedParams};
 use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::protocol::JsonRpcRequest;
 use crate::memory::embedding_provider::tests::MockEmbeddingProvider;
 use crate::memory::notes::store::NoteStore;
 use crate::memory::notes::{KnowledgeNote, NoteIndexer};
@@ -16,7 +17,7 @@ async fn reembed_stop_observes_migration_and_forwarder() {
     let root = tempfile::TempDir::new().unwrap();
     let metadata = root.path().join("metadata.db");
     let note_dir = root.path().join("notes");
-    let runtime = MemoryRuntime::new(
+    let mut runtime = MemoryRuntime::new(
         MemoryRuntimeConfig {
             metadata_path: metadata.clone(),
             note_memory_dir: note_dir.clone(),
@@ -24,6 +25,12 @@ async fn reembed_stop_observes_migration_and_forwarder() {
         },
         Arc::new(crate::capability::ownership::OwnershipTree::new()),
     );
+    let migration = Arc::new((Notify::new(), Notify::new(), AtomicBool::new(false)));
+    let progress = Arc::new((Notify::new(), Notify::new(), AtomicBool::new(false)));
+    let state = Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().reembed).unwrap();
+    state.migration_gate = Some(migration.clone());
+    state.progress_gate = Some(progress.clone());
+    let state = runtime.reembed.clone();
     runtime.start().await.unwrap();
     let operation = runtime.operation().unwrap();
     let indexer = NoteIndexer::new(note_dir.clone(), operation.backend().clone());
@@ -45,12 +52,6 @@ async fn reembed_stop_observes_migration_and_forwarder() {
         })
         .await
         .unwrap();
-    let migration = Arc::new((Notify::new(), Notify::new(), AtomicBool::new(false)));
-    let progress = Arc::new((Notify::new(), Notify::new(), AtomicBool::new(false)));
-    let mut state = ReembedState::new();
-    state.migration_gate = Some(migration.clone());
-    state.progress_gate = Some(progress.clone());
-    let state = Arc::new(state);
     let events = Arc::new(GatewayEventBus::new());
     let mut notifications = events.subscribe();
     let embedder: Arc<dyn EmbeddingProvider> =
@@ -61,12 +62,16 @@ async fn reembed_stop_observes_migration_and_forwarder() {
         Some(serde_json::json!(1)),
         ReembedParams::default(),
         operation,
-        note_dir,
-        embedder,
-        events,
+        note_dir.clone(),
+        embedder.clone(),
+        events.clone(),
         state.clone(),
     );
     assert!(response.is_success(), "{:?}", response.error);
+    let task_id = response.result.unwrap()["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     tokio::time::timeout(Duration::from_secs(10), migration.0.notified())
         .await
         .unwrap();
@@ -74,6 +79,32 @@ async fn reembed_stop_observes_migration_and_forwarder() {
         migration.2.load(Ordering::SeqCst),
         "the migration must carry admission"
     );
+    let stale_cancel = handle_reembed_cancel(
+        JsonRpcRequest::new(
+            "memory.reembed.cancel",
+            Some(serde_json::json!({"task_id": "expired-task"})),
+            Some(serde_json::json!(2)),
+        ),
+        &state,
+    );
+    assert!(
+        stale_cancel.is_error(),
+        "an expired task cannot cancel the current task"
+    );
+    let status = || {
+        handle_reembed_status(
+            JsonRpcRequest::new(
+                "memory.reembed.status",
+                Some(serde_json::json!({"task_id": task_id})),
+                None,
+            ),
+            &state,
+        )
+        .result
+        .unwrap()
+    };
+    assert_eq!(status()["status"], "running");
+    assert_eq!(status()["cancelling"], false);
     {
         let mut stop = Box::pin(runtime.stop());
         assert!(stop
@@ -103,13 +134,10 @@ async fn reembed_stop_observes_migration_and_forwarder() {
     .unwrap();
     assert_eq!(completion["data"]["facts_updated"], 1);
     assert_eq!(completion["data"]["errors"], serde_json::json!([]));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while state.running.load(Ordering::Acquire) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    let terminal = status();
+    assert_eq!(terminal["status"], "finished");
+    assert_eq!(terminal["outcome"]["facts_updated"], 1);
+    assert_eq!(terminal["outcome"]["facts_skipped"], 0);
     {
         let mut retry = Box::pin(runtime.stop());
         assert!(
@@ -146,4 +174,67 @@ async fn reembed_stop_observes_migration_and_forwarder() {
         Some(expected_signature.as_str())
     );
     check.close().unwrap();
+
+    runtime.start().await.unwrap();
+    let observed = super::runtime::handle_memory(
+        JsonRpcRequest::new(
+            "memory.reembed.status",
+            Some(serde_json::json!({"task_id": task_id})),
+            Some(serde_json::json!(3)),
+        ),
+        runtime.clone(),
+        Arc::new(tokio::sync::RwLock::new(crate::Config::default())),
+    )
+    .await;
+    assert!(observed.is_success(), "{:?}", observed.error);
+    let snapshot = observed.result.unwrap();
+    assert_eq!(snapshot["status"], "finished");
+    assert_eq!(snapshot["task_id"], task_id);
+    assert_eq!(snapshot["outcome"]["facts_updated"], 1);
+
+    let second = handle_owned_reembed(
+        None,
+        ReembedParams::default(),
+        runtime.operation().unwrap(),
+        note_dir,
+        embedder,
+        events,
+        state.clone(),
+    );
+    let second_id = second.result.unwrap()["task_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(second_id, task_id);
+    tokio::time::timeout(Duration::from_secs(10), migration.0.notified())
+        .await
+        .unwrap();
+    let cancel = |task_id: &str| {
+        handle_reembed_cancel(
+            JsonRpcRequest::new(
+                "memory.reembed.cancel",
+                Some(serde_json::json!({"task_id": task_id})),
+                None,
+            ),
+            &state,
+        )
+    };
+    assert!(cancel(&task_id).is_error());
+    let active = || {
+        handle_reembed_status(
+            JsonRpcRequest::new("memory.reembed.status", None, None),
+            &state,
+        )
+        .result
+        .unwrap()
+    };
+    assert_eq!(active()["task_id"], second_id);
+    assert_eq!(active()["cancelling"], false);
+    assert!(cancel(&second_id).is_success());
+    assert_eq!(active()["cancelling"], true);
+    migration.1.notify_one();
+    progress.1.notify_one();
+    runtime.stop().await.unwrap();
+    assert_eq!(active()["status"], "finished");
+    assert_eq!(active()["outcome"]["cancelled"], true);
 }
