@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { openUrl, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input } from "nsh/base";
 import { AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
 import type { PanelSdk } from "./sdk";
@@ -8,7 +8,8 @@ const modalities = {
   speech: ["Speech", "语音合成"], transcription: ["Transcription", "转录"],
 } as const;
 type Modality = keyof typeof modalities;
-type Preset = { id: string; display_name: string; provider_type: string; base_url?: string; default_model: string; modalities: Modality[] };
+type Preset = { id: string; display_name: string; provider_type: string; base_url?: string; default_model: string; modalities: Modality[];
+  notes?: string | null; homepage?: string | null; signup_url?: string | null };
 type ProviderConfig = {
   provider_type: string; models: string[]; enabled: boolean; base_url?: string | null;
   edit_url?: string | null; voices_url?: string | null; timeout_seconds?: number | null;
@@ -24,6 +25,8 @@ type Draft = {
 type MediaDraft = { output: string; paste: string; background: string };
 type Voice = { id: string; name: string };
 type Label = readonly [string, string];
+type Page = { kind: "empty" } | { kind: "picker" } | { kind: "preset"; preset: Preset } |
+  { kind: "custom" } | { kind: "existing"; name: string } | { kind: "media" };
 
 function fields(row?: Provider, preset?: Preset): Draft {
   const config = row?.config;
@@ -43,11 +46,8 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   const modality = signal<Modality>("image");
   const rows = signal<Provider[] | null>(null);
   const presets = signal<Preset[]>([]);
-  const catalogueOpen = signal(false);
+  const page = signal<Page>({ kind: "empty" });
   const catalogueQuery = signal("");
-  const detailOpen = signal(false);
-  const showingMedia = signal(false);
-  const selected = signal<string | null>(null);
   const draft = signal<Draft | null>(null);
   const media = signal<MediaDraft | null>(null);
   const voices = signal<Voice[]>([]);
@@ -76,7 +76,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     const value = await sdk.invoke("generation_providers.list") as Provider[] | null;
     if (!Array.isArray(value)) throw new Error(t(["Could not load generation providers.", "无法加载生成服务商。"]));
     if (sdk.active()) {
-      if (rows() === null && value.length === 0) catalogueOpen.set(true);
+      if (rows() === null && value.length === 0) page.set({ kind: "picker" });
       rows.set(value);
     }
     return value;
@@ -115,7 +115,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
 
   function navigate(action: () => void) {
     if (locked()) return;
-    if ((draft() && draft() !== original) || (showingMedia() && media() !== savedMedia)) {
+    if ((draft() && draft() !== original) || (page().kind === "media" && media() !== savedMedia)) {
       discard.set(action);
     } else {
       status.set(null);
@@ -135,10 +135,8 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
 
   function selectModality(next: Modality) {
     modality.set(next);
-    selected.set(null);
     applyDraft(null);
-    showingMedia.set(false);
-    detailOpen.set(false);
+    page.set({ kind: "empty" });
   }
 
   function openProvider(row?: Provider, preset?: Preset) {
@@ -146,9 +144,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       const detail = row ? await sdk.invoke("generation_providers.get", { name: row.name }) as Provider : undefined;
       if (row && detail?.name !== row.name) throw new Error(t(["Could not read the selected provider.", "无法读取所选服务商。"]));
       if (!sdk.active()) return;
-      selected.set(detail?.name ?? null);
-      showingMedia.set(false);
-      detailOpen.set(true);
+      page.set(detail ? { kind: "existing", name: detail.name } : preset ? { kind: "preset", preset } : { kind: "custom" });
       applyDraft(fields(detail, preset));
     }));
   }
@@ -194,7 +190,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
           confirmed.config.models.join(",") !== config.models.join(",") || (current.key.trim() && !confirmed.has_api_key)) {
         throw new Error(t(["Could not confirm the saved generation provider.", "无法确认已保存的生成服务商。"]));
       }
-      selected.set(name);
+      page.set({ kind: "existing", name });
       applyDraft(fields(confirmed));
       status.set(["Generation provider saved.", "已保存生成服务商。"]);
     });
@@ -211,8 +207,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       }
       applyDraft(confirmed ? fields(confirmed) : null);
       if (remove) {
-        selected.set(null);
-        detailOpen.set(false);
+        page.set({ kind: "empty" });
       }
       if (remove && receipt.credential_cleanup?.startsWith("failed:")) {
         status.set([`Generation provider removed. Credential cleanup ${receipt.credential_cleanup}`,
@@ -255,13 +250,22 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     });
   }
 
+  function openPresetLink(url: string) {
+    void openUrl(url).then(
+      (result) => { if (sdk.active() && !result.opened) status.set(["Could not open the provider link.", "无法打开服务商链接。"]); },
+      () => { if (sdk.active()) status.set(["Could not open the provider link.", "无法打开服务商链接。"]); },
+    );
+  }
+
   const field = (name: Label, value: () => string, update: (value: string) => void, disabled: () => boolean = () => false, masked = false) =>
     <GenerationField label={t(name)} value={value()} disabled={locked() || disabled()} masked={masked} change={update} />;
   const visibleRows = () => (rows() ?? []).filter((row) => row.generation_type === modality());
+  const selectedProvider = () => { const current = page(); return current.kind === "existing" ? current.name : null; };
+  const selectedPreset = () => { const current = page(); return current.kind === "preset" ? current.preset : null; };
   const catalogue = () => {
     const query = catalogueQuery().trim().toLowerCase();
     return presets().filter((entry) => entry.modalities.includes(modality()) &&
-      !rows()?.some((row) => row.name === entry.id) &&
+      !rows()?.some((row) => row.name === entry.id && row.generation_type === modality()) &&
       [entry.display_name, entry.id, entry.default_model].some((value) => value.toLowerCase().includes(query)));
   };
   const modalityMarks: Record<Modality, string> = { image: "▧", video: "▷", audio: "♫", speech: "◖", transcription: "≡" };
@@ -276,33 +280,24 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       </Each>
     </View>
     <View class="gap-2">
-      <AddProviderRow label={catalogueOpen() ? t(["Hide generation provider catalogue", "隐藏生成服务商目录"])
+      <AddProviderRow label={page().kind === "picker" ? t(["Hide generation provider catalogue", "隐藏生成服务商目录"])
         : t(["Browse generation provider presets", "浏览生成服务商预设"])} disabled={locked() || !rows()}
-        onPress={() => catalogueOpen.set(!catalogueOpen())} />
-      <If when={catalogueOpen()}>
-        <View class="gap-2">
-          <Input class={modelSettingsInput} accessibilityLabel={t(["Search generation presets", "搜索生成服务商预设"])}
-            placeholder={t(["Search name or model…", "搜索名称或模型…"])} value={catalogueQuery()}
-            onChange={({ value }) => catalogueQuery.set(value)} />
-          <If when={catalogue().length === 0}>
-            <Text class="text-sm text-muted-foreground">{t(["No matching presets for this modality.", "此模态没有匹配的预设。"])}</Text>
-          </If>
-          <Each of={catalogue()} key={(entry) => entry.id}>{(entry) => <ProviderDirectoryRow title={entry().display_name} subtitle={entry().default_model}
-            mark={modalityMarks[modality()]} disabled={locked() || !rows()} onPress={() => openProvider(undefined, entry())} />}</Each>
-        </View>
-      </If>
+        onPress={() => navigate(() => { page.set(page().kind === "picker" ? { kind: "empty" } : { kind: "picker" }); applyDraft(null); })} />
     </View>
     <View class="gap-2">
       <ProviderSectionTitle>{t(["Configured providers", "已配置服务商"])}</ProviderSectionTitle>
       <If when={rows() && !visibleRows().length}><Text class="text-sm text-muted-foreground">{t(["No providers for this modality.", "此模态暂无服务商。"])}</Text></If>
       <Each of={visibleRows()} key={(row) => row.name}>{(row) => <ProviderDirectoryRow
-        title={row().name} subtitle={row().config.models[0] || row().config.provider_type} mark={modalityMarks[modality()]}
-        badge={row().is_default_for.includes(modality()) ? t(["Default", "默认"]) : undefined}
-        selected={row().name === selected()} disabled={locked()} onPress={() => openProvider(row())} />}</Each>
+        title={row().name} subtitle={[row().config.models[0] || row().config.provider_type,
+          row().config.verified ? t(["Verified", "已验证"]) : null,
+          !row().config.enabled && row().is_default_for.includes(modality()) ? t(["Disabled", "已禁用"]) : null].filter(Boolean).join(" · ")}
+        mark={modalityMarks[modality()]}
+        badge={row().is_default_for.includes(modality()) ? t(["Default", "默认"]) : !row().config.enabled ? t(["Disabled", "已禁用"]) : undefined}
+        selected={selectedProvider() === row().name} disabled={locked()} onPress={() => openProvider(row())} />}</Each>
     </View>
     <AddProviderRow label={t(["Add custom generation provider", "添加自定义生成服务商"])} disabled={locked() || !rows()} onPress={() => openProvider()} />
     <View class="border-t border-border pt-4">
-      <Button class={`${modelSettingsButton} justify-start`} disabled={locked() || !media()} onPress={() => navigate(() => { showingMedia.set(true); detailOpen.set(true); })}>
+      <Button class={`${modelSettingsButton} justify-start`} disabled={locked() || !media()} onPress={() => navigate(() => { page.set({ kind: "media" }); applyDraft(null); })}>
         <Text class="text-lg font-semibold">{t(["Generated media settings", "生成媒体设置"])}</Text>
       </Button>
       <Button class={`${modelSettingsButton} self-start`} disabled={locked()} onPress={() => navigate(() => void run(refresh))}>
@@ -319,16 +314,35 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         <Button class={modelSettingsButton} onPress={discardChanges}><Text>{t(["Discard changes", "丢弃更改"])}</Text></Button>
       </View>
     </View></If>
-    <If when={showingMedia() ? media() : null}>{(value) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+    <If when={page().kind === "picker"}><View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+      <ProviderSectionTitle>{t(["Generation provider presets", "生成服务商预设"])}</ProviderSectionTitle>
+      <Input class={modelSettingsInput} accessibilityLabel={t(["Search generation presets", "搜索生成服务商预设"])}
+        placeholder={t(["Search name or model…", "搜索名称或模型…"])} value={catalogueQuery()}
+        onChange={({ value }) => catalogueQuery.set(value)} />
+      <If when={catalogue().length === 0}>
+        <Text class="text-sm text-muted-foreground">{t(["No matching presets for this modality.", "此模态没有匹配的预设。"])}</Text>
+      </If>
+      <Each of={catalogue()} key={(entry) => entry.id}>{(entry) => <ProviderDirectoryRow title={entry().display_name} subtitle={entry().default_model}
+        mark={modalityMarks[modality()]} disabled={locked() || !rows()} onPress={() => openProvider(undefined, entry())} />}</Each>
+    </View></If>
+    <If when={page().kind === "media" ? media() : null}>{(value) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
       <Text class="text-lg font-semibold text-foreground">{t(["Generated media", "生成媒体"])}</Text>
       {field(["Generation output directory", "生成文件输出目录"], () => value().output, (output) => media.set({ ...value(), output }))}
       {field(["Generation attachment threshold", "附件自动粘贴阈值（MB）"], () => value().paste, (paste) => media.set({ ...value(), paste }))}
       {field(["Generation background threshold", "转后台任务阈值（秒）"], () => value().background, (background) => media.set({ ...value(), background }))}
       <Button class={modelSettingsSave} disabled={locked()} onPress={() => saveMedia(value())}><Text class="text-primary-foreground">{t(["Save generated media settings", "保存生成媒体设置"])}</Text></Button>
     </View>}</If>
-    <If when={!showingMedia() && !draft()}><ProviderDetailEmpty title={t(["Select a provider to view details", "选择提供商以查看详情"])} /></If>
-    <If when={showingMedia() ? null : draft()}>{(value) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+    <If when={page().kind === "empty"}><ProviderDetailEmpty title={t(["Select a provider to view details", "选择提供商以查看详情"])} /></If>
+    <If when={page().kind === "existing" || page().kind === "preset" || page().kind === "custom" ? draft() : null}>{(value) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
       <Text class="text-lg font-semibold text-foreground">{value().row?.name ?? t(["New generation provider", "新增生成服务商"])}</Text>
+      <If when={selectedPreset()}>{(preset) => <View class="gap-2">
+        <Text class="text-sm text-muted-foreground">{preset().display_name}</Text>
+        <If when={preset().notes}><Text class="text-sm text-muted-foreground">{preset().notes}</Text></If>
+        <If when={preset().homepage}><Button class={`${modelSettingsButton} self-start`} onPress={() => openPresetLink(preset().homepage!)}>
+          <Text>{t(["Open provider homepage", "打开服务商主页"])}</Text></Button></If>
+        <If when={preset().signup_url}><Button class={`${modelSettingsButton} self-start`} onPress={() => openPresetLink(preset().signup_url!)}>
+          <Text>{t(["Open signup page", "打开注册页面"])}</Text></Button></If>
+      </View>}</If>
       {field(["Generation provider name", "生成服务商名称"], () => value().name, (name) => patch({ name }), () => !!value().row)}
       {field(["Generation provider type", "生成服务商类型"], () => value().type, (type) => patch({ type }))}
       {field(["Generation API base URL", "生成 API 基础地址"], () => value().endpoint, (endpoint) => patch({ endpoint }))}
@@ -381,9 +395,9 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
 
   void run(refresh);
   return <View class="min-h-0 flex-1">
-    <ModelSettingsLayout page="generation" chinese={props.chinese} wide={props.wide} detailOpen={detailOpen} backDisabled={locked}
+    <ModelSettingsLayout page="generation" chinese={props.chinese} wide={props.wide} detailOpen={() => page().kind !== "empty"} backDisabled={locked}
       backLabel={() => t(["Back to generation providers", "返回生成服务商"])}
-      onBack={() => navigate(() => detailOpen.set(false))} list={list} detail={detail} />
+      onBack={() => navigate(() => { page.set({ kind: "empty" }); applyDraft(null); })} list={list} detail={detail} />
     <If when={status()}>{(message) => <Text accessibilityLiveRegion="polite">{(() => {
       const value = message();
       return typeof value === "string" ? value : t(value);
