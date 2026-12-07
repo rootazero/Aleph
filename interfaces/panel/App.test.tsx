@@ -11007,6 +11007,31 @@ test("desktop composer force insert keeps the draft on a stale target", async ()
   expect(rpcParams(app, "chat.abort")).toEqual([]);
 });
 
+test("desktop composer queues and force-inserts attachment-only drafts", async () => {
+  let queued = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: "observed", queue_controls: true,
+      pending: queued ? [{ run_id: "file-follow-up", ahead: 0, owned: true, message: "" }] : [],
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": (params) => {
+      queued = params.queue_mode === "queue";
+      return { session_key: "s-1", run_id: queued ? "file-follow-up" : "inserted", queue_controls: true };
+    },
+  });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65, 66]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("note.txt");
+  await app.press("label:Queue follow-up");
+  await app.waitFor("Attachments only");
+  await app.press("label:Force insert");
+  await app.waitFor("Attachments only", { state: "gone" });
+  expect(rpcParams(app, "chat.send")).toMatchObject([
+    { message: "", queue_mode: "queue", attachments: [{ name: "note.txt", mime_type: "text/plain", data: "QUI=" }] },
+    { message: "", queue_mode: "force_insert", interrupt_run_id: "observed" },
+  ]);
+});
+
 test("desktop composer keeps its draft when the connected Core has no queue controls", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", active_run: "active",

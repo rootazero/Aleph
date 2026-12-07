@@ -299,10 +299,10 @@ pub(crate) fn register_panel_draft(
         if !request.input.trim().is_empty() {
             messages.push(&request.input);
         }
-        if messages.is_empty() {
-            return Err("Force insert needs a message or an owned queued draft.");
-        }
         attachments.extend(request.attachments.iter());
+        if messages.is_empty() && attachments.is_empty() {
+            return Err("Force insert needs a message, attachment, or an owned queued draft.");
+        }
         if !panel_attachments_fit(attachments.iter().copied()) {
             return Err(
                 "Combined drafts exceed the limit of 10 attachments and 512 KiB per message.",

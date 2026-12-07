@@ -443,7 +443,9 @@ impl ChatSendParams {
         {
             return Err("interrupt_run_id cannot be empty");
         }
-        if self.agent.input.trim().is_empty() && self.queue_mode != Some(ChatQueueMode::ForceInsert)
+        if self.agent.input.trim().is_empty()
+            && self.queue_mode != Some(ChatQueueMode::ForceInsert)
+            && (self.queue_mode != Some(ChatQueueMode::Queue) || self.agent.attachments.is_empty())
         {
             return Err("Message cannot be empty");
         }
@@ -1992,6 +1994,13 @@ mod tests {
                 json!({"message": "", "queue_mode": "queue"}),
                 Some(ChatQueueMode::Queue),
                 false,
+            ),
+            (
+                json!({"message": "", "queue_mode": "queue", "attachments": [
+                    {"name": "notes.txt", "mime_type": "text/plain", "data": "bm90ZXM="}
+                ]}),
+                Some(ChatQueueMode::Queue),
+                true,
             ),
             (
                 json!({"message": "", "queue_mode": "force_insert"}),
