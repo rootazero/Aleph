@@ -2036,9 +2036,9 @@ test("generation directory routes presets and saved providers across modalities"
   await app.waitFor("label:Generation API key");
   expect(app.value("label:Generation provider name")).toBe("multi-fixture");
   await app.press("Back to generation providers");
-  await app.waitFor("Configured presets");
+  await app.waitFor("CONFIGURED PRESETS");
   await app.waitFor("label:multi-fixture · Default");
-  await app.waitFor("Verified");
+  await app.waitFor("multi-v1 · Verified");
   await app.press("Browse generation provider presets");
   await app.press("label:Setup fixture");
   await app.waitFor("Request a credential before setup.");
@@ -2046,9 +2046,8 @@ test("generation directory routes presets and saved providers across modalities"
   expect(app.value("label:Generation models")).toBe("setup-v1");
   await app.press("Back to generation providers");
   await app.press("label:Audio");
-  await app.waitFor("Custom providers");
-  await app.waitFor("label:Custom audio · Disabled");
-  await app.press("Custom audio · Disabled");
+  await app.waitFor("CUSTOM PROVIDERS");
+  await app.press("label:Custom audio · Disabled");
   await app.waitFor("Generation API key");
   await app.press("Back to generation providers");
   await app.press("Add custom generation provider");
@@ -2143,7 +2142,7 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.waitFor("label:Available voices");
   await app.press("label:Available voices");
   await app.press("New voice");
-  await app.waitFor("https://speech.test/v1/audio/speech");
+  await app.waitFor("text:https://speech.test/v1/audio/speech");
   expect(app.value("label:Generation timeout")).toBe("700");
   await app.press("Save generation provider");
   await app.waitFor("Generation provider saved.");
@@ -2161,9 +2160,9 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.press("Add custom generation provider");
   await app.clear("label:Generation provider type");
   await app.type("label:Generation provider type", "local");
-  await app.waitFor("http://127.0.0.1:8000/v1/audio/speech");
+  await app.waitFor("text:http://127.0.0.1:8000/v1/audio/speech");
   await app.type("label:Generation API base URL", "http://localhost:8080/custom/");
-  await app.waitFor("http://localhost:8080/custom/audio/speech");
+  await app.waitFor("text:http://localhost:8080/custom/audio/speech");
 });
 
 test("generation probes isolate draft credentials and update failed saved verification", async () => {
@@ -2223,22 +2222,29 @@ test("generation probes isolate draft credentials and update failed saved verifi
 test("generation ignores a voice lookup that finishes after changing provider", async () => {
   const providers = ["First voice", "Second voice"].map((name) => ({ name, generation_type: "speech",
     is_default_for: [], has_api_key: false, config: { provider_type: "openai_tts", models: ["voice"], enabled: true } }));
-  let finishFirst: (voices: { id: string; name: string }[]) => void = () => {};
+  let finishFirst!: (voices: { id: string; name: string }[]) => void;
+  const firstVoices = new Promise((resolve) => { finishFirst = resolve; });
   const app = await openPanel({ host: { handlers: gateway({
     "generation_providers.list": () => providers,
     "generation_providers.list_presets": () => [],
     "generation_providers.get": (params) => providers.find((row) => row.name === (params as { name: string }).name),
     "generation_providers.voices": (params) => (params as { provider_id: string }).provider_id === "First voice"
-      ? new Promise((resolve) => { finishFirst = resolve; }) : new FixtureRefusal("Catalogue unavailable"),
+      ? firstVoices : new FixtureRefusal("Catalogue unavailable"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Generation");
   await app.press("label:Speech");
-  await app.press("label:First voice");
-  await app.waitFor("Loading voice catalogue…");
-  await app.press("label:Second voice");
+  const firstSelection = app.press("label:First voice");
+  let secondSelection: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "generation_providers.voices") === 1);
+    secondSelection = app.press("label:Second voice");
+    await app.waitUntil(() => rpcCalls(app, "generation_providers.voices") === 2);
+  } finally {
+    finishFirst([{ id: "stale", name: "Stale voice" }]);
+    await Promise.all([firstSelection, secondSelection]);
+  }
   await app.waitFor("The voice catalogue is unavailable. Enter a voice ID manually.");
-  finishFirst([{ id: "stale", name: "Stale voice" }]);
   await app.type("label:Default voice", "custom-id");
   expect(app.shows("label:Available voices")).toBe(false);
   expect(app.value("label:Default voice")).toBe("custom-id");
