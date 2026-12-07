@@ -10,6 +10,8 @@ const SPEED = 20;
 const FLOW_DAMPING = 4.5;
 const SETTLED = 0.00002;
 const FLOW_LIMIT = 0.25;
+const SLOSH_MS = 2_000;
+const SLOSH_THRESHOLD = 0.005;
 
 export type VialSurface = {
   /** Adds a disturbance to the flow between the surface points. */
@@ -75,4 +77,60 @@ export function createVialSurface(): VialSurface {
     isSettled,
     reset,
   };
+}
+
+type FrameClock = {
+  now(): number;
+  request(callback: () => void): number;
+  cancel(frame: number): void;
+};
+
+export function createVialMotion(publish: (offsets: number[] | null) => void, clock: FrameClock) {
+  const surface = createVialSurface();
+  let previous: number | null = null;
+  let frame: number | undefined;
+  let generation = 0;
+
+  const stop = () => {
+    generation += 1;
+    if (frame !== undefined) clock.cancel(frame);
+    frame = undefined;
+  };
+
+  const update = (level: number | null, reducedMotion: boolean) => {
+    const before = previous;
+    previous = level;
+    if (before === level && !reducedMotion) return;
+    stop();
+    surface.reset();
+    publish(null);
+    if (reducedMotion || level === null || before === null) return;
+    const delta = level - before;
+    if (Math.abs(delta) < SLOSH_THRESHOLD) return;
+
+    surface.disturb(delta * 5);
+    const started = clock.now();
+    let lastFrame = started;
+    const current = generation;
+    const tick = () => {
+      if (generation !== current) return;
+      frame = undefined;
+      const now = clock.now();
+      if (now - started >= SLOSH_MS) {
+        publish(null);
+        return;
+      }
+      surface.advance((now - lastFrame) / 1_000);
+      lastFrame = now;
+      if (surface.isSettled()) {
+        publish(null);
+        return;
+      }
+      publish(surface.offsets());
+      frame = clock.request(tick);
+    };
+    frame = clock.request(tick);
+  };
+
+  return { update, stop };
 }

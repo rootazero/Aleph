@@ -1,6 +1,5 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_CONTROL, PanelOverlaySurface } from "../../shell/panelLook";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
+import { PanelAction, PanelOverlaySurface } from "../../shell/panelLook";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Counts = {
@@ -15,21 +14,31 @@ type Counts = {
   layers: { name: string; zone: string; bytes: number }[];
 };
 
-type State = { kind: "loading" } | { kind: "unavailable"; message: string } | { kind: "ready"; counts: Counts };
+type State = { kind: "loading" | "unmeasured" | "unavailable" } | { kind: "ready"; counts: Counts };
 
 export function ContextSheet(props: {
   session: () => string | null;
   sdk: PanelSdk;
   project: (data: unknown) => unknown;
+  chinese: () => boolean;
   close: () => void;
 }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
+  const unknown = () => label("未知", "Unknown");
+  const zoneLabel = (zone: string) => {
+    if (zone === "stable") return label("稳定", "stable");
+    if (zone === "dynamic") return label("动态", "dynamic");
+    return zone;
+  };
   const state = signal<State>({ kind: "loading" });
   let generation = 0;
   cleanup(() => { generation += 1; });
-  const load = async () => {
-    const key = props.session();
-    if (!key) return;
+  const load = async (key: string | null) => {
     const request = ++generation;
+    if (!key) {
+      state.set({ kind: "unavailable" });
+      return;
+    }
     const current = () => generation === request && props.session() === key;
     state.set({ kind: "loading" });
     try {
@@ -41,51 +50,66 @@ export function ContextSheet(props: {
     } catch (err) {
       if (!current()) return;
       const unmeasured = err instanceof RpcError && err.message === "no measured prompt for this session yet";
-      state.set({ kind: "unavailable", message: unmeasured ? "No request measured yet." : "Context is unavailable." });
+      state.set({ kind: unmeasured ? "unmeasured" : "unavailable" });
     }
   };
-  void load();
+  effect(() => void load(props.session()));
 
   const counts = () => {
     const current = state();
     return current.kind === "ready" ? current.counts : null;
   };
-  const message = () => {
-    const current = state();
-    return current.kind === "unavailable" ? current.message : null;
-  };
-
   return (
     <PanelOverlaySurface inset class="gap-2 p-3">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="font-semibold">Context</Text>
+        <Text class="font-semibold">{label("上下文", "Context")}</Text>
         <View class="flex-row gap-2">
-          <Button class={PANEL_CONTROL} onPress={() => void load()} disabled={state().kind === "loading"}><Text>Refresh Context</Text></Button>
-          <Button class={PANEL_CONTROL} onPress={props.close}><Text>Close Context</Text></Button>
+          <PanelAction onPress={() => void load(props.session())} disabled={state().kind === "loading"}>
+            <Text>{label("刷新上下文", "Refresh Context")}</Text>
+          </PanelAction>
+          <PanelAction onPress={props.close}><Text>{label("关闭上下文", "Close Context")}</Text></PanelAction>
         </View>
       </View>
-      <If when={state().kind === "loading"}><Text>Loading Context…</Text></If>
-      <If when={message()}><Text class="text-muted-foreground">{message()}</Text></If>
+      <If when={state().kind === "loading"}><Text>{label("正在加载上下文…", "Loading Context…")}</Text></If>
+      <If when={state().kind === "unmeasured"}>
+        <Text class="text-muted-foreground">{label("尚未测量任何请求。", "No request measured yet.")}</Text>
+      </If>
+      <If when={state().kind === "unavailable"}>
+        <Text class="text-muted-foreground">{label("无法获取上下文。", "Context is unavailable.")}</Text>
+      </If>
       <If when={counts()}>
         {(view) => (
           <Scroll class="max-h-56">
             <View class="gap-1">
-              <Text class="text-muted-foreground">Last measured request · turn {view().turn}</Text>
-              <Text>System Prompt · {view().system_prompt_bytes === null ? "Unknown" : `${view().system_prompt_bytes} bytes sent`}</Text>
-              <Text>Skill · {view().skill_pre_trim_bytes} bytes before trimming (part of System Prompt)</Text>
-              <Text>Tool schemas · {view().tool_schema_bytes} bytes</Text>
-              <Text>Tool results · {view().tool_result_tokens === null ? "Unknown" : `${view().tool_result_tokens} estimated tokens`}</Text>
-              <Text>Provider input · {view().provider_total === null ? "Unknown" : `${view().provider_total} tokens`}</Text>
+              <Text class="text-muted-foreground">
+                {label(`最近一次测量的请求 · 第 ${view().turn} 轮`, `Last measured request · turn ${view().turn}`)}
+              </Text>
+              <Text>
+                {label("系统提示词", "System Prompt")} · {view().system_prompt_bytes === null ? unknown() :
+                  label(`发送了 ${view().system_prompt_bytes} 字节`, `${view().system_prompt_bytes} bytes sent`)}
+              </Text>
+              <Text>{label(`技能 · 裁剪前 ${view().skill_pre_trim_bytes} 字节（属于系统提示词）`,
+                `Skill · ${view().skill_pre_trim_bytes} bytes before trimming (part of System Prompt)`)}</Text>
+              <Text>{label(`工具定义 · ${view().tool_schema_bytes} 字节`, `Tool schemas · ${view().tool_schema_bytes} bytes`)}</Text>
+              <Text>
+                {label("工具结果", "Tool results")} · {view().tool_result_tokens === null ? unknown() :
+                  label(`约 ${view().tool_result_tokens} 个 token`, `${view().tool_result_tokens} estimated tokens`)}
+              </Text>
+              <Text>
+                {label("提供商输入", "Provider input")} · {view().provider_total === null ? unknown() :
+                  label(`${view().provider_total} 个 token`, `${view().provider_total} tokens`)}
+              </Text>
               <If when={view().tools.length > 0}>
-                <Text class="mt-2 text-muted-foreground">Tool schema measurements</Text>
+                <Text class="mt-2 text-muted-foreground">{label("工具定义测量", "Tool schema measurements")}</Text>
                 <Each of={view().tools} key={(tool) => tool.name}>
-                  {(tool) => <Text>{tool().name} · {tool().schema_bytes} schema bytes · {tool().description_bytes} description bytes</Text>}
+                  {(tool) => <Text>{tool().name} · {label(`定义 ${tool().schema_bytes} 字节 · 描述 ${tool().description_bytes} 字节`,
+                    `${tool().schema_bytes} schema bytes · ${tool().description_bytes} description bytes`)}</Text>}
                 </Each>
               </If>
               <If when={view().layers.length > 0}>
-                <Text class="mt-2 text-muted-foreground">System Prompt layers before trimming</Text>
+                <Text class="mt-2 text-muted-foreground">{label("裁剪前的系统提示词分层", "System Prompt layers before trimming")}</Text>
                 <Each of={view().layers} key={(layer) => `${layer.zone}/${layer.name}`}>
-                  {(layer) => <Text>{layer().name} · {layer().bytes} bytes ({layer().zone})</Text>}
+                  {(layer) => <Text>{layer().name} · {label(`${layer().bytes} 字节`, `${layer().bytes} bytes`)} ({zoneLabel(layer().zone)})</Text>}
                 </Each>
               </If>
             </View>
