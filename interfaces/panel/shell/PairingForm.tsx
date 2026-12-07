@@ -13,7 +13,7 @@ import {
 const TOKEN_WALL_INSTRUCTION = "Enter a pairing code or Gateway token to connect to this Aleph core. Get a pairing code from the core's Settings → Security, or run `aleph-server pair` on the core machine. Once authorized, this device has the same access as the local app.";
 const TOKEN_WALL_REJECTED = "This device's credential was revoked, rotated, or has expired. Enter a new pairing code or Gateway token to reconnect.";
 
-function DesktopTokenWall() {
+function DesktopTokenWall(props: { skipStored?: () => boolean }) {
   const credential = signal("");
   const error = signal<string | null>(null);
   const rejected = signal(false);
@@ -28,10 +28,12 @@ function DesktopTokenWall() {
 
   // A restart uses the validated stored device token first, then the legacy
   // token. No stored credential means no host call, exactly like TokenWall.
-  busy.set(true);
-  void connectRemote().then(showAnswer).catch((failure) => {
-    error.set((failure as Error).message);
-  }).finally(() => busy.set(false));
+  if (!props.skipStored?.()) {
+    busy.set(true);
+    void connectRemote().then(showAnswer).catch((failure) => {
+      error.set((failure as Error).message);
+    }).finally(() => busy.set(false));
+  }
 
   const authorize = async () => {
     if (busy()) return;
@@ -87,8 +89,8 @@ function DesktopTokenWall() {
   );
 }
 
-export function PairingForm(props: { remote: boolean }) {
-  if (props.remote) return <DesktopTokenWall />;
+export function PairingForm(props: { remote: boolean; skipStored?: () => boolean }) {
+  if (props.remote) return <DesktopTokenWall skipStored={props.skipStored} />;
 
   const credential = signal("");
   const error = signal<string | null>(null);

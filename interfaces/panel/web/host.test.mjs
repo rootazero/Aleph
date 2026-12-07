@@ -218,6 +218,46 @@ test("legacy handoff rejection reaches pairing; a live cookie conflict retries t
   }
 });
 
+test("manual disconnect retires the shared Web connection", async () => {
+  const { player, env, events, socket } = harness();
+  const host = await createHost(player, env);
+  const current = socket();
+  current.open();
+  current.reply(hello(1, "initial-binding"));
+  assert.equal((await host.call("aleph.connection")).can_disconnect, true);
+
+  const pending = host.call("aleph.rpc", { method: "cron.add", params: {} });
+  assert.equal(JSON.parse(current.sent.at(-1)).method, "cron.add");
+  const lateMessage = current.onmessage;
+  assert.equal(await host.call("aleph.disconnect", null), null);
+  assert.equal(current.closed, true);
+  assert.equal((await pending).error.code, -32090);
+  const disconnected = await host.call("aleph.connection");
+  assert.equal(disconnected.state, "disconnected");
+  assert.equal(disconnected.subject, null);
+  assert.equal(disconnected.voice_binding, undefined);
+  assert.equal(disconnected.pairing, false);
+  lateMessage({ data: encodeFrame(JSON.stringify({ method: "event", params: { topic: "presence.joined" } }), golden.max_payload).buffer });
+  const count = events.length;
+  assert.equal(await host.call("aleph.disconnect", null), null);
+  assert.equal(events.length, count);
+  assert.equal(FakeSocket.instances.length, 1);
+  assert.equal(events.at(-1).data.state, "disconnected");
+
+  await host.call("aleph.connect", null);
+  const opening = socket();
+  opening.open();
+  const lateHello = opening.onmessage;
+  await host.call("aleph.disconnect", null);
+  lateHello({ data: encodeFrame(JSON.stringify(hello()), golden.max_payload).buffer });
+  assert.equal((await host.call("aleph.connection")).state, "disconnected");
+  await host.call("aleph.connect", null);
+  assert.equal(FakeSocket.instances.length, 3);
+  socket().open();
+  socket().reply(hello(1, "fresh-binding"));
+  assert.equal((await host.call("aleph.connection")).voice_binding, "fresh-binding");
+});
+
 test("first_frame_is_hello", async () => {
   const { player, env, events, socket } = harness();
   const host = await createHost(player, env);
@@ -233,7 +273,7 @@ test("first_frame_is_hello", async () => {
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", workspace_tray: true },
+      voice_binding: "web-v1-x", workspace_tray: true, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);

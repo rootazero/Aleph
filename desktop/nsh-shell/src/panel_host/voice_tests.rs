@@ -76,6 +76,42 @@ fn bound(method: &str, params: Value, binding: &Value) -> Value {
 }
 
 #[test]
+fn manual_disconnect_retires_only_the_current_client() {
+    let host = host();
+    host.runtime.as_ref().unwrap().block_on(async {
+        timeout(Duration::from_secs(5), async {
+            let shared = &host.shared;
+            let (old, mut peer, _) = install(shared).await;
+            let attempt = shared.link().attempt;
+            assert_eq!(shared.connection()["can_disconnect"], true);
+            let mut write = std::pin::pin!(shared.rpc(json!({"method": "cron.add"})));
+            assert!(poll!(&mut write).is_pending());
+            wire(&mut peer, "cron.add").await;
+
+            shared.disconnect();
+            assert_eq!(write.await["error"]["code"], PANEL_HOST_UNAVAILABLE);
+            assert_eq!(shared.connection()["state"], "disconnected");
+            assert_eq!(shared.connection()["subject"], Value::Null);
+            assert_eq!(shared.connection()["voice_binding"], Value::Null);
+            assert_eq!(shared.link().attempt, attempt + 1);
+            shared.disconnect();
+            assert_eq!(shared.link().attempt, attempt + 1);
+
+            let (_new, mut peer, _) = install(shared).await;
+            shared.lost(&old);
+            assert_eq!(shared.connection()["state"], "connected");
+            let (read, ()) = tokio::join!(shared.rpc(json!({"method": "health"})), async {
+                let id = wire(&mut peer, "health").await;
+                reply(&mut peer, id, json!({"status": "healthy"})).await;
+            });
+            assert_eq!(read["result"]["status"], "healthy");
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn panel_host_queued_voice_rpc_cannot_dispatch_to_the_replacement_client() {
     let host = host();
     host.runtime.as_ref().unwrap().block_on(async {

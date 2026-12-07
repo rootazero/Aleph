@@ -8,6 +8,7 @@
 //!   token. The Panel persists long-lived tokens in NSH Storage.
 //! - `aleph.connect` reconnects with a Panel-supplied token; Local Desktop IPC
 //!   needs no token because the operating system authenticates the same user.
+//! - `aleph.disconnect` retires this Panel's current client connection
 //! - `aleph.connection` -> the current connection state
 //! - event `aleph.connection` `{ state, endpoint, subject, pairing, voice_binding? }`
 //! - `aleph.voice.availability` describes the native mount, not permission or STT setup
@@ -59,10 +60,11 @@ const VOICE_AVAILABILITY: &str = "aleph.voice.availability";
 const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
 const AUTOSTART_STATUS: &str = "aleph.autostart.status";
 const AUTOSTART_SET: &str = "aleph.autostart.set";
-const FUNCTIONS: [&str; 8] = [
+const FUNCTIONS: &[&str] = &[
     "aleph.rpc",
     "aleph.pair",
     "aleph.connect",
+    "aleph.disconnect",
     "aleph.connection",
     VOICE_AVAILABILITY,
     artifact_save::BINDING_METHOD,
@@ -194,8 +196,9 @@ struct Link {
     state: &'static str,
     subject: Option<String>,
     client: Option<Arc<AlephClient>>,
-    /// Bumped by every connect, so an older attempt's late outcome is ignored.
+    /// Bumped when ownership changes, so an older attempt's late outcome is ignored.
     attempt: u64,
+    manually_disconnected: bool,
     closed: bool,
     capture: Option<CaptureOwner>,
     last_capture: u64,
@@ -210,6 +213,7 @@ impl Link {
         voice_available: bool,
     ) {
         self.state = "connected";
+        self.manually_disconnected = false;
         self.subject = subject;
         self.client = Some(client);
         self.voice_binding = voice_available.then(Uuid::new_v4);
@@ -248,6 +252,7 @@ impl Handle {
                 subject: None,
                 client: None,
                 attempt: 0,
+                manually_disconnected: false,
                 closed: false,
                 capture: None,
                 voice_binding: None,
@@ -264,7 +269,7 @@ impl Handle {
             autostart_call: Mutex::new(None),
         });
         artifact_save::bind(&shared);
-        for name in FUNCTIONS {
+        for &name in FUNCTIONS {
             let handler = Arc::downgrade(&shared);
             shared
                 .host
@@ -483,7 +488,7 @@ impl Drop for Handle {
                 client.retire_panel_connection();
             }
         }
-        for name in FUNCTIONS.into_iter().chain([
+        for name in FUNCTIONS.iter().copied().chain([
             AUTOSTART_STATUS,
             AUTOSTART_SET,
             "aleph.localRestartStatus",
@@ -541,6 +546,14 @@ impl Shared {
                 let state = self.connection();
                 call.resolve(state);
             }
+            "aleph.disconnect" => {
+                if !call.data().is_null() {
+                    call.reject("Disconnect takes no parameters");
+                    return;
+                }
+                self.disconnect();
+                call.resolve(Value::Null);
+            }
             "aleph.connect" => {
                 if !matches!(self.target, Target::Remote(_)) {
                     self.connect(None, None);
@@ -586,6 +599,9 @@ impl Shared {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
         state["durable_layout_storage"] = json!(true);
+        if !link.closed && link.client.is_some() {
+            state["can_disconnect"] = json!(true);
+        }
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
             if link.client.as_ref().is_some_and(|client| client.hello_workspace_tray()) {
@@ -594,7 +610,7 @@ impl Shared {
         }
         if let Target::Remote(gateway) = &self.target {
             state["endpoint"] = json!(gateway);
-            state["pairing"] = json!(link.state == "disconnected");
+            state["pairing"] = json!(link.state == "disconnected" && !link.manually_disconnected);
             state["token_authorization"] = json!(true);
             if let Ok(mut url) = url::Url::parse(gateway) {
                 let scheme = match url.scheme() {
@@ -626,6 +642,30 @@ impl Shared {
 
     fn publish(&self) {
         let _ = self.host.send("aleph.connection", self.connection());
+    }
+
+    fn disconnect(&self) {
+        let client = {
+            let mut link = self.link();
+            if link.closed || !matches!(link.state, "connected" | "connecting") {
+                return;
+            }
+            link.attempt += 1;
+            link.state = "disconnected";
+            link.manually_disconnected = true;
+            link.subject = None;
+            link.capture = None;
+            link.voice_binding = None;
+            let client = link.client.take();
+            // Order playback teardown with installation of the next client.
+            self.playback_admission.disconnected();
+            (self.on_lost)();
+            client
+        };
+        if let Some(client) = client {
+            client.retire_panel_connection();
+        }
+        self.publish();
     }
 
     fn connect(self: &Arc<Self>, credential: Option<remote::Credential>, reply: Option<HostCall>) {
@@ -662,6 +702,13 @@ impl Shared {
             let outcome = shared.open(credential).await;
             let mut link = shared.link();
             if link.closed || link.attempt != attempt {
+                drop(link);
+                if let Some(reply) = reply {
+                    reply.resolve(error_reply(
+                        PANEL_HOST_UNAVAILABLE,
+                        "The Panel connection changed while connecting",
+                    ));
+                }
                 return;
             }
             let answer = match outcome {
@@ -739,13 +786,6 @@ impl Shared {
             .map_err(|error| (PANEL_HOST_UNAVAILABLE, error.to_string()))?;
         let subject = client.hello_subject();
         Ok((client, events, subject, None))
-    }
-
-    /// Whether `attempt` still owns the link: a replaced or closed connection
-    /// must not deliver events into the Panel's current generation.
-    fn is_current(&self, attempt: u64) -> bool {
-        let link = self.link();
-        !link.closed && link.attempt == attempt && link.client.is_some()
     }
 
     /// The client is gone: report `disconnected` once (unless a newer
@@ -871,6 +911,12 @@ impl Shared {
         if !client.is_connected() {
             self.lost(&client);
         }
+        if self.link().attempt != attempt {
+            return error_reply(
+                PANEL_HOST_UNAVAILABLE,
+                "The Panel connection changed; a dispatched request may still have completed",
+            );
+        }
         rpc_reply(result)
     }
 }
@@ -896,19 +942,21 @@ async fn forward_events(
         let (Some(shared), Some(client)) = (shared.upgrade(), client.upgrade()) else {
             return;
         };
-        if !shared.is_current(attempt) {
-            return;
-        }
-        // The client counts frames its full queue refused. Any new loss
-        // makes the Panel's view untrustworthy: say so before the next event.
-        let drops = client.stream_continuity().dropped_events;
-        if drops > reported_drops {
-            reported_drops = drops;
-            let stale = json!({ "topic": "connection.stale", "data": { "dropped": drops } });
-            let _ = shared.host.send("aleph.event", stale);
-        }
-        if let Some(event) = event {
-            let _ = shared.host.send("aleph.event", event);
+        {
+            let link = shared.link();
+            if link.closed || link.attempt != attempt || link.client.is_none() {
+                return;
+            }
+            // Keep event publication ordered with retirement of the owning client.
+            let drops = client.stream_continuity().dropped_events;
+            if drops > reported_drops {
+                reported_drops = drops;
+                let stale = json!({ "topic": "connection.stale", "data": { "dropped": drops } });
+                let _ = shared.host.send("aleph.event", stale);
+            }
+            if let Some(event) = event {
+                let _ = shared.host.send("aleph.event", event);
+            }
         }
         if !client.is_connected() {
             shared.lost(&client);

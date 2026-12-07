@@ -151,6 +151,25 @@ test("Dashboard distinguishes forbidden activity reads from a task count", async
   expect(app.shows("0")).toBe(false);
 });
 
+test("Dashboard disconnect uses the current Host and can reconnect", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway(),
+    "aleph.disconnect": () => null,
+    "aleph.connect": () => null,
+  } } });
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("Disconnect from Gateway")).toBe(false);
+  await app.host.send("aleph.connection", { ...CONNECTED, can_disconnect: true });
+  await app.press("Disconnect from Gateway");
+  expect(app.host.calls().filter((call) => call.name === "aleph.disconnect").length).toBe(1);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.waitFor("Disconnected from Aleph");
+  await app.press("Reconnect");
+  expect(app.host.calls().filter((call) => call.name === "aleph.connect").length).toBe(1);
+  await app.host.send("aleph.connection", { ...CONNECTED, can_disconnect: true });
+  await app.waitFor("Gateway: healthy");
+});
+
 test("Gateway restart uses confirmation and retains status through disconnect", async () => {
   const app = await openPanel({ host: { handlers: {
     ...gateway(),
@@ -368,8 +387,35 @@ test("Overview plots only actual scheduled runs from oldest to newest", async ()
   await app.waitFor("label:Review, oldest to newest: failed, ok");
   await app.waitFor("No recent runs");
   expect(rpcParams(app, "cron.runs")).toEqual([
-    { job_id: "review", limit: 20 }, { job_id: "empty", limit: 20 },
+    { job_id: "review", limit: 12 }, { job_id: "empty", limit: 12 },
   ]);
+});
+
+test("Dashboard Cron pulse keeps partial results and job state", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs: [
+      { id: "nightly", name: "Nightly", enabled: true, consecutive_errors: 2 },
+      { id: "paused", name: "Paused", enabled: false },
+      { id: "legacy", name: "Legacy" },
+    ] }),
+    "cron.runs": (params) => {
+      const { job_id } = params as { job_id: string };
+      if (job_id === "nightly") return { runs: [{ id: "failed", status: "error", started_at: 1000, duration_ms: 12, error: "Fixture Job Failure" }] };
+      if (job_id === "paused") return new FixtureRefusal("Permission denied");
+      return { runs: [] };
+    },
+  }) } });
+  await app.waitFor("Nightly · Enabled");
+  await app.waitFor("2 consecutive failures");
+  await app.waitFor("Paused · Disabled");
+  await app.waitFor("Scheduled jobs require administrator permission.");
+  await app.waitFor("Legacy");
+  await app.waitFor("No recent runs");
+  await app.press("label:Nightly, oldest to newest: error");
+  await app.waitFor("12 ms");
+  await app.waitFor("Fixture Job Failure");
+  await app.press("label:Nightly, oldest to newest: error");
+  expect(app.shows("Fixture Job Failure")).toBe(false);
 });
 
 test("Overview localizes system metrics and scheduled activity", async () => {
@@ -718,6 +764,29 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   expect(rpcCalls(app, "subagent.tree")).toBe(3);
 });
 
+test("Dashboard subagents summarize authorized nodes independently of the filter", async () => {
+  const root = { node_id: "root", task: "Investigate latency", root_session: "session-a",
+    lifecycle: "running", tool_count: 3, started_at_ms: 1, elapsed_ms: 1000, depth: 1 };
+  const child = { ...root, node_id: "child", parent_id: root.node_id, lifecycle: "failed",
+    task: "Inspect traces", depth: 2, tool_count: 1, elapsed_ms: 1000 };
+  const separate = { ...root, node_id: "separate", task: "Review build", root_session: "session-b", tool_count: 8 };
+  let nodes = [root, child, separate];
+  const app = await openPanel({ host: { handlers: gateway({
+    "subagent.tree": () => ({ nodes }),
+  }) } });
+  await app.press("label:Open subagents");
+  await app.waitFor("2 agents · 1 active · 4 tool calls · max depth 2");
+  await app.waitFor("1 agent · 1 active · 8 tool calls · max depth 1");
+  await app.press("Failed");
+  await app.waitFor("2 agents · 1 active · 4 tool calls · max depth 2");
+  expect(app.shows("Review build")).toBe(false);
+  await app.press("label:Show subagent details · Investigate latency");
+  await app.waitFor("Branch activity · 2.00 tool calls/s");
+  nodes = [];
+  await app.host.send("aleph.event", { topic: "run.subagent_tree", data: {} });
+  await app.waitFor("No subagents match this filter.");
+});
+
 test("Dashboard subagent transcripts load only on selection and show the Core's authorization result", async () => {
   const root = { node_id: "root", task: "Inspect primary session", root_session: "agent:main:qa",
     child_session: "agent:main:subagent:qa", lifecycle: "completed", tool_count: 0,
@@ -911,6 +980,41 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   await app.waitFor("This Gateway does not report run-slot limits.");
   expect(app.shows("0 / 0 slots in use")).toBe(false);
   expect(app.shows("Queued messages · 3")).toBe(true);
+});
+
+test("Dashboard usage coalesces run updates without reloading teams", async () => {
+  let reads = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const app = await openPanel({ host: { handlers: gateway({
+    "gateway.metrics.run_concurrency": async () => {
+      const slots = ++reads;
+      if (slots === 2) await held;
+      return { run_concurrency: { global_in_use: slots, global_total: 4, per_agent_cap: 2, waiting: 0 } };
+    },
+    "teams.list": () => ({ teams: [{ id: "review", name: "Review team" }] }),
+    "teams.usage": () => new FixtureRefusal("Fixture account cannot read team usage"),
+  }) } });
+  await app.press("label:Open usage");
+  await app.waitFor("1 / 4 slots in use");
+  await app.waitFor("Team usage is unavailable.");
+  const teamReads = rpcCalls(app, "teams.list");
+  const usageReads = rpcCalls(app, "teams.usage");
+  const send = (topic: string) => app.host.send("aleph.event", { topic, data: { run_id: "fixture-run" } });
+  const accepted = send("stream.run_accepted");
+  try {
+    await app.waitUntil(() => reads >= 2);
+    await send("stream.run_complete");
+    await send("stream.run_error");
+    expect(reads).toBe(2);
+  } finally {
+    release();
+    await accepted;
+  }
+  await app.waitFor("3 / 4 slots in use");
+  expect(reads).toBe(3);
+  expect(rpcCalls(app, "teams.list")).toBe(teamReads);
+  expect(rpcCalls(app, "teams.usage")).toBe(usageReads);
 });
 
 const queuedSessions = (perSession: { session_key: string; depth: number }[], sessions = [

@@ -20,6 +20,7 @@ export function readConnection(value: unknown): ConnectionState | null {
   const { state, endpoint, subject, pairing, voice_binding, token_authorization, browser_origin } = raw;
   const connection: ConnectionState = { state, endpoint, subject, pairing };
   if (token_authorization === true) connection.token_authorization = true;
+  if (state === "connected" && raw.can_disconnect === true) connection.can_disconnect = true;
   if (raw.durable_layout_storage === true) connection.durable_layout_storage = true;
   if (raw.native_browser_workspace === true) connection.native_browser_workspace = true;
   if (state === "connected" && raw.workspace_tray === true) connection.workspace_tray = true;

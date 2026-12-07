@@ -14,6 +14,7 @@ export type ConnectionState = {
   endpoint: string;
   subject: string | null;
   pairing: boolean;
+  can_disconnect?: boolean;
   /** Desktop Remote uses device tokens stored in NSH Storage. */
   token_authorization?: true;
   durable_layout_storage?: true;
