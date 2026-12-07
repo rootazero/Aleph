@@ -419,6 +419,36 @@ pub struct ChatSendParams {
     /// it does not request a stop.
     #[serde(default)]
     pub run_only: bool,
+    pub queue_mode: Option<ChatQueueMode>,
+    pub interrupt_run_id: Option<String>,
+}
+
+/// Named opt-in modes for the Core chat wait lane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatQueueMode {
+    Queue,
+    ForceInsert,
+}
+
+impl ChatSendParams {
+    pub fn validate_queue_params(&self) -> Result<(), &'static str> {
+        if self.interrupt_run_id.is_some() && self.queue_mode != Some(ChatQueueMode::ForceInsert) {
+            return Err("interrupt_run_id requires queue_mode=force_insert");
+        }
+        if self
+            .interrupt_run_id
+            .as_deref()
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err("interrupt_run_id cannot be empty");
+        }
+        if self.agent.input.trim().is_empty() && self.queue_mode != Some(ChatQueueMode::ForceInsert)
+        {
+            return Err("Message cannot be empty");
+        }
+        Ok(())
+    }
 }
 
 /// Handle chat.send RPC request
@@ -435,6 +465,8 @@ pub async fn handle_send(
             .map(|agent| ChatSendParams {
                 agent,
                 run_only: false,
+                queue_mode: None,
+                interrupt_run_id: None,
             })
             .map_err(|error| {
                 JsonRpcResponse::error(
@@ -445,18 +477,25 @@ pub async fn handle_send(
             }),
         _ => parse_params(&request),
     };
-    let ChatSendParams {
-        agent: params,
-        run_only,
-    } = match parsed {
+    let params: ChatSendParams = match parsed {
         Ok(p) => p,
         Err(e) => return e,
     };
-
-    // Validate message
-    if params.input.trim().is_empty() {
-        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Message cannot be empty");
+    if let Err(error) = params.validate_queue_params() {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, error);
     }
+    if params.queue_mode.is_some() {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Chat queue and force insert require the real execution engine. Your draft was not sent.",
+        );
+    }
+    let ChatSendParams {
+        agent: params,
+        run_only,
+        ..
+    } = params;
 
     // `peer_id` is a chat-only concept (per-peer sessions); chat.send never
     // sets it.
@@ -802,12 +841,15 @@ pub async fn handle_history(
         )
     };
 
+    let queue_controls = run_manager
+        .as_ref()
+        .is_some_and(|rm| rm.supports_chat_queue());
     let Some(meta) = meta else {
         // An authorized empty room never reads orphaned transcript rows.
         let mut result = json!({
             "session_key": canonical, "messages": [], "count": 0, "total": 0,
             "active_run": null, "pending": [], "active_run_elapsed_ms": null,
-            "plan": null, "session": null,
+            "plan": null, "session": null, "queue_controls": queue_controls,
         });
         if matches!(read, HistoryRead::Scrollback { .. }) {
             result["scrollback"] = json!(ChatHistoryScrollbackResponse {
@@ -1011,7 +1053,7 @@ pub async fn handle_history(
             // transcript. A client that attached mid-wait never saw the
             // `RunQueued` frames — they fired before its socket existed — so
             // without this it paints "thinking" over a queue it cannot see.
-            let pending = crate::gateway::busy_queue::pending_for(&canonical);
+            let pending = crate::gateway::busy_queue::pending_for_caller(&canonical);
             let mut result = json!({
                     "session_key": params.session_key,
                     "messages": chat_messages,
@@ -1024,6 +1066,7 @@ pub async fn handle_history(
                     "total": total,
                     "active_run": active_run,
                     "pending": pending,
+                    "queue_controls": queue_controls,
                     // A SIBLING of `active_run`, not a field inside it. That
                     // key is `string | null` on the wire and two clients read
                     // it that way — the TUI's three-way parse keys off its
@@ -1908,6 +1951,7 @@ mod tests {
         let ChatSendParams {
             agent: params,
             run_only,
+            ..
         } = serde_json::from_value(json).unwrap();
         assert!(run_only);
         assert_eq!(params.input, "Hello, world!");
@@ -1925,6 +1969,7 @@ mod tests {
             let ChatSendParams {
                 agent: params,
                 run_only,
+                ..
             } = serde_json::from_value(json).unwrap();
             assert!(!run_only);
             assert_eq!(params.input, "Test");
@@ -1933,6 +1978,50 @@ mod tests {
             assert!(params.stream);
             assert!(params.thinking.is_none());
         }
+    }
+
+    #[test]
+    fn chat_send_queue_controls_are_named_and_validate_the_observed_run() {
+        for (value, mode, valid) in [
+            (
+                json!({"message": "draft", "queue_mode": "queue"}),
+                Some(ChatQueueMode::Queue),
+                true,
+            ),
+            (
+                json!({"message": "", "queue_mode": "queue"}),
+                Some(ChatQueueMode::Queue),
+                false,
+            ),
+            (
+                json!({"message": "", "queue_mode": "force_insert"}),
+                Some(ChatQueueMode::ForceInsert),
+                true,
+            ),
+            (
+                json!({"message": "draft", "queue_mode": "force_insert", "interrupt_run_id": "run"}),
+                Some(ChatQueueMode::ForceInsert),
+                true,
+            ),
+            (
+                json!({"message": "draft", "queue_mode": "force_insert", "interrupt_run_id": "  "}),
+                Some(ChatQueueMode::ForceInsert),
+                false,
+            ),
+            (
+                json!({"message": "draft", "interrupt_run_id": "run"}),
+                None,
+                false,
+            ),
+        ] {
+            let params: ChatSendParams = serde_json::from_value(value).unwrap();
+            assert_eq!(params.queue_mode, mode);
+            assert_eq!(params.validate_queue_params().is_ok(), valid);
+        }
+        assert!(serde_json::from_value::<ChatSendParams>(
+            json!({"message": "draft", "queue_mode": "unknown"})
+        )
+        .is_err());
     }
 
     #[test]
@@ -2722,6 +2811,19 @@ mod tests {
                 )
                 .with_session_store(store.clone()),
             );
+            for (mode, message) in [("queue", "draft"), ("force_insert", "")] {
+                let response = handle_send(
+                    request("chat.send", json!({"message": message, "queue_mode": mode})),
+                    manager.clone(),
+                )
+                .await;
+                assert!(response.result.is_none());
+                assert!(response
+                    .error
+                    .unwrap()
+                    .message
+                    .contains("require the real execution engine"));
+            }
             CALLER_USER
                 .scope(Some("u-alice".into()), async {
                     let receipt = handle_send(request("chat.send", json!(["hi"])), manager.clone())

@@ -16,13 +16,15 @@ use serde::{Deserialize, Serialize};
 /// client that attaches mid-wait never received the frame, so the snapshot it
 /// already fetches has to answer the same question.
 ///
-/// Deliberately carries no message text: the lane does not hold the payload
-/// (the full `RunRequest` lives only in the two spawn closures), and giving it
-/// one is the same change as making the queue crash-durable — a separate,
-/// recorded piece of work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingRun {
     pub run_id: String,
     /// How many messages ahead of this one may still run.
     pub ahead: u16,
+    /// The queued draft text, available only to its authenticated issuer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The caller may include this ordinary draft in a force insert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned: Option<bool>,
 }

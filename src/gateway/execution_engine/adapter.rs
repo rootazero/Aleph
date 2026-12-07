@@ -78,6 +78,10 @@ where
             .await
     }
 
+    fn supports_chat_queue(&self) -> bool {
+        true
+    }
+
     fn chat_run_cancellation(&self) -> Option<ChatRunCancellation> {
         Some(ChatRunCancellation::default())
     }

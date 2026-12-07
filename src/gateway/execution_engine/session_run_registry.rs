@@ -102,19 +102,29 @@ impl SessionRunRegistry {
         run_id: &str,
         cancellation: Option<&ChatRunCancellation>,
     ) -> Result<bool, ExecutionError> {
-        let slot = self.admission.slot(&session_key.to_key_string());
-        let _permit = slot.lock().await;
+        let session = session_key.to_key_string();
+        let _permit = self.lock_admission(&session).await;
         if let Some(cancellation) = cancellation {
             cancellation.check()?;
         }
+        if crate::gateway::busy_queue::panel_draft_cancelled(&session, run_id) {
+            return Err(ExecutionError::Cancelled);
+        }
         Ok(self.claim_slot(session_key, run_id))
+    }
+
+    pub(super) async fn lock_admission(
+        &self,
+        session_key: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        self.admission.slot(session_key).lock_owned().await
     }
 
     pub(super) async fn lock_idle_session(
         &self,
         session_key: &str,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, SessionBusy> {
-        let permit = self.admission.slot(session_key).lock_owned().await;
+        let permit = self.lock_admission(session_key).await;
         if self.run_id_for(session_key).is_some() {
             return Err(SessionBusy);
         }

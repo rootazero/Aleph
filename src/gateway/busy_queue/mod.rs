@@ -88,7 +88,8 @@ pub(crate) use spawn::paired_shell_owners_for_run;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use spawn::with_paired_shell_worker_fixture;
 pub use spawn::{
-    spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run, PanelShellOwners,
+    spawn_panel_draft, spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run,
+    PanelShellOwners,
 };
 
 use std::collections::{HashMap, VecDeque};
@@ -134,6 +135,27 @@ struct Ticket {
     /// per assistant turn. Cheaper than tracking why each attempt failed, and
     /// wrong only in the harmless direction (a wake the waiter re-checks).
     awaiting_burst_drain: bool,
+    panel_draft: Option<PanelDraft>,
+}
+
+struct PanelDraft {
+    issuer: String,
+    message: String,
+    attachments: Vec<crate::gateway::channel::Attachment>,
+    command: bool,
+}
+
+pub const PANEL_ATTACHMENT_LIMIT: usize = 10;
+const PANEL_ATTACHMENT_BYTES: usize = 512 * 1024;
+
+fn panel_attachments_fit<'a>(
+    attachments: impl ExactSizeIterator<Item = &'a crate::gateway::channel::Attachment>,
+) -> bool {
+    attachments.len() <= PANEL_ATTACHMENT_LIMIT
+        && attachments
+            .map(|file| file.data.as_ref().map_or(0, Vec::len))
+            .sum::<usize>()
+            <= PANEL_ATTACHMENT_BYTES
 }
 
 /// One session's wait lane: arrival-ordered tickets plus the wake handle every
@@ -187,9 +209,26 @@ fn lock() -> crate::sync_primitives::MutexGuard<'static, HashMap<String, Lane>> 
 pub fn register(session_key: &str, max_per_session: usize, run_id: &str) -> Option<TicketGuard> {
     let mut map = lock();
     let lane = map.entry(session_key.to_string()).or_default();
-    if lane.tickets.len() >= max_per_session {
+    // A replaced Panel draft retains its ticket until its old worker exits.
+    // Its tombstone must never cause an unrelated new submission to overflow.
+    if lane
+        .tickets
+        .iter()
+        .filter(|t| !t.cancelled || t.panel_draft.is_none())
+        .count()
+        >= max_per_session
+    {
         return None;
     }
+    Some(push_ticket(lane, session_key, run_id, None))
+}
+
+fn push_ticket(
+    lane: &mut Lane,
+    session_key: &str,
+    run_id: &str,
+    panel_draft: Option<PanelDraft>,
+) -> TicketGuard {
     let ticket = next_ticket();
     lane.tickets.push_back(Ticket {
         id: ticket,
@@ -197,10 +236,107 @@ pub fn register(session_key: &str, max_per_session: usize, run_id: &str) -> Opti
         enqueued_at: Instant::now(),
         cancelled: false,
         awaiting_burst_drain: false,
+        panel_draft,
     });
-    Some(TicketGuard {
+    TicketGuard {
         session_key: session_key.to_string(),
         ticket,
+    }
+}
+
+/// Join or atomically replace the issuer's pending drafts at the back of the
+/// existing lane. For replacement the caller holds the session admission lock.
+pub(crate) fn register_panel_draft(
+    request: &mut crate::gateway::execution_engine::RunRequest,
+    issuer: String,
+    max_per_session: usize,
+    force: bool,
+) -> Result<TicketGuard, &'static str> {
+    // A leading slash may be parsed later in execute(), even if it did not
+    // have a typed command stamp when submitted.
+    let command = request.input.trim_start().starts_with('/');
+    let session_key = request.session_key.to_key_string();
+    let mut map = lock();
+    let mut empty_lane = Lane::default();
+    let lane = map.get_mut(&session_key).unwrap_or(&mut empty_lane);
+    let own_draft = |ticket: &Ticket| {
+        !ticket.cancelled
+            && ticket
+                .panel_draft
+                .as_ref()
+                .is_some_and(|draft| draft.issuer == issuer)
+    };
+    let replace_count = if force {
+        lane.tickets.iter().filter(|t| own_draft(t)).count()
+    } else {
+        0
+    };
+    let waiting = lane.tickets.iter().filter(|t| !t.cancelled).count();
+    if waiting - replace_count >= max_per_session {
+        return Err("The chat queue is full. Your draft was not sent.");
+    }
+    if !panel_attachments_fit(request.attachments.iter()) {
+        return Err("The draft exceeds the limit of 10 attachments and 512 KiB per message.");
+    }
+    if force {
+        if command {
+            return Err("Slash commands cannot be submitted with force insert.");
+        }
+        let mut messages = Vec::with_capacity(replace_count + 1);
+        let mut attachments = Vec::new();
+        for draft in lane
+            .tickets
+            .iter()
+            .filter(|t| own_draft(t))
+            .filter_map(|t| t.panel_draft.as_ref())
+        {
+            if draft.command {
+                return Err("A queued slash command cannot be combined. Your drafts were kept.");
+            }
+            messages.push(draft.message.as_str());
+            attachments.extend(draft.attachments.iter());
+        }
+        if !request.input.trim().is_empty() {
+            messages.push(&request.input);
+        }
+        if messages.is_empty() {
+            return Err("Force insert needs a message or an owned queued draft.");
+        }
+        attachments.extend(request.attachments.iter());
+        if !panel_attachments_fit(attachments.iter().copied()) {
+            return Err(
+                "Combined drafts exceed the limit of 10 attachments and 512 KiB per message.",
+            );
+        }
+        request.input = messages.join("\n\n");
+        request.attachments = attachments.into_iter().cloned().collect();
+        for ticket in lane.tickets.iter_mut().filter(|t| own_draft(t)) {
+            // Keep the tombstone until the old worker drops its guard so a
+            // worker already inside execute() cannot claim a run slot.
+            ticket.cancelled = true;
+        }
+    }
+    let draft = PanelDraft {
+        issuer,
+        message: request.input.clone(),
+        attachments: request.attachments.clone(),
+        command,
+    };
+    let ticket = push_ticket(lane, &session_key, &request.run_id, Some(draft));
+    if replace_count != 0 {
+        lane.wake.notify_waiters();
+    }
+    if !empty_lane.tickets.is_empty() {
+        map.insert(session_key, empty_lane);
+    }
+    Ok(ticket)
+}
+
+pub(crate) fn panel_draft_cancelled(session_key: &str, run_id: &str) -> bool {
+    lock().get(session_key).is_some_and(|lane| {
+        lane.tickets
+            .iter()
+            .any(|t| t.run_id == run_id && t.cancelled && t.panel_draft.is_some())
     })
 }
 
@@ -608,6 +744,15 @@ pub use aleph_protocol::queue::PendingRun;
 /// doc for what keying it on the addressed session costs instead).
 #[must_use]
 pub fn pending_for(session_key: &str) -> Vec<PendingRun> {
+    pending_for_issuer(session_key, None)
+}
+
+pub(crate) fn pending_for_caller(session_key: &str) -> Vec<PendingRun> {
+    let issuer = crate::gateway::caller_identity::current_session_control_user();
+    pending_for_issuer(session_key, issuer.as_deref())
+}
+
+fn pending_for_issuer(session_key: &str, issuer: Option<&str>) -> Vec<PendingRun> {
     let map = lock();
     let Some(lane) = map.get(session_key) else {
         return Vec::new();
@@ -618,9 +763,15 @@ pub fn pending_for(session_key: &str) -> Vec<PendingRun> {
         if t.cancelled {
             continue;
         }
+        let own_draft = t
+            .panel_draft
+            .as_ref()
+            .filter(|draft| Some(draft.issuer.as_str()) == issuer);
         out.push(PendingRun {
             run_id: t.run_id.clone(),
             ahead,
+            message: own_draft.map(|draft| draft.message.clone()),
+            owned: own_draft.filter(|draft| !draft.command).map(|_| true),
         });
         ahead = ahead.saturating_add(1);
     }

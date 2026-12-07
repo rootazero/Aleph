@@ -302,6 +302,11 @@ pub trait ExecutionAdapter: Send + Sync {
         ))
     }
 
+    /// Whether the chat RPC is backed by the real engine's wait lane.
+    fn supports_chat_queue(&self) -> bool {
+        false
+    }
+
     /// Opt in only if `execute_chat_run` consumes this handle through admission and execution.
     fn chat_run_cancellation(&self) -> Option<ChatRunCancellation> {
         None
