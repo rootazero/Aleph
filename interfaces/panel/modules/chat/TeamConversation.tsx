@@ -3,7 +3,9 @@ import { Button, Input } from "nsh/base";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { Teams } from "../Teams";
+import { PanelTabs } from "../../shell/panelLook";
 import { WorkspacePane } from "../../shell/WorkspacePane";
+import { TeamDeliverables } from "./TeamDeliverables";
 
 export type TeamConversation = { id: string; name: string; description?: string };
 type Message = {
@@ -122,11 +124,11 @@ export function TeamConversationView(props: {
 }) {
   const { sdk } = props;
   const messages = signal<Message[] | null>(null);
-  const showTasks = signal(false);
-  let tasksButton: ViewRef | undefined;
-  function closeTasks() {
-    showTasks.set(false);
-    requestAnimationFrame(() => { if (active) tasksButton?.focus(); });
+  const workspace = signal<"tasks" | "deliverables" | null>(null);
+  let workspaceButton: ViewRef | undefined;
+  function closeWorkspace() {
+    workspace.set(null);
+    requestAnimationFrame(() => { if (active) workspaceButton?.focus(); });
   }
   const draft = signal("");
   const selection = signal({ start: 0, end: 0 });
@@ -199,7 +201,7 @@ export function TeamConversationView(props: {
     const id = props.team().id;
     if (id === teamId) return;
     teamId = id;
-    showTasks.set(false);
+    workspace.set(null);
     settled.clear();
     changeDraft("");
     run.set(null);
@@ -271,13 +273,16 @@ export function TeamConversationView(props: {
   }
 
   return (
-    <WorkspacePane open={showTasks()} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
-      title={props.chinese() ? "团队任务" : "Team tasks"} closeLabel={props.chinese() ? "关闭团队任务" : "Close team tasks"}
-      chinese={props.chinese()} close={closeTasks} main={
+    <WorkspacePane open={workspace() !== null} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
+      title={props.chinese() ? "团队工作区" : "Team workspace"}
+      closeLabel={workspace() === "deliverables"
+        ? (props.chinese() ? "关闭团队交付物" : "Close team deliverables")
+        : (props.chinese() ? "关闭团队任务" : "Close team tasks")}
+      chinese={props.chinese()} close={closeWorkspace} main={
     <View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-foreground font-medium">{props.team().name}</Text>
-        <Button ref={(node) => { tasksButton = node; }} expanded={showTasks()} onPress={() => showTasks.set(true)}>
+        <Button ref={(node) => { workspaceButton = node; }} expanded={workspace() !== null} onPress={() => workspace.set("tasks")}>
           <Text>{props.chinese() ? "团队任务" : "Team tasks"}</Text>
         </Button>
         <Button disabled={pending()} onPress={props.close}><Text>Back to conversation</Text></Button>
@@ -316,9 +321,17 @@ export function TeamConversationView(props: {
           onPress={() => void send()}><Text>Send to team</Text></Button>
       </View>
     </View>}>
-      <Each of={showTasks() ? [props.team()] : []} key={(team) => team.id}>
-        {(team) => <Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()} />}
-      </Each>
+      <If when={workspace()}>{(page) => <View class="min-h-0 flex-1 gap-2">
+        <PanelTabs<"tasks" | "deliverables"> label={props.chinese() ? "团队工作区视图" : "Team workspace views"}
+          selected={page()} select={workspace.set} items={[
+            { key: "tasks", label: props.chinese() ? "任务" : "Tasks", accessibilityLabel: props.chinese() ? "任务" : "Tasks" },
+            { key: "deliverables", label: props.chinese() ? "交付物" : "Deliverables", accessibilityLabel: props.chinese() ? "交付物" : "Deliverables" },
+          ]} />
+        <Each of={[props.team()]} key={(team) => team.id}>{(team) => <>
+          <If when={page() === "tasks"}><Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()} /></If>
+          <If when={page() === "deliverables"}><TeamDeliverables sdk={sdk} teamId={team().id} chinese={props.chinese} /></If>
+        </>}</Each>
+      </View>}</If>
     </WorkspacePane>
   );
 }

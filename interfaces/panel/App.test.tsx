@@ -8713,6 +8713,9 @@ test("desktop team previews only enrich teams from the authorized directory", as
       { id: "foreign", last_message: "Outside the team directory" },
     ] }),
     "teams.chat.history": () => ({ items: [] }),
+    "teams.chat.thread": () => ({ items: [
+      { kind: "artifact", artifact_id: "release-notes", title: "Verified team handoff", agent_id: "main", content: "Completed checks" },
+    ] }),
     "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "release-cursor", truncated: false,
       tasks: [{ id: "release-task", subject: "Verify release", status: "pending" }] } }),
   });
@@ -8729,6 +8732,15 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.waitFor("label:Open task Verify release");
   expect(app.shows("label:Message team")).toBe(true);
   expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
+  expect(rpcCalls(app, "teams.chat.thread")).toBe(0);
+  await app.type("label:Message team", "Keep this team draft");
+  await app.press("label:Deliverables");
+  await app.waitFor("Verified team handoff");
+  expect(app.shows("label:Open task Verify release")).toBe(false);
+  expect(rpcParams(app, "teams.chat.thread")).toEqual([{ team_id: "team-1" }]);
+  expect(app.value("label:Message team")).toBe("Keep this team draft");
+  await app.press("label:Tasks");
+  await app.waitFor("label:Open task Verify release");
   await app.press("label:Close team tasks");
   expect(app.shows("label:Open task Verify release")).toBe(false);
 });
