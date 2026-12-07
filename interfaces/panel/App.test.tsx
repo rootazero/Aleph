@@ -1998,6 +1998,84 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   expect(current.has("custom")).toBe(false);
 });
 
+test("generation directory routes presets and saved providers across modalities", async () => {
+  const presets = [
+    { id: "multi-fixture", display_name: "Multi fixture", provider_type: "openai", default_model: "multi-v1", modalities: ["image", "video"] },
+    { id: "setup-fixture", display_name: "Setup fixture", provider_type: "openai", default_model: "setup-v1",
+      modalities: ["image", "video"], notes: "Request a credential before setup.", homepage: "https://example.test/home",
+      signup_url: "https://example.test/signup" },
+    { id: "speech-fixture", display_name: "Speech fixture", provider_type: "speech", default_model: "voice-v1", modalities: ["speech"] },
+  ];
+  const saved = [
+    { name: "multi-fixture", generation_type: "video", is_default_for: ["video"], has_api_key: true,
+      config: { provider_type: "openai", models: ["multi-v1"], enabled: true, verified: true } },
+    { name: "Custom audio", generation_type: "audio", is_default_for: [], has_api_key: false,
+      config: { provider_type: "custom", models: ["audio-v1"], enabled: false, verified: false } },
+  ];
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "generation_providers.list": () => saved,
+    "generation_providers.list_presets": () => presets,
+    "generation_providers.get": (params) => saved.find((row) => row.name === (params as { name: string }).name),
+    "generation_config.get": () => ({ output_dir: null, auto_paste_threshold_mb: 10, background_task_threshold_seconds: 30 }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  for (const name of ["Image", "Video", "Audio", "Speech", "Transcription"]) {
+    await app.press(`label:${name}`);
+    await app.press("Browse generation provider presets");
+    await app.waitFor("label:Search generation presets");
+    await app.press("Back to generation providers");
+    await app.waitFor("Browse generation provider presets");
+  }
+  await app.press("label:Image");
+  await app.press("Browse generation provider presets");
+  await app.waitFor("label:Multi fixture · Configured");
+  await app.press("label:Multi fixture · Configured");
+  await app.waitFor("label:Generation API key");
+  expect(app.value("label:Generation provider name")).toBe("multi-fixture");
+  await app.press("Back to generation providers");
+  await app.waitFor("Configured presets");
+  await app.waitFor("label:multi-fixture · Default");
+  await app.waitFor("Verified");
+  await app.press("Browse generation provider presets");
+  await app.press("label:Setup fixture");
+  await app.waitFor("Request a credential before setup.");
+  await app.waitFor("Open signup page");
+  expect(app.value("label:Generation models")).toBe("setup-v1");
+  await app.press("Back to generation providers");
+  await app.press("label:Audio");
+  await app.waitFor("Custom providers");
+  await app.waitFor("label:Custom audio · Disabled");
+  await app.press("Custom audio · Disabled");
+  await app.waitFor("Generation API key");
+  await app.press("Back to generation providers");
+  await app.press("Add custom generation provider");
+  await app.waitFor("New generation provider");
+  await app.press("Back to generation providers");
+  await app.press("Generated media settings");
+  await app.waitFor("Generation output directory");
+  await app.press("Back to generation providers");
+});
+
+
+test("generation on a new installation opens the compact modality directory first", async () => {
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "generation_providers.list": () => [],
+    "generation_providers.list_presets": () => [],
+    "generation_config.get": () => ({ output_dir: null, auto_paste_threshold_mb: 10, background_task_threshold_seconds: 30 }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.waitFor("No providers for this modality.");
+  for (const modality of ["Image", "Video", "Audio", "Speech", "Transcription"]) {
+    await app.press(`label:${modality}`);
+  }
+  await app.press("label:Browse generation provider presets");
+  await app.waitFor("label:Search generation presets");
+  await app.press("Back to generation providers");
+  await app.waitFor("label:Transcription");
+});
+
 test("generation settings keep modality defaults and stored fields", async () => {
   const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
     config: { provider_type: "openai", models: ["voice-1"], enabled: true, capabilities: ["speech", "audio"],
