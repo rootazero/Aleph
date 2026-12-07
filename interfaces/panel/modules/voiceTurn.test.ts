@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "../shell/sdk";
-import { createVoiceTurn, type VoiceAudio, type VoiceCaptureResult, type VoiceSynthesis } from "./voiceTurn";
+import { createVoiceTurn, type ComposerVoiceScope, type VoiceAudio, type VoiceCaptureResult, type VoiceSynthesis } from "./voiceTurn";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -20,7 +20,7 @@ const RUN = { run_id: "run-1", session_key: "agent:main:main@1" };
 const WAV = { audio_base64: "d2F2", limit_reached: false };
 const VOICE_BINDING = "fixture-live-connection";
 
-function fixture({ delayAbort = false } = {}) {
+function fixture({ delayAbort = false, composerScope }: { delayAbort?: boolean; composerScope?: () => ComposerVoiceScope } = {}) {
   let generation = 1;
   let state: ConnectionState = {
     state: "connected", endpoint: "https://aleph.test", subject: "owner", pairing: false, voice_binding: VOICE_BINDING,
@@ -92,7 +92,7 @@ function fixture({ delayAbort = false } = {}) {
     async stop(id) { speakers.delete(id); if (delayStop) await stopGate.promise; },
   };
   const sdk = createSdk("aleph:voice", generation, shell);
-  const turn = createVoiceTurn(sdk, audio);
+  const turn = createVoiceTurn(sdk, audio, undefined, composerScope);
   const statusHistory = [turn.status()];
   turn.subscribe((status) => statusHistory.push(status));
   const matching = (method: string) => calls.filter((call) => call.method === method);
@@ -187,6 +187,77 @@ test("whole_turn_uses_final_summary_without_rendering_spoken_words", async () =>
   expect(f.matching("chat.send")[1].params.session_key).toBe(RUN.session_key);
   f.turn.dispose();
 });
+
+test("composer_scope_binds_existing_session_and_project_and_adopts_new_session_for_next_turn", async () => {
+  let sessionKey: string | null = null;
+  const receipts: { run_id: string; session_key: string }[] = [];
+  const f = fixture({ composerScope: () => ({
+    sessionKey,
+    projectId: "project-7",
+    agentId: "agent-main",
+    active: () => true,
+    onReceipt(receipt) { receipts.push(receipt); sessionKey = receipt.session_key; },
+  }) });
+  const first = await f.throughSend();
+  expect(first.send.params).toEqual({
+    message: PRIVATE_WORDS, channel: "gui:chat", stream: true, voice_input: true,
+    idempotency_key: first.capture.id, project_id: "project-7", agent_id: "agent-main", run_only: true,
+  });
+  first.send.reply.resolve(RUN);
+  await flush();
+  expect(receipts).toEqual([RUN]);
+  f.complete(RUN.run_id, FINAL, RUN.session_key);
+  await flush();
+  f.matching("voice.turn.synthesize")[0].reply.resolve(SOUND);
+  await flush();
+  f.playbacks[0].result.resolve();
+  await flush();
+  const next = await f.throughSend();
+  expect(next.send.params).toMatchObject({ session_key: RUN.session_key, project_id: "project-7" });
+  expect(next.send.params.agent_id).toBeUndefined();
+  expect(next.send.params.idempotency_key).toBe(next.capture.id);
+  f.turn.dispose();
+});
+
+test("composer_scope_invalidation_cancels_pending_transcription_without_late_send", async () => {
+  let current = true;
+  const f = fixture({ composerScope: () => ({
+    sessionKey: "session-original", projectId: null,
+    active: () => current,
+    onReceipt: () => {},
+  }) });
+  f.turn.start();
+  const capture = f.captureRequests[0];
+  capture.open();
+  capture.result.resolve(WAV);
+  await flush();
+  expect(f.matching("voice.turn.transcribe").length).toBe(1);
+  current = false;
+  f.matching("voice.turn.transcribe")[0].reply.resolve({ text: PRIVATE_WORDS });
+  await flush();
+  expect(f.matching("chat.send").length).toBe(0);
+  expect(f.cancelled.has(capture.id)).toBe(true);
+  f.turn.dispose();
+});
+
+test("composer_scope_invalidation_during_capture_cancels_late_capture_result", async () => {
+  let current = true;
+  const f = fixture({ composerScope: () => ({
+    sessionKey: null, projectId: "project-7",
+    active: () => current,
+    onReceipt: () => {},
+  }) });
+  f.turn.start();
+  const capture = f.captureRequests[0];
+  current = false;
+  capture.result.resolve(WAV);
+  await flush();
+  expect(f.matching("voice.turn.transcribe").length).toBe(0);
+  expect(f.matching("chat.send").length).toBe(0);
+  expect(f.cancelled.has(capture.id)).toBe(true);
+  f.turn.dispose();
+});
+
 
 test("early_or_late_terminal_is_bound_to_current_run_and_receipt_session", async () => {
   const f = fixture();
