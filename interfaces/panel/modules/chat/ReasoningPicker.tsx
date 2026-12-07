@@ -1,13 +1,21 @@
 import { cleanup, Scroll, signal, Text } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
 
 const LABELS: Record<string, string> = {
   off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high",
 };
 const CHINESE_LABELS: Record<string, string> = {
   off: "关闭", minimal: "最少", low: "低", medium: "中", high: "高", xhigh: "极高",
+};
+const DESCRIPTIONS: Record<string, [string, string]> = {
+  off: ["关闭扩展推理。", "Turn off extended reasoning."],
+  minimal: ["回答前做一次简短推理。", "Take a brief reasoning pass before answering."],
+  low: ["给简单问题留出少量推演空间。", "Allow some reasoning for straightforward questions."],
+  medium: ["适合多步骤问题。", "Use a balanced depth for multi-step questions."],
+  high: ["为复杂任务投入更多时间和推理。", "Spend more time and reasoning on difficult tasks."],
+  xhigh: ["请求模型支持的最高推理深度。", "Request the deepest supported reasoning level."],
 };
 
 export function ReasoningPicker(props: {
@@ -24,8 +32,9 @@ export function ReasoningPicker(props: {
   let request = 0;
   const title = () => props.chinese ? "推理" : "Reasoning";
   const label = (id: string | null) => id
-    ? (props.chinese ? CHINESE_LABELS[id] : LABELS[id]) ?? id
+    ? (Object.hasOwn(LABELS, id) ? (props.chinese ? CHINESE_LABELS[id] : LABELS[id]) : id)
     : props.chinese ? "默认" : "Default";
+  const describe = (id: string) => Object.hasOwn(DESCRIPTIONS, id) ? DESCRIPTIONS[id][props.chinese ? 0 : 1] : undefined;
   cleanup(() => { request += 1; });
 
   async function open() {
@@ -62,15 +71,12 @@ export function ReasoningPicker(props: {
         </Button>
       }>
         <Scroll class="max-h-48" scrollbar>
-          <Button disabled={props.disabled} onPress={() => void pick(null)}>
-            <Text>{props.chinese ? "默认推理深度" : "Default reasoning"}</Text>
-          </Button>
+          <ComposerChoice disabled={props.disabled} onPress={() => void pick(null)} selected={props.level === null}
+            title={props.chinese ? "默认推理深度" : "Default reasoning"} />
           <Each of={levels() ?? []} key={(level) => level.id}>
-            {(level) => (
-              <Button accessibilityLabel={`${title()} ${label(level().id)}`} disabled={props.disabled} onPress={() => void pick(level().id)}>
-                <Text>{label(level().id)}</Text>
-              </Button>
-            )}
+            {(level) => <ComposerChoice accessibilityLabel={`${title()} ${label(level().id)}`} disabled={props.disabled}
+              title={label(level().id)} description={describe(level().id)} selected={props.level === level().id}
+              onPress={() => void pick(level().id)} />}
           </Each>
           <If when={failed()}>
             <Text>{props.chinese ? "推理选项暂不可用。" : "Reasoning options are unavailable."}</Text>
