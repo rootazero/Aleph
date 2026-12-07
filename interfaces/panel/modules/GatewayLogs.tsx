@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Radio, RadioGroup } from "nsh/base";
+import { Radio, RadioGroup } from "nsh/base";
+import { PANEL_PAGE_BODY, PanelAction, PanelHeader } from "../shell/panelLook";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 
 const LEVELS = ["All", "Error", "Warn", "Info", "Debug", "Trace"] as const;
@@ -59,12 +60,11 @@ export function GatewayLogs(props: { sdk: PanelSdk; chinese?: () => boolean }) {
       default: return "text-foreground";
     }
   };
-  return <View class="flex-1 gap-3 p-4">
-    <View class="flex-row flex-wrap items-center justify-between gap-2">
-      <Text class="font-semibold text-foreground">{t("Gateway logs", "Gateway 日志")}</Text>
-      <Button onPress={() => void load()} disabled={loading()}><Text>{t("Refresh Gateway logs", "刷新 Gateway 日志")}</Text></Button>
-    </View>
-    <Scroll class="flex-1" scrollbar>
+  return <>
+    <PanelHeader title={t("Gateway logs", "Gateway 日志")}>
+      <PanelAction onPress={() => void load()} disabled={loading()}><Text>{t("Refresh Gateway logs", "刷新 Gateway 日志")}</Text></PanelAction>
+    </PanelHeader>
+    <Scroll class={PANEL_PAGE_BODY} scrollbar>
       <View class="gap-2">
         <Text class="text-muted-foreground">{t("Level", "级别")}</Text>
         <RadioGroup accessibilityLabel={t("Log level", "日志级别")} class="flex-row flex-wrap gap-2">
@@ -99,5 +99,5 @@ export function GatewayLogs(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         </View>}</If>
       </View>
     </Scroll>
-  </View>;
+  </>;
 }

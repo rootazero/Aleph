@@ -1,5 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PANEL_CARD, PANEL_PAGE_BODY, PanelAction, PanelHeader } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type Runtime = {
@@ -83,27 +83,26 @@ export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   });
   cleanup(() => { stopProgress(); stopConnection(); });
   void load("runtimes.list");
-  return (
-    <View class="flex-1 gap-3 p-4">
-      <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="font-semibold text-foreground">{t("Runtimes", "运行时")}</Text>
-        <Button onPress={() => void load("runtimes.refresh")} disabled={pending()}><Text>{t("Rescan runtimes", "重新扫描运行时")}</Text></Button>
-      </View>
+  return <>
+    <PanelHeader title={t("Runtimes", "运行时")}>
+      <PanelAction onPress={() => void load("runtimes.refresh")} disabled={pending()}><Text>{t("Rescan runtimes", "重新扫描运行时")}</Text></PanelAction>
+    </PanelHeader>
+    <View class={PANEL_PAGE_BODY}>
       <If when={pending()}><Text class="text-muted-foreground">{t("Checking runtimes…", "正在检查运行时…")}</Text></If>
       <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
           <If when={rows()?.length === 0}><Text class="text-muted-foreground">{t("No runtimes listed by the Gateway.", "Gateway 未列出运行时。")}</Text></If>
           <Each of={rows() ?? []} key={(runtime) => runtime.name}>
-            {(runtime) => <View class="gap-1 rounded-md border border-border p-3">
+            {(runtime) => <View class={`${PANEL_CARD} gap-1 p-3`}>
               <Text class="font-semibold text-foreground">{runtime().name}</Text>
               <Text class="text-foreground">{runtime().supported_on_current_os
                 ? ({ missing: t("Missing", "缺失"), bootstrapping: t("Installing", "正在安装"), ready: t("Ready", "就绪"), stale: t("Needs verification", "需要验证") } as Record<Runtime["status"], string>)[runtime().status] ?? runtime().status
                 : t("Unsupported on this Gateway", "此 Gateway 不支持此运行时")}</Text>
               <If when={runtime().status === "missing" && runtime().supported_on_current_os}>
-                <Button disabled={!!installs()[runtime().name]?.pending || pending()}
+                <PanelAction disabled={!!installs()[runtime().name]?.pending || pending()}
                   onPress={() => void install(runtime().name)}><Text>{installs()[runtime().name]?.pending
-                    ? t(`Installing ${runtime().name}…`, `正在安装 ${runtime().name}…`) : t(`Install ${runtime().name}`, `安装 ${runtime().name}`)}</Text></Button>
+                    ? t(`Installing ${runtime().name}…`, `正在安装 ${runtime().name}…`) : t(`Install ${runtime().name}`, `安装 ${runtime().name}`)}</Text></PanelAction>
               </If>
               <If when={runtime().status === "missing" && !runtime().supported_on_current_os}>
                 <Text class="text-muted-foreground">{t("Manual installation required. Automatic installation is unavailable on this Gateway.", "需要手动安装。此 Gateway 不支持自动安装。")}</Text>
@@ -120,5 +119,5 @@ export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         </View>
       </Scroll>
     </View>
-  );
+  </>;
 }
