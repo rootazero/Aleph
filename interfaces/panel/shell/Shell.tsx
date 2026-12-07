@@ -323,7 +323,11 @@ export function Shell() {
       if (changed) general.connect(settingsSdk());
     });
     for (const listener of [...listeners]) listener(next);
-    if (changed && next.state === "connected") void load(generation());
+    if (changed && next.state === "connected") {
+      const sdk = settingsSdk();
+      if (sdk && reembed.job()) void reembed.reconcile(sdk);
+      void load(generation());
+    }
   };
 
   const settingsSdk = () => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null;

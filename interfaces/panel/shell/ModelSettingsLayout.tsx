@@ -69,11 +69,13 @@ export function ProviderDirectoryRow(props: {
   color?: string;
   mark?: string;
   badge?: string;
+  badges?: readonly string[];
   selected?: boolean;
   disabled?: boolean;
   onPress: () => void;
 }) {
-  return <Button accessibilityLabel={props.badge ? `${props.title} · ${props.badge}` : props.title}
+  const badges = () => props.badges ?? (props.badge ? [props.badge] : []);
+  return <Button accessibilityLabel={[props.title, ...badges()].join(" · ")}
     accessibilityState={{ selected: props.selected ?? false }} disabled={props.disabled} onPress={props.onPress}
     class={`w-full justify-start rounded-(--radius) border p-3 ${props.selected ? "border-primary bg-sidebar-accent" : "border-border bg-card"}`}>
     <View class="min-w-0 flex-1 flex-row items-center gap-3">
@@ -86,6 +88,9 @@ export function ProviderDirectoryRow(props: {
       <View class="min-w-0 flex-1 gap-1">
         <Text class="text-sm font-medium text-foreground">{props.title}</Text>
         <If when={props.subtitle}><Text class="text-xs text-muted-foreground">{props.subtitle}</Text></If>
+        <If when={props.badges?.length}><View class="flex-row flex-wrap gap-1">
+          <Each of={badges()}>{(badge) => <Text class="rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">{badge()}</Text>}</Each>
+        </View></If>
       </View>
       <If when={props.badge}>
         <Text class="rounded-full bg-secondary px-2 py-1 text-xs text-secondary-foreground">{props.badge}</Text>
