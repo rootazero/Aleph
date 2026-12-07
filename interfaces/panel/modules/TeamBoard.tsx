@@ -1,6 +1,5 @@
 import { cleanup, computed, Scroll, signal, Text, View, type GestureResponderEvent, type ScrollRef, type ViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
-import { PANEL_CARD, PANEL_FIELD } from "../shell/panelLook";
+import { PanelAction, PanelInput, PANEL_CARD, PANEL_CHOICE } from "../shell/panelLook";
 import { BOARD_COLUMNS, TASK_ACTIONS, dispatcherManaged, primaryTaskActions, taskActions, taskColumn, taskStatusLabel, type BoardColumn, type TaskAction, type TeamTask } from "./teamTasks";
 
 const priorities = new Map<string, { label: [string, string]; accent: string; pill: string }>([
@@ -110,8 +109,8 @@ export function TeamBoard(props: {
           class={`absolute bottom-2 left-0 top-2 w-1 rounded-r ${level().accent}`} />}</If>
         <View class="flex-row items-center gap-1">
           <If when={task().status === "in_progress"}><View accessibilityElementsHidden={true} class="h-1.5 w-1.5 rounded-full bg-primary" /></If>
-          <Button class="min-w-0 flex-1 justify-start px-1" accessibilityLabel={t(`Open task ${task().subject}`, `打开任务 ${task().subject}`)}
-            onPress={() => props.onOpen(task().id)}><Text class="text-sm font-medium text-foreground">{task().subject}</Text></Button>
+          <PanelAction class="min-w-0 flex-1 justify-start px-1" accessibilityLabel={t(`Open task ${task().subject}`, `打开任务 ${task().subject}`)}
+            onPress={() => props.onOpen(task().id)}><Text class="text-sm font-medium text-foreground">{task().subject}</Text></PanelAction>
           <If when={props.wide && !props.busy && taskActions(task()).length > 0}>
             <View testID={`drag-team-task-${task().id}`} accessibilityElementsHidden={true} class="items-center justify-center rounded p-1"
               onStartShouldSetResponder={() => true}
@@ -145,24 +144,24 @@ export function TeamBoard(props: {
           </If>
         </View>
         <View class="flex-row flex-wrap gap-1">
-          <Each of={primaryTaskActions(task())} key={(action) => action}>{(action) => <Button disabled={props.busy}
+          <Each of={primaryTaskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={props.busy}
             onPress={() => props.onAction(task().id, action())}>
             <Text class="text-xs">{TASK_ACTIONS[action()][props.chinese() ? "zh" : "en"]}</Text>
-          </Button>}</Each>
+          </PanelAction>}</Each>
         </View>
       </View>;
     }}</Each>
   </View>;
 
   return <View class="min-h-0 min-w-0 flex-1 gap-2">
-    <Input class={PANEL_FIELD} value={query()} accessibilityLabel={t("Search tasks", "搜索任务")}
+    <PanelInput value={query()} accessibilityLabel={t("Search tasks", "搜索任务")}
       placeholder={t("Search tasks", "搜索任务")} onChange={({ value }) => query.set(value)} />
     <View class="shrink-0 flex-row flex-wrap gap-1">
-      <Button selected={filter() === null} onPress={() => filter.set(null)}><Text>{t("All statuses", "全部状态")}</Text></Button>
-      <Each of={BOARD_COLUMNS} key={([key]) => key}>{(column) => <Button selected={filter() === column()[0]}
+      <PanelAction class={PANEL_CHOICE} selected={filter() === null} onPress={() => filter.set(null)}><Text>{t("All statuses", "全部状态")}</Text></PanelAction>
+      <Each of={BOARD_COLUMNS} key={([key]) => key}>{(column) => <PanelAction class={PANEL_CHOICE} selected={filter() === column()[0]}
         onPress={() => filter.set(filter() === column()[0] ? null : column()[0])}>
         <Text class="text-xs">{column()[props.chinese() ? 2 : 1]} · {grouped().get(column()[0])?.length ?? 0}</Text>
-      </Button>}</Each>
+      </PanelAction>}</Each>
     </View>
     <If when={!grouped().size}><Text class="text-muted-foreground">{query().trim() ? t("No matching tasks", "没有匹配的任务") : t("No tasks", "暂无任务")}</Text></If>
     <Scroll ref={(ref) => { viewport = ref; }} horizontal={props.wide} scrollbar class="min-h-0 flex-1" testID="team-board"

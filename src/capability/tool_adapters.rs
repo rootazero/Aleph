@@ -613,6 +613,15 @@ impl TerminalCapabilitySource {
             .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
 
+    pub(crate) async fn terminal_appearance(&self) -> aleph_protocol::pty::PtyAppearance {
+        let config = self.config.read().await;
+        let terminal = &config.policies.terminal;
+        aleph_protocol::pty::PtyAppearance {
+            font_family: terminal.font_family.clone(),
+            font_size_px: terminal.font_size_px,
+        }
+    }
+
     async fn invoke_list(&self) -> Result<Value, CapabilityDispatchError> {
         let actor = super::special_dispatch::DOMAIN_TOOL_CALL
             .try_with(|call| call.owner_actor.clone())
@@ -621,8 +630,11 @@ impl TerminalCapabilitySource {
             .manager
             .get()
             .map_or_else(Vec::new, |manager| manager.list(actor.as_deref()));
-        serde_json::to_value(aleph_protocol::pty::PtyListResponse { sessions })
-            .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
+        serde_json::to_value(aleph_protocol::pty::PtyListResponse {
+            sessions,
+            appearance: None,
+        })
+        .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
 
     pub(crate) async fn invoke_tool(&self, input: Value) -> Result<ToolOutput, ToolError> {

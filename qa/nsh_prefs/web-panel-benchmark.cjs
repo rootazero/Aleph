@@ -42,6 +42,29 @@ async function run() {
   try {
     const context = await browser.newContext(contextOptions);
     const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    const pending = new Map();
+    const rpcCounts = {};
+    page.on('websocket', (socket) => {
+      function message(payload) {
+        if (!Buffer.isBuffer(payload) || payload.length < 4) return null;
+        try { return JSON.parse(payload.subarray(4).toString()); } catch { return null; }
+      }
+      socket.on('framesent', ({ payload }) => {
+        const frame = message(payload);
+        if (frame?.id !== undefined && frame.method) pending.set(frame.id, frame.method);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        const frame = message(payload);
+        const method = pending.get(frame?.id);
+        if (!method) return;
+        pending.delete(frame.id);
+        const metric = `${method}:${frame.error?.code ?? 'ok'}`;
+        rpcCounts[metric] = (rpcCounts[metric] ?? 0) + 1;
+      });
+    });
     await page.goto(panel, { timeout });
     await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.ticket, { timeout });
     await page.getByRole('button', { name: 'Pair with ticket', exact: true }).click({ timeout });
@@ -57,7 +80,14 @@ async function run() {
         await tab(page, 'Chat').click({ timeout });
         await observeChat(page);
       });
-      await observeChat(page);
+      try {
+        await observeChat(page);
+      } catch (error) {
+        emit({ failedSample: sample, pending: [...pending.values()], rpcCounts, errors: errors.slice(-10),
+          sessionLoading: await page.getByText('Loading sessions…', { exact: true }).count(),
+          visibleRows: await rows(page).count() });
+        throw error;
+      }
       if (await filter(page).inputValue() !== '') await filter(page).fill('', { timeout });
       await rows(page).nth(2).waitFor({ timeout });
       await record('input-to-results', sample, warmup, async () => {

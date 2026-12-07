@@ -330,6 +330,14 @@ impl ProviderInfo {
 // providers.create / update / test
 // ============================================================================
 
+/// Sampling settings that an update can return to provider defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SamplingParameter {
+    TopP,
+    TopK,
+}
+
 /// Provider configuration as sent by a client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderConfigJson {
@@ -362,6 +370,9 @@ pub struct ProviderConfigJson {
     pub top_p: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
+    /// Clear the selected stored values. A supplied numeric value takes precedence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear_sampling: Vec<SamplingParameter>,
     // ----- Fields added for per-model parameter plumbing (feat/per-model-params-core) -----
     /// Per-model overrides. `None` means "do not touch prior"; `Some(vec![])`
     /// means "explicitly clear"; `Some(non_empty)` means "set these".
@@ -434,6 +445,7 @@ impl ProviderConfigJson {
             temperature: None,
             top_p: None,
             top_k: None,
+            clear_sampling: Vec::new(),
             model_defs: None,
             thinking_level: None,
             effort: None,
@@ -1136,6 +1148,7 @@ mod tests {
             temperature: Some(0.7),
             top_p: Some(0.9),
             top_k: Some(40),
+            clear_sampling: Vec::new(),
             model_defs: Some(vec![ModelDefJson {
                 id: "claude-opus-4-5".into(),
                 name: Some("Opus 4.5".into()),

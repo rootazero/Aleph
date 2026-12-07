@@ -1,8 +1,8 @@
 import { batch, cleanup, computed, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input, Progress } from "nsh/base";
+import { Button, Checkbox, Progress } from "nsh/base";
 import {
-  AddProviderRow, ModelSettingsLayout, ProviderBadge, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle,
-  type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave,
+  AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle,
+  ProviderStatusBadge, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsSave,
 } from "./ModelSettingsLayout";
 import type { ReembedJob } from "./reembedJob";
 import type { SettingsNavigationGuard } from "./Settings";
@@ -300,7 +300,7 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
   const subtitle = (model: string, dimensions: number) => `${model} · ${dimensions} ${label("dimensions", "维")}`;
   const configuredRow = (row: () => EmbeddingProvider) => <ProviderDirectoryRow
     title={row().name} subtitle={subtitle(row().models[0] ?? "", row().dimensions)} color={presetColors[row().preset]}
-    badge={row().is_active ? label("Active", "默认") : undefined} verifiedBadge={row().verified ? label("Verified", "已验证") : undefined}
+    defaultBadge={row().is_active ? label("Active", "默认") : undefined} verifiedBadge={row().verified ? label("Verified", "已验证") : undefined}
     selected={row().id === selectedId()} disabled={busy()} onPress={() => select(row())} />;
   const displayProvider = (id: string | null | undefined) => id ? byId().get(id)?.name ?? id : label("None", "无");
   const reembedCard = () => <ReembedCard reembed={props.reembed} sdk={sdk} label={label}
@@ -351,8 +351,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
           : label(`Add ${value().name}`, `添加 ${value().name}`))}</Text>
         <If when={selected()}>{row => <View class="flex-row flex-wrap items-center gap-2">
           <Text class="text-sm text-muted-foreground">{row().id}</Text>
-          <ProviderBadge label={row().is_active ? label("Default", "默认") : undefined} />
-          <ProviderBadge label={row().verified ? label("Verified", "已验证") : undefined} verified />
+          <ProviderStatusBadge label={row().is_active ? label("Default", "默认") : undefined} tone="primary" />
+          <ProviderStatusBadge label={row().verified ? label("Verified", "已验证") : undefined} tone="success" />
         </View>}</If>
       </View>
       <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
@@ -416,12 +416,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & {
 }
 
 function EmbeddingField(props: { label: string; value: string; disabled: boolean; masked?: boolean; hint?: string; onChange: (value: string) => void }) {
-  return <View class="gap-1">
-    <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-    <Input class={modelSettingsInput} accessibilityLabel={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
-      onChange={({ value }) => props.onChange(value)} />
-    <If when={props.hint}><Text class="text-xs text-muted-foreground">{props.hint}</Text></If>
-  </View>;
+  return <ModelSettingsField title={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
+    hint={props.hint} onChange={({ value }) => props.onChange(value)} />;
 }
 
 function ReembedCard(props: {

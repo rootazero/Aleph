@@ -130,8 +130,8 @@ impl Target {
     fn uses_desktop_ipc(&self) -> bool {
         match self {
             Self::Local(_) => true,
-            #[cfg(all(unix, feature = "embedded-core"))]
-            Self::Bundled => true,
+            #[cfg(all(any(unix, windows), feature = "embedded-core"))]
+            Self::Bundled => aleph_client::local_ipc::AVAILABLE,
             Self::Remote(_) | Self::Unavailable(_) => false,
         }
     }

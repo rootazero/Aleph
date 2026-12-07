@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input, Radio, RadioGroup } from "nsh/base";
+import { Button, Checkbox, Radio, RadioGroup } from "nsh/base";
+import { PanelInput } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
@@ -263,11 +264,11 @@ export function ScheduledJobEditor(props: {
     <Scroll class="flex-1" scrollbar>
       <View class="gap-3">
         <Text class="text-foreground">Job name</Text>
-        <Input accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
+        <PanelInput accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
         <Text class="text-foreground">Agent ID</Text>
-        <Input accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
+        <PanelInput accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <Text class="text-foreground">Prompt</Text>
-        <Input accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
+        <PanelInput accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
         <Text class="text-foreground">Schedule</Text>
         <RadioGroup accessibilityLabel="Schedule kind" class="flex-row flex-wrap gap-2">
           <Each of={SCHEDULES} key={(option) => option.kind}>
@@ -281,16 +282,16 @@ export function ScheduledJobEditor(props: {
         </RadioGroup>
         <Text class="text-muted-foreground">{kind() === "cron" ? "Six-field cron expression, including seconds"
           : kind() === "every" ? "Interval in milliseconds" : "Date and time with a zone, such as 2030-01-12T09:30:00Z"}</Text>
-        <Input accessibilityLabel="Schedule value" value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
+        <PanelInput accessibilityLabel="Schedule value" value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
         <If when={kind() === "cron"}>
           <Text class="text-foreground">Time zone</Text>
-          <Input accessibilityLabel="Cron time zone" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
+          <PanelInput accessibilityLabel="Cron time zone" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
           <Text class="text-foreground">Stagger in milliseconds</Text>
-          <Input accessibilityLabel="Cron stagger" value={stagger()} onChange={({ value }) => updateSchedule(() => stagger.set(value))} disabled={locked()} />
+          <PanelInput accessibilityLabel="Cron stagger" value={stagger()} onChange={({ value }) => updateSchedule(() => stagger.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "every"}>
           <Text class="text-foreground">Anchor timestamp in epoch milliseconds</Text>
-          <Input accessibilityLabel="Interval anchor" value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
+          <PanelInput accessibilityLabel="Interval anchor" value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "at"}>
           <Checkbox checked={deleteAfterRun()} onChange={({ checked }) => updateSchedule(() => deleteAfterRun.set(checked))} disabled={locked()}>
@@ -303,16 +304,16 @@ export function ScheduledJobEditor(props: {
           <Radio checked={sessionTarget() === "main"} onChange={({ checked }) => { if (checked) sessionTarget.set("main"); }} disabled={locked()}><Text>Main</Text></Radio>
         </RadioGroup>
         <Text class="text-foreground">Tags, separated by commas</Text>
-        <Input accessibilityLabel="Scheduled job tags" value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
+        <PanelInput accessibilityLabel="Scheduled job tags" value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
         <Checkbox checked={enabled()} onChange={({ checked }) => enabled.set(checked)} disabled={locked()}><Text>Enabled</Text></Checkbox>
         <Checkbox accessibilityLabel="Enable failure alert" checked={alertEnabled()} disabled={locked()}
           onChange={({ checked }) => updateAlert(() => alertEnabled.set(checked))}><Text>Enable failure alert</Text></Checkbox>
         <If when={alertEnabled()}>
           <Text class="text-foreground">Consecutive failures</Text>
-          <Input accessibilityLabel="Failure threshold" value={alertThreshold()} disabled={locked()}
+          <PanelInput accessibilityLabel="Failure threshold" value={alertThreshold()} disabled={locked()}
             onChange={({ value }) => updateAlert(() => alertThreshold.set(value))} />
           <Text class="text-foreground">Cooldown in milliseconds</Text>
-          <Input accessibilityLabel="Failure alert cooldown" value={alertCooldown()} disabled={locked()}
+          <PanelInput accessibilityLabel="Failure alert cooldown" value={alertCooldown()} disabled={locked()}
             onChange={({ value }) => updateAlert(() => alertCooldown.set(value))} />
           <RadioGroup accessibilityLabel="Failure alert target" class="flex-row flex-wrap gap-2">
             <Each of={["Gateway", "Webhook", "Memory"] as const} key={(target) => target}>
@@ -322,15 +323,15 @@ export function ScheduledJobEditor(props: {
           </RadioGroup>
           <If when={alertKind() === "Gateway"}>
             <Text class="text-foreground">Channel</Text>
-            <Input accessibilityLabel="Failure alert channel" value={alertChannel()} disabled={locked()}
+            <PanelInput accessibilityLabel="Failure alert channel" value={alertChannel()} disabled={locked()}
               onChange={({ value }) => updateAlert(() => alertChannel.set(value))} />
             <Text class="text-foreground">Conversation</Text>
-            <Input accessibilityLabel="Failure alert conversation" value={alertConversation()} disabled={locked()}
+            <PanelInput accessibilityLabel="Failure alert conversation" value={alertConversation()} disabled={locked()}
               onChange={({ value }) => updateAlert(() => alertConversation.set(value))} />
           </If>
           <If when={alertKind() === "Webhook"}>
             <Text class="text-foreground">Webhook URL</Text>
-            <Input accessibilityLabel="Failure alert webhook URL" value={alertUrl()} disabled={locked()}
+            <PanelInput accessibilityLabel="Failure alert webhook URL" value={alertUrl()} disabled={locked()}
               onChange={({ value }) => updateAlert(() => alertUrl.set(value))} />
           </If>
         </If>

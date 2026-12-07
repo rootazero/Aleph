@@ -1,8 +1,11 @@
 import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
 import { Checkbox } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { AddProviderRow, ModelSettingsLayout, ProviderBadge, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsCheck, modelSettingsIndicator } from "./ModelSettingsLayout";
-import { SettingsButton, SettingsGroup, SettingsInput } from "./SettingsControls";
+import {
+  AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle,
+  ProviderStatusBadge, type ModelSettingsPresentation, modelSettingsCheck, modelSettingsIndicator,
+} from "./ModelSettingsLayout";
+import { SettingsButton, SettingsGroup } from "./SettingsControls";
 import { RpcError, type PanelSdk } from "./sdk";
 
 type Preset = { key: string; name: string; color: string; endpoint: string; model: string };
@@ -77,15 +80,9 @@ function RerankField(props: {
   action?: () => JSX.Element;
   onChange: (value: string) => void;
 }) {
-  return <View class="min-w-0 gap-1">
-    <View class="flex-row flex-wrap items-center justify-between gap-1">
-      <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-      {props.action?.()}
-    </View>
-    <SettingsInput accessibilityLabel={props.label} disabled={props.disabled} value={props.value} placeholder={props.placeholder}
-      masked={props.masked} keyboardType={props.keyboardType} onChange={({ value }) => props.onChange(value)} />
-    <If when={props.hint}><Text class="text-xs text-muted-foreground">{props.hint}</Text></If>
-  </View>;
+  return <ModelSettingsField title={props.label} disabled={props.disabled} value={props.value} placeholder={props.placeholder}
+    masked={props.masked} keyboardType={props.keyboardType} headerAction={props.action} hint={props.hint}
+    onChange={({ value }) => props.onChange(value)} />;
 }
 
 export function GatewayReranking(props: ModelSettingsPresentation & { sdk: PanelSdk }) {
@@ -291,13 +288,13 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
     <If when={pending() === "load" && !saved()}><Text accessibilityLiveRegion="polite">{t("Loading reranking providers…", "正在加载重排序提供商…")}</Text></If>
     <Each of={presets} key={row => row.key}>{row => <ProviderDirectoryRow
       title={row().name} subtitle={row().model} color={row().color}
-      badge={savedTarget()?.kind === "preset" && row().key === saved()?.provider && saved()?.enabled ? activeLabel() : undefined}
+      defaultBadge={savedTarget()?.kind === "preset" && row().key === saved()?.provider && saved()?.enabled ? activeLabel() : undefined}
       verifiedBadge={savedTarget()?.kind === "preset" && row().key === saved()?.provider && saved()?.verified ? verifiedLabel() : undefined}
       selected={presetOf(target())?.key === row().key} disabled={locked()}
       onPress={() => select({ kind: "preset", preset: row() })} />}</Each>
     <If when={isCustom(saved())}>
       <ProviderSectionTitle>{t("Custom Provider", "自定义提供商")}</ProviderSectionTitle>
-      <ProviderDirectoryRow title={customTitle()} subtitle={saved()?.models[0]} badge={saved()?.enabled ? activeLabel() : undefined}
+      <ProviderDirectoryRow title={customTitle()} subtitle={saved()?.models[0]} defaultBadge={saved()?.enabled ? activeLabel() : undefined}
         verifiedBadge={saved()?.verified ? verifiedLabel() : undefined}
         selected={target()?.kind === "custom" && !adding()} disabled={locked()} onPress={() => select({ kind: "custom", adding: false })} />
     </If>
@@ -316,8 +313,9 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="text-lg font-semibold text-foreground">{presetOf(selected())?.name ?? (adding() ? addLabel() : customTitle())}</Text>
         <View class="flex-row flex-wrap gap-1">
-          <ProviderBadge label={matchesTarget(selected(), saved()) && saved()?.enabled ? activeLabel() : undefined} />
-          <If when={adding()} else={<ProviderBadge label={verified() ? verifiedLabel() : t("Unverified", "未验证")} verified={verified()} />}>
+          <ProviderStatusBadge label={matchesTarget(selected(), saved()) && saved()?.enabled ? activeLabel() : undefined} tone="primary" />
+          <If when={adding()} else={<ProviderStatusBadge label={verified() ? verifiedLabel() : t("Unverified", "未验证")}
+            tone={verified() ? "success" : "neutral"} />}>
             <SettingsButton label={t("Cancel", "取消")} disabled={locked()} onPress={cancelAdd} />
           </If>
         </View>
