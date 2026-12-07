@@ -124,6 +124,12 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
             }
         },
     };
+    #[cfg(all(
+        feature = "tsx-panel",
+        feature = "embedded-core",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    crate::panel_surface::install_local_service(switch.service.clone());
     let window = current_window();
     #[cfg(feature = "tsx-panel")]
     if crate::panel_surface::registered() {
@@ -596,15 +602,18 @@ fn local_panel(
     operation: Signal<bool>,
     ready: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
-    let phase = signal(service.phase());
+    let initial = service.phase();
+    let entered = signal(initial == ServerPhase::Ready);
+    let phase = signal(initial);
     let mut changes = service.subscribe();
     let watch_phase = spawn(async move {
         loop {
-            // The view that owns `phase` is gone after a switch away.
-            if !phase.try_set(changes.borrow_and_update().clone()) {
+            let next = changes.borrow_and_update().clone();
+            if next == ServerPhase::Ready && !entered.try_set(true) {
                 return;
             }
-            if changes.changed().await.is_err() {
+            // The view that owns `phase` is gone after a switch away.
+            if !phase.try_set(next) || changes.changed().await.is_err() {
                 return;
             }
         }
@@ -612,25 +621,41 @@ fn local_panel(
     cleanup(move || watch_phase.cancel());
     view()
         .flex_1()
-        .child(
-            when(move || phase.get() == ServerPhase::Ready, ready).otherwise(move || {
+        .child(when(move || entered.get(), ready))
+        .child(when(
+            move || !entered.get() || matches!(phase.get(), ServerPhase::Failed(_)),
+            move || {
                 let service = service.clone();
-                dynamic(move || local_status(phase.get(), &service, operation))
-            }),
-        )
+                dynamic(move || local_status(phase.get(), &service, operation, entered.get()))
+            },
+        ))
         .into_element()
 }
 
 #[cfg(feature = "embedded-core")]
-fn local_status(phase: ServerPhase, service: &LocalService, operation: Signal<bool>) -> AnyElement {
-    let screen = status_screen();
+fn local_status(
+    phase: ServerPhase,
+    service: &LocalService,
+    operation: Signal<bool>,
+    panel_mounted: bool,
+) -> AnyElement {
+    let screen = if panel_mounted {
+        view().flex_shrink_0().items_center().p(px(8.0))
+    } else {
+        status_screen()
+    };
     let ServerPhase::Failed(error) = phase else {
         return screen.child(muted("正在启动本地服务…")).into_element();
     };
     let retry = service.clone();
+    let screen = if panel_mounted {
+        screen
+    } else {
+        screen
+            .child(text("本地服务启动失败").text_color(move || theme().foreground))
+            .child(muted(error))
+    };
     screen
-        .child(text("本地服务启动失败").text_color(move || theme().foreground))
-        .child(muted(error))
         .child(
             view()
                 .px(px(20.0))

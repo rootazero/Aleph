@@ -1,11 +1,11 @@
-import { cleanup, Picker, signal } from "nsh";
+import { cleanup, Picker, signal, untracked } from "nsh";
 import type { DesignCapture } from "./DesignPreview";
 
 export const MAX_ATTACHMENT_COUNT = 10;
 export const MAX_ATTACHMENT_BYTES = 512 * 1024;
 
 export type DraftPayload = { name: string; mime_type: string; data: string };
-type DraftFile = { id: number } & (
+export type DraftFile = { id: number } & (
   { file: File } | { capture: DesignCapture } | { encoded: DraftPayload; size: number }
 );
 
@@ -26,9 +26,19 @@ function attachmentBytes(entry: DraftFile) {
   const screenshot = entry.capture.screenshot;
   if (screenshot.status !== "image") return 0;
   const data = screenshot.jpeg_base64;
-  return data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  return base64Bytes(data);
 }
 
+function base64Bytes(data: string) {
+  return data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
+export const ATTACHMENT_LIMIT_ERROR = "Some files exceed the limit of 10 attachments and 512 KiB per message.";
+export function attachmentsWithinLimit(entries: DraftFile[]) {
+  return entries.length <= MAX_ATTACHMENT_COUNT && entries.reduce((total, entry) => total + attachmentBytes(entry), 0) <= MAX_ATTACHMENT_BYTES;
+}
+export function encodedAttachmentsWithinLimit(entries: { data: string }[]) {
+  return entries.length <= MAX_ATTACHMENT_COUNT && entries.reduce((total, entry) => total + base64Bytes(entry.data), 0) <= MAX_ATTACHMENT_BYTES;
+}
 export function encodeBase64(bytes: Uint8Array) {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192) {
@@ -50,20 +60,30 @@ export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPay
     : null;
 }
 
-export function createDraftAttachments(active: () => boolean) {
+// IDs survive composer remounts, including files held by an in-flight send.
+let nextId = 0;
+
+export function createDraftAttachments(active: () => boolean,
+  pickFiles: typeof Picker.pickFiles = (options) => Picker.pickFiles(options),
+  reserved: () => DraftFile[] = () => [],
+) {
   const files = signal<DraftFile[]>([]);
   const picking = signal(false);
   const error = signal<string | null>(null);
   let generation = 0;
-  let nextId = 0;
   let disposed = false;
+  const transfers = new Map<number, { files: DraftFile[]; receive(files: DraftFile[]): void }>();
   const isCurrent = () => !disposed && active();
+  const occupied = (entries: DraftFile[]) => [...entries, ...reserved().filter((entry) => !entries.some((file) => file.id === entry.id))];
+  const remainingCount = (entries: DraftFile[]) => MAX_ATTACHMENT_COUNT - occupied(entries).length;
   const remainingBytes = (entries: DraftFile[]) => MAX_ATTACHMENT_BYTES -
-    entries.reduce((total, entry) => total + attachmentBytes(entry), 0);
+    occupied(entries).reduce((total, entry) => total + attachmentBytes(entry), 0);
   cleanup(() => { disposed = true; });
 
   function replace(next: DraftFile[]) {
     ++generation;
+    // Restored entries keep their ids, so later picks must not reuse one.
+    for (const entry of next) if (entry.id > nextId) nextId = entry.id;
     files.set(next);
     error.set(null);
   }
@@ -74,49 +94,63 @@ export function createDraftAttachments(active: () => boolean) {
 
   async function choose() {
     const saved = files();
-    const remainingFiles = MAX_ATTACHMENT_COUNT - saved.length;
+    const remainingFiles = remainingCount(saved);
     const bytes = remainingBytes(saved);
     if (picking() || remainingFiles <= 0 || bytes <= 0 || !isCurrent()) return;
     const started = generation;
     picking.set(true);
     error.set(null);
     try {
-      const picked = await Picker.pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: bytes });
-      if (!isCurrent() || started !== generation) return;
-      let budget = bytes;
+      const picked = await pickFiles({ multiple: remainingFiles > 1, limit: remainingFiles, maxSize: bytes });
+      const transferred = transfers.get(started);
+      transfers.delete(started);
+      if (!transferred && (!isCurrent() || started !== generation)) return;
+      const current = transferred?.files ?? files();
+      let budget = remainingBytes(current);
       let omitted = false;
       const added: DraftFile[] = [];
       for (const { file } of picked) {
-        if (!file || file.size > budget || added.length >= remainingFiles) {
+        if (!file || file.size > budget || added.length >= remainingCount(current)) {
           omitted = true;
           continue;
         }
         budget -= file.size;
         added.push({ id: ++nextId, file });
       }
-      if (added.length) files.set([...saved, ...added]);
-      if (omitted) error.set("Some files exceed the limit of 10 attachments and 512 KiB per message.");
+      if (transferred) { transferred.receive(added); return; }
+      if (added.length) files.set([...current, ...added]);
+      if (omitted) error.set(ATTACHMENT_LIMIT_ERROR);
     } catch {
       if (isCurrent() && started === generation) error.set("Could not open the file picker.");
     } finally {
+      transfers.delete(started);
       if (isCurrent()) picking.set(false);
     }
   }
 
   return {
     files, error, picking, clear, replace, choose, active: isCurrent,
-    available: () => files().length < MAX_ATTACHMENT_COUNT && remainingBytes(files()) > 0,
-    capacity: () => files().length < MAX_ATTACHMENT_COUNT ? remainingBytes(files()) : -1,
+    transfer: (receive: (files: DraftFile[]) => void) => untracked(() => {
+      if (picking()) transfers.set(generation, { files: files(), receive });
+      replace([]);
+    }),
+    restoreSubmitted: (restored: DraftFile[]) => untracked(() => {
+      const current = files();
+      const missing = restored.filter((entry) => !current.some((file) => file.id === entry.id));
+      if (missing.length) files.set([...current, ...missing]);
+    }),
+    available: () => remainingCount(files()) > 0 && remainingBytes(files()) > 0,
+    capacity: () => remainingCount(files()) > 0 ? remainingBytes(files()) : -1,
     addEncoded(encoded: DraftPayload, size: number) {
       const saved = files();
-      if (!isCurrent() || picking() || saved.length >= MAX_ATTACHMENT_COUNT || size > remainingBytes(saved)) return false;
+      if (!isCurrent() || picking() || remainingCount(saved) <= 0 || size > remainingBytes(saved)) return false;
       files.set([...saved, { id: ++nextId, encoded, size }]);
       return true;
     },
     addDesignCapture(capture: DesignCapture) {
       const entry = { id: nextId + 1, capture };
       const saved = files();
-      if (!isCurrent() || picking() || saved.length >= MAX_ATTACHMENT_COUNT || attachmentBytes(entry) > remainingBytes(saved)) return false;
+      if (!isCurrent() || picking() || remainingCount(saved) <= 0 || attachmentBytes(entry) > remainingBytes(saved)) return false;
       ++nextId;
       files.set([...saved, entry]);
       return true;
@@ -134,7 +168,9 @@ export function createDraftAttachments(active: () => boolean) {
       error.set(null);
     },
     async payload() {
-      return (await Promise.all(files().map(draftAttachmentPayload))).filter((attachment) => attachment !== null);
+      const entries = files();
+      if (!attachmentsWithinLimit(entries)) throw new Error(ATTACHMENT_LIMIT_ERROR);
+      return (await Promise.all(entries.map(draftAttachmentPayload))).filter((attachment) => attachment !== null);
     },
   };
 }

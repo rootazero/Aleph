@@ -16,6 +16,8 @@
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
 //! - `aleph.autostart.status` and `aleph.autostart.set` are local desktop calls
+//! - `aleph.localRestartStatus` and `aleph.localRestart` take null arguments;
+//!   `aleph.localRestart.changed` carries the same native restart status
 //!   that return `AutostartStatus` for this app's login item.
 //!
 //! Local uses Desktop IPC when supported. Remote authorizes a token over the
@@ -128,8 +130,8 @@ impl Target {
     fn uses_desktop_ipc(&self) -> bool {
         match self {
             Self::Local(_) => true,
-            #[cfg(all(unix, feature = "embedded-core"))]
-            Self::Bundled => true,
+            #[cfg(all(any(unix, windows), feature = "embedded-core"))]
+            Self::Bundled => aleph_client::local_ipc::AVAILABLE,
             Self::Remote(_) | Self::Unavailable(_) => false,
         }
     }
@@ -280,6 +282,86 @@ impl Handle {
 }
 
 impl Handle {
+    pub(crate) fn bind_unavailable_local_restart(&self) {
+        self.shared.host.handle("aleph.localRestartStatus", |call| {
+            if !call.data().is_null() {
+                call.reject("Local restart status takes no parameters");
+                return;
+            }
+            call.resolve(json!({ "available": false, "state": "idle" }));
+        });
+        self.shared.host.handle("aleph.localRestart", |call| {
+            call.reject("This host does not own the local service");
+        });
+    }
+
+    #[cfg(all(
+        feature = "embedded-core",
+        any(target_os = "linux", target_os = "macos")
+    ))]
+    pub(crate) fn bind_local_restart(&self, restart: Option<crate::local_restart::LocalRestart>) {
+        let restart = restart.filter(|_| matches!(self.shared.target, Target::Bundled));
+        let Some(restart) = restart else {
+            self.bind_unavailable_local_restart();
+            return;
+        };
+        let status = restart.clone();
+        let status_host = Arc::downgrade(&self.shared);
+        self.shared
+            .host
+            .handle("aleph.localRestartStatus", move |call| {
+                let Some(shared) = status_host.upgrade() else {
+                    call.reject("The Panel host has stopped");
+                    return;
+                };
+                if shared.link().closed {
+                    call.reject("The Panel host has stopped");
+                    return;
+                }
+                if !call.data().is_null() {
+                    call.reject("Local restart status takes no parameters");
+                    return;
+                }
+                call.resolve(json!(status.status()));
+            });
+        let request = restart.clone();
+        let request_host = Arc::downgrade(&self.shared);
+        self.shared.host.handle("aleph.localRestart", move |call| {
+            let Some(shared) = request_host.upgrade() else {
+                call.reject("The Panel host has stopped");
+                return;
+            };
+            if shared.link().closed {
+                call.reject("The Panel host has stopped");
+                return;
+            }
+            if !call.data().is_null() {
+                call.reject("Local restart takes no parameters");
+                return;
+            }
+            match request.request() {
+                Ok(status) => call.resolve(json!(status)),
+                Err(error) => call.reject(error),
+            }
+        });
+        let mut changed = restart.subscribe();
+        let mut phase = restart.service_phase();
+        let host = Arc::downgrade(&self.shared);
+        self.shared.runtime.spawn(async move {
+            loop {
+                let Some(shared) = host.upgrade() else { return };
+                let _ = shared
+                    .host
+                    .send("aleph.localRestart.changed", json!(restart.status()));
+                drop(shared);
+                tokio::select! {
+                    result = changed.changed() => if result.is_err() { return },
+                    result = phase.changed() => if result.is_err() { return },
+                }
+            }
+        });
+    }
+
     pub(crate) fn bind_autostart(&self, emit: impl Fn(Value) + Send + Sync + 'static) {
         *AUTOSTART_HOST.lock().expect("autostart host lock") = Arc::downgrade(&self.shared);
         let emit = Arc::new(emit);
@@ -401,10 +483,12 @@ impl Drop for Handle {
                 client.retire_panel_connection();
             }
         }
-        for name in FUNCTIONS
-            .into_iter()
-            .chain([AUTOSTART_STATUS, AUTOSTART_SET])
-        {
+        for name in FUNCTIONS.into_iter().chain([
+            AUTOSTART_STATUS,
+            AUTOSTART_SET,
+            "aleph.localRestartStatus",
+            "aleph.localRestart",
+        ]) {
             self.shared.host.remove_handler(name);
         }
         if let Some(pending) = self

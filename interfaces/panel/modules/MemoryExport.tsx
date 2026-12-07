@@ -1,6 +1,7 @@
 import { cleanup, host, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { PanelModel } from "aleph/panel";
+import { PANEL_CONTROL } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
@@ -60,7 +61,7 @@ export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; age
   }
 
   return <View class="gap-1">
-    <Button disabled={saving()} onPress={() => void save()}>
+    <Button class={PANEL_CONTROL} disabled={saving()} onPress={() => void save()}>
       <Text>{saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")}</Text>
     </Button>
     <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>

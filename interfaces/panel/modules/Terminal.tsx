@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, token, View, type KeyEvent } from "nsh";
+import { cleanup, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
 import { Button, Input } from "nsh/base";
 import { TerminalModel } from "aleph/panel";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PANEL_PAGE_BODY } from "../shell/panelLook";
@@ -10,8 +10,10 @@ type Color = "Default" | { Indexed: number } | { Rgb: [number, number, number] }
 type Run = { text: string; fg?: Color; bg?: Color; attrs?: number };
 type Screen = { rows: Run[][]; cols: number; cursor: [number, number] | null; alt_screen: boolean };
 type History = { loading: boolean; page: { rows: { index: string; text: string }[]; older_before?: string } | null; error: string | null };
+type Appearance = { font_family: string; font_size_px: number };
 type TerminalView = {
-  tabs: Tab[]; selected: string | null; screen: Screen | null; connected: boolean; covered: boolean;
+  tabs: Tab[]; appearance: Appearance | null; selected: string | null; screen: Screen | null;
+  connected: boolean; covered: boolean;
   stopped: boolean; mutation_pending: boolean; error: string | null; history: History | null;
 };
 type Request = { serial: number; method: string; params: Record<string, unknown> };
@@ -20,9 +22,11 @@ type Target = { session_id: string; epoch: number; selection_revision: number };
 const capturedKeys = [
   "tab", "escape", "arrowup", "arrowdown", "arrowleft", "arrowright", "home", "end", "insert", "delete",
   "pageup", "pagedown", "backspace", "shift+tab", ...Array.from({ length: 12 }, (_, index) => `f${index + 1}`),
-  ..."abcdefghijklmnopqrstuvwxyz".split("").filter((key) => key !== "v").map((key) => `ctrl+${key}`),
+  ..."abcdefghijklmnopqrstuvwxyz".split("").map((key) => `ctrl+${key}`),
+  "ctrl+[", "ctrl+\\", "ctrl+]", "ctrl+space",
 ];
-const cell = { width: 8, height: 18 };
+const defaultFontSize = 14;
+const cellSample = "0000000000000000";
 const ansi = ["#000000", "#cc3434", "#17a36b", "#c79c36", "#3977d7", "#a153ad", "#25a4a4", "#d4d4d4",
   "#737373", "#f45858", "#49cf92", "#f7cc65", "#749ffd", "#d488e2", "#60c9cb", "#ffffff"];
 
@@ -47,8 +51,6 @@ function textStyle(run: Run, foregroundDefault: string, backgroundDefault: strin
   return {
     color: reverse ? background : foreground,
     backgroundColor: reverse ? foreground : background,
-    fontSize: 13,
-    lineHeight: cell.height,
     fontWeight: (attrs & 1) !== 0 ? "bold" as const : "normal" as const,
     fontStyle: (attrs & 2) !== 0 ? "italic" as const : "normal" as const,
     textDecorationLine: (attrs & 4) !== 0 ? "underline" as const : "none" as const,
@@ -62,9 +64,20 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const background = () => token("background");
   const model = new TerminalModel();
   const state = signal(model.view() as TerminalView);
-  const input = signal("");
   const inputError = signal("");
-  let composition = false;
+  const resizeError = signal(false);
+  const cell = signal<{ width: number; height: number } | null>(null);
+  const font = () => {
+    const appearance = state().appearance;
+    const fontSize = Math.max(6, Math.min(96, appearance?.font_size_px ?? defaultFontSize));
+    return { fontFamily: appearance?.font_family.trim() || "monospace", fontSize, lineHeight: Math.ceil(fontSize * 1.3) };
+  };
+  let inputRef: InputRef | undefined;
+  let disposed = false;
+  let composingTarget: Target | null | undefined;
+  let reportedInput = "";
+  let sentInput = "";
+  let focusRequested = false;
   let connected = false;
   let connectionId: string | undefined;
   let epoch = 0;
@@ -72,30 +85,67 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
   let viewport: { width: number; height: number } | undefined;
   let lastSize = "";
-  let writes = Promise.resolve();
+  let queuedSize = "";
+  let resizing = false;
+  let resizeFailure: { target: Target; size: string; attempts: number } | undefined;
+  let writeQueue: { target: Target; tail: Promise<void> } | undefined;
 
   function resize() {
-    clearTimeout(resizeTimer);
     const target = model.inputTarget() as Target | null;
-    if (!target || !viewport) return;
-    const cols = Math.max(1, Math.floor(viewport.width / cell.width));
-    const rows = Math.max(1, Math.floor(viewport.height / cell.height));
+    const sizeOfCell = cell();
+    if (!target || !viewport || !sizeOfCell || viewport.width <= 0 || viewport.height <= 0) {
+      clearTimeout(resizeTimer);
+      queuedSize = "";
+      resizeFailure = undefined;
+      resizeError.set(false);
+      return;
+    }
+    const cols = Math.max(1, Math.min(65_535, Math.floor(viewport.width / sizeOfCell.width)));
+    const rows = Math.max(1, Math.min(65_535, Math.floor(viewport.height / sizeOfCell.height)));
     const size = `${target.epoch}/${target.selection_revision}/${rows}/${cols}`;
-    if (size === lastSize) return;
-    resizeTimer = setTimeout(() => {
+    if (resizeFailure && !equalTarget(resizeFailure.target, target)) {
+      resizeFailure = undefined;
+      resizeError.set(false);
+    }
+    if (resizing || size === queuedSize || (size === lastSize && queuedSize === "")) return;
+    clearTimeout(resizeTimer);
+    queuedSize = "";
+    if (size === lastSize || (resizeFailure?.attempts ?? 0) >= 2) return;
+    queuedSize = size;
+    resizeTimer = setTimeout(async () => {
+      queuedSize = "";
       if (!sameTarget(target)) return;
-      lastSize = size;
-      void sdk.invoke("pty.resize", {
-        session_id: target.session_id, rows, cols, idempotency_key: newIdempotencyKey(),
-      }).catch(() => {
-        if (sameTarget(target)) inputError.set(t("Terminal size could not be changed.", "无法调整终端大小。"));
-      });
+      resizing = true;
+      try {
+        await sdk.invoke("pty.resize", {
+          session_id: target.session_id, rows, cols, idempotency_key: newIdempotencyKey(),
+        });
+        if (sameTarget(target)) {
+          lastSize = size;
+          resizeFailure = undefined;
+          resizeError.set(false);
+        }
+      } catch {
+        if (sameTarget(target)) {
+          const attempts = resizeFailure?.size === size ? resizeFailure.attempts + 1 : 1;
+          resizeFailure = { target, size, attempts };
+          resizeError.set(attempts >= 2);
+        }
+      } finally {
+        resizing = false;
+        if (!disposed) resize();
+      }
     }, 80);
   }
 
   function publish() {
-    state.set(model.view() as TerminalView);
+    const view = model.view() as TerminalView;
+    state.set(view);
     resize();
+    if (focusRequested && view.screen && view.covered) {
+      focusRequested = false;
+      setTimeout(() => { if (!disposed && state().screen && !state().history) inputRef?.focus(); }, 0);
+    }
   }
 
   async function run(request: Request) {
@@ -104,17 +154,17 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
         ...request.params, idempotency_key: newIdempotencyKey(),
       };
       const response = await sdk.invoke(request.method, params);
-      if (!sdk.active()) return;
+      if (disposed || !sdk.active()) return;
       model.complete(request.serial, response ?? null, null, Date.now());
     } catch (failure) {
-      if (!sdk.active()) return;
+      if (disposed || !sdk.active()) return;
       model.complete(request.serial, null, String(failure), Date.now());
     }
     advance();
   }
 
   function advance() {
-    if (!sdk.active()) return;
+    if (disposed || !sdk.active()) return;
     clearTimeout(timer);
     let next = model.next(Date.now()) as (Request | { serial: number; observe: true } | { retry_at: number | null });
     if ("observe" in next) {
@@ -132,8 +182,9 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
       connectionId = connection.voice_binding;
       connected = live;
       epoch += 1;
-      composition = false;
-      input.set("");
+      writeQueue = undefined;
+      focusRequested = false;
+      clearInput();
       inputError.set("");
       model.connect(live, epoch);
       advance();
@@ -148,18 +199,31 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const stopWarning = sdk.on("connection.warning", receive);
   const stopConnection = sdk.subscribe(connectionChanged);
   connectionChanged(sdk.connection());
-  cleanup(() => { stopPty(); stopWarning(); stopConnection(); clearTimeout(timer); clearTimeout(resizeTimer); });
+  cleanup(() => {
+    disposed = true;
+    stopPty();
+    stopWarning();
+    stopConnection();
+    clearTimeout(timer);
+    clearTimeout(resizeTimer);
+  });
 
   function gesture(session?: string) {
     const request = model.gesture(session ?? null) as Request | null;
-    if (request) void run(request);
+    if (request) {
+      if (!session) focusRequested = true;
+      void run(request);
+    }
     publish();
   }
 
+  function equalTarget(left: Target | null, right: Target) {
+    return left?.session_id === right.session_id && left.epoch === right.epoch &&
+      left.selection_revision === right.selection_revision;
+  }
+
   function sameTarget(target: Target) {
-    const current = model.inputTarget() as Target | null;
-    return sdk.active() && current?.session_id === target.session_id && current.epoch === target.epoch &&
-      current.selection_revision === target.selection_revision;
+    return !disposed && sdk.active() && equalTarget(model.inputTarget() as Target | null, target);
   }
 
   function send(bytes: number[]) {
@@ -168,7 +232,10 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
     const chunks = [];
     for (let at = 0; at < bytes.length; at += 8192) chunks.push(String.fromCharCode(...bytes.slice(at, at + 8192)));
     const data = btoa(chunks.join(""));
-    writes = writes.then(async () => {
+    if (!writeQueue || !equalTarget(writeQueue.target, target)) {
+      writeQueue = { target, tail: Promise.resolve() };
+    }
+    writeQueue.tail = writeQueue.tail.then(async () => {
       if (!sameTarget(target)) return;
       try {
         await sdk.invoke("pty.input", {
@@ -181,16 +248,29 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
   }
 
   function key(event: KeyEvent) {
-    if (!event.defaultPrevented || composition || event.modifiers.altGraph) return;
+    if (!event.defaultPrevented || composingTarget !== undefined || event.modifiers.altGraph) return;
     const { control, alt, shift, platform } = event.modifiers;
     const bytes = model.key(event.key, control, alt, shift, platform) as number[] | null;
     if (bytes) send(bytes);
   }
 
-  function commit(value: string) {
-    if (!value) return;
-    send(Array.from(new TextEncoder().encode(value)));
-    input.set("");
+  function clearInput() {
+    if (!reportedInput || composingTarget !== undefined) return;
+    // Use a native edit so the empty buffer is reported in the same event stream as typing.
+    inputRef?.setSelection(0, reportedInput.length);
+    inputRef?.insertText("");
+  }
+
+  function commitInput() {
+    // NSH reports the full editor buffer. Rapid edits can arrive before the next render.
+    let shared = 0;
+    for (const character of reportedInput) {
+      if (!sentInput.startsWith(character, shared)) break;
+      shared += character.length;
+    }
+    const typed = reportedInput.slice(shared);
+    sentInput = reportedInput;
+    if (typed) send(Array.from(new TextEncoder().encode(typed)));
   }
 
   async function history(older = false) {
@@ -199,10 +279,10 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
     publish();
     try {
       const response = await sdk.invoke("pty.history", read.params);
-      if (!sdk.active()) return;
+      if (disposed || !sdk.active()) return;
       model.completeHistory(read.revision, response ?? null, null, null);
     } catch (failure) {
-      if (!sdk.active()) return;
+      if (disposed || !sdk.active()) return;
       model.completeHistory(read.revision, null, String(failure), failure instanceof RpcError ? failure.code : null);
     }
     publish();
@@ -210,63 +290,117 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   return (
     <View class={PANEL_PAGE_BODY}>
-      <View class="flex-row flex-wrap items-center gap-2">
+      <View class="shrink-0 flex-row flex-wrap items-center gap-2">
         <Button class={PANEL_CONTROL} disabled={!state().covered || state().mutation_pending} onPress={() => gesture()}><Text>{t("New terminal", "新建终端")}</Text></Button>
         <Button class={PANEL_CONTROL} disabled={!state().screen || state().screen?.alt_screen} onPress={() => void history()}><Text>{t("History", "历史记录")}</Text></Button>
       </View>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Each of={state().tabs} key={(tab) => tab.session_id}>{(tab) => (
-          <View class="flex-row items-center gap-1">
-            <Button onPress={() => { model.select(tab().session_id); inputError.set(""); advance(); }}
-              accessibilityState={{ selected: state().selected === tab().session_id }}
-              class={state().selected === tab().session_id ? `${PANEL_CONTROL} bg-accent` : PANEL_CONTROL}>
-              <Text>{tab().title}</Text>
-            </Button>
-            <Button class={PANEL_CONTROL} disabled={state().mutation_pending || !state().covered || tab().closed}
-              accessibilityLabel={t(`Close ${tab().title}`, `关闭 ${tab().title}`)} onPress={() => gesture(tab().session_id)}><Text>{t("Close", "关闭")}</Text></Button>
+      <If when={state().tabs.length > 0}>
+        <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel={t("Terminal sessions", "终端会话")}>
+          <View class="flex-row items-center gap-2">
+            <Each of={state().tabs} key={(tab) => tab.session_id}>{(tab) => (
+              <View class="shrink-0 flex-row items-center gap-1">
+                <Button accessibilityState={{ selected: state().selected === tab().session_id }}
+                  onPress={() => {
+                    focusRequested = true;
+                    model.select(tab().session_id);
+                    clearInput();
+                    inputError.set("");
+                    advance();
+                  }}
+                  class={state().selected === tab().session_id ? `${PANEL_CONTROL} bg-accent` : PANEL_CONTROL}>
+                  <Text class="truncate" style={{ maxWidth: 240 }}>{tab().title}</Text>
+                </Button>
+                <Button class={PANEL_CONTROL} disabled={state().mutation_pending || !state().covered || tab().closed}
+                  accessibilityLabel={t(`Close ${tab().title}`, `关闭 ${tab().title}`)} onPress={() => gesture(tab().session_id)}><Text>{t("Close", "关闭")}</Text></Button>
+              </View>
+            )}</Each>
           </View>
-        )}</Each>
-      </View>
-      <If when={state().error || inputError()}><Text class="text-destructive">{state().error || inputError()}</Text></If>
-      <If when={state().stopped}><Button class={PANEL_CONTROL} onPress={() => { model.retry(); advance(); }}><Text>{t("Retry", "重试")}</Text></Button></If>
+        </Scroll>
+      </If>
+      <If when={resizeError()}>
+        <Text class="text-destructive" accessibilityLiveRegion="polite">{t("Terminal size could not be changed.", "无法调整终端大小。")}</Text>
+        <Button class={PANEL_CONTROL} onPress={() => { resizeFailure = undefined; resizeError.set(false); resize(); }}>
+          <Text>{t("Retry resize", "重试调整大小")}</Text>
+        </Button>
+      </If>
+      <If when={state().error || inputError()}>
+        <Text class="text-destructive" accessibilityLiveRegion="assertive">{state().error || inputError()}</Text>
+      </If>
+      <If when={state().stopped}><Button class={PANEL_CONTROL}
+        onPress={() => { lastSize = ""; model.retry(); advance(); }}><Text>{t("Retry", "重试")}</Text></Button></If>
       <If when={!state().connected}><Text class="text-muted-foreground">{t("Reconnecting…", "正在重新连接…")}</Text></If>
       <If when={state().connected && !state().selected && state().covered && !state().error}>
         <Text class="text-muted-foreground">{t("No terminal sessions", "没有终端会话")}</Text>
       </If>
-      <View class="relative min-h-0 flex-1 overflow-hidden rounded-(--radius) border border-border bg-background"
+      <View class={state().history ? "hidden" : "relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-(--radius) border border-border bg-background"}
+        accessibilityLabel={t("Terminal screen", "终端屏幕")} onPress={() => inputRef?.focus()}
         onLayout={({ bounds }) => { viewport = bounds.size; resize(); }}>
+        <Text class="absolute left-0 top-0" accessibilityElementsHidden
+          style={{ ...font(), opacity: 0, pointerEvents: "none" }}
+          onLayout={({ bounds }) => {
+            const { width, height } = bounds.size;
+            if (width <= 0 || height <= 0) return;
+            cell.set({ width: width / cellSample.length, height });
+            resize();
+          }}>{cellSample}</Text>
         <If when={state().screen}>{(screen) => (
           <>
             <Each of={screen().rows}>{(row) => (
-              <Text class="font-mono" style={{ color: foreground(), fontSize: 13, lineHeight: cell.height }}>
+              <Text style={{ ...font(), color: foreground() }}>
                 {row().map((run) => <Text style={textStyle(run, foreground(), background())}>{run.text.replaceAll(" ", "\u00a0")}</Text>)}
               </Text>
             )}</Each>
-            <If when={screen().cursor}>{(cursor) => (
-              <View class="absolute" style={{ top: cursor()[0] * cell.height, left: cursor()[1] * cell.width,
-                width: 2, height: cell.height, backgroundColor: foreground() }} />
+            <If when={cell()}>{(measured) => (
+              <If when={screen().cursor}>{(cursor) => (
+                <View class="absolute" style={{ top: cursor()[0] * measured().height, left: cursor()[1] * measured().width,
+                  width: measured().width, height: measured().height, backgroundColor: foreground(),
+                  opacity: 0.6, pointerEvents: "none" }} />
+              )}</If>
             )}</If>
           </>
         )}</If>
       </View>
-      <Input value={input()} disabled={!state().screen} captureKeys={capturedKeys} onKeyDown={key}
-        onChange={({ value }) => { input.set(value); if (!composition) commit(value); }}
-        onCompositionChange={({ composing, text }) => { composition = composing; if (!composing) commit(text || input()); }}
-        onSubmit={() => { if (composition) composition = false; commit(input()); send([13]); }}
+      <Input ref={(ref) => { inputRef = ref; }} disabled={!state().screen || !state().covered}
+        captureKeys={capturedKeys} onKeyDown={key}
+        onChange={({ value }) => {
+          reportedInput = value;
+          if (composingTarget === undefined) commitInput();
+        }}
+        onCompositionChange={({ composing }) => {
+          if (composing) {
+            if (composingTarget === undefined) composingTarget = model.inputTarget() as Target | null;
+            return;
+          }
+          const target = composingTarget;
+          composingTarget = undefined;
+          if (target && sameTarget(target)) commitInput();
+          else {
+            sentInput = reportedInput;
+            clearInput();
+          }
+        }}
+        onSubmit={() => {
+          if (composingTarget !== undefined) return;
+          send([13]);
+          clearInput();
+        }}
         pasteBehavior="report" onPaste={({ text }) => { if (text) send(model.paste(text) as number[]); }}
         placeholder={t("Terminal input", "终端输入")} accessibilityLabel={t("Terminal input", "终端输入")} submitBehavior="submit"
-        class={`${PANEL_FIELD} font-mono`} />
+        class={state().history ? "hidden" : PANEL_FIELD} style={font()} />
       <If when={state().history}>{(view) => (
         <View class={`${PANEL_CARD} min-h-0 flex-1 gap-2 p-2`}>
           <View class="flex-row flex-wrap items-center gap-2">
             <Text class="font-semibold">{t("Terminal history", "终端历史记录")}</Text>
-            <Button class={PANEL_CONTROL} disabled={view().loading || !view().page?.older_before} onPress={() => void history(true)}><Text>{t("Older", "更早记录")}</Text></Button>
-            <Button class={PANEL_CONTROL} onPress={() => { model.closeHistory(); publish(); }}><Text>{t("Close history", "关闭历史记录")}</Text></Button>
+            <Button class={PANEL_CONTROL} disabled={view().loading || !view().page?.older_before}
+              onPress={() => void history(true)}><Text>{t("Older", "更早记录")}</Text></Button>
+            <Button class={PANEL_CONTROL} onPress={() => { focusRequested = true; model.closeHistory(); publish(); }}>
+              <Text>{t("Close history", "关闭历史记录")}</Text>
+            </Button>
           </View>
           <If when={view().loading}><Text>{t("Loading history…", "正在加载历史记录…")}</Text></If>
           <If when={view().error}><Text class="text-destructive">{view().error}</Text></If>
           <Scroll class="flex-1"><Each of={view().page?.rows ?? []} key={(row) => row.index}>
-            {(row) => <Text class="font-mono">{row().text}</Text>}
+            {(row) => <Text style={font()}>{row().text}</Text>}
           </Each></Scroll>
         </View>
       )}</If>

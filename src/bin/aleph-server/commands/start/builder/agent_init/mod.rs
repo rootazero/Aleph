@@ -1641,6 +1641,13 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 tool_context: Some(alephcore::tools::new_tool_context_handle()),
                 injection_mode: app_config.memory.injection_mode,
                 memory_project_scoped: app_config.memory.project_scoped,
+                // Deterministic team operations remain available before provider setup.
+                coord_task_store: coord_store.clone(),
+                team_store: team_store.clone(),
+                artifact_store: artifact_store.clone(),
+                event_store: event_store.clone(),
+                message_store: message_store.clone(),
+                session_store: team_session_store.clone(),
                 ..Default::default()
             })
             .await
@@ -1746,6 +1753,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             canonical_tools,
             acp_facade.upgrade(),
             capability_policy,
+            event_bus.clone(),
         )
         .await,
     );

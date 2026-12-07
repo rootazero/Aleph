@@ -50,8 +50,32 @@ pub struct PanelPrefs {
         deserialize_with = "restore_workspace_width"
     )]
     pub workspace_width: Option<u32>,
+    #[serde(
+        rename = "rightWorkspaceSlot",
+        deserialize_with = "restore_right_workspace_slot"
+    )]
+    pub right_workspace_slot: Option<RightWorkspaceSlot>,
     #[serde(rename = "typingSpeed", deserialize_with = "restore_typing_speed")]
     pub typing_speed: u16,
+}
+
+/// The device-local selection in the shared right workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightWorkspaceSlot {
+    Subagents,
+    Artifacts,
+    Tray,
+    Capabilities,
+    Browser,
+    Approvals,
+}
+
+fn restore_right_workspace_slot<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<RightWorkspaceSlot>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// A stored width can survive a change in the available window size.
@@ -97,6 +121,7 @@ impl Default for PanelPrefs {
             keybindings: BTreeMap::new(),
             diff_view_mode: DiffViewMode::default(),
             workspace_width: None,
+            right_workspace_slot: None,
             typing_speed: DEFAULT_TYPING_SPEED,
         }
     }
@@ -258,6 +283,29 @@ mod tests {
             ThemeMode::Dark
         );
         assert_eq!(restore(Some(&reset.to_json())).prefs.workspace_width, None);
+    }
+
+    #[test]
+    fn workspace_slot_restore_preserves_existing_preferences() {
+        for (field, expected) in [
+            ("", None),
+            (
+                r#", "rightWorkspaceSlot":"browser""#,
+                Some(RightWorkspaceSlot::Browser),
+            ),
+            (r#", "rightWorkspaceSlot":"future""#, None),
+            (r#", "rightWorkspaceSlot":false"#, None),
+        ] {
+            let stored = format!(r#"{{"version":1,"workspaceWidth":384{field}}}"#);
+            let restored = restore(Some(&stored));
+            assert_eq!(restored.repair, None);
+            assert_eq!(restored.prefs.right_workspace_slot, expected);
+            assert_eq!(restored.prefs.workspace_width, Some(384));
+            assert_eq!(
+                restore(Some(&restored.prefs.to_json())).prefs,
+                restored.prefs
+            );
+        }
     }
 
     #[test]

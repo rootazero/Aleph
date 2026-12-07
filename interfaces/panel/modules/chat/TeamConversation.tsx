@@ -58,7 +58,8 @@ function TeamMentions(props: {
   effect(() => void load(props.team().id));
   const unsubscribe = props.sdk.on("team.changed", ({ data }) => {
     const id = props.team().id;
-    if ((data as { team_id?: string } | null)?.team_id === id) void load(id);
+    const changed = (data as { team_id?: string } | null)?.team_id;
+    if (!changed || changed === id) void load(id);
   });
   cleanup(() => { request++; unsubscribe(); });
   const matches = computed(() => {

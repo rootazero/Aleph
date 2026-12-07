@@ -175,29 +175,30 @@ def wait_for(helper, pid, evidence, predicate, timeout=20):
 
 
 def open_native_panel(helper, shell, name, root, env, endpoint, out, report, sidebar):
-    evidence = out / f'{name}-overview.json'
     for attempt in ('first', 'retry'):
         bundle = name if attempt == 'first' else f'{name}-retry'
         pid = launch_shell(helper, shell, bundle, root, env, endpoint)
+        evidence = out / f'{name}-landing.json'
         try:
-            landing = wait_for(helper, pid, out / f'{name}-landing.json', lambda labels: (
+            landing = wait_for(helper, pid, evidence, lambda labels: (
                 ('desktop-ipc' in labels and any(x in labels for x in sidebar))
                 or bool({'Chat tools and pages', '聊天工具与页面'} & labels)
             ))
             if controls := {'Chat tools and pages', '聊天工具与页面'} & landing:
                 native(helper, 'press', pid, next(iter(controls)))
-                menu = wait_for(helper, pid, out / f'{name}-more.json', lambda labels: (
-                    bool({'More: Overview', 'More: 概览'} & labels)
-                ))
-                native(helper, 'press', pid, next(iter({'More: Overview', 'More: 概览'} & menu)))
+                evidence = out / f'{name}-more.json'
+                entries = {'More: Overview', 'More: 概览', '更多：概览'}
+                menu = wait_for(helper, pid, evidence, lambda labels: labels & entries)
+                native(helper, 'press', pid, min(entries & menu))
+            evidence = out / f'{name}-overview.json'
             overview = wait_for(helper, pid, evidence,
                                 lambda labels: 'desktop-ipc' in labels and any(x in labels for x in sidebar))
         except NoAccessibilityTree:
             stop_shell(pid)
             if attempt == 'retry':
                 raise
-            # Retry only if macOS never exposed a window, before sending any UI action.
-            evidence.rename(out / f'{name}-overview-first-launch.json')
+            # Preserve the phase that lost its accessibility tree before relaunching.
+            evidence.rename(evidence.with_stem(f'{evidence.stem}-first-launch'))
             report.setdefault('startup_retries', {})[name] = pid
             print(f'Retrying {name} after NSH PID {pid} exposed no accessibility window', flush=True)
         except BaseException:

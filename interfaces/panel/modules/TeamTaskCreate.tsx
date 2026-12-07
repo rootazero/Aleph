@@ -66,7 +66,7 @@ export function TeamTaskCreate(props: {
         onChange={({ value }) => subject.set(value)} disabled={locked()} />
       <PanelInput accessibilityLabel={tr("Task description", "任务描述")} placeholder={tr("Description", "描述")} value={description()}
         onChange={({ value }) => description.set(value)} disabled={locked()} multiline />
-      <PanelInput accessibilityLabel={tr("Task owner", "任务负责人")} placeholder={tr("Owner (optional)", "负责人（可选）")}
+      <PanelInput accessibilityLabel={tr("Task owner", "任务负责人")} placeholder={tr("Agent ID (optional)", "Agent ID（可选）")}
         value={owner()} onChange={({ value }) => owner.set(value)} disabled={locked()} />
       <RadioGroup accessibilityLabel={tr("Task priority", "任务优先级")} class="flex-row flex-wrap gap-2">
         <Each of={priorities} key={(option) => option.value}>

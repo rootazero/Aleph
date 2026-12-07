@@ -580,11 +580,11 @@ impl Config {
         }
     }
 
-    /// Save Search together with the built-in privacy controls it owns. Start
-    /// from the latest disk policy so an enabled Warn action stays Warn and
-    /// the running PII engine can adopt the full policy that was committed.
+    /// Save Search-related sections using the latest disk policy. The PII
+    /// engine can then adopt the full policy that was committed.
     pub(crate) fn save_search_settings(
         &mut self,
+        sections: &[&str],
         update_privacy: impl FnOnce(&mut PrivacyConfig),
     ) -> Result<()> {
         let path = Self::effective_path();
@@ -596,19 +596,7 @@ impl Config {
             };
             update_privacy(&mut privacy);
             let previous = std::mem::replace(&mut self.privacy, privacy);
-            let result = self.save_incremental_from_source(
-                &path,
-                &[
-                    "search",
-                    "privacy.pii_filtering",
-                    "privacy.email",
-                    "privacy.phone",
-                    "privacy.id_card",
-                    "privacy.bank_card",
-                ],
-                None,
-                source,
-            );
+            let result = self.save_incremental_from_source(path.as_path(), sections, None, source);
             if result.is_err() {
                 self.privacy = previous;
             }
