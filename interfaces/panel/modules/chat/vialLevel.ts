@@ -16,9 +16,12 @@ export function vialPercent(measure: VialMeasure | null | undefined): number | n
 }
 
 /** The occupancy the trigger describes: the measured window, never a capacity of its own. */
-export function vialStatus(measure: VialMeasure | null | undefined): string {
-  if (!measure || measure.window <= 0) return "Context occupancy unknown";
-  if (measure.used === undefined) return `${measure.window.toLocaleString()} token window`;
+export function vialStatus(measure: VialMeasure | null | undefined, chinese = false): string {
+  if (!measure || measure.window <= 0) return chinese ? "上下文占用未知" : "Context occupancy unknown";
+  const locale = chinese ? "zh-CN" : "en-US";
+  const window = measure.window.toLocaleString(locale);
+  if (measure.used === undefined) return chinese ? `上下文容量 ${window} token` : `${window} token window`;
+  const usage = `${measure.used.toLocaleString(locale)} / ${window}`;
   const percent = vialPercent(measure) ?? 0;
-  return `${measure.used.toLocaleString()} / ${measure.window.toLocaleString()} tokens (${percent}%)`;
+  return `${usage} ${chinese ? "token" : "tokens"} (${percent}%)`;
 }

@@ -8,6 +8,20 @@ import { DENSITY_CLASSES, glassChrome, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
+import { WorkbenchIcon, type WorkbenchIconName } from "./WorkbenchIcon";
+
+const MODULE_ICONS: Readonly<Record<string, WorkbenchIconName>> = {
+  "aleph:overview": "overview",
+  "aleph:sessions": "sessions",
+  "aleph:chat": "chat",
+  "aleph:capabilities": "capabilities",
+  "aleph:agents": "agents",
+  "aleph:memory-nebula": "memory",
+  "aleph:projects": "projects",
+  "aleph:teams": "teams",
+  "aleph:terminal": "terminal",
+  "aleph:voice": "voice",
+};
 
 const CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
   connecting: "Connecting",
@@ -69,9 +83,13 @@ export function SidebarModules(props: SidebarModulesProps) {
                 onPress={() => props.onOpen(slot().key)}
                 label={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
                 density={props.density()}
+                class={props.compact() ? "justify-center" : undefined}
                 selected={!props.settingsOpen() && slot().key === props.view()?.layout.active}
               >
-                <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
+                <If when={MODULE_ICONS[slot().key]}>{(name) => <WorkbenchIcon name={name()} />}</If>
+                <If when={!props.compact() || !MODULE_ICONS[slot().key]}>
+                  <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
+                </If>
               </NavigationRow>
             </If>
           )}
@@ -98,7 +116,6 @@ export function Sidebar(props: SidebarModulesProps & {
   const moreText = () => props.chinese() ? "更多" : "More";
   const settingsText = () => props.chinese() ? "设置" : "Settings";
   const connectionLabel = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
-  const shown = (text: string) => props.compact() ? text.slice(0, 1).toUpperCase() : text;
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   const moreLabel = () => {
     const count = props.pendingApprovals();
@@ -109,7 +126,7 @@ export function Sidebar(props: SidebarModulesProps & {
 
   return (
     <PaneFrame role="navigation"
-      class={`${props.compact() ? "w-14" : "w-52"} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
+      class={`${props.compact() ? "w-16" : "w-52"} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
       style={glassChrome(props.theme.mode(), props.theme.material())}
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
@@ -117,8 +134,8 @@ export function Sidebar(props: SidebarModulesProps & {
         density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <NavigationRow onPress={props.onMore} label={moreLabel()} density={props.density()} selected={false}
-          expanded={props.moreOpen()} buttonRef={props.moreTriggerRef}>
-          <Text class="text-sidebar-foreground">{shown(moreText())}</Text>
+          class="justify-center gap-0.5" expanded={props.moreOpen()} buttonRef={props.moreTriggerRef}>
+          <WorkbenchIcon name="more" />
           <If when={props.pendingApprovals() > 0}>
             <Text class="text-xs font-semibold text-primary">{props.pendingApprovals()}</Text>
           </If>
@@ -134,8 +151,10 @@ export function Sidebar(props: SidebarModulesProps & {
         </If>
       </View>
       <ThemePicker {...props.theme} placement="top" />
-      <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}>
-        <Text class="text-sidebar-foreground">{shown(settingsText())}</Text>
+      <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}
+        class={props.compact() ? "justify-center" : undefined}>
+        <WorkbenchIcon name="settings" />
+        <If when={!props.compact()}><Text class="text-sidebar-foreground">{settingsText()}</Text></If>
       </NavigationRow>
     </PaneFrame>
   );

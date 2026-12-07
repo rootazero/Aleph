@@ -1,6 +1,6 @@
 import { batch, cleanup, computed, horizontalSizeClass, List, Scroll, signal, Text, View, type GestureResponderEvent, type ViewRef } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
-import { NavigationRow, PANEL_CARD, PANEL_FIELD, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
+import { Dialog } from "nsh/base";
+import { NavigationRow, PANEL_CARD, PANEL_PAGE_BODY, PanelAction, PanelInput, PanelTabs } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { RESOURCE_NOT_FOUND, RpcError, type ObservationPosition, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
@@ -97,7 +97,12 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
 
   const columnRefs = new Map<string, ViewRef>();
   const dragging = signal<string | null>(null);
-  const dropConfirmation = signal<{ task: Task; action: TaskAction } | null>(null);
+  const dropConfirmation = signal<{ task: Task; action: TaskAction; dragged: boolean } | null>(null);
+  const rejectionReason = signal("");
+  function confirmTaskChange(task: Task, action: TaskAction, dragged: boolean) {
+    rejectionReason.set(retriedRejection(task.id)?.comment ?? "");
+    dropConfirmation.set({ task, action, dragged });
+  }
   let boardRef: ViewRef;
   let drag: { task: Task; team: Team | null; x: number; y: number } | null = null;
 
@@ -133,7 +138,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
       const task = tasks()?.find((row) => row.id === started.task.id);
       const action = matches.find((match) => match !== undefined);
       if (!action || task?.status !== started.task.status) return;
-      if (CONFIRM_DROP.has(action)) dropConfirmation.set({ task, action });
+      if (CONFIRM_DROP.has(action)) confirmTaskChange(task, action, true);
       else void changeTaskStatus(task, action);
     } catch {
       // A column can unmount while the host measures its bounds.
@@ -169,7 +174,11 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
     </View>;
   }
   const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
-  const taskMutation = signal<{ taskId: string; action: TaskAction; key: string } | null>(null);
+  const taskMutation = signal<{ taskId: string; action: TaskAction; key: string; comment?: string } | null>(null);
+  function retriedRejection(taskId: string) {
+    const attempt = taskMutation();
+    return attempt?.taskId === taskId && attempt.action === "reject" ? attempt : null;
+  }
   const changingTask = signal(false);
   const taskError = signal<string | null>(null);
   const truncated = signal(false);
@@ -219,12 +228,12 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
     });
   }
 
-  async function changeTaskStatus(task: Task, action: TaskAction) {
+  async function changeTaskStatus(task: Task, action: TaskAction, comment?: string) {
     const currentTask = tasks()?.find((row) => row.id === task.id);
     if (currentTask?.status !== task.status || !active() || changingTask() || !taskActions(task.status).includes(action)) return;
     const attempted = taskMutation();
     const request = attempted?.taskId === task.id && attempted.action === action
-      ? attempted : { taskId: task.id, action, key: newIdempotencyKey() };
+      ? attempted : { taskId: task.id, action, key: newIdempotencyKey(), comment };
     taskMutation.set(request);
     changingTask.set(true);
     taskError.set(null);
@@ -232,7 +241,10 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
     const current = () => active() && selected() === team && taskMutation() === request;
     try {
       const { method, status } = TASK_ACTIONS[action];
-      const params = { task_id: request.taskId, idempotency_key: request.key };
+      const params = {
+        task_id: request.taskId, idempotency_key: request.key,
+        ...(request.comment ? { comment: request.comment } : {}),
+      };
       const reply = await sdk.invoke(method, method === "teams.update_task" ? { ...params, status } : params) as {
         status?: unknown;
         task?: { id?: unknown; status?: unknown };
@@ -395,12 +407,12 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
           ]} />
           <If when={directoryPage() === "workers"} else={
           <View class="flex-1 gap-2">
-            <Button class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
+            <PanelAction class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></PanelAction>
             <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
               empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
-              {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
+              {(team) => <PanelAction onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
                 <Text class="text-foreground">{team().name}</Text>
-              </Button>}
+              </PanelAction>}
             </List>
           </View>
         }>
@@ -413,33 +425,59 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
             <View class="flex-1 gap-3">
               <View class="flex-row flex-wrap items-center gap-2">
                   <If when={!props.scopedTeam}>
-                    <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
+                    <PanelAction onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></PanelAction>
                   </If>
                 <Text class="flex-1 text-foreground">{selectedName()}</Text>
-                <Button onPress={() => {
+                <PanelAction onPress={() => {
                   selectTask(null);
                   history.set(null);
                   showingDetails.set(!showingDetails());
                 }}>
                   <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
-                </Button>
-                <Each of={["plan", "replay"] as const}>{(mode) => <Button selected={history() === mode()}
+                </PanelAction>
+                <Each of={["plan", "replay"] as const}>{(mode) => <PanelAction selected={history() === mode()}
                   accessibilityState={{ selected: history() === mode() }}
                   onPress={() => { showingDetails.set(false); selectTask(null); history.set(history() === mode() ? null : mode()); }}>
                   <Text>{mode() === "plan" ? "Plan DAG" : "Replay"}</Text>
-                </Button>}</Each>
+                </PanelAction>}</Each>
                 <If when={!showingDetails() && !history() && !activeTask()}>
-                  <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
+                  <PanelAction onPress={() => void loadBoard()}><Text>Refresh tasks</Text></PanelAction>
                   <If when={tasks() !== null}>
-                    <Button onPress={() => creatingTask.set(true)}><Text>New task</Text></Button>
+                    <PanelAction onPress={() => creatingTask.set(true)}><Text>New task</Text></PanelAction>
                   </If>
                 </If>
               </View>
+              <If when={dropConfirmation()}>{(drop) => {
+                const cancel = () => dropConfirmation.set(null);
+                return <Dialog open role="alertdialog"
+                  accessibilityLabel={drop().dragged ? tr("Review task move", "检查任务移动") : tr("Reject task", "驳回任务")}
+                  onOpenChange={({ open }) => { if (!open) cancel(); }}>
+                  <View class={`${PANEL_CARD} max-w-sm gap-3 p-4`}>
+                    <Text class="font-medium text-foreground">{tr(TASK_ACTIONS[drop().action].label, TASK_ACTIONS[drop().action].zh)}</Text>
+                    <Text>{drop().task.subject}</Text>
+                    <If when={drop().action === "reject"}>
+                      <PanelInput accessibilityLabel={tr("Rejection reason", "驳回理由")}
+                        placeholder={tr("Reason (optional)", "理由（可选）")} value={rejectionReason()}
+                        readonly={retriedRejection(drop().task.id) !== null} multiline
+                        onChange={({ value }) => rejectionReason.set(value)} />
+                    </If>
+                    <View class="flex-row justify-end gap-2">
+                      <PanelAction tone="quiet" onPress={cancel}><Text>{drop().dragged ? tr("Cancel task move", "取消移动任务") : tr("Cancel", "取消")}</Text></PanelAction>
+                      <PanelAction tone={drop().action === "reject" ? "danger" : "primary"} onPress={() => {
+                        const { task, action } = drop();
+                        const reason = action === "reject" ? rejectionReason().trim() : undefined;
+                        cancel();
+                        void changeTaskStatus(task, action, reason);
+                      }}><Text class={drop().action === "reject" ? "text-destructive" : undefined}>{drop().dragged ? tr("Confirm task move", "确认移动任务") : tr("Confirm rejection", "确认驳回")}</Text></PanelAction>
+                    </View>
+                  </View>
+                </Dialog>;
+              }}</If>
               <If when={history()} else={<If when={showingDetails()} else={
                 <If when={activeTask()} else={<View class="flex-1 gap-2">
                   <If when={tasks() !== null}>
                     <View class="flex-row flex-wrap items-center gap-2">
-                      <Input class={`min-w-40 flex-1 ${PANEL_FIELD}`} value={search()}
+                      <PanelInput class="min-w-40 flex-1" value={search()}
                         accessibilityLabel={tr("Search tasks", "搜索任务")}
                         placeholder={tr("Search by title or owner", "按标题或负责人搜索")}
                         onChange={({ value }) => search.set(value)} />
@@ -474,33 +512,21 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
                       </View>
                     </Scroll>
                   </If>
-                  <If when={dropConfirmation()}>{(drop) =>
-                    <Dialog open role="alertdialog" accessibilityLabel={tr("Review task move", "检查任务移动")}
-                      onOpenChange={({ open }) => { if (!open) dropConfirmation.set(null); }}>
-                      <View class={`${PANEL_CARD} max-w-sm gap-3 p-4`}>
-                        <Text class="font-medium text-foreground">{tr(TASK_ACTIONS[drop().action].label, TASK_ACTIONS[drop().action].zh)}</Text>
-                        <Text>{drop().task.subject}</Text>
-                        <View class="flex-row justify-end gap-2">
-                          <Button onPress={() => dropConfirmation.set(null)}><Text>{tr("Cancel task move", "取消移动任务")}</Text></Button>
-                          <Button onPress={() => {
-                            const { task, action } = drop();
-                            dropConfirmation.set(null);
-                            void changeTaskStatus(task, action);
-                          }}><Text>{tr("Confirm task move", "确认移动任务")}</Text></Button>
-                        </View>
-                      </View>
-                    </Dialog>
-                  }</If>
                 </View>}>
                   {(task) => <View class="flex-1 gap-2">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <Button onPress={() => selectTask(null)}><Text>Back to tasks</Text></Button>
-                      <Text class="flex-1 text-foreground">{task().subject}</Text>
+                    <View class="shrink-0 flex-row items-center gap-2">
+                      <PanelAction onPress={() => selectTask(null)}><Text>Back to tasks</Text></PanelAction>
+                      <Text class="min-w-0 flex-1 truncate text-foreground">{task().subject}</Text>
                       <Text class="text-muted-foreground">{statusLabel(task().status)}</Text>
-                      <Each of={taskActions(task().status)}>{(action) =>
-                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus(task(), action())}>
+                    </View>
+                    <View class="shrink-0 flex-row flex-wrap items-center gap-2">
+                      <Each of={taskActions(task().status)} key={(action) => action}>{(action) =>
+                        <PanelAction disabled={changingTask()} onPress={() => {
+                          if (action() === "reject") confirmTaskChange(task(), action(), false);
+                          else void changeTaskStatus(task(), action());
+                        }}>
                           <Text>{tr(TASK_ACTIONS[action()].label, TASK_ACTIONS[action()].zh)}</Text>
-                        </Button>
+                        </PanelAction>
                       }</Each>
                     </View>
                     <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
@@ -521,7 +547,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
               </If>
             </View>
           }>
-            <TeamTaskCreate sdk={sdk} teamId={team().id} onUnavailable={unavailable}
+            <TeamTaskCreate sdk={sdk} teamId={team().id} chinese={props.chinese} onUnavailable={unavailable}
               onClose={() => { creatingTask.set(false); void loadBoard(); }} />
           </If>
         </View>}

@@ -1,5 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
+import { PanelInput } from "../shell/panelLook";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -115,7 +116,7 @@ export function TeamDetails(props: { sdk: PanelSdk; teamId: string; onUnavailabl
         <If when={draft() !== null} else={
           <Button class="self-start" disabled={saving() || confirmDisband()} onPress={() => draft.set(data().team.name)}><Text>Rename team</Text></Button>
         }>
-          <Input accessibilityLabel="Team name" value={draft() ?? ""} disabled={saving() || renameError()}
+          <PanelInput accessibilityLabel="Team name" value={draft() ?? ""} disabled={saving() || renameError()}
             onChange={({ value }) => draft.set(value)} />
           <View class="flex-row flex-wrap gap-2">
             <Button disabled={saving() || !draft()?.trim() || draft()?.trim() === data().team.name} onPress={() => void rename()}>

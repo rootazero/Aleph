@@ -1,7 +1,7 @@
 import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { Button, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { PaneFrame } from "./PanelChrome";
-import { PANEL_CONTROL } from "./panelLook";
+import { PanelAction } from "./panelLook";
 
 const MAIN_MIN = 320;
 const WORKSPACE_MIN = 280;
@@ -49,7 +49,8 @@ export function WorkspacePane(props: {
     <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}
       onLayout={({ bounds }) => measuredWidth.set(bounds.size.width)}>
       <ResizablePanelGroup class="min-h-0 min-w-0 flex-1" axis="horizontal"
-        handleClass="bg-border group-hover:bg-primary" handleAccessibilityLabel={props.chinese ? "调整工作区宽度" : "Resize workspace"}>
+        handleClass="bg-border group-hover:bg-primary" handleThumbClass="h-7 w-1 rounded-full bg-muted-foreground"
+        handleAccessibilityLabel={props.chinese ? "调整工作区宽度" : "Resize workspace"}>
         <ResizablePanel visible={!props.open || !compact()} minSize={props.open ? MAIN_MIN : 0}>
           {props.main}
         </ResizablePanel>
@@ -65,17 +66,17 @@ export function WorkspacePane(props: {
                 <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
                 <If when={!compact()}>
                   <View captureKeys={["ArrowLeft", "ArrowRight", "Home", "End"]} onKeyDown={({ key }) => adjust(key)}>
-                    <Button class={PANEL_CONTROL} accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
+                    <PanelAction tone="quiet" accessibilityLabel={props.chinese ? "重置工作区宽度" : "Reset workspace width"}
                       accessibilityHint={props.chinese ? "用左右方向键调宽" : "Use the left and right arrow keys to resize"}
                       onPress={() => props.onCommitWidth(null)}>
-                      <Text>{props.chinese ? "重置宽度" : "Reset width"}</Text>
-                    </Button>
+                      <Text class="text-muted-foreground">{props.chinese ? "重置宽度" : "Reset width"}</Text>
+                    </PanelAction>
                   </View>
                 </If>
-                <Button ref={(node) => { closeButton = node; }} class={PANEL_CONTROL}
+                <PanelAction ref={(node) => { closeButton = node; }}
                   accessibilityLabel={props.closeLabel} onPress={props.close}>
-                  <Text>{props.closeText ?? (compact() ? (props.chinese ? "返回" : "Back") : (props.chinese ? "关闭" : "Close"))}</Text>
-                </Button>
+                  <Text class="text-foreground">{props.closeText ?? (compact() ? (props.chinese ? "返回" : "Back") : (props.chinese ? "关闭" : "Close"))}</Text>
+                </PanelAction>
               </View>
             </If>
             {props.children}
