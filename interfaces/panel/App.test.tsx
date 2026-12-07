@@ -1530,7 +1530,7 @@ test("Terminal route remount reconciles sessions without spawning", async () => 
   await app.press("label:Open Terminal");
   await app.waitFor("label:Close title-first");
   await app.press("label:Open Overview");
-  await app.waitFor("Gateway: healthy");
+  await app.waitFor("label:Open overview home");
   sessions = [terminalRow("second")];
   await app.press("label:Open Terminal");
   await app.waitFor("label:Close title-second");
