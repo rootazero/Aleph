@@ -284,6 +284,11 @@ All three answer with `aleph_protocol::SubscriptionList`: `subscribed` (one patt
 | `memory.search` | Search facts | `query`, `limit?` |
 | `memory.delete` | Delete fact | `fact_id` |
 | `memory.stats` | Get statistics | - |
+| `memory.reembed` | 启动重嵌入，返回任务 ID / Start re-embedding and return a task ID | `target_dim?` |
+| `memory.reembed.status` | 查询运行中或最新结束的任务 / Read the active or latest finished migration | `task_id?` |
+| `memory.reembed.cancel` | 请求取消正在运行的指定任务 / Request cancellation of the specified active migration | `task_id?` |
+
+迁移方法仅供管理员，通过 Web 和 Desktop IPC 共用的 v1 方法表准入。状态返回 `idle`、`not_found`、`running`（含 `cancelling` 和已知进度）或 `finished`（含 `outcome`）。省略状态查询的 ID 时优先返回运行中的任务。取消回执表示 Core 已收到取消请求，终态确认实际结果。旧客户端可继续省略取消的 ID。状态保存在当前 Gateway 进程中，内存能力重新开放后仍可查询，进程重启后重新开始。 / Migration methods are administrator-only on both v1 transports. A status read returns `idle`, `not_found`, `running` with `cancelling` and known progress, or `finished` with `outcome`. Unscoped reads prefer the active migration. A cancellation receipt acknowledges the request and the terminal outcome reports the result. Legacy clients may omit the cancellation ID. Snapshots survive Memory service reopenings within one Gateway process and reset on process restart. [Handlers / 处理器](../../src/gateway/handlers/memory/mod.rs) · [V1 allowlist / V1 准入表](../../src/gateway/server/connection/mod.rs)
 
 ### Browser Methods (CDP)
 
