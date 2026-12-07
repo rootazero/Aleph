@@ -1,3 +1,4 @@
+import type { DraftFile } from "../modules/chat/draftAttachments";
 // The SDK one mounted Panel module gets. It is bound to one tab key and one
 // connection generation: after `dispose()` (the module went away) or once the
 // shell moved to a newer generation (a new socket), results of earlier calls
@@ -94,10 +95,11 @@ export type ShellAccess = {
   /** The composer kept for `sessionKey` on this live connection, if any. */
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
+  chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
   beginChatSend(): ((unknown: boolean) => void) | null;
-  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: { id: number }[] }): ChatSendLease | null;
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
   onConnection(listener: (state: ConnectionState) => void): () => void;
@@ -204,7 +206,8 @@ export type PanelSdk = {
   rememberChat(sessionKey: string | null): boolean;
   chatComposer(sessionKey: string | null): ChatComposerState | null;
   rememberChatComposer(sessionKey: string | null, state: ChatComposerState | null): void;
-  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: { id: number }[] }): ChatSendLease | null;
+  chatAttachmentReservations?(sessionKey: string | null): DraftFile[];
+  acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
   sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
@@ -484,6 +487,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     rememberChatComposer(sessionKey, state) {
       if (ownsChat()) shell.rememberChatComposer(sessionKey, state);
     },
+    chatAttachmentReservations: (sessionKey) => ownsChat() ? shell.chatAttachmentReservations?.(sessionKey) ?? [] : [],
     acquireChatSend: (sessionKey, submitted) => ownsChat() ? shell.acquireChatSend(sessionKey, submitted) : null,
     observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
     rememberObservation(position) {

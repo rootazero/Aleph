@@ -20,9 +20,19 @@ function attachmentBytes(entry: DraftFile) {
   const screenshot = entry.capture.screenshot;
   if (screenshot.status !== "image") return 0;
   const data = screenshot.jpeg_base64;
-  return data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+  return base64Bytes(data);
 }
 
+function base64Bytes(data: string) {
+  return data.length / 4 * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+}
+export const ATTACHMENT_LIMIT_ERROR = "Some files exceed the limit of 10 attachments and 512 KiB per message.";
+export function attachmentsWithinLimit(entries: DraftFile[]) {
+  return entries.length <= MAX_ATTACHMENT_COUNT && entries.reduce((total, entry) => total + attachmentBytes(entry), 0) <= MAX_ATTACHMENT_BYTES;
+}
+export function encodedAttachmentsWithinLimit(entries: { data: string }[]) {
+  return entries.length <= MAX_ATTACHMENT_COUNT && entries.reduce((total, entry) => total + base64Bytes(entry.data), 0) <= MAX_ATTACHMENT_BYTES;
+}
 export function encodeBase64(bytes: Uint8Array) {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192) {
@@ -36,6 +46,7 @@ let nextId = 0;
 
 export function createDraftAttachments(active: () => boolean,
   pickFiles: typeof Picker.pickFiles = (options) => Picker.pickFiles(options),
+  reserved: () => DraftFile[] = () => [],
 ) {
   const files = signal<DraftFile[]>([]);
   const picking = signal(false);
@@ -44,8 +55,10 @@ export function createDraftAttachments(active: () => boolean,
   let disposed = false;
   const transfers = new Map<number, { files: DraftFile[]; receive(files: DraftFile[]): void }>();
   const isCurrent = () => !disposed && active();
+  const occupied = (entries: DraftFile[]) => [...entries, ...reserved().filter((entry) => !entries.some((file) => file.id === entry.id))];
+  const remainingCount = (entries: DraftFile[]) => MAX_ATTACHMENT_COUNT - occupied(entries).length;
   const remainingBytes = (entries: DraftFile[]) => MAX_ATTACHMENT_BYTES -
-    entries.reduce((total, entry) => total + attachmentBytes(entry), 0);
+    occupied(entries).reduce((total, entry) => total + attachmentBytes(entry), 0);
   cleanup(() => { disposed = true; });
 
   function replace(next: DraftFile[]) {
@@ -62,7 +75,7 @@ export function createDraftAttachments(active: () => boolean,
 
   async function choose() {
     const saved = files();
-    const remainingFiles = MAX_ATTACHMENT_COUNT - saved.length;
+    const remainingFiles = remainingCount(saved);
     const bytes = remainingBytes(saved);
     if (picking() || remainingFiles <= 0 || bytes <= 0 || !isCurrent()) return;
     const started = generation;
@@ -78,7 +91,7 @@ export function createDraftAttachments(active: () => boolean,
       let omitted = false;
       const added: DraftFile[] = [];
       for (const { file } of picked) {
-        if (!file || file.size > budget || added.length >= MAX_ATTACHMENT_COUNT - current.length) {
+        if (!file || file.size > budget || added.length >= remainingCount(current)) {
           omitted = true;
           continue;
         }
@@ -87,7 +100,7 @@ export function createDraftAttachments(active: () => boolean,
       }
       if (transferred) { transferred.receive(added); return; }
       if (added.length) files.set([...current, ...added]);
-      if (omitted) error.set("Some files exceed the limit of 10 attachments and 512 KiB per message.");
+      if (omitted) error.set(ATTACHMENT_LIMIT_ERROR);
     } catch {
       if (isCurrent() && started === generation) error.set("Could not open the file picker.");
     } finally {
@@ -107,11 +120,11 @@ export function createDraftAttachments(active: () => boolean,
       const missing = restored.filter((entry) => !current.some((file) => file.id === entry.id));
       if (missing.length) files.set([...current, ...missing]);
     }),
-    available: () => files().length < MAX_ATTACHMENT_COUNT && remainingBytes(files()) > 0,
+    available: () => remainingCount(files()) > 0 && remainingBytes(files()) > 0,
     addDesignCapture(capture: DesignCapture) {
       const entry = { id: nextId + 1, capture };
       const saved = files();
-      if (!isCurrent() || picking() || saved.length >= MAX_ATTACHMENT_COUNT || attachmentBytes(entry) > remainingBytes(saved)) return false;
+      if (!isCurrent() || picking() || remainingCount(saved) <= 0 || attachmentBytes(entry) > remainingBytes(saved)) return false;
       ++nextId;
       files.set([...saved, entry]);
       return true;
@@ -129,6 +142,7 @@ export function createDraftAttachments(active: () => boolean,
       error.set(null);
     },
     async payload() {
+      if (!attachmentsWithinLimit(files())) throw new Error(ATTACHMENT_LIMIT_ERROR);
       return (await Promise.all(files().map(async (entry) => {
         if ("file" in entry) {
           const { file } = entry;
