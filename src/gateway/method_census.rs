@@ -315,6 +315,7 @@ pub(crate) mod tests {
         ("memory.list_corrections", Class::Open),
         ("memory.reembed", Class::Admin),
         ("memory.reembed.cancel", Class::Admin),
+        ("memory.reembed.status", Class::Admin),
         ("memory.retrieve_with_trace", Class::Open),
         ("memory.search", Class::Open),
         ("memory.sessions.get", Class::Open),
