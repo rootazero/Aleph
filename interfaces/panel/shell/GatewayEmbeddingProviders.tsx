@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input, Progress } from "nsh/base";
-import { AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
+import { Button, Checkbox, Progress } from "nsh/base";
+import { AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsSave } from "./ModelSettingsLayout";
 import type { ReembedJob } from "./reembedJob";
 import { RpcError, type PanelSdk } from "./sdk";
 
@@ -347,11 +347,8 @@ export function GatewayEmbeddingProviders(props: ModelSettingsPresentation & { s
 }
 
 function EmbeddingField(props: { label: string; value: string; disabled: boolean; masked?: boolean; onChange: (value: string) => void }) {
-  return <View class="gap-1">
-    <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-    <Input class={modelSettingsInput} accessibilityLabel={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
-      onChange={({ value }) => props.onChange(value)} />
-  </View>;
+  return <ModelSettingsField title={props.label} value={props.value} disabled={props.disabled} masked={props.masked}
+    onChange={({ value }) => props.onChange(value)} />;
 }
 
 function ReembedCard(props: { reembed: ReembedJob; sdk: PanelSdk; label: Label }) {
