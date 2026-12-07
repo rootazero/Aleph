@@ -221,9 +221,9 @@ After hybrid fusion and any configured cross-encoder rerank, `NoteFactRetrieval`
 
 The old six-stage scoring pipeline and its tuning knobs were removed. Salience factors above adjust ranking; they do not assign durable confidence or importance to a note.
 
-## 6. Reranker (Optional, configured)
+## 6. Reranker (Optional, configured) / 重排序（按需配置）
 
-`src/memory/rerank/` implements HTTP cross-encoder reranking against five providers. The trait (from `provider.rs`):
+`src/memory/rerank/` implements HTTP cross-encoder reranking against six providers. / `src/memory/rerank/` 通过 HTTP 接入六种交叉编码器重排序提供商。
 
 ```rust
 #[async_trait]
@@ -247,8 +247,11 @@ pub trait RerankProvider: Send + Sync {
 | `src/memory/rerank/voyage.rs` | `voyage` | *(from `RerankConfig.models[0]`)* |
 | `src/memory/rerank/pinecone.rs` | `pinecone` | *(from `RerankConfig.models[0]`)* |
 | `src/memory/rerank/vllm.rs` | `vllm` | *(from `RerankConfig.models[0]`)* |
+| `src/memory/rerank/cohere.rs` | `cohere` | *(from `RerankConfig.models[0]`)* |
 
 Config (`RerankConfig` in `provider.rs`) carries `enabled: bool` (default `false`), `provider`, `api_base`, `api_key` (vault-backed, never serialized), `models: Vec<String>`, `timeout_ms: 5000`, `rerank_weight: 0.6`. The `blend_scores` helper (`src/memory/rerank/mod.rs`) computes `final = rerank_weight * rerank_score + (1 - rerank_weight) * original_score` for sorted pairing. ⚠️ This paragraph claimed until 2026-08-23 that reranking was **not** wired into `NoteFactRetrieval`, and pointed at a file that does not exist. It is wired: `with_reranker` / `with_rerank_config` install it and `pipeline.rs::apply_rerank` is the stage, over-fetching by `RERANK_CANDIDATE_MULTIPLIER` (capped at `RERANK_MAX_CANDIDATES`) so the cross-encoder has a pool to reorder.
+
+`memory.rerank` stores one selected connection. For `vllm`, a `custom_name` string marks a custom connection, and an empty string uses the localized default name. `rerank_config.update` accepts an explicit `null` when switching to the vLLM preset. Older clients that omit the field preserve the name when updating `vllm`. `rerank_config.get` exposes only the selected provider’s key presence. `rerank_config.test` records verification only for the saved connection and its effective Vault credential. The Memory runtime resolves that same credential when it activates and vLLM sends it as an optional Bearer token. `rerank_config.update` returns the structured `reload_impact` when runtime settings change. / `memory.rerank` 保存一条选中的连接。`vllm` 配置中的 `custom_name` 字符串标识自定义连接，空字符串使用本地化默认名称。切回 vLLM 预设时，`rerank_config.update` 接受显式 `null`。旧客户端更新 `vllm` 时省略该字段会保留名称。`rerank_config.get` 仅返回所查提供商是否存有密钥。`rerank_config.test` 按已保存连接及其实际使用的 Vault 密钥确认验证状态。Memory 运行时在激活时解析同一密钥，vLLM 在配置密钥时通过 Bearer 认证发送。影响运行时的保存返回结构化 `reload_impact`。 [Gateway handler / 网关处理器](../../../src/gateway/handlers/rerank_config.rs) · [Memory activation / 运行时激活](../../../src/memory/runtime/services.rs)
 
 ## 7. Query Expander (Removed)
 

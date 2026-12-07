@@ -39,7 +39,7 @@ pub struct MemoryServicesConfig {
     pub raw_store: Arc<dyn RawMemoryStore>,
     pub session_store: Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
     pub provider: Option<Arc<dyn AiProvider>>,
-    /// Resolve the Dream transport's credential when Memory is activated.
+    /// Resolve provider credentials when Memory is activated.
     pub provider_secrets: Option<Arc<dyn crate::secrets::injection::AsyncSecretResolver>>,
     pub extensions: Arc<MemoryExtensionRegistry>,
     pub state_db: Option<Arc<crate::resilience::database::StateDatabase>>,
@@ -95,6 +95,21 @@ async fn build_dream_transport(
     crate::orchestrator::build_dream_provider(config, primary)
 }
 
+async fn hydrate_rerank_credential(
+    config: &mut crate::memory::rerank::RerankConfig,
+    resolver: Option<&dyn crate::secrets::AsyncSecretResolver>,
+) {
+    use crate::memory::rerank::provider::{provider_name, vault_key};
+
+    if let Some(resolver) = resolver.filter(|_| config.enabled && config.api_key.trim().is_empty())
+    {
+        let key = vault_key(&provider_name(&config.provider));
+        if let Ok(secret) = resolver.resolve(&key).await {
+            config.api_key = secret.expose().trim().to_owned();
+        }
+    }
+}
+
 impl MemoryServices {
     pub(super) async fn initialize(
         config: &MemoryRuntimeConfig,
@@ -103,7 +118,12 @@ impl MemoryServices {
         graph_recompute: Arc<crate::memory::dreaming::recompute::GraphRecomputeOwner>,
     ) -> Result<Arc<Self>, AlephError> {
         // One activation reads one canonical snapshot, then owns that snapshot.
-        let snapshot = inputs.app_config.read().await.clone();
+        let mut snapshot = inputs.app_config.read().await.clone();
+        hydrate_rerank_credential(
+            &mut snapshot.memory.rerank,
+            inputs.provider_secrets.as_deref(),
+        )
+        .await;
         let memory = &snapshot.memory;
         let embedding = Arc::new(EmbeddingManager::new(memory.embedding.clone()));
         embedding.init().await?;
@@ -324,7 +344,7 @@ impl MemoryServices {
 
 #[cfg(test)]
 mod tests {
-    use super::build_dream_transport;
+    use super::{build_dream_transport, hydrate_rerank_credential};
     use crate::secrets::{AsyncSecretResolver, DecryptedSecret, SecretError};
 
     struct FixtureVault;
@@ -332,9 +352,33 @@ mod tests {
     #[async_trait::async_trait]
     impl AsyncSecretResolver for FixtureVault {
         async fn resolve(&self, name: &str) -> Result<DecryptedSecret, SecretError> {
-            assert_eq!(name, "ai:relay");
-            Ok(DecryptedSecret::new("dream-fixture-key"))
+            let key = match name {
+                "ai:relay" => "dream-fixture-key",
+                "rerank:vllm" => "rerank-fixture-key",
+                _ => panic!("unexpected credential name {name}"),
+            };
+            Ok(DecryptedSecret::new(key))
         }
+    }
+
+    #[tokio::test]
+    async fn rerank_runtime_uses_the_vault_credential_without_writing_it_to_config() {
+        let mut saved = crate::memory::rerank::RerankConfig {
+            provider: crate::memory::rerank::RerankProviderType::Vllm,
+            ..Default::default()
+        };
+        hydrate_rerank_credential(&mut saved, Some(&FixtureVault)).await;
+        assert!(saved.api_key.is_empty());
+
+        saved.enabled = true;
+        let mut runtime = saved.clone();
+        hydrate_rerank_credential(&mut runtime, Some(&FixtureVault)).await;
+        assert_eq!(runtime.api_key, "rerank-fixture-key");
+        assert!(saved.api_key.is_empty());
+        assert!(serde_json::to_value(runtime)
+            .unwrap()
+            .get("api_key")
+            .is_none());
     }
 
     #[tokio::test]

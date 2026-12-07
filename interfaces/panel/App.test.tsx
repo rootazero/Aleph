@@ -1760,11 +1760,11 @@ test("rerank settings distinguishes a draft probe from verification and reads th
       has_api_key: ((raw as { provider?: string } | null)?.provider ?? saved.provider) === "vllm" }),
     "rerank_config.test": (raw) => {
       if ((raw as typeof saved).timeout_ms === saved.timeout_ms) saved = { ...saved, verified: true };
-      return { success: true };
+      return { success: true, results_count: 3, top_score: 0.875 };
     },
     "rerank_config.update": (raw) => {
       saved = { ...(raw as typeof saved), verified: false };
-      return { success: true };
+      return { success: true, reload_impact: { kind: "restart" } };
     },
   }) } });
   await app.press("label:Settings");
@@ -1776,23 +1776,74 @@ test("rerank settings distinguishes a draft probe from verification and reads th
   await app.waitFor("Unverified");
   await app.press("Test reranking connection");
   await app.waitFor("Reranking connection test succeeded. Save and retest to verify the stored configuration.");
+  await app.waitFor("Results: 3 · Top score: 0.875");
   expect(saved.timeout_ms).toBe(5000);
   expect(rpcCalls(app, "rerank_config.update")).toBe(0);
   await app.press("Save reranking settings");
   await app.waitFor("Reranking settings saved.");
+  await app.waitFor("Restart aleph-server to apply changes to memory retrieval.");
   expect(rpcParams(app, "rerank_config.update")).toEqual([{
     provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
-    timeout_ms: 7000, rerank_weight: 0.6, enabled: true,
+    timeout_ms: 7000, rerank_weight: 0.6, enabled: true, custom_name: null,
   }]);
   await app.press("Test reranking connection");
   await app.waitFor("Reranking connection verified.");
   await app.type("label:Reranking API key", "unsaved-draft-key");
+  await app.press("label:Show key");
+  await app.press("label:Hide key");
   await app.press("Cohere");
   await app.press("Discard changes");
   await app.waitFor("Unverified");
   expect(rpcParams(app, "rerank_config.get").at(-1)).toEqual({ provider: "cohere" });
   expect(app.value("label:Reranking API key")).toBe("");
-  expect(app.shows("API key stored in Gateway")).toBe(false);
+  expect(app.shows("API key stored in Gateway. Leave blank to keep it.")).toBe(false);
+});
+
+test("rerank restores compact custom creation, cancel and a persistent named entry", async () => {
+  let saved = { provider: "vllm", api_base: "https://old.test/v1", models: ["preexisting"],
+    timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true, custom_name: null as string | null };
+  const app = await openPanel({ width: 1320, host: { handlers: gateway({
+    "rerank_config.get": () => ({ ...saved, has_api_key: false }),
+    "rerank_config.update": raw => {
+      saved = { ...(raw as typeof saved), verified: false };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Reranking");
+  await app.setViewport(620, 844);
+  await app.press("label:Add Custom Provider");
+  await app.waitFor("PROVIDER INFORMATION");
+  await app.waitFor("PARAMETERS");
+  expect(app.value("label:Reranking endpoint")).toBe("");
+  await app.type("label:Provider name", "Office ranker");
+  await app.press("label:Cancel");
+  await app.press("label:Keep editing");
+  expect(app.value("label:Provider name")).toBe("Office ranker");
+  await app.press("label:Cancel");
+  await app.press("label:Discard changes");
+  await app.press("label:Add Custom Provider");
+  expect(app.value("label:Provider name")).toBe("");
+  await app.type("label:Reranking models", "first, second");
+  await app.press("label:Add Provider");
+  await app.waitFor("API Base URL is required for custom providers.");
+  expect(rpcCalls(app, "rerank_config.update")).toBe(0);
+  await app.type("label:Provider name", "Office ranker");
+  await app.type("label:Reranking endpoint", "http://localhost:8000/v1");
+  await app.press("label:Add Provider");
+  await app.waitFor("Reranking settings saved.");
+  expect(saved.custom_name).toBe("Office ranker");
+  expect(saved.models).toEqual(["first", "second"]);
+  await app.press("label:Back to reranking providers");
+  await app.press("label:Refresh reranking settings");
+  await app.press("label:Office ranker · Active");
+  expect(app.value("label:Provider name")).toBe("Office ranker");
+  await app.press("label:Back to reranking providers");
+  await app.press("label:vLLM");
+  expect(app.value("label:Reranking models")).toBe("BAAI/bge-reranker-v2-m3");
+  await app.press("label:Save reranking settings");
+  await app.waitFor("Reranking settings saved.");
+  expect(saved.custom_name).toBe(null);
 });
 
 test("settings embedding distinguishes a started job from completion", async () => {
