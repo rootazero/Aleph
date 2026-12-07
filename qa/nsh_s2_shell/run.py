@@ -1419,7 +1419,7 @@ def main():
                         help='set the initial Chromium viewport independently of the test scenario')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
-    parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
+    parser.add_argument('--dashboard', action='store_true', help='verify Dashboard navigation, metrics, and the Core runtime inventory')
     parser.add_argument('--scheduled-jobs', action='store_true', help='verify a disabled Core job and its scoped run history')
     parser.add_argument('--scheduled-job-toggle', action='store_true', help='enable the isolated fixture job and verify persistence')
     parser.add_argument('--scheduled-job-action', choices=('run', 'delete'), help='verify a manual queue or confirmed deletion in SQLite')
