@@ -7,7 +7,7 @@ use serde_json::json;
 
 pub mod runtime;
 
-use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR};
+use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::parse_params;
 use crate::memory::store::raw_memory::RawMemoryStore;
 use crate::memory::store::MemoryBackend;
@@ -761,51 +761,93 @@ pub async fn handle_trace(
 }
 
 use crate::gateway::event_bus::{GatewayEventBus, TopicEvent};
+use crate::memory::reembed::ReembedProgress;
 use crate::memory::EmbeddingProvider;
-use crate::sync_primitives::{AtomicBool, Ordering};
+use crate::sync_primitives::{AtomicBool, Mutex, Ordering};
+use tokio::sync::watch;
 
 #[cfg(test)]
 #[path = "reembed_lifecycle_tests.rs"]
 mod reembed_lifecycle_tests;
 
-/// Shared state for the reembed background task.
+/// One active migration and the latest terminal result for this runtime.
+#[derive(Default)]
 pub struct ReembedState {
-    /// True while a reembed task is running.
-    pub running: Arc<AtomicBool>,
-    /// Set to true to cancel the current task.
-    pub cancel: Arc<AtomicBool>,
+    jobs: Mutex<ReembedJobs>,
     #[cfg(test)]
     migration_gate: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify, AtomicBool)>>,
     #[cfg(test)]
     progress_gate: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify, AtomicBool)>>,
 }
 
-impl Default for ReembedState {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+struct ReembedJobs {
+    active: Option<ActiveReembed>,
+    finished: Option<(String, serde_json::Value)>,
+}
+
+struct ActiveReembed {
+    id: String,
+    cancel: Arc<AtomicBool>,
+    progress: watch::Receiver<ReembedProgress>,
 }
 
 impl ReembedState {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            running: Arc::new(AtomicBool::new(false)),
-            cancel: Arc::new(AtomicBool::new(false)),
-            #[cfg(test)]
-            migration_gate: None,
-            #[cfg(test)]
-            progress_gate: None,
+    fn jobs(&self) -> std::sync::MutexGuard<'_, ReembedJobs> {
+        self.jobs.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+struct RunningGuard {
+    state: Arc<ReembedState>,
+    id: String,
+}
+
+impl RunningGuard {
+    fn finish(&self, outcome: serde_json::Value) {
+        let mut jobs = self.state.jobs();
+        if jobs.active.as_ref().is_some_and(|job| job.id == self.id) {
+            jobs.active = None;
+            jobs.finished = Some((self.id.clone(), outcome));
         }
     }
 }
 
-/// RAII guard that clears the running flag on drop (even on panic).
-struct RunningGuard(Arc<AtomicBool>);
-
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.finish(json!({"error": "Re-embedding stopped before reporting a result"}));
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReembedTaskParams {
+    #[serde(default, deserialize_with = "read_explicit_task_id")]
+    task_id: Option<String>,
+}
+
+fn read_explicit_task_id<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Option<String>, D::Error> {
+    let id = String::deserialize(de)?;
+    if id.trim().is_empty() {
+        return Err(serde::de::Error::custom("Empty task_id"));
+    }
+    Ok(Some(id))
+}
+
+#[allow(clippy::result_large_err)]
+fn read_reembed_task(request: &JsonRpcRequest) -> Result<Option<String>, JsonRpcResponse> {
+    match request.params.as_ref() {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Object(_)) => {
+            super::parse_params::<ReembedTaskParams>(request).map(|params| params.task_id)
+        }
+        Some(_) => Err(JsonRpcResponse::error(
+            request.id.clone(),
+            INVALID_PARAMS,
+            "Expected object params",
+        )),
     }
 }
 
@@ -830,32 +872,30 @@ pub(crate) fn handle_owned_reembed(
     reembed_state: Arc<ReembedState>,
 ) -> JsonRpcResponse {
     let db = operation.backend().clone();
-    // Re-entrancy guard
-    if reembed_state
-        .running
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-        .is_err()
-    {
-        return JsonRpcResponse::error(request_id, -32001, "Reembed already in progress");
-    }
-
-    let guard = RunningGuard(reembed_state.running.clone());
     let target_dim = params.target_dim.unwrap_or_else(|| embedder.dimensions());
-    let task_id = format!("reembed-{}", chrono::Utc::now().timestamp_millis());
-    let task_id_clone = task_id.clone();
-
-    // Reset cancel flag
-    reembed_state.cancel.store(false, Ordering::Release);
-    let cancel = Arc::clone(&reembed_state.cancel);
-
-    // Create progress channel
-    let (progress_tx, mut progress_rx) =
-        tokio::sync::watch::channel(crate::memory::reembed::ReembedProgress {
-            phase: "notes",
-            total: 0,
-            completed: 0,
-            failed: 0,
+    let task_id = format!("reembed-{}", uuid::Uuid::new_v4());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (progress_tx, mut progress_rx) = watch::channel(ReembedProgress {
+        phase: "notes",
+        total: 0,
+        completed: 0,
+        failed: 0,
+    });
+    {
+        let mut jobs = reembed_state.jobs();
+        if jobs.active.is_some() {
+            return JsonRpcResponse::error(request_id, -32001, "Reembed already in progress");
+        }
+        jobs.active = Some(ActiveReembed {
+            id: task_id.clone(),
+            cancel: cancel.clone(),
+            progress: progress_rx.clone(),
         });
+    }
+    let guard = RunningGuard {
+        state: reembed_state.clone(),
+        id: task_id.clone(),
+    };
 
     // Spawn progress forwarder
     let eb_progress = Arc::clone(&event_bus);
@@ -890,11 +930,9 @@ pub(crate) fn handle_owned_reembed(
         return JsonRpcResponse::error(request_id, INTERNAL_ERROR, error.to_string());
     }
 
-    // Spawn background reembed task
     #[cfg(test)]
     let migration_gate = reembed_state.migration_gate.clone();
     let migration = async move {
-        let _guard = guard;
         #[cfg(test)]
         if let Some(gate) = &migration_gate {
             gate.2.store(
@@ -916,31 +954,19 @@ pub(crate) fn handle_owned_reembed(
         )
         .await;
 
-        // Publish completion event
-        match result {
-            Ok(r) => {
-                let _ = event_bus.publish_json(&TopicEvent::new(
-                    "memory.reembed.completed",
-                    serde_json::json!({
-                        "task_id": task_id_clone,
-                        "facts_updated": r.facts_updated,
-                        "facts_total": r.facts_total,
-                        "facts_skipped": r.facts_skipped,
-                        "errors": r.errors,
-                        "cancelled": r.cancelled,
-                    }),
-                ));
-            }
-            Err(e) => {
-                let _ = event_bus.publish_json(&TopicEvent::new(
-                    "memory.reembed.completed",
-                    serde_json::json!({
-                        "task_id": task_id_clone,
-                        "error": format!("{}", e),
-                    }),
-                ));
-            }
-        }
+        let mut outcome = match result {
+            Ok(result) => json!({
+                "facts_updated": result.facts_updated,
+                "facts_total": result.facts_total,
+                "facts_skipped": result.facts_skipped,
+                "errors": result.errors,
+                "cancelled": result.cancelled,
+            }),
+            Err(error) => json!({"error": error.to_string()}),
+        };
+        guard.finish(outcome.clone());
+        outcome["task_id"] = json!(guard.id);
+        let _ = event_bus.publish_json(&TopicEvent::new("memory.reembed.completed", outcome));
     };
     if let Err(error) = operation.spawn(crate::memory::runtime::carry(migration)) {
         return JsonRpcResponse::error(request_id, INTERNAL_ERROR, error.to_string());
@@ -952,20 +978,55 @@ pub(crate) fn handle_owned_reembed(
     )
 }
 
-/// Cancel a running reembed migration.
-pub async fn handle_reembed_cancel(
+/// Read the active or latest finished migration, optionally scoped to a task.
+pub(crate) fn handle_reembed_status(
     request: JsonRpcRequest,
-    reembed_state: Arc<ReembedState>,
+    reembed_state: &ReembedState,
 ) -> JsonRpcResponse {
-    if !reembed_state.running.load(Ordering::Acquire) {
-        return JsonRpcResponse::error(
-            request.id,
-            -32001,
-            "No reembed task is running".to_string(),
-        );
-    }
+    let task_id = match read_reembed_task(&request) {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let jobs = reembed_state.jobs();
+    let matches = |id: &str| task_id.as_deref().is_none_or(|requested| requested == id);
+    let snapshot = if let Some(job) = jobs.active.as_ref().filter(|job| matches(&job.id)) {
+        let current = job.progress.borrow();
+        let mut snapshot = json!({
+            "status": "running", "task_id": job.id,
+            "cancelling": job.cancel.load(Ordering::Acquire),
+        });
+        if current.total > 0 {
+            snapshot["progress"] = json!({
+                "phase": current.phase, "total": current.total,
+                "completed": current.completed, "failed": current.failed,
+            });
+        }
+        snapshot
+    } else if let Some((id, outcome)) = jobs.finished.as_ref().filter(|(id, _)| matches(id)) {
+        json!({"status": "finished", "task_id": id, "outcome": outcome})
+    } else {
+        json!({"status": if task_id.is_some() { "not_found" } else { "idle" }})
+    };
+    JsonRpcResponse::success(request.id, snapshot)
+}
 
-    reembed_state.cancel.store(true, Ordering::Release);
+/// Cancel a running reembed migration. Older clients may omit the task ID.
+pub(crate) fn handle_reembed_cancel(
+    request: JsonRpcRequest,
+    reembed_state: &ReembedState,
+) -> JsonRpcResponse {
+    let task_id = match read_reembed_task(&request) {
+        Ok(id) => id,
+        Err(error) => return error,
+    };
+    let jobs = reembed_state.jobs();
+    let Some(job) = jobs.active.as_ref() else {
+        return JsonRpcResponse::error(request.id, -32001, "No reembed task is running");
+    };
+    if task_id.as_deref().is_some_and(|id| id != job.id) {
+        return JsonRpcResponse::error(request.id, -32001, "Reembed task is no longer running");
+    }
+    job.cancel.store(true, Ordering::Release);
     JsonRpcResponse::success(request.id, json!({ "status": "cancelled" }))
 }
 

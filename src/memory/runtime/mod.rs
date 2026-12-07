@@ -62,6 +62,7 @@ pub struct MemoryRuntime {
     inner: Mutex<MemoryInner>,
     tasks: tasks::MemoryTasks,
     pub(crate) search_settings: search::MemorySearchSettings,
+    pub(crate) reembed: Arc<crate::gateway::handlers::memory::ReembedState>,
     changed: Notify,
     status_tx: tokio::sync::watch::Sender<MemoryStatus>,
     provider: ProviderHandle,
@@ -192,6 +193,7 @@ impl MemoryRuntime {
             }),
             tasks: tasks::MemoryTasks::default(),
             search_settings: search::MemorySearchSettings::default(),
+            reembed: Arc::default(),
             changed: Notify::new(),
             status_tx: tokio::sync::watch::Sender::new(MemoryStatus {
                 state: MemoryState::Off,

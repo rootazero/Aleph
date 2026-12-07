@@ -507,6 +507,7 @@ const ADMIN_METHODS: &[&str] = &[
     "memory.compress",
     "memory.reembed",
     "memory.reembed.cancel",
+    "memory.reembed.status",
     // The `projects.*` family is otherwise open and narrowed per-caller by
     // `gate_project` (the roster IS the visibility predicate). These two are
     // the exception because their exposure runs OUTWARD, which no per-caller
@@ -606,6 +607,7 @@ mod tests {
             "memory.compress",
             "memory.reembed",
             "memory.reembed.cancel",
+            "memory.reembed.status",
         ] {
             assert!(method_requires_admin(m), "{m} must be admin-only");
         }

@@ -443,9 +443,12 @@ function ReembedCard(props: {
     const job = reembed.job();
     return job?.kind === "start-failed" || job?.kind === "start-unknown" ? job : null;
   };
+  const unconfirmed = () => reembed.job()?.kind === "unconfirmed";
+  const actionBlocked = () => unconfirmed() || startStatus()?.kind === "start-unknown";
+  const busy = () => !!reembed.pending() || reembed.checking();
   const percent = () => {
     const progress = running()?.progress;
-    return progress?.total && progress.completed !== undefined ? 100 * progress.completed / progress.total : 0;
+    return progress?.total ? 100 * ((progress.completed ?? 0) + (progress.failed ?? 0)) / progress.total : 0;
   };
   return <View class="gap-2 rounded-(--radius) border border-border bg-card p-4">
     <Text class="font-semibold text-foreground">{t("Re-embedding", "重嵌入")}</Text>
@@ -475,13 +478,15 @@ function ReembedCard(props: {
       </View>}</If>
       <If when={job().cancelling}><Text accessibilityLiveRegion="polite">{t("Cancellation requested; waiting for the job to finish.", "已请求取消，正在等待任务结束。")}</Text></If>
       <If when={job().cancelFailed}><Text accessibilityLiveRegion="polite">{t("Could not confirm the cancellation request.", "无法确认是否已请求取消。")}</Text></If>
-      <Button class={`${modelSettingsButton} self-start`} disabled={!!reembed.pending() || !!job().cancelling || !!job().stale}
-        onPress={() => void reembed.cancel(props.sdk)}><Text>{t("Cancel memory re-embedding", "取消记忆重嵌入")}</Text></Button>
+      <If when={!job().stale && !reembed.canCancel() && !reembed.checking()}>
+        <Text class="text-sm text-muted-foreground">{t("Task-specific cancellation is unavailable on this connection.", "当前连接无法按任务取消。")}</Text>
+      </If>
     </View>}</If>
     <If when={finished()}>{(outcome) => <View class="gap-1">
       <Text accessibilityLiveRegion="polite">{outcome().error ? t("Re-embedding failed.", "重嵌入失败。")
         : outcome().cancelled ? t("Re-embedding cancelled.", "重嵌入已取消。")
-          : t(`Re-embedding completed. ${outcome().facts_updated ?? 0} memories updated.`, `重嵌入已完成。已更新 ${outcome().facts_updated ?? 0} 条记忆。`)}</Text>
+          : outcome().errors?.length ? t("Re-embedding completed with errors.", "重嵌入已完成，部分记忆处理失败。")
+            : t(`Re-embedding completed. ${outcome().facts_updated ?? 0} memories updated.`, `重嵌入已完成。已更新 ${outcome().facts_updated ?? 0} 条记忆。`)}</Text>
       <If when={outcome().error}><Text class="text-destructive">{outcome().error}</Text></If>
       <If when={outcome().facts_total !== undefined}>
         <Text class="text-sm text-muted-foreground">
@@ -497,11 +502,29 @@ function ReembedCard(props: {
         : t("The Gateway did not confirm whether re-embedding started.", "网关未确认重嵌入是否已启动。")}</Text>
       <If when={failure().detail}><Text class="text-muted-foreground">{failure().detail}</Text></If>
     </View>}</If>
-    <If when={!running() && startStatus()?.kind !== "start-unknown"}>
-      <Button class={`${modelSettingsButton} self-start`} disabled={!!reembed.pending() || !target() || props.settingsBusy()}
-        onPress={() => { const id = target(); if (id) void reembed.start(props.sdk, id); }}>
-        <Text>{startStatus() ? t("Retry re-embedding", "重试重嵌入") : t("Re-embed memories", "重新嵌入记忆")}</Text>
+    <Text class={unconfirmed() ? "text-sm text-muted-foreground" : "hidden"} accessibilityLiveRegion="polite">
+      {unconfirmed() ? t("The Gateway has no record of the tracked migration.", "网关没有保留所跟踪任务的记录。") : ""}
+    </Text>
+    <Text class={reembed.checking() || reembed.statusUnavailable() ? "text-sm text-muted-foreground" : "hidden"} accessibilityLiveRegion="polite">
+      {reembed.checking() ? t("Checking re-embedding status…", "正在查询重嵌入状态…")
+        : reembed.statusUnavailable() ? t("Could not read re-embedding status from this Gateway.", "无法从当前网关读取重嵌入状态。") : ""}
+    </Text>
+    <View class="flex-row flex-wrap gap-2">
+      <View class={actionBlocked() ? "hidden" : "self-start"}>
+        <Button class={modelSettingsButton} disabled={busy() || actionBlocked() || (running()
+          ? !reembed.canCancel() || !!running()?.cancelling || !!running()?.stale
+          : !target() || props.settingsBusy())}
+          onPress={() => {
+            if (running()) void reembed.cancel(props.sdk);
+            else { const id = target(); if (id) void reembed.start(props.sdk, id); }
+          }}>
+          <Text>{actionBlocked() ? "" : running() ? t("Cancel memory re-embedding", "取消记忆重嵌入")
+            : startStatus() ? t("Retry re-embedding", "重试重嵌入") : t("Re-embed memories", "重新嵌入记忆")}</Text>
+        </Button>
+      </View>
+      <Button class={modelSettingsButton} disabled={busy()} onPress={() => void reembed.reconcile(props.sdk, "current")}>
+        <Text>{t("Check current migration", "查询当前迁移")}</Text>
       </Button>
-    </If>
+    </View>
   </View>;
 }

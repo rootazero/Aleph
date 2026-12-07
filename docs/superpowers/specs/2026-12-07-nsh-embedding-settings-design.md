@@ -46,3 +46,10 @@ The user chose approach A: keep the explicit Gateway restart, show the saved sel
 基线使用 `7350e5d8f2`，历史页面蓝本使用 `4cc118298`。当前基线专项验证 `re-embedding retains an early terminal event for the matching start receipt across route disposal` 已通过。性能收益和代码缩减率以实际结果为准。更新 `docs/reference/FEATURE_LOCATOR.md` 与受影响的 Memory 参考文档，在 `restore/nsh-embedding-settings` 提交。
 
 Use `7350e5d8f2` as the comparison baseline and `4cc118298` as the historical surface reference. The baseline regression `re-embedding retains an early terminal event for the matching start receipt across route disposal` passed. Report measured performance and code-size deltas. Update `docs/reference/FEATURE_LOCATOR.md` and affected Memory reference docs, and commit on `restore/nsh-embedding-settings`.
+
+## 合并后的迁移契约 / Integrated migration contract
+
+- `memory.reembed.status { task_id? }` 读取当前任务或最近终态，状态归属 Memory runtime。`memory.reembed.cancel { task_id? }` 拒绝过期 ID，Panel 始终传入所观察的 ID。Core 在实际重嵌入完成后发布终态。 / The Memory runtime owns the active job and latest outcome. Status can be scoped by task ID. Cancellation rejects expired IDs, and Panel always sends its observed ID. Core publishes the terminal event once migration work ends.
+- Panel 在同一 Gateway 和主体重连时恢复任务。宽窄布局继续使用共享目录、详情和模型设置控件。 / Panel restores observation on reconnection to the same Gateway and subject. Wide and compact layouts use the shared directory, detail, and model settings controls.
+- 草稿连接测试仅在服务商 ID 和目标源均匹配已保存配置时复用 Vault 凭据。已保存连接的验证标记在配置写入成功后生效。 / Draft tests reuse the vault credential only when the provider ID and destination origin match saved settings. Verification for a saved connection takes effect after the configuration write succeeds.
+- 模型切换前标记签名未完成，迁移完全成功后再记录新签名。两个原分支的测量各自对应其验收提交。 / A provider signature change invalidates the stored signature until migration succeeds completely. Each branch's measurements apply to its own verified revision. [本地分支验收 / Local branch verification](../runs/2026-12-07-nsh-embedding-settings-verification.md)

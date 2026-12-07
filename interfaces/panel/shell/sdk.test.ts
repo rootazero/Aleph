@@ -137,7 +137,7 @@ test("re-embedding retains an early terminal event for the matching start receip
   reembed.receive({ topic: "memory.reembed.progress", data: { task_id: "job-fast", phase: "notes", completed: 3 } });
   fake.answer({ status: "started", task_id: "job-fast" });
   await start;
-  expect(reembed.job()).toEqual({ kind: "finished", outcome: { task_id: "job-fast", facts_updated: 4 } });
+  expect(reembed.job()).toEqual({ kind: "finished", id: "job-fast", outcome: { task_id: "job-fast", facts_updated: 4 } });
   expect(reembed.pending()).toBe(null);
 });
 

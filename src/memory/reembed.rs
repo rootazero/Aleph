@@ -13,6 +13,9 @@ use crate::sync_primitives::{AtomicBool, Ordering};
 use std::path::Path;
 use tracing::{info, warn};
 
+// A provider signature always includes colon separators.
+const INCOMPLETE_SIGNATURE: &str = "migration-incomplete";
+
 /// Progress of a running re-embed operation.
 #[derive(Debug, Clone)]
 pub struct ReembedProgress {
@@ -20,7 +23,7 @@ pub struct ReembedProgress {
     pub phase: &'static str,
     /// Total items to process in this phase
     pub total: usize,
-    /// Successfully completed items
+    /// Items successfully updated or already current across discovered corpora.
     pub completed: usize,
     /// Failed items
     pub failed: usize,
@@ -77,17 +80,19 @@ pub async fn reembed_all(
     // dot-prefixed directory such as a stray staging dir as an agent).
     let agent_ids = crate::memory::project_scope::list_note_corpora(memory_dir);
 
+    if target_dim != embedder.dimensions() {
+        return Err(AlephError::config(format!(
+            "Re-embedding target dimension {target_dim} differs from the provider dimension {}",
+            embedder.dimensions()
+        )));
+    }
     let signature = crate::memory::embedding_signature::provider_signature(embedder.as_ref());
-    let force_all = match database.get_embedding_signature() {
-        Ok(Some(stored)) => stored != signature,
-        // No signature recorded (fresh store, or data predating the feature):
-        // the vector space cannot be vouched for, so redo everything.
-        Ok(None) => true,
-        Err(e) => {
-            warn!(error = %e, "[reembed] signature read failed — re-embedding everything");
-            true
-        }
-    };
+    let force_all = database.get_embedding_signature()?.as_deref() != Some(signature.as_str());
+    if force_all {
+        // A cancellation, crash, or partial write leaves mixed vector spaces.
+        // Invalidate the old signature before writing the first new vector.
+        database.set_embedding_signature(INCOMPLETE_SIGNATURE)?;
+    }
 
     info!(
         target_dim,
@@ -97,10 +102,7 @@ pub async fn reembed_all(
         "[reembed] Starting notes re-embed"
     );
 
-    let mut total_notes = 0usize;
-    let mut total_updated = 0usize;
-    let mut total_skipped = 0usize;
-    let mut total_errors: Vec<String> = Vec::new();
+    let mut failed = 0;
 
     for agent_id in &agent_ids {
         let fresh: std::collections::HashSet<String> = if force_all {
@@ -119,10 +121,8 @@ pub async fn reembed_all(
             &progress_tx,
             &cancel,
             &fresh,
-            &mut total_notes,
-            &mut total_updated,
-            &mut total_skipped,
-            &mut total_errors,
+            &mut result,
+            &mut failed,
         )
         .await?;
 
@@ -132,11 +132,6 @@ pub async fn reembed_all(
         }
     }
 
-    result.facts_total = total_notes;
-    result.facts_updated = total_updated;
-    result.facts_skipped = total_skipped;
-    result.errors = total_errors;
-
     info!(
         notes_updated = result.facts_updated,
         notes_skipped = result.facts_skipped,
@@ -145,17 +140,10 @@ pub async fn reembed_all(
         "[reembed] Migration complete"
     );
 
-    // Record the vector-space signature so a later provider/model switch can be
-    // detected (see `memory::embedding_signature`). Skip on cancellation — a
-    // cancelled run leaves the store split between the old and new model, so the
-    // signature would misrepresent it.
-    result.cancelled = cancel.load(Ordering::Relaxed);
-    if !result.cancelled {
-        let sig = crate::memory::embedding_signature::provider_signature(embedder.as_ref());
-        match database.set_embedding_signature(&sig) {
-            Ok(()) => info!(signature = %sig, "[reembed] recorded embedding signature"),
-            Err(e) => warn!("[reembed] failed to record embedding signature: {e}"),
-        }
+    result.cancelled = cancel.load(Ordering::Acquire);
+    if force_all && !result.cancelled && failed == 0 {
+        database.set_embedding_signature(&signature)?;
+        info!(%signature, "[reembed] recorded embedding signature");
     }
 
     Ok(result)
@@ -201,13 +189,11 @@ async fn reembed_agent_notes(
     progress_tx: &Option<tokio::sync::watch::Sender<ReembedProgress>>,
     cancel: &AtomicBool,
     fresh: &std::collections::HashSet<String>,
-    total_notes: &mut usize,
-    total_updated: &mut usize,
-    total_skipped: &mut usize,
-    errors: &mut Vec<String>,
+    result: &mut ReembedResult,
+    failed: &mut usize,
 ) -> Result<(), AlephError> {
     let all_notes = database.list_notes(agent_id).await?;
-    *total_notes += all_notes.len();
+    result.facts_total += all_notes.len();
 
     // Drop notes whose vector is already derived from the current content. The
     // filter runs before batching so a mostly-fresh corpus issues no embedding
@@ -218,13 +204,14 @@ async fn reembed_agent_notes(
         .filter(|n| !fresh.contains(&n.path))
         .collect();
     let skipped = before - notes.len();
-    *total_skipped += skipped;
+    result.facts_skipped += skipped;
 
     if notes.is_empty() {
         info!(
             agent = agent_id,
             skipped, "[reembed] All vectors already current for agent"
         );
+        report_notes_progress(progress_tx, result, *failed);
         return Ok(());
     }
 
@@ -234,9 +221,6 @@ async fn reembed_agent_notes(
         skipped,
         "[reembed] Notes to re-embed for agent"
     );
-
-    let mut completed = 0usize;
-    let mut failed = 0usize;
 
     for chunk in notes.chunks(batch_size) {
         if cancel.load(Ordering::Relaxed) {
@@ -264,19 +248,30 @@ async fn reembed_agent_notes(
                         error = %e,
                         "[reembed] Could not read note file, skipping"
                     );
-                    failed += 1;
-                    errors.push(format!("note {}: read error: {}", note.path, e));
+                    *failed += 1;
+                    result
+                        .errors
+                        .push(format!("note {}: read error: {}", note.path, e));
                 }
             }
         }
 
         if texts.is_empty() {
+            report_notes_progress(progress_tx, result, *failed);
             continue;
         }
 
         let text_refs: Vec<&str> = texts.iter().map(|s| s.as_str()).collect();
 
         match embedder.embed_batch(&text_refs).await {
+            Ok(embeddings) if embeddings.len() != valid_notes.len() => {
+                *failed += valid_notes.len();
+                result.errors.push(format!(
+                    "notes batch for agent {agent_id}: expected {} vectors, got {}",
+                    valid_notes.len(),
+                    embeddings.len()
+                ));
+            }
             Ok(embeddings) => {
                 for ((note, embedding), text) in
                     valid_notes.iter().zip(embeddings).zip(texts.iter())
@@ -288,8 +283,8 @@ async fn reembed_agent_notes(
                             expected_dim = target_dim,
                             "[reembed] Dimension mismatch, skipping"
                         );
-                        failed += 1;
-                        errors.push(format!(
+                        *failed += 1;
+                        result.errors.push(format!(
                             "note {}: dimension mismatch (got {}, expected {})",
                             note.path,
                             embedding.len(),
@@ -309,39 +304,37 @@ async fn reembed_agent_notes(
                         .await
                     {
                         warn!(path = %note.path, error = %e, "[reembed] Failed to upsert embedding");
-                        failed += 1;
-                        errors.push(format!("note {}: {}", note.path, e));
+                        *failed += 1;
+                        result.errors.push(format!("note {}: {}", note.path, e));
                     } else {
-                        completed += 1;
+                        result.facts_updated += 1;
                     }
                 }
             }
             Err(e) => {
                 warn!(batch_size = text_refs.len(), error = %e, "[reembed] Batch embed failed");
-                failed += text_refs.len();
-                errors.push(format!("notes batch for agent {agent_id}: {e}"));
+                *failed += text_refs.len();
+                result
+                    .errors
+                    .push(format!("notes batch for agent {agent_id}: {e}"));
             }
         }
 
-        send_progress(progress_tx, "notes", *total_notes, completed, failed);
+        report_notes_progress(progress_tx, result, *failed);
     }
-
-    *total_updated += completed;
     Ok(())
 }
 
-fn send_progress(
+fn report_notes_progress(
     tx: &Option<tokio::sync::watch::Sender<ReembedProgress>>,
-    phase: &'static str,
-    total: usize,
-    completed: usize,
+    result: &ReembedResult,
     failed: usize,
 ) {
     if let Some(tx) = tx {
         let _ = tx.send(ReembedProgress {
-            phase,
-            total,
-            completed,
+            phase: "notes",
+            total: result.facts_total,
+            completed: result.facts_updated + result.facts_skipped,
             failed,
         });
     }
@@ -453,5 +446,35 @@ mod tests {
             "model switch must redo every vector"
         );
         assert_eq!(after.facts_skipped, 0);
+    }
+
+    #[tokio::test]
+    async fn a_partial_model_switch_never_marks_mixed_vectors_as_current() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteMemoryBackend::in_memory().unwrap());
+        seed(tmp.path(), &store, &["alpha", "beta"]).await;
+        let original: Arc<dyn EmbeddingProvider> =
+            Arc::new(MockEmbeddingProvider::new(DIM, "original-model"));
+        let switched: Arc<dyn EmbeddingProvider> =
+            Arc::new(MockEmbeddingProvider::new(DIM, "other-model"));
+        assert_eq!(run(&store, tmp.path(), &original).await.facts_updated, 2);
+
+        let missing = tmp.path().join(AGENT).join("reference/beta.md");
+        let content = tokio::fs::read(&missing).await.unwrap();
+        tokio::fs::remove_file(&missing).await.unwrap();
+        let partial = run(&store, tmp.path(), &switched).await;
+        assert_eq!((partial.facts_updated, partial.errors.len()), (1, 1));
+        assert_eq!(
+            store.get_embedding_signature().unwrap().as_deref(),
+            Some(INCOMPLETE_SIGNATURE)
+        );
+
+        tokio::fs::write(&missing, content).await.unwrap();
+        let restored = run(&store, tmp.path(), &original).await;
+        assert_eq!((restored.facts_updated, restored.facts_skipped), (2, 0));
+        assert_eq!(
+            store.get_embedding_signature().unwrap().unwrap(),
+            crate::memory::embedding_signature::provider_signature(original.as_ref())
+        );
     }
 }

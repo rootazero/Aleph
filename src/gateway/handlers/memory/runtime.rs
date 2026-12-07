@@ -29,6 +29,11 @@ pub async fn handle_memory(
     runtime: Arc<MemoryRuntime>,
     app_config: Arc<RwLock<Config>>,
 ) -> JsonRpcResponse {
+    match request.method.as_str() {
+        "memory.reembed.status" => return super::handle_reembed_status(request, &runtime.reembed),
+        "memory.reembed.cancel" => return super::handle_reembed_cancel(request, &runtime.reembed),
+        _ => {}
+    }
     let operation = match runtime.operation() {
         Ok(operation) => operation,
         Err(_) => return unavailable(request, &runtime),
@@ -65,9 +70,6 @@ pub async fn handle_memory(
                         "Compression not available: missing AI or embedding provider",
                     ),
                 },
-                "memory.reembed.cancel" => {
-                    super::handle_reembed_cancel(request, services.reembed.clone()).await
-                }
                 "memory.retrieve_with_trace" => {
                     memory_config::handle_retrieve_with_trace(
                         request,
@@ -185,7 +187,7 @@ pub async fn handle_embedding_runtime(
                 services.note_memory_dir.clone(),
                 live.embedder,
                 event_bus,
-                services.reembed.clone(),
+                runtime.reembed.clone(),
             );
             drop(config);
             Ok(response)
