@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
@@ -13,13 +13,16 @@ type CanvasRow = {
 
 export function CanvasLibrary(props: {
   sdk: PanelSdk;
-  initialCanvas?: string | null;
+  requestedCanvas?: string | null;
   canSend(): boolean;
   send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
-  close(): void;
 }) {
   const rows = signal<CanvasRow[]>([]);
-  const opened = signal<string | null>(props.initialCanvas ?? null);
+  const opened = signal<string | null>(props.requestedCanvas ?? null);
+  effect(() => {
+    const requested = props.requestedCanvas;
+    if (requested) opened.set(requested);
+  });
   const editor = signal<{ row: CanvasRow | null } | null>(null);
   const title = signal("");
   const busy = signal(false);
@@ -105,10 +108,8 @@ export function CanvasLibrary(props: {
   return (
     <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-lg font-semibold">Canvas library</Text>
         <Button disabled={busy() || !!editor()} onPress={() => void reload()}><Text>Refresh canvases</Text></Button>
         <Button disabled={busy() || !loaded() || !!editor()} onPress={() => edit(null)}><Text>New canvas</Text></Button>
-        <Button disabled={busy()} onPress={props.close}><Text>Close Canvas library</Text></Button>
       </View>
       <If when={notice()}><Text>{notice()}</Text></If>
       <If when={editor()}>
@@ -138,10 +139,12 @@ export function CanvasLibrary(props: {
         </View>
       </Scroll>
     </View>}>
-      <CanvasEditor canvasId={opened() ?? ""} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
-        opened.set(null);
-        void reload();
-      }} />
+      <Each of={[opened()].filter((id): id is string => id !== null)}>
+        {(id) => <CanvasEditor canvasId={id()} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
+          opened.set(null);
+          void reload();
+        }} />}
+      </Each>
     </If>
   );
 }

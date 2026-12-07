@@ -262,23 +262,62 @@ async fn failed_persistence_preserves_the_incumbent_admission() {
 }
 
 #[tokio::test]
-async fn live_policy_acknowledgement_fences_mismatches() {
+async fn browser_config_update_reports_the_provider_policy_acknowledgement() {
+    use crate::config::Config;
+    use crate::gateway::event_bus::GatewayEventBus;
+    use crate::gateway::handlers::browser_config;
+    use crate::gateway::protocol::JsonRpcRequest;
+    use crate::utils::paths::AlephHomeEnvGuard;
+    use serde_json::json;
+    use tokio::sync::RwLock;
+
+    let home = tempfile::tempdir().unwrap();
+    let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
     for mode in ["normal", "bad_ack"] {
         let fixture = Fixture::new(mode);
         let runtime = &fixture.runtime;
         let lease = runtime.ensure_ready().await.unwrap();
-        let mut desired = runtime.desired();
-        desired.settings.policy.block_private = !desired.settings.policy.block_private;
-        let receipt = runtime.reconcile(desired).await;
-        assert!(receipt.persisted);
-        assert_eq!(receipt.applied, mode == "normal");
+        let mut config = Config::default();
+        config.policies.browser.enabled = true;
+        let block_private = !config.general.browser.policy.block_private;
+        let config = Arc::new(RwLock::new(config));
+        let request = JsonRpcRequest::with_id(
+            "browser_config.update",
+            Some(json!({ "block_private": block_private })),
+            json!(1),
+        );
+        let receipt = browser_config::handle_update(
+            request,
+            config.clone(),
+            Arc::new(GatewayEventBus::new()),
+            Some(runtime.clone()),
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(
+            config.read().await.general.browser.policy.block_private,
+            block_private
+        );
+        assert_eq!(
+            runtime.desired().settings.policy.block_private,
+            block_private
+        );
+        assert_eq!(receipt["provider"]["persisted"], true);
+        assert_eq!(receipt["provider"]["applied"], mode == "normal");
         if mode == "normal" {
+            assert_eq!(receipt["reload_impact"]["by_field"]["ssrf_policy"], "live");
+            assert_eq!(receipt["provider"]["config_revision"], 2);
             assert_eq!(
                 runtime.ready_lease_if_available().unwrap().generation(),
                 lease.generation()
             );
-            assert_eq!(receipt.snapshot.config_revision, 2);
         } else {
+            assert_eq!(
+                receipt["reload_impact"]["by_field"]["ssrf_policy"],
+                "restart"
+            );
+            assert!(receipt["provider"]["error"].is_string());
             assert!(runtime.ready_lease_if_available().is_none());
         }
         fixture.stopped().await;

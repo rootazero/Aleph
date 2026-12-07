@@ -1,6 +1,16 @@
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { RpcError, type PanelSdk } from "./sdk";
 
+export type CapabilityGroupMember = {
+  id: string;
+  native_enabled: boolean;
+  effective_enabled: boolean;
+  provider: string;
+  status?: string;
+  outcome?: string;
+  error?: string;
+};
+
 export type CapabilitySetting = {
   id: string;
   kind: string;
@@ -15,6 +25,10 @@ export type CapabilitySetting = {
   blocked_reason?: string;
   editable: boolean;
   revision: string;
+  description?: string;
+  param_hint?: string;
+  group?: string;
+  members?: CapabilityGroupMember[];
 };
 
 export type CapabilitySettingReceipt = {
@@ -67,6 +81,9 @@ export function capabilityRevisionConflict(error: unknown): boolean {
 }
 
 export function capabilityReceiptMessage(receipt: CapabilitySettingReceipt, chinese = false): string {
+  if (chinese && receipt.outcome === "applied" && receipt.message === "Saved; member transitions are in progress") {
+    return "已保存。成员正在切换。";
+  }
   if (receipt.message) return receipt.message;
   switch (receipt.outcome) {
     case "applied": return chinese ? "已保存。" : "Saved.";

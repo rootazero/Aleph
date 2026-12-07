@@ -119,6 +119,8 @@ R8 孪生：`list / create / get(detail: summary|full) / apply(ops) / insert_ima
 
 ## 6. Panel 右栏体与编辑器（`views/canvas/`，22 文件）
 
+本节记录 Tauri 版的实现。当前 NSH 从 Chat 的画布库打开共享右栏，并保留已挂载的编辑器。宽屏与会话并排，窄屏可以在会话和画布之间返回。Web 支持当前 `/canvas/<id>` 深链接。 / This section records the Tauri implementation. Current NSH opens Canvas Library in the shared Chat workspace and keeps the mounted editor alive. It opens beside the transcript on wide screens and provides Back on compact screens. Web supports the current `/canvas/<id>` link. [CanvasLibrary](../../interfaces/panel/modules/chat/CanvasLibrary.tsx) · [Canvas QA](../../qa/nsh_s2_shell/canvas_loopback.py)
+
 纪律：逻辑模块全部**无 DOM 纯函数** + native 单测（交互状态机 `interaction.rs`、ops 求逆 `ops.rs`、对账 `reconcile.rs`、视口数学 `viewport.rs`、freehand 轮廓 `freehand.rs`、deck ops `decks.rs`、素材摄取 `asset_ingest.rs`、导出序列化 `export.rs`、**几何表 `geo_path.rs`、手绘 `sketch.rs`、箭头 `arrow_geom.rs`、播放 `reveal.rs`、吸附 `snap.rs`**）；组件只做接线（`editor.rs`/`mod.rs`/`toolbar.rs`/`text_edit.rs`/`present.rs`/`ai.rs`/`library.rs` 的 view 半）。
 
 - **画布是右栏工作区的一个体（2026-09-12，spec D1–D5）**：`state/layout.rs::WorkspaceBody { Artifacts, Deliverables, Tasks, Canvas }`，`available(is_team)` 答「这个会话提供哪几个体」（单 agent `[Artifacts, Canvas]`，team `[Deliverables, Tasks, Canvas]`——白板不是团队产物，两边都有），`coerce_body` 把存下的体投影到该列表（不在列表里回落第一项，**不回写**信号，所以从 team 切到单 agent 再切回来 `Tasks` 还在）。`interfaces/webchat/src/components/workspace_panel.rs` 的头部是这个切片上的 tab 条（普通 map 不是 `<For>`：两三个静态变体，只随 team-ness 变），浏览器直播视图按 spec 只加一个变体 + 一条渲染臂（D2：别给画布造私有开关，那是 browser 的第二个真源）。**旧形态是独立 tab `PanelMode::Canvas` + `/canvas` 路由 + 左栏 旧侧栏 + phone 只读列表，四样全删**（`/canvas` 经 `from_path` 回落 `Chat`，`the_retired_canvas_route_falls_back_to_chat`）。理由是 D0：agent 在对话里画图，画布必须在对话旁边，而不是在一个要用户离开对话才能到的分区里。

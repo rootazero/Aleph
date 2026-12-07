@@ -4,7 +4,9 @@ import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Slider } from "nsh/base";
 import type { BindingProblem } from "./commands";
 import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
+import { BuiltinCommandsSettings } from "./BuiltinCommandsSettings";
 import { CapabilityActivation, createCapabilitySettings } from "./CapabilityActivation";
+import { CapabilityGroupsSettings } from "./CapabilityGroupsSettings";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayChannels } from "./GatewayChannels";
@@ -74,12 +76,14 @@ export function Settings(props: {
   gatewayGeneral: GatewayGeneralState;
   reembed: ReembedJob;
   onArchiveChatOpened: () => void;
+  openRuntimes: () => void;
 }) {
   const sdk = props.gatewaySdk();
   const directPage = props.section() !== "all";
   const page = settingsPage(props.section());
+  const groupSettings = page?.[0] === "capability-groups";
   const capabilities = sdk && (CAPABILITY_SECTIONS.includes(props.section()) || page?.[0] === "channels")
-    ? createCapabilitySettings(sdk) : null;
+    ? createCapabilitySettings(sdk, undefined, true, groupSettings) : null;
   const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : null;
   const showsChannels = () => shows("channels") || channelPlatform() !== null;
   cleanup(() => {
@@ -139,19 +143,19 @@ export function Settings(props: {
           <LaunchAtLogin chinese={props.chinese} />
         </If>
         <If when={sdk && shows("browser")}>
-          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} />}
+          {() => sdk && <GatewayBrowser sdk={sdk} chinese={props.chinese} openRuntimes={props.openRuntimes} />}
         </If>
         <If when={capabilities && shows("browser")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["browser"]} />}
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["browser"]} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("execution")}>
           {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["sandbox", "computer-use", "terminal", "subagents", "voice", "a2a"]} title={props.chinese() ? "执行能力" : "Execution capabilities"} />}
         </If>
         <If when={capabilities && shows("commands")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["builtin"]} title={props.chinese() ? "内置命令" : "Built-in commands"} />}
+          {() => capabilities && <BuiltinCommandsSettings model={capabilities} chinese={props.chinese} />}
         </If>
         <If when={capabilities && shows("capability-groups")}>
-          {() => capabilities && <CapabilityActivation model={capabilities} chinese={props.chinese} kinds={["group"]} title={props.chinese() ? "能力组" : "Capability groups"} />}
+          {() => capabilities && <CapabilityGroupsSettings model={capabilities} chinese={props.chinese} />}
         </If>
         <If when={shows("network")}>
           {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
@@ -166,10 +170,10 @@ export function Settings(props: {
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("policies")}>
-          {() => sdk && <GatewayPolicies sdk={sdk} />}
+          {() => sdk && <GatewayPolicies sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && shows("security")}>
-          {() => sdk && <GatewaySecurity sdk={sdk} />}
+          {() => sdk && <GatewaySecurity sdk={sdk} chinese={props.chinese} />}
         </If>
         <If when={sdk && showsChannels()}>
           {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} chinese={props.chinese} onNavigate={props.openSection} capabilities={capabilities || undefined} />}

@@ -9,6 +9,7 @@ import type { DraftFile } from "../modules/chat/draftAttachments";
 
 export type ConnectionState = {
   native_browser_workspace?: true;
+  workspace_tray?: true;
   state: "connecting" | "connected" | "disconnected" | "unavailable";
   endpoint: string;
   subject: string | null;
@@ -62,12 +63,20 @@ export type PanelEvent = { topic: string; data: unknown };
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
 export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents" | "heartbeat" | "trace" | "tasks" | "extensions";
+export const AGENT_TABS = ["overview", "files", "skills", "channels", "teams"] as const;
+export type AgentTab = typeof AGENT_TABS[number];
+export type AgentRoute = { module: "aleph:agents" } & (
+  | { agent: string; tab: AgentTab }
+  | { agent?: never; tab?: never }
+);
+
 export type PanelRoute =
+  | AgentRoute
   | { section: DashboardSection }
   | { community: string }
   | { canvas: string }
   | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
-  | { module: "aleph:agents" | "aleph:chat" | "aleph:sessions" | "aleph:teams" | "aleph:terminal" };
+  | { module: "aleph:chat" | "aleph:sessions" | "aleph:teams" | "aleph:terminal" };
 
 /**
  * An action with an optional default shortcut. Module commands

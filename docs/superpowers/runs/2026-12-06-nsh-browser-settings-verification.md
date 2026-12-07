@@ -1,69 +1,127 @@
 # NSH Browser settings verification / NSH 浏览器设置验收
 
-## Builds and measurement / 构建与测量
+本页保留 Linux 验收记录。独立的 macOS 构建和基线见另一份记录。 / This page preserves the Linux verification record. The independent macOS run used a separate build and baseline. [macOS 验收 / macOS verification](2026-12-06-nsh-browser-settings-verification-macos.md)
 
-历史交互参照为 `4cc118298` 的 `interfaces/webchat/src/platform/wide/views/settings/browser.rs`。改动前的实测基线为 `e00507d76`。两版使用同一台 arm64 Mac（Mac15,10，macOS 27.2.1）、NSH 0.8.0 (`9a8afff`)、Rust 1.99.1 及 `wasm-bindgen` 0.2.129。Gateway 和原生 Shell 使用相同的 Cargo dev 配置（关闭增量编译和调试信息）。每次验收使用独立的 Gateway 数据目录。 / The interaction reference is `interfaces/webchat/src/platform/wide/views/settings/browser.rs` at `4cc118298`. The measured baseline is `e00507d76`. Both builds used the same arm64 Mac (Mac15,10, macOS 27.2.1), NSH 0.8.0 (`9a8afff`), Rust 1.99.1 and `wasm-bindgen` 0.2.129. The Gateway and native shell used matching Cargo dev settings with incremental compilation and debug information disabled. Each run used an isolated Gateway data directory.
+## Scope / 范围
 
-每端在已连接的 Panel 内重复进入 Browser 设置及修改导航超时 12 次。页面读取耗时从切换页签开始，直到导航超时控件可见且收到运行时清单。保存耗时从提交动作开始，到收到 Gateway 回执；RPC 往返耗时从观察到请求帧到响应帧。请求字节数只计算紧凑 JSON 的 `params`。 / Each host navigated to Browser settings and edited the navigation timeout 12 times in an already connected Panel. Load timing starts at navigation and ends once the navigation timeout is visible and runtime inventory has replied. Save timing starts at the submit action and ends at the Gateway reply. RPC round-trip timing measures observed request to response frames. The payload byte count covers compact JSON `params`.
+The UI comparison uses the Tauri Panel at `4cc118298` to identify the settings and interactions to restore. The execution comparison uses the pre-change NSH Web package at `41a93bd5931708ff209d44cde9665f10564db8e7` and the restored NSH package. The [design](../specs/2026-12-06-nsh-browser-settings-restoration-design.md#gap-analysis--差距分析) maps the Tauri settings, Noop settings groups and NSH Gallery inputs to the shared Aleph Settings shell.
 
-## Timing / 耗时
+界面对标以 `4cc118298` 的 Tauri Panel 为准，用来确认要恢复的字段与交互。执行对比使用 `41a93bd5931708ff209d44cde9665f10564db8e7` 的旧 NSH Web 包与恢复后的 NSH 包。[设计记录](../specs/2026-12-06-nsh-browser-settings-restoration-design.md#gap-analysis--差距分析)列出 Tauri 字段、Noop 设置分组和 NSH Gallery 输入控件到 Aleph 共享设置框架的映射。
 
-中位数，括号内为采样最小值至最大值。页面和提交耗时包含宿主自动化动作，RPC 往返不包含该动作。 / Medians with observed minimum and maximum in parentheses. Page and submit timings include host automation. RPC round trips begin at the request frame.
+## Measurement method / 测量方法
 
-| 宿主、版本 / Host and build | 加载 / Load (ms) | 提交 / Submit (ms) | RPC 往返 / RPC round trip (ms) | 请求参数 / Params (B) |
-| --- | ---: | ---: | ---: | ---: |
-| Desktop IPC · baseline | 162.51 (157.21–205.17) | 67.95 (60.62–102.88) | 16.08 (11.32–35.16) | 324 |
-| Desktop IPC · restored | 146.93 (141.13–169.13) | 134.69 (125.13–149.15) | 11.53 (11.07–20.04) | 33 |
-| Native TLS 1100 · baseline | 53.30 (49.97–67.43) | 38.33 (37.21–53.29) | 14.63 (14.27–22.42) | 324 |
-| Native TLS 1100 · restored | 28.59 (26.69–37.19) | 13.27 (12.38–21.15) | 10.49 (9.48–17.73) | 33 |
+- Run each package on the same isolated Gateway build with strict mutation idempotency, using fresh Gateway state and a paired operator for each run at 1100 px and 390 px. The primary window opens Browser settings, tries a zero timeout, sets the navigation timeout to 43 seconds and reloads the page. Count explicit load and save actions separately from editing gestures. The restored package also changes the action timeout in a second paired window, then checks the separate Capability switch, Runtimes navigation and member read denial. Exclude those additional checks from the primary window's comparison.
+- 两个包使用相同的 Gateway 构建，启用严格写入幂等校验。每次以独立 Gateway 状态、已配对的操作员身份运行，覆盖 1100 px 和 390 px。主窗口打开 Browser 设置，尝试提交零秒，改为 43 秒，再重新加载页面。显式加载和保存动作独立于输入动作计数。新版另外验证第二个已配对窗口同时编辑操作超时、独立的 Capability 开关、Runtimes 跳转及成员读取拒绝。主窗口对比排除这些附加用例。
+- Count `browser_config.get`, `browser_config.update` and `runtimes.list` from the actual WebSocket messages. Count writable settings separately from payload metadata. Count physical lines in the affected production files with `git show` for the baseline and the worktree files for the result. Exclude tests, QA fixtures and documentation, including the Rust handler's inline test module.
+- 从真实 WebSocket 消息统计 `browser_config.get`、`browser_config.update` 和 `runtimes.list`。分开统计可写设置和请求元数据。以 `git show` 读取基线文件并对比工作树中的生产代码物理行数，排除测试、QA 夹具和文档，Rust handler 的内联测试模块也排除。
 
-桌面加载和 RPC 往返的中位数分别下降 9.6% 和 28.3%。桌面提交中位数从 67.95 ms 增至 134.69 ms。基线用 AXPress 点击保存，新版用 AppleScript 发送 Tab 触发失焦，两个提交计时均包含各自的宿主输入开销。 / Desktop median load and RPC round-trip times fell by 9.6% and 28.3%. Desktop median submit time increased from 67.95 ms to 134.69 ms. The baseline uses AXPress on Save and the restored build sends Tab through AppleScript to commit on blur. Both submit timings include their respective host input overhead.
+## Web reproduction / Web 复跑
 
-Web 的中位加载、提交和 RPC 往返耗时分别下降 46.4%、65.4% 和 28.3%。相同修改的请求参数减少 89.8%。每次打开仍发送一次配置读取和一次运行时清单查询，每次有效编辑发送一次更新。 / On Web, median load, submit and RPC round-trip times fell by 46.4%, 65.4% and 28.3%. The same edit used 89.8% fewer request parameter bytes. Each visit still sends one configuration read and one runtime inventory query, and each valid edit sends one update.
+Build the Web package with `just panel-tsx-web`. Run the fixture below with the branch Gateway binary. Set `width` to `1100` or `390` and choose a fresh `output` directory for each run. The fixture enables strict idempotency and starts its own isolated configuration and Gateway process.
 
-| 生产源码物理行数 / Physical production source lines | 基线 / Baseline | 恢复后 / Restored |
-| --- | ---: | ---: |
-| `interfaces/panel/shell/GatewayBrowser.tsx` | 174 | 305 |
-| `src/gateway/handlers/browser_config.rs`（测试块之前 / before test module） | 474 | 574 |
+用 `just panel-tsx-web` 构建 Web 包，再用分支的 Gateway 二进制运行下方夹具。`width` 取 `1100` 或 `390`，每次使用新的 `output` 目录。夹具开启严格幂等，使用独立配置并自行启动 Gateway 进程。
 
-行数包括恢复的分组控件、保存状态与复核，以及旧客户端兼容和局部更新校验。 / The counts include the restored grouped controls, save status and readback, legacy client compatibility, and partial update validation.
-
-## Functional checks / 功能验证
-
-| 验收 / Check | 结果 / Result |
-| --- | --- |
-| NSH 类型检查、全量 Panel 套件 / NSH type check and full Panel suite | 通过，298/298 / Passed, 298/298 |
-| Core 浏览器配置测试 / Core Browser configuration tests | 24/24 |
-| 真实 NSH 原生窗口和 Desktop IPC / Real NSH native window and Desktop IPC | 1180 × 800 窗口中完成 12 轮计时，验证无效值拦截、43 秒落盘、重进回读和策略保留。回执为 `live` / 12 timed iterations in an 1180 × 800 window verified invalid input rejection, persistence of 43 seconds, readback on reopening and preservation of policies. The receipt was `live` |
-| 真实 Gateway 与 NSH Web / Real Gateway and NSH Web | 原生 TLS 和反向代理 TLS 各通过 390、1100 px 两种宽度 / Native and reverse-proxy TLS each passed at 390 and 1100 px |
-| 真实旧客户端兼容 / Real legacy client compatibility | 基线 Web 客户端向新版 Gateway 发出全量更新，成功持久化并回读 / Baseline Web client sent a full update to the restored Gateway, persisted it, and read it back |
-
-四组 Web 场景均验证了无效导航超时不会发出更新，43 秒成功落盘并在重新打开页面后回读，域名列表按行修剪且可清空，无关策略保持原值。Gateway 回执均为 `live`，成员会话的配置读取与更新都遭拒绝。1100 px 原生 TLS 场景进一步逐项操作全部 11 个可写字段。 / All four Web cases verified that invalid navigation timeouts emit no update, 43 seconds persist and survive reopening, domain lists trim lines and support clearing, and unrelated policy values survive the edits. The Gateway reported `live` and denied both configuration reads and writes for a member session. Native TLS at 1100 px additionally exercised all 11 writable fields.
-
-额外运行 RPC 方法清单测试，1 通过、4 失败。用基线 `e00507d76` 的扫描器和生产源码复现了相同四项失败：两处动态注册无法分类、六个清单方法缺少注册，以及 `capabilities.desktop.` 权限前缀未匹配。 / The additional RPC method census had one pass and four failures. The same four failures reproduced with the scanner and production source from baseline `e00507d76`: two unclassified dynamic registrations, six census entries without registrations, and the unmatched `capabilities.desktop.` authorization prefix.
-
-本次原始收据保存在 `/tmp/aleph-browser-settings.7PiMxX`。桌面基线为 `desktop-before-2/desktop.json`，新版为 `desktop-after/desktop.json`，同目录含无障碍树和截图。Web 基线为 `web-before-native-1100/report.json`，新版为 `web-final-{native,proxy}-{390,1100}/report.json`。 / Raw receipts for this run are in `/tmp/aleph-browser-settings.7PiMxX`. Desktop receipts are `desktop-before-2/desktop.json` and `desktop-after/desktop.json`, with accessibility trees and screenshots alongside. The measured Web baseline is `web-before-native-1100/report.json` and the restored reports are `web-final-{native,proxy}-{390,1100}/report.json`.
-
-## Reproduction / 复现
-
-以匹配版本的 `wasm-bindgen` 构建 Web 包。桌面包嵌入相同检出的 Panel bundle，Web 由真实 Gateway 服务。 / Build the Web package with the matching `wasm-bindgen`. The native shell embeds the Panel bundle from the same checkout and the real Gateway serves the Web package.
-
-```sh
-just panel-tsx-bundle
-just panel-tsx-web
-CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked \
-  -p alephcore -p aleph-nsh-shell --features tsx-panel --bin aleph-server --bin aleph-nsh-shell
-```
-
-使用已解锁的 macOS 会话，以及现有 NSH QA 的 Swift 无障碍和窗口工具。Web 场景需要可解析的 `@playwright/test` 和 Playwright Chromium。基线运行额外开启 `--baseline` 或 `--browser-baseline`，用于执行旧的手动读取和保存。TLS 场景在 `native`、`proxy` 以及 `390`、`1100` 上交叉运行。 / Use an unlocked macOS session and the existing NSH QA Swift accessibility and window helpers. The Web scenario needs a resolvable `@playwright/test` and Playwright Chromium. Pass `--baseline` or `--browser-baseline` for the old manual load and save flow. Run the TLS scenarios across `native` and `proxy` at `390` and `1100`.
-
-```sh
-swiftc qa/nsh_s2_shell/session_restart_ax.swift -o "$ax"
-swiftc qa/nsh_s2_shell/winlist.swift -o "$winlist"
-python3 qa/nsh_s2_shell/browser_settings_desktop.py \
-  --server "$gateway" --shell "$shell" --web "$web" --ax "$ax" --winlist "$winlist" \
-  --out "$desktop_receipts" --samples 12
+```bash
 python3 qa/nsh_s2_shell/tls_query_handoff.py \
-  "$gateway" "$web" "$web_receipts" native 1100 \
-  --external-assets --browser-settings --browser-samples 12
+  "$server" 'interfaces/panel/out-web/Aleph Panel' "$output" native "$width" \
+  --external-assets --browser-settings
 ```
+
+## Web results / Web 实测
+
+The baseline and restored packages passed at both 1100 px and 390 px on the same build of the strict Gateway. Both widths produced identical counts for the primary window's navigation timeout edit.
+
+旧版与恢复后的 Web 包在同一严格 Gateway 构建上均通过 1100 px、390 px 回放。两个宽度的主窗口导航超时编辑得到了相同计数。
+
+| Primary-window measure / 主窗口指标 | Baseline / 基线 | Restored / 恢复后 |
+| --- | ---: | ---: |
+| Explicit load and save actions / 显式加载和保存操作 | 4 | 0 |
+| `browser_config.get` | 3 | 2 |
+| `browser_config.update` | 1 | 1 |
+| `runtimes.list` | 2 | 2 |
+| Total of these RPCs / 上述 RPC 合计 | 6 | 5 |
+| Writable fields per request / 每次请求的可写字段 | 11 | 1 |
+| Payload keys including idempotency / 含幂等键的载荷键数 | 12 | 2 |
+
+At both widths, the restored panel sent zero writes for a timeout of 0 and saved navigation and action timeouts of 43 and 17 seconds from two pages in the same paired browser session. Reload recovered both values, and the captured navigation timeout receipt reported `live`. The separate Browser Capability toggle persisted `policies.browser.enabled = false`. The Runtimes link opened the expected route, and a member session received the expected denial for both configuration and Capability reads. The four traces, run logs and screenshots are in `graphify-out/browser-final-matrix.vDOcuE/`
+
+两个宽度下，新版在输入零秒后均未发送写入。同一已配对浏览器会话中的两个页面分别将导航超时和操作超时保存为 43 秒和 17 秒，刷新后均可读回。采集的导航超时回执标为 `live`。独立的 Browser 能力开关持久化了 `policies.browser.enabled = false`。管理运行时打开对应路由，成员会话读取配置和 Capability 均收到预期拒绝。四组跟踪结果、运行日志和截图位于工作树的 `graphify-out/browser-final-matrix.vDOcuE/`。
+
+## Gateway write latency / Gateway 写入延迟
+
+The same strict loopback Gateway received a full legacy update and a one-field update that made the same navigation-timeout change. Each run alternated the starting order of 40 paired samples after eight warm-up pairs. The probe restored the starting value between samples and verified the written value with a separate read. Only the request-to-receipt time is included in the table.
+
+在同一个启用严格幂等的本地 Gateway 上，完整旧载荷和单字段载荷提交相同的导航超时改动。每轮预热 8 对后采集 40 对样本，逐对交替先后顺序。每个样本之间恢复起始值，并用独立读取验证写入结果。表中只统计请求到回执的时间。
+
+| Run / 轮次 | Full median [IQR] / 完整载荷中位数 [四分位区间] | Sparse median [IQR] / 单字段中位数 [四分位区间] | Median paired change / 配对差值中位数 |
+| --- | ---: | ---: | ---: |
+| During compilation / 编译期间 | 22.847 ms [15.857–27.584] | 22.934 ms [16.949–32.252] | +0.756 ms |
+| After compilation, 1 / 编译完成后第 1 轮 | 14.475 ms [13.247–21.352] | 15.680 ms [13.443–22.701] | −0.236 ms |
+| After compilation, 2 / 编译完成后第 2 轮 | 14.614 ms [13.923–18.824] | 14.417 ms [13.701–16.142] | −0.528 ms |
+
+Compact JSON parameters decreased from 324 to 80 bytes (75.3%). The latency distributions overlap across all runs. These samples establish the payload reduction and do not establish a stable improvement in write latency. Raw samples are under `graphify-out/browser-payload-rtt.{1g0fv7h0,srxa398c,jajg0gtb}/` in the worktree.
+
+紧凑 JSON 参数从 324 字节降到 80 字节，减少 75.3%。三轮延迟分布均有重叠，实测证实了载荷缩减，尚未观测到稳定的写入延迟改善。原始样本位于工作树的 `graphify-out/browser-payload-rtt.{1g0fv7h0,srxa398c,jajg0gtb}/`。
+
+## Panel checks / Panel 检查
+
+| Check / 检查 | Result / 结果 |
+| --- | --- |
+| `nsh test --jobs 1 --filter 'Gateway Browser' interfaces/panel` | 3 passed / 3 通过 |
+| `nsh test --jobs 1 interfaces/panel` | 298 passed / 298 通过 |
+| `nsh check interfaces/panel` | Passed / 通过 |
+| `node --test interfaces/panel/web/host.test.mjs` | 51 passed / 51 通过 |
+| `just panel-tsx-web` and `just panel-tsx-bundle` | Passed / 通过 |
+
+## Linux desktop IPC / Linux 桌面 IPC
+
+The native `aleph-nsh-shell` build with `tsx-panel` opened Settings → Browser against the isolated branch Gateway with strict idempotency enabled. AT-SPI read 30 seconds from the editable navigation timeout, matching `browser_config.get`. Toggling Browser updated `configured_enabled` to `false` on Desktop IPC readback and wrote `policies.browser.enabled = false` to TOML. The Manage runtimes button opened the Runtimes workspace and exposed its Rescan runtimes button. The run used a private D-Bus session and captured both views at 933 × 1106 px. Evidence in the worktree is under `graphify-out/browser-native-transport.aoN4MU/result/`.
+
+启用 `tsx-panel` 的原生 `aleph-nsh-shell` 通过开启严格幂等的隔离分支 Gateway 打开「设置 → 浏览器」。AT-SPI 从可编辑的导航超时控件读到 30 秒，与 `browser_config.get` 一致。关闭 Browser 后，Desktop IPC 回读 `configured_enabled = false`，TOML 写入 `policies.browser.enabled = false`。点击「管理运行时」打开 Runtimes 工作区，可访问其 Rescan runtimes 按钮。本次使用独立 D-Bus 会话，两张截图均为 933 × 1106 px。工作树内证据在 `graphify-out/browser-native-transport.aoN4MU/result/`。
+
+## Compatibility / 兼容性
+
+A Serde probe compared the two sparse request definitions from the review. The amended definition rejects explicit `null` for all seven fields that required a concrete value in the old full request. Omitted fields, empty domain lists, `false`, and explicit `null` for legacy optional fields retain their expected meanings. A paired operator then sent all seven invalid cases to the built Gateway with a valid field in the same request. Each returned `-32602`, with the readback and TOML unchanged. A valid sparse update carrying `null` for legacy optional fields still persisted. Evidence is in `graphify-out/browser-null-live.ezvmoout/summary.json`.
+
+Serde 定向实验对比复核前后的稀疏请求定义。修正后，旧完整请求中要求具体值的七个字段均拒绝显式 `null`。省略字段、空域名列表、`false`，以及旧可选字段的显式 `null` 保持原语义。已配对的操作员随后向构建后的 Gateway 提交七种无效值，每笔请求也包含有效字段。七笔均返回 `-32602`，回读和 TOML 保持原值。旧可选字段为 `null` 的合法稀疏更新仍成功持久化。证据见 `graphify-out/browser-null-live.ezvmoout/summary.json`。
+
+## Provider policy check / Provider 策略检查
+
+The cached pre-change Core test binary returned `restart` in the old in-process manager fixture, which expected `live`. Since `48dcd7994`, the supervised Provider owns the live manager. The replacement test sends a Browser settings update through the handler and checks both a matching Provider IPC acknowledgement and a mismatched acknowledgement. These cases distinguish an applied configuration from a durable update that still needs runtime reconciliation.
+
+旧版 Core 缓存测试二进制在进程内 manager 夹具中返回 `restart`，旧用例预期 `live`。从 `48dcd7994` 开始，受监督的 Provider 持有管理实际运行的 manager。替代用例通过 handler 提交 Browser 设置，分别检查 Provider IPC 回执匹配与不匹配的情况，以区分运行时已应用与已持久化、仍需运行时协调的状态。
+
+The Provider fixture uses a private temporary directory under the sticky `/tmp` directory. A temp directory in this worktree inherited a group-writable ancestor and correctly failed the existing Provider installation trust check. The Capability settings revision fixture also returned `apply_failed` in the cached baseline. It now registers the Terminal source before building the router, so the fixture can verify a live policy receipt and revision conflict.
+
+Provider 夹具使用位于带 sticky 位的 `/tmp` 下的私有临时目录。工作树内的临时目录继承了组可写祖先目录，触发了现有的 Provider 安装信任检查。Capability 设置修订冲突夹具在缓存基线中同样返回 `apply_failed`。修正后先注册 Terminal source 再构建路由，使夹具能够验证实时策略回执和修订冲突。
+
+The final Core test binary passed 22 targeted checks, covering the Browser handler, the live Provider acknowledgement fixture, and the keyed Capability settings write and stale revision case. The adjacent Terminal cold-start test was probed separately and failed with `terminal execution journal failed` on both the cached baseline and the final build. The targeted result is recorded in `graphify-out/logs/browser-core-verified.log`.
+
+最终 Core 测试二进制通过 22 项定向检查，覆盖 Browser handler、运行中 Provider 的回执，以及带幂等键的 Capability 设置写入和过期修订。额外试跑的相邻 Terminal 冷启动用例在缓存基线与最终构建均出现 `terminal execution journal failed`。定向结果记录在 `graphify-out/logs/browser-core-verified.log`。
+
+## Production code size / 生产代码行数
+
+| File / 文件 | Baseline / 基线 | Restored / 恢复后 | Delta / 变化 |
+| --- | ---: | ---: | ---: |
+| `GatewayBrowser.tsx` | 174 | 306 | +132 |
+| `browser_config.rs` (production / 生产部分) | 474 | 450 | −24 |
+| `capability_settings.rs` | 51 | 59 | +8 |
+| `Settings.tsx`, `Shell.tsx`, `capabilitySettings.ts`, `connection/mod.rs` | 3,617 | 3,629 | +12 |
+| Total / 合计 | 4,316 | 4,444 | +128 |
+
+The page adds field-level validation, write recovery and runtime status. The Browser handler is 24 lines shorter, and the measured production footprint grows by 128 lines across seven files. The fixture counts operator actions, RPC calls and write fields.
+
+页面增加了字段校验、写入恢复和运行时状态。Browser handler 减少 24 行，七个生产文件合计增加 128 行。夹具度量操作次数、RPC 调用量与写入字段数。
+
+## Structural graph / 结构图谱
+
+| Checkout / 检出 | Nodes / 节点 | Edges / 边 | Communities / 社区 | Edges with missing endpoints / 缺端点边 |
+| --- | ---: | ---: | ---: | ---: |
+| Aleph initial / 开工前 | 171,218 | 398,747 | 4,522 | 0 |
+| Aleph restored / 恢复后 | 171,243 | 398,721 | 4,552 | 0 |
+| noop `74a2b35` | 2,790 | 7,577 | 146 | 0 |
+| NSH `575f6d804` | 92,238 | 276,954 | 1,381 | 0 |
+
+Graphify refreshed supported source files and preserved existing semantic nodes. The final graph resolves `GatewayBrowser`, `BrowserConfigUpdate` and `setCapabilitySetting` to their implementation files. The Aleph scan reported 46 SQL files without extraction because the local installation lacks `tree_sitter_sql`.
+
+Graphify 刷新支持的源码文件并保留既有语义节点。最终图谱中 `GatewayBrowser`、`BrowserConfigUpdate` 和 `setCapabilitySetting` 均定位到对应的实现文件。本机缺少 `tree_sitter_sql`，Aleph 扫描报告有 46 个 SQL 文件未提取。

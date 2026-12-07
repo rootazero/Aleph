@@ -10,6 +10,7 @@
 //! to the LLM via prompt.
 
 mod constants;
+pub(crate) mod namespace;
 pub use constants::*;
 
 pub mod aliases;

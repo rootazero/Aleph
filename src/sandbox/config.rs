@@ -24,7 +24,7 @@ pub(crate) fn explicit_provider_revision(revision: Option<&str>) -> Option<&str>
     revision.filter(|revision| *revision != DEFAULT_PROVIDER_SELECTOR)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default, PartialEq, Eq)]
 pub struct WindowConfigSchema {
     #[serde(default = "default_max_requests")]
     pub max_requests: u32,
@@ -34,7 +34,7 @@ pub struct WindowConfigSchema {
     pub burst_allow: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct SandboxRateLimitConfigSchema {
     #[serde(default = "default_rate_limit_enabled")]
     pub enabled: bool,

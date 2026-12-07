@@ -38,10 +38,11 @@ export function Activity(props: {
   nodes(): ChildActivityNode[];
   canOpen(): boolean;
   fontFactor(): number;
+  expanded?: boolean;
   openChild(key: string): void;
 }) {
-  const planOpen = signal(false);
-  const childrenOpen = signal(false);
+  const planOpen = signal(props.expanded ?? false);
+  const childrenOpen = signal(props.expanded ?? false);
   const width = signal(0);
   const wide = () => width() >= 700 * props.fontFactor();
   const items = () => props.plan()?.items ?? [];

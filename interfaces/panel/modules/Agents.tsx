@@ -2,7 +2,7 @@ import { batch, cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text
 import { Button } from "nsh/base";
 import { PaneFrame, NavigationRow } from "../shell/PanelChrome";
 import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
-import { type PanelSdk, RpcError } from "../shell/sdk";
+import { type AgentRoute, type AgentTab, type PanelSdk, RpcError } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentLinks, readAgentBindings } from "./AgentLinks";
 import { AgentManage, type AgentMutation } from "./AgentManage";
@@ -14,14 +14,18 @@ type Roster = { agents: AgentSummary[] };
 const CATEGORIES = ["All", "Channel", "Standalone"] as const;
 type Category = (typeof CATEGORIES)[number];
 type AgentDetail = { definition: AgentDefinition; file_count: number };
-type DetailPage = "overview" | "files" | "skills" | "channels" | "teams";
 
 function modelLabel(model: AgentDetail["definition"]["model"]) {
   if (typeof model === "string") return model;
   return model ? `${model.provider} / ${model.model}` : "System default";
 }
 
-export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function Agents(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  route?: () => AgentRoute | null;
+  navigate?: (route: AgentRoute) => void;
+}) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const { sdk } = props;
   const options = createAgentOptions(sdk);
@@ -41,8 +45,14 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const managementError = signal<string | null>(null);
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
-  const page = signal<DetailPage>("overview");
+  const page = signal<AgentTab>("overview");
   const linkError = signal<string | null>(null);
+  const linkedAgent = () => props.route?.()?.agent;
+  const missingAgent = () => {
+    const id = linkedAgent();
+    const roster = agents();
+    return !failed() && id !== undefined && roster !== null && !roster.some((agent) => agent.id === id);
+  };
   let navigationRevision = 0;
   let mounted = true;
   let detailRead = 0;
@@ -106,25 +116,32 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   };
   const wide = () => horizontalSizeClass() !== "compact";
 
-  function navigatePage(next?: DetailPage) {
+  function select(agent: AgentSummary | null, tab: AgentTab = page()) {
     navigationRevision++;
-    if (next) page.set(next);
+    if (props.navigate) {
+      props.navigate(agent ? { module: "aleph:agents", agent: agent.id, tab } : { module: "aleph:agents" });
+    } else if (agent) {
+      if (selected()?.id === agent.id) {
+        page.set(tab);
+        compactDetail.set(true);
+      } else void open(agent, true, tab);
+    } else compactDetail.set(false);
   }
 
   function openSessions(agent: AgentSummary) {
-    navigatePage();
+    navigationRevision++;
     linkError.set(null);
     if (!sdk.navigate(horizontalSizeClass() === "compact" ? "aleph:sessions" : "aleph:chat", { filter_agent_id: agent.id })) {
       linkError.set(label("会话工作区不可用。", "The sessions workspace is unavailable."));
     }
   }
   function openDashboard(agent: AgentSummary, section: "jobs" | "trace") {
-    navigatePage();
+    navigationRevision++;
     linkError.set(null);
     if (!sdk.navigate("aleph:overview", { section, agent_id: agent.id })) linkError.set(label("概览工作区不可用。", "The Dashboard workspace is unavailable."));
   }
 
-  async function open(agent: AgentSummary | null, reveal = true) {
+  async function open(agent: AgentSummary | null, reveal = true, tab: AgentTab = "overview") {
     const changed = agent?.id !== selected()?.id;
     if (changed) {
       const previous = selected()?.id;
@@ -136,7 +153,8 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     batch(() => {
       selected.set(agent);
       if (changed) {
-        page.set("overview");
+        page.set(tab);
+        linkError.set(null);
         detail.set(null);
         detailFailed.set(false);
       }
@@ -216,12 +234,13 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
         const preferred = preferredNavigation === navigationRevision ? preferredId : undefined;
         const target = roster.agents.find((item) => item.id === (preferred ?? current?.id));
         if (target) {
-          if (target.id !== current?.id || target.id === reloadId) void open(target, target.id !== current?.id);
-          else selected.set(target);
+          if (target.id !== current?.id || target.id === reloadId) {
+            void open(target, target.id !== current?.id, target.id === current?.id ? page() : "overview");
+          } else selected.set(target);
         } else {
           void open(null, false);
           compactDetail.set(false);
-          const first = wide() && (category() === "All" || bindingsSettled()) ? directoryRows(roster.agents)[0] : null;
+          const first = !linkedAgent() && wide() && (category() === "All" || bindingsSettled()) ? directoryRows(roster.agents)[0] : null;
           if (first) void open(first);
         }
         if (!roster.agents.length) defaultMenu.set(false);
@@ -264,9 +283,13 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
         return (action === "delete" ? !verified : Boolean(verified))
           && (action !== "default" || verified?.is_default === true);
       };
-      const rows = await refresh(preferred, undefined, navigation, true, verify);
+      const rows = await refresh(props.navigate ? undefined : preferred, undefined, navigation, true, verify);
       if (!active()) return false;
       if (!rows) throw new Error("Agent change not in verified roster");
+      if (props.navigate && navigation === navigationRevision) {
+        if (preferred) props.navigate({ module: "aleph:agents", agent: preferred, tab: "overview" });
+        else if (action === "delete" && linkedAgent() === id) props.navigate({ module: "aleph:agents" });
+      }
       return true;
     } catch (cause) {
       if (active()) managementError.set(cause instanceof RpcError && cause.code === -32000
@@ -277,11 +300,37 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     } finally { if (active()) mutationPending.set(false); }
   }
 
+  let routedAgent: string | undefined;
+  let routedTab: AgentTab | undefined;
+  if (props.route) effect(() => {
+    const route = props.route?.();
+    if (route?.agent !== routedAgent || route?.tab !== routedTab) {
+      routedAgent = route?.agent;
+      routedTab = route?.tab;
+      navigationRevision++;
+    }
+    const roster = agents();
+    if (route?.agent && roster === null) return;
+    const agent = roster?.find((candidate) => candidate.id === route?.agent);
+    untracked(() => {
+      if (agent) {
+        const tab = route?.tab ?? "overview";
+        if (selected()?.id === agent.id) {
+          page.set(tab);
+          compactDetail.set(true);
+        } else void open(agent, true, tab);
+      } else {
+        if (route?.agent) void open(null, false);
+        compactDetail.set(false);
+      }
+    });
+  });
+
   effect(() => {
     const rows = agents();
     const current = selected();
     const first = rows ? directoryRows(rows)[0] : undefined;
-    if (wide() && !loading() && !mutationPending() && (category() === "All" || bindingsSettled()) && first && !rows?.some((item) => item.id === current?.id)) {
+    if (!linkedAgent() && wide() && !loading() && !mutationPending() && (category() === "All" || bindingsSettled()) && first && !rows?.some((item) => item.id === current?.id)) {
       untracked(() => { void open(first); });
     }
   });
@@ -299,10 +348,11 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       <View class="flex-row flex-wrap gap-2">{CATEGORIES.map((kind) => <Button selected={category() === kind} accessibilityState={{ selected: category() === kind }} class="selected:bg-sidebar-accent" onPress={() => category.set(kind)}><Text>{kind}</Text></Button>)}</View>
     </If>
     <If when={failed()}><Text class="text-destructive">Agent directory is unavailable.</Text></If>
+    <If when={missingAgent()}><Text class="text-muted-foreground">{label("找不到链接中的智能体。", "The linked agent is unavailable.")}</Text></If>
     <If when={loading() && agents() === null}><Text class="text-muted-foreground">Loading agents…</Text></If>
     <If when={agents()}>{(rows) => <List each={directoryRows(rows())} keyExtractor={(agent) => agent.id}
       empty={<Text class="text-muted-foreground">{rows().length ? "No agents in this category" : "No agents"}</Text>} class="flex-1">
-      {(agent) => <NavigationRow label={`Open agent ${agent().name || agent().id}`} selected={selected()?.id === agent().id} onPress={() => { navigatePage(); if (selected()?.id === agent().id) compactDetail.set(true); else void open(agent()); }} class="justify-start border-b border-border">
+      {(agent) => <NavigationRow label={`Open agent ${agent().name || agent().id}`} selected={selected()?.id === agent().id} onPress={() => select(agent(), selected()?.id === agent().id ? page() : "overview")} class="justify-start border-b border-border">
         <View class="flex-1 gap-1 py-2">
           <Text class="font-semibold text-foreground">{[agent().emoji, agent().name || agent().id].filter(Boolean).join(" ")}</Text>
           <If when={bindings()?.get(agent().id)?.length}><Text class="text-muted-foreground">{bindings()?.get(agent().id)?.join(" · ")}</Text></If>
@@ -321,11 +371,11 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   </PaneFrame></If>
     <Each of={selected() ? [selected()!] : []} key={(agent) => agent.id}>{(agent) => <If when={wide() || compactDetail()}><PaneFrame role="detail" label={label("智能体详情", "Agent details")} testID="agent-detail-pane" class="flex-1 gap-3 p-4">
       <View class="flex-row items-center gap-3">
-        <If when={!wide()}><Button onPress={() => { navigatePage(); compactDetail.set(false); }}><Text>{label("返回目录", "All agents")}</Text></Button></If>
+        <If when={!wide()}><Button onPress={() => select(null)}><Text>{label("返回目录", "All agents")}</Text></Button></If>
         <Text class="flex-1 text-lg font-semibold text-foreground">{[detail()?.definition.identity?.emoji, detail()?.definition.name || agent().name || agent().id, defaultAgent() === agent().id ? "★" : ""].filter(Boolean).join(" ")}</Text>
       </View>
       <If when={!agent().is_default}><AgentManage agent={agent()} action="delete" pending={() => mutationPending() || settingsPending()} mutate={mutate} /></If>
-      <PanelTabs label={label("智能体详情", "Agent details")} select={(next) => navigatePage(next as DetailPage)} selected={page()} items={[
+      <PanelTabs<AgentTab> label={label("智能体详情", "Agent details")} select={(next) => select(agent(), next)} selected={page()} items={[
         { key: "overview", label: label("概览", "Overview"), accessibilityLabel: label("智能体概览", "Agent overview") },
         { key: "files", label: label("文件", "Files"), accessibilityLabel: label("智能体工作区文件", "Agent workspace files") },
         { key: "skills", label: label("技能", "Skills"), accessibilityLabel: label("智能体技能", "Agent skills") },

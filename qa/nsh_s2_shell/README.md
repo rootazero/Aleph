@@ -132,6 +132,8 @@ Add `--web-only --agent-files` to browse a synthetic persona file, `--agent-file
 
 加 `--web-only --agent-files` 浏览合成身份文件，使用 `--agent-file-edit` 保存，使用 `--agent-file-create` 创建缺失的身份文件。驱动在 390 像素宽度验证请求、UTF-8 字节和 Core 回读，并在独立浏览器会话配对普通成员，验证目录可读、绑定查询被拒绝。加 `--agent-settings --agent-catalog --agent-manage` 验证身份、模型及访问设置、技能与团队状态、创建、改名、默认项和删除。目录用例通过 `--skills-provider` 提供已构建的技能 Provider。组合 `--agent-manage` 与 `--scheduled-jobs`，验证从非默认智能体打开的 Cron 编辑器以及随后的普通编辑器。
 
+Add `--preview-bookmarks` to check redirection from the legacy Agent files URL. / 加 `--preview-bookmarks` 验证旧版智能体文件链接的重定向。
+
 ### Native Agents replay / 原生智能体回放
 
 Build the Core and native Shell from the same checkout. Run in an unlocked macOS desktop session with Accessibility permission. The driver uses a private Desktop IPC socket and an isolated Gateway home. `--workflows` verifies the scoped Sessions list, saves and reads back a disabled Cron job, and checks both live tool state and exact-ID replay for a real run using the loopback fixture provider. `--mutations` opens all five detail pages and exercises identity settings, exact file bytes, creation, default selection and confirmed deletion through the native UI with separate Core readback.
@@ -169,7 +171,9 @@ python3 qa/nsh_s2_shell/run.py --web-only \
 
 ## Task observation / 任务观察
 
-Add `--observation` to exercise the actual Teams board through Chromium. The fixture writes into the isolated Gateway databases, checks the displayed scoped task and its refresh, exhausts the observation window, and verifies the `resync_required` exchange and cursor-free snapshot at 390 px. / 加 `--observation` 在 Chromium 验证真实任务板、可见范围、游标过期后的重取快照及 390 px 视口。写入仅发生在隔离 Gateway 的夹具数据库。
+Add `--observation` to replay the Teams board in Chromium against the isolated Gateway. The driver checks status columns on a wide screen, keeps the same scoped tasks in a list at 390 px, and verifies that a `resync_required` response triggers a cursor-free snapshot. It filters by task title and checks Core readback and persisted status after Start and Complete. At 1,600 px it drags the task between columns, verifies that cancelling a completion sends zero writes, and reads the confirmed result from Core. / 加 `--observation` 在 Chromium 与隔离 Gateway 中回放 Teams。脚本验证宽屏状态列、390 px 的同作用域列表、`resync_required` 后无游标的快照重取、标题筛选，以及任务开始和完成后 Core 回读与数据库状态。脚本另在 1,600 px 跨列拖动，检查取消完成时没有写请求，并从 Core 回读确认后的状态。
+
+`--security-settings` 在 390 px 编辑结构化 Shell 规则与 Sandbox Read 限额，通过 Core 保存并回读，再检查隔离 Gateway 的 TOML。 / At 390 px, `--security-settings` edits a structured Shell rule and the Sandbox Read limit, verifies the Core write and readback, and checks the isolated Gateway TOML.
 
 ## Memory Nebula fixtures / 记忆星云夹具
 
@@ -178,6 +182,8 @@ Add `--observation` to exercise the actual Teams board through Chromium. The fix
 `--provider-settings --embedding-settings --execution-settings --skill-settings --session-tool-outputs` 验证五个子页书签和浏览器返回与前进，并刷新模型供应商子页。另起夹具运行 `--memory-settings`，从禁用的记忆配置验证记忆子页书签和持久化写入。/ These flags cover five Settings bookmarks and back and forward navigation, including a reload on model providers. Run `--memory-settings` in a separate fixture so it can test the Memory bookmark and persist the toggle from an initially disabled configuration.
 
 Add `--provider-settings` to switch the default between two synthetic model providers. The fixture verifies both Core reads, the persisted default, and omission of credential fields at 390 px.
+
+`--browser-settings` 使用开启严格幂等模式的真实 Gateway 验证打包后的 Web Panel。脚本检查自动读取配置和运行时、无效超时、两个已配对窗口编辑不同字段、刷新回读和 TOML 落盘，以及独立的能力开关、Runtimes 跳转与成员读取拒绝。配合 `--external-assets` 使用，分别在 1100 和 390 px 运行，各用独立输出目录。 / `--browser-settings` runs the packaged Web Panel against the real Gateway with strict idempotency enabled. It checks automatic config and runtime reads, invalid timeout input, edits to different fields from two paired windows, reload readback and persisted TOML, the separate capability toggle, the Runtimes route, and member read denial. Use `--external-assets` and run at 1100 and 390 px with separate output directories.
 
 Add `--execution-settings` to change only the execution timeout, compare the confirmed Core configuration field by field, and verify the timeout on disk. The browser also records the Core reload verdict.
 
@@ -190,6 +196,8 @@ Add `--session-history` to verify Settings against an isolated Gateway session s
 `--chat-attachments` 验证浏览器文件选择、移除和大小限制，并比对 Gateway 留存的原始字节及测试模型收到的 PNG。加上 `--conversation-files` 可验证会话文件列表、纯文本及格式化 Markdown 预览，并核对 PNG 与 JPEG 解码和 Core 返回的原始字节。
 
 `--embedding-settings` checks the active choice in Core and in the fixture TOML, with credentials omitted from both directory responses. / `--embedding-settings` 比对 Core 和测试 TOML 中的活动嵌入供应商，并检查两次目录响应均省略凭据。
+
+`--chat-attachments --conversation-files` also checks the shared workspace at 390 and 1320 px, including pointer and keyboard resizing, preview continuity, and focus return. Use a Gateway that advertises `workspace_tray` to replay artifact, file-picker, and draft pinning through Core, with exact-byte download and draft reuse checks. Set `ALEPH_WORKSPACE_BENCHMARK=1` to record 25 measured file-list and text-preview operations following three warm-ups. The Linux native driver accepts `--chat-workspace` to check Files, Canvas, and the owner-scoped tray over local IPC. / 同时传入 `--chat-attachments --conversation-files` 可在 390 和 1320 px 验证共享工作区、键盘与鼠标调整宽度、预览连续性及焦点恢复。使用协商出 `workspace_tray` 的 Gateway 验证会话产物、文件选择器和草稿三种固定入口，逐字节比对下载并检查草稿复用。设置 `ALEPH_WORKSPACE_BENCHMARK=1` 可在三次预热后测量打开文件列表和纯文本预览各 25 次。Linux 原生驱动通过 `--chat-workspace` 检查本地 IPC 下的文件、画布和主体隔离托盘。
 
 Append `--nebula normal` to the replay above. It verifies two distinct Vault pages at 390 px, excludes the foreign partition, and opens the exact address returned by the list. It also opens the sources for two notes with the same path in different admitted partitions. The driver checks the exact `memory.trace` requests, available and unavailable source rows, and removal of the previous note's sources. Repeat with `--reverse-proxy` in a fresh output directory. / 加 `--nebula normal` 验证 390 px Vault 分页、分区可见范围，以及同路径笔记的精确分区来源请求、来源状态和切换后的清理。使用全新输出目录加 `--reverse-proxy` 复跑。
 

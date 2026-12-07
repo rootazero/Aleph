@@ -16,14 +16,22 @@ pub async fn handle_get(
 ) -> JsonRpcResponse {
     let cfg = config.read().await;
 
-    // PII toggles are sourced from the canonical `[privacy]` config — the same
-    // section consumed by `PiiEngine` at runtime. A category is "on" in the
-    // simple Panel UI whenever its action is not `Off` (Block or Warn).
-    let pii_enabled = cfg.privacy.pii_filtering;
-    let pii_scrub_email = cfg.privacy.email != PiiAction::Off;
-    let pii_scrub_phone = cfg.privacy.phone != PiiAction::Off;
-    let pii_scrub_ssn = cfg.privacy.id_card != PiiAction::Off;
-    let pii_scrub_credit_card = cfg.privacy.bank_card != PiiAction::Off;
+    // Security can commit privacy changes before the in-memory Search state is refreshed.
+    let privacy = match cfg.read_saved_privacy() {
+        Ok(privacy) => privacy,
+        Err(e) => {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to read privacy settings: {e}"),
+            );
+        }
+    };
+    let pii_enabled = privacy.pii_filtering;
+    let pii_scrub_email = privacy.email != PiiAction::Off;
+    let pii_scrub_phone = privacy.phone != PiiAction::Off;
+    let pii_scrub_ssn = privacy.id_card != PiiAction::Off;
+    let pii_scrub_credit_card = privacy.bank_card != PiiAction::Off;
 
     if let Some(search) = &cfg.search {
         let mut backends: Vec<SearchBackendDto> = search

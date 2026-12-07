@@ -3,12 +3,13 @@
 //! Handlers for command listing and discovery (`commands.list`).
 //! Returns hierarchical tree structure for namespaced commands.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse};
 use crate::config::types::policies::SessionMode;
+use crate::tool_metadata::namespace::{tool_namespace, TOOL_NAMESPACES};
 use crate::tool_metadata::{ChannelType, ToolCatalog, UnifiedTool};
 use aleph_protocol::commands::ModeAction;
 
@@ -45,11 +46,6 @@ fn channel_from_interface(interface: &str) -> Option<ChannelType> {
 /// parse error there.
 pub use aleph_protocol::commands::{ChildCommandNode, CommandTreeNode};
 
-/// Known tool namespaces for hierarchical grouping.
-const TOOL_NAMESPACES: &[&str] = &[
-    "session", "agent", "cron", "skill", "vault", "memory", "image", "plugin", "team", "task",
-];
-
 /// Build a hierarchical tree from a flat list of tools.
 ///
 /// Tools with a known namespace prefix (e.g., "`session_new`") are grouped under
@@ -80,10 +76,7 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
         .collect();
 
     for tool in tools {
-        let ns = TOOL_NAMESPACES.iter().find(|&&ns| {
-            tool.name.starts_with(ns) && tool.name.get(ns.len()..ns.len() + 1) == Some("_")
-        });
-        if let Some(&ns) = ns {
+        if let Some(ns) = tool_namespace(&tool.name) {
             namespaces.entry(ns.to_string()).or_default().push(tool);
         } else {
             standalone.push(tool);
@@ -236,13 +229,13 @@ pub(crate) async fn render_command_help(
     // Namespaced families (session/agent/memory/…) collapse to one hint line so
     // their many sub-commands don't flood the listing. A family is present when
     // at least one active tool carries its `<ns>_` prefix.
+    let present: BTreeSet<_> = tools
+        .iter()
+        .filter_map(|tool| tool_namespace(&tool.name))
+        .collect();
     let namespaces: Vec<String> = TOOL_NAMESPACES
         .iter()
-        .filter(|ns| {
-            tools
-                .iter()
-                .any(|t| t.name.starts_with(*ns) && t.name.get(ns.len()..=ns.len()) == Some("_"))
-        })
+        .filter(|ns| present.contains(*ns))
         .map(|ns| format!("/{ns}"))
         .collect();
     if !namespaces.is_empty() {

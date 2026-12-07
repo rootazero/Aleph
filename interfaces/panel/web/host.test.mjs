@@ -220,20 +220,23 @@ test("legacy handoff rejection reaches pairing; a live cookie conflict retries t
 
 test("first_frame_is_hello", async () => {
   const { player, env, events, socket } = harness();
-  await createHost(player, env);
+  const host = await createHost(player, env);
   assert.equal(socket().url, "wss://aleph.test:18790/v1/ws");
   assert.equal(socket().protocol, "aleph.protocol.v1");
   socket().open();
   assert.deepEqual(socket().sent, [helloPayload(1)]);
   const expected = JSON.parse(frame("hello").payload);
-  expected.params.features.push("chat_transcript");
+  expected.params.features.push("chat_transcript", "workspace_tray");
   assert.deepEqual(JSON.parse(helloPayload(1)), expected);
-  socket().reply(hello());
+  socket().reply(hello(1, ["live_events", "workspace_tray"]));
   await tick();
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
-    data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false, voice_binding: "web-v1-x" },
+    data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
+      voice_binding: "web-v1-x", workspace_tray: true },
   });
+  socket().close();
+  assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
 });
 
 test("conversation download saves the returned file only on the current connection", async () => {
@@ -592,6 +595,21 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
     module: "aleph:projects",
   } });
+  const agent = { module: "aleph:agents", agent: "研究/notes", tab: "files" };
+  assert.deepEqual(await host.call("aleph.navigate", agent), { result: null });
+  assert.equal(env.location.hash, "#/agents/%E7%A0%94%E7%A9%B6%2Fnotes/files");
+  assert.deepEqual(await host.call("aleph.initialRoute", null), agent);
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: agent });
+  env.location.hash = "#/agents/review/retired-tab";
+  listeners.get("popstate")();
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
+    module: "aleph:agents", agent: "review", tab: "overview",
+  } });
+  const invalidTab = await host.call("aleph.navigate", { ...agent, tab: "unknown" });
+  assert.equal(invalidTab.error.code, -32602);
+  assert.equal(env.location.hash, "#/agents/review/retired-tab");
+  env.location.hash = "#/agents/%E0%A4/files";
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "overview" });
   for (const module of ["agents", "teams"]) {
     env.location.hash = `#/${module}`;
     listeners.get("popstate")();

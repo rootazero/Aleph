@@ -664,7 +664,11 @@ async fn validate_live(
     let Some(live) = peer.snapshot().await else {
         return Err(viewer_denied_response(id));
     };
-    if method == aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD && peer.bound.is_none() {
+    if matches!(
+        method,
+        aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD | "memory.delete"
+    ) && peer.bound.is_none()
+    {
         return Err(viewer_denied_response(id));
     }
     let viewer_method = is_browser_viewer_method(method);
