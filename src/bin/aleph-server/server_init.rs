@@ -302,7 +302,7 @@ where
     R: alephcore::executor::ToolRegistry + 'static,
 {
     use alephcore::gateway::handlers::agent::AgentRunParams;
-    use alephcore::gateway::handlers::chat::ChatSendParams;
+    use alephcore::gateway::handlers::chat::{chat_queue_controls_available, ChatSendParams};
     use alephcore::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
     use serde::Serialize;
     use serde_json::{json, Value};
@@ -344,6 +344,14 @@ where
         queue_mode,
         interrupt_run_id,
     } = decoded;
+    let queue_controls = chat_queue_controls_available();
+    if queue_mode.is_some() && !queue_controls {
+        return alephcore::gateway::JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Chat queue controls require an authenticated Panel account.",
+        );
+    }
     let attachment_count = params.attachments.len();
     if queue_mode.is_some() && attachment_count > PANEL_ATTACHMENT_LIMIT {
         return alephcore::gateway::JsonRpcResponse::error(
@@ -529,7 +537,7 @@ where
         run_id,
         session_key: session_key_str,
         streaming: stream,
-        queue_controls: true,
+        queue_controls,
     };
 
     alephcore::gateway::JsonRpcResponse::success(request.id, json!(result))

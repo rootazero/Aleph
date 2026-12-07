@@ -431,6 +431,11 @@ pub enum ChatQueueMode {
     ForceInsert,
 }
 
+/// Whether the originating connection can control its account's queued Chat drafts.
+pub fn chat_queue_controls_available() -> bool {
+    crate::gateway::caller_identity::current_session_control_user().is_some()
+}
+
 impl ChatSendParams {
     pub fn validate_queue_params(&self) -> Result<(), &'static str> {
         if self.interrupt_run_id.is_some() && self.queue_mode != Some(ChatQueueMode::ForceInsert) {
@@ -843,9 +848,10 @@ pub async fn handle_history(
         )
     };
 
-    let queue_controls = run_manager
-        .as_ref()
-        .is_some_and(|rm| rm.supports_chat_queue());
+    let queue_controls = chat_queue_controls_available()
+        && run_manager
+            .as_ref()
+            .is_some_and(|rm| rm.supports_chat_queue());
     let Some(meta) = meta else {
         // An authorized empty room never reads orphaned transcript rows.
         let mut result = json!({
