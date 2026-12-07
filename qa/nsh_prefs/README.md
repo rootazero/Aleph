@@ -88,3 +88,24 @@ NODE_PATH=/path/to/node_modules node qa/nsh_prefs/channels_save_compare.cjs \
   "/path/to/baseline/interfaces/panel/out-web/Aleph Panel" \
   "interfaces/panel/out-web/Aleph Panel" /tmp/channels-save-comparison
 ```
+
+## Embedding Settings native replay / 嵌入设置原生回放
+
+`embedding.py` 在 macOS 启动发行路径使用的 NSH Shell 与真实 Gateway Desktop IPC。`--functional` 验证表单、Vault 凭据、重启前后运行状态、重嵌入的接纳与终态，以及 760 px 窄窗口返回。对比延迟时，两次运行共用一个 Gateway 二进制和相同样本数，分别传入基线和候选 Shell。 / `embedding.py` launches the native NSH Shell against real Gateway Desktop IPC on macOS. `--functional` exercises the forms, vault-backed credentials, runtime state across restart, re-embedding admission and outcomes, and compact navigation at 760 px. Pass each shell in turn with the same Gateway executable and sample count to compare interaction latency.
+
+macOS 可能在未打包的进程上返回菜单栏而非窗口 AX 树。使用已构建的 `.app` 内的可执行文件，或用仓库的 `Info.plist` 给开发构建组装临时 bundle。 / macOS may expose the menu bar in place of the window AX tree for an unbundled process. Use the executable in a built `.app` or assemble a temporary bundle for a development build with the repository’s `Info.plist`.
+
+```sh
+replay_dir=$(mktemp -d "${TMPDIR:-/tmp}/aleph-embedding.XXXXXX")
+app_contents="$replay_dir/Aleph.app/Contents"
+mkdir -p "$app_contents/MacOS" "$app_contents/Resources"
+cp desktop/nsh-shell/macos/Info.plist "$app_contents/Info.plist"
+cp target/debug/aleph-nsh-shell "$app_contents/MacOS/aleph-nsh-shell"
+swiftc -O -o "$replay_dir/embedding-ax" qa/nsh_s2_shell/session_restart_ax.swift
+swiftc -O -o "$replay_dir/embedding-winlist" qa/nsh_s2_shell/winlist.swift
+python3 qa/nsh_prefs/embedding.py --server target/debug/aleph-server \
+  --shell "$app_contents/MacOS/aleph-nsh-shell" --ax "$replay_dir/embedding-ax" \
+  --winlist "$replay_dir/embedding-winlist" --functional --out "$replay_dir/functional"
+```
+
+去掉 `--functional` 后默认预热 5 次并采集 15 次，每次保存均核对临时配置。两种模式都在输出目录生成 `receipt.json`。 / Omit `--functional` for the default five warmups and fifteen recorded samples. Each save checks the isolated config on disk. Both modes write `receipt.json` under the output directory.
