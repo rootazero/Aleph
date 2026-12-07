@@ -2786,10 +2786,90 @@ test("settings providers reloads subscription state and keeps the saved model or
   expect(rpcParams(app, "providers.oauthLogout")).toEqual([{ provider: "codex" }]);
 });
 
+test("generation directory routes presets and saved providers across modalities", async () => {
+  const presets = [
+    { id: "multi-fixture", display_name: "Multi fixture", provider_type: "openai", default_model: "multi-v1", modalities: ["image", "video"] },
+    { id: "setup-fixture", display_name: "Setup fixture", provider_type: "openai", default_model: "setup-v1",
+      modalities: ["image", "video"], notes: "Request a credential before setup.", homepage: "https://example.test/home",
+      signup_url: "https://example.test/signup" },
+    { id: "speech-fixture", display_name: "Speech fixture", provider_type: "speech", default_model: "voice-v1", modalities: ["speech"] },
+    { id: "music-fixture", display_name: "Music fixture", provider_type: "openai_compat", default_model: "music-v1", modalities: ["music"] },
+  ];
+  const saved = [
+    { name: "multi-fixture", generation_type: "video", is_default_for: ["video"], has_api_key: true,
+      config: { provider_type: "openai", models: ["multi-v1"], enabled: true, verified: true } },
+    { name: "Custom audio", generation_type: "audio", is_default_for: [], has_api_key: false,
+      config: { provider_type: "custom", models: ["audio-v1"], enabled: false, verified: false } },
+  ];
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "generation_providers.list": () => saved,
+    "generation_providers.list_presets": () => presets,
+    "generation_providers.get": (params) => saved.find((row) => row.name === (params as { name: string }).name),
+    "generation_config.get": () => ({ output_dir: null, auto_paste_threshold_mb: 10, background_task_threshold_seconds: 30 }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  for (const name of ["Image", "Video", "Audio", "Speech", "Transcription"]) {
+    await app.press(`label:${name}`);
+    await app.press("Browse generation provider presets");
+    await app.waitFor("label:Search generation presets");
+    expect(app.shows("Music fixture")).toBe(name === "Audio");
+    await app.press("Back to generation providers");
+    await app.waitFor("Browse generation provider presets");
+  }
+  await app.press("label:Image");
+  await app.press("Browse generation provider presets");
+  await app.waitFor("label:Multi fixture · Configured");
+  await app.press("label:Multi fixture · Configured");
+  await app.waitFor("label:Generation API key");
+  expect(app.value("label:Generation provider name")).toBe("multi-fixture");
+  await app.press("Back to generation providers");
+  await app.waitFor("CONFIGURED PRESETS");
+  await app.waitFor("label:multi-fixture · Default");
+  await app.waitFor("multi-v1 · Verified");
+  await app.press("Browse generation provider presets");
+  await app.press("label:Setup fixture");
+  await app.waitFor("Request a credential before setup.");
+  await app.waitFor("Open signup page");
+  expect(app.value("label:Generation models")).toBe("setup-v1");
+  await app.press("Back to generation providers");
+  await app.press("label:Audio");
+  await app.waitFor("CUSTOM PROVIDERS");
+  await app.press("label:Custom audio · Disabled");
+  await app.waitFor("Generation API key");
+  await app.press("Back to generation providers");
+  await app.press("Add custom generation provider");
+  await app.waitFor("New generation provider");
+  await app.press("Back to generation providers");
+  await app.press("Generated media settings");
+  await app.waitFor("Generation output directory");
+  await app.press("Back to generation providers");
+});
+
+
+test("generation on a new installation opens the compact modality directory first", async () => {
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "generation_providers.list": () => [],
+    "generation_providers.list_presets": () => [],
+    "generation_config.get": () => ({ output_dir: null, auto_paste_threshold_mb: 10, background_task_threshold_seconds: 30 }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.waitFor("No providers for this modality.");
+  for (const modality of ["Image", "Video", "Audio", "Speech", "Transcription"]) {
+    await app.press(`label:${modality}`);
+  }
+  await app.press("label:Browse generation provider presets");
+  await app.waitFor("label:Search generation presets");
+  await app.press("Back to generation providers");
+  await app.waitFor("label:Transcription");
+});
+
 test("generation settings keep modality defaults and stored fields", async () => {
   const speech = { name: "Studio voice", generation_type: "speech", has_api_key: true, is_default_for: [],
-    config: { provider_type: "openai", models: ["voice-1"], enabled: true, capabilities: ["speech", "audio"],
-      verified: true, defaults: { voice: "alloy", speed: 1, language: "en", custom_option: 2 } } };
+    config: { provider_type: "openai_tts", base_url: "https://speech.test/v1", models: ["voice-1"], enabled: true,
+      capabilities: ["speech", "audio"], verified: true, timeout_seconds: 700,
+      defaults: { voice: "alloy", speed: 1, language: "en", format: "wav", quality: "high" } } };
   let active = "Cloud transcription";
   const transcribers = ["Cloud transcription", "Local transcription"];
   const rows = () => [speech, ...transcribers.map((name) => ({ name, generation_type: "transcription",
@@ -2847,13 +2927,185 @@ test("generation settings keep modality defaults and stored fields", async () =>
   await app.press("Speech");
   await app.press("Studio voice");
   expect(app.value("label:Generation API key")).toBe("");
-  await app.press("Load available voices");
+  await app.waitFor("label:Available voices");
+  await app.press("label:Available voices");
   await app.press("New voice");
+  await app.waitFor("text:https://speech.test/v1/audio/speech");
+  expect(app.value("label:Generation timeout")).toBe("700");
   await app.press("Save generation provider");
   await app.waitFor("Generation provider saved.");
   expect((savedSpeech as { capabilities: string[] }).capabilities).toEqual(["speech", "audio"]);
-  expect((savedSpeech as { defaults: unknown }).defaults).toEqual({ voice: "new-voice", speed: 1, language: "en", custom_option: 2 });
+  expect((savedSpeech as { timeout_seconds: number }).timeout_seconds).toBe(700);
+  expect((savedSpeech as { defaults: unknown }).defaults).toEqual({ voice: "new-voice", speed: 1, language: "en", format: "wav", quality: "high" });
   expect(Object.hasOwn(savedSpeech as object, "api_key")).toBe(false);
+  await app.press("Automatic generation timeout");
+  await app.press("label:Speech output format");
+  await app.press("FLAC");
+  await app.press("Save generation provider");
+  await app.waitFor("Generation provider saved.");
+  expect((savedSpeech as { timeout_seconds: null }).timeout_seconds).toBe(null);
+  expect((savedSpeech as { defaults: { format: string } }).defaults.format).toBe("flac");
+  await app.press("Add custom generation provider");
+  await app.clear("label:Generation provider type");
+  await app.type("label:Generation provider type", "local");
+  await app.waitFor("text:http://127.0.0.1:8000/v1/audio/speech");
+  await app.type("label:Generation API base URL", "http://localhost:8080/custom/");
+  await app.waitFor("text:http://localhost:8080/custom/audio/speech");
+});
+
+test("generation probes isolate draft credentials and update failed saved verification", async () => {
+  const saved = { name: "Fixture", generation_type: "image", is_default_for: [], has_api_key: true,
+    config: { provider_type: "openai", base_url: "https://saved.test/v1", models: ["model"], enabled: true, verified: true } };
+  const probes: unknown[] = [];
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": () => [saved],
+    "generation_providers.list_presets": () => [],
+    "generation_providers.get": () => saved,
+    "generation_providers.test": (params) => {
+      probes.push(params);
+      if ((params as { name?: string }).name) {
+        saved.config.verified = false;
+        return { success: false, message: "Saved probe refused" };
+      }
+      return { success: true };
+    },
+    "generation_config.get": () => ({ output_dir: null, auto_paste_threshold_mb: 15, background_task_threshold_seconds: 30 }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Fixture");
+  await app.press("Test generation connection");
+  await app.waitFor("Saved probe refused");
+  expect(app.shows("Verified")).toBe(false);
+  await app.press("label:Video");
+  expect(app.shows("Discard unsaved changes?")).toBe(false);
+  await app.press("label:Image");
+  await app.press("label:Fixture");
+  saved.config.verified = true;
+  await app.clear("label:Generation models");
+  await app.type("label:Generation models", "different-model");
+  await app.press("Test generation connection");
+  await app.waitFor("Enter an API key to test this draft connection.");
+  expect(probes.length).toBe(1);
+  await app.type("label:Generation API key", "fixture-draft-key");
+  await app.press("Test generation connection");
+  await app.waitFor("Generation connection test succeeded.");
+  expect(probes[1]).toEqual({ provider_type: "openai", base_url: "https://saved.test/v1", api_key: "fixture-draft-key" });
+  expect(saved.config.verified).toBe(true);
+  await app.clear("label:Generation API key");
+  await app.clear("label:Generation API base URL");
+  await app.type("label:Generation API base URL", "https://draft.test/v1");
+  await app.press("Test generation connection");
+  await app.waitFor("Enter an API key to test this draft connection.");
+  expect(probes.length).toBe(2);
+  await app.type("label:Generation API key", "fixture-draft-key");
+  await app.press("Test generation connection");
+  await app.waitFor("Generation connection test succeeded.");
+  expect(probes[2]).toEqual({ provider_type: "openai", base_url: "https://draft.test/v1", api_key: "fixture-draft-key" });
+  expect(saved.config.verified).toBe(true);
+  await app.press("label:Video");
+  await app.waitFor("Discard unsaved changes?");
+});
+
+test("generation ignores a voice lookup that finishes after changing provider", async () => {
+  const providers = ["First voice", "Second voice"].map((name) => ({ name, generation_type: "speech",
+    is_default_for: [], has_api_key: false, config: { provider_type: "openai_tts", models: ["voice"], enabled: true } }));
+  let finishFirst!: (voices: { id: string; name: string }[]) => void;
+  const firstVoices = new Promise((resolve) => { finishFirst = resolve; });
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": () => providers,
+    "generation_providers.list_presets": () => [],
+    "generation_providers.get": (params) => providers.find((row) => row.name === (params as { name: string }).name),
+    "generation_providers.voices": (params) => (params as { provider_id: string }).provider_id === "First voice"
+      ? firstVoices : new FixtureRefusal("Catalogue unavailable"),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Speech");
+  const firstSelection = app.press("label:First voice");
+  let secondSelection: Promise<void> | undefined;
+  try {
+    await app.waitUntil(() => rpcCalls(app, "generation_providers.voices") === 1);
+    secondSelection = app.press("label:Second voice");
+    await app.waitUntil(() => rpcCalls(app, "generation_providers.voices") === 2);
+  } finally {
+    finishFirst([{ id: "stale", name: "Stale voice" }]);
+    await Promise.all([firstSelection, secondSelection]);
+  }
+  await app.waitFor("The voice catalogue is unavailable. Enter a voice ID manually.");
+  await app.type("label:Default voice", "custom-id");
+  expect(app.shows("label:Available voices")).toBe(false);
+  expect(app.value("label:Default voice")).toBe("custom-id");
+});
+
+test("generation saves retry the readback without repeating an acknowledged write", async () => {
+  const saved = { name: "Fixture", generation_type: "image", is_default_for: [], has_api_key: true,
+    config: { provider_type: "openai", models: ["original"], enabled: true, edit_url: null as string | null } };
+  let submittedEditUrl: string | null = null;
+  let writes = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": () => [saved],
+    "generation_providers.list_presets": () => [],
+    "generation_providers.get": () => saved,
+    "generation_providers.update": (params) => {
+      writes++;
+      submittedEditUrl = (params as { config: { edit_url: string | null } }).config.edit_url;
+      return { success: true };
+    },
+    "generation_config.get": () => ({ output_dir: null, auto_paste_threshold_mb: 15, background_task_threshold_seconds: 30 }),
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Fixture");
+  await app.type("label:Image edit URL", "https://images.test/edits");
+  await app.press("Save generation provider");
+  await app.waitFor("Could not confirm the saved generation provider.");
+  expect(app.value("label:Image edit URL")).toBe("https://images.test/edits");
+  saved.config.edit_url = submittedEditUrl;
+  await app.press("Save generation provider");
+  await app.waitFor("Generation provider saved.");
+  expect(writes).toBe(1);
+});
+
+test("generation recovers changed non-secret fields in the chosen legacy modality", async () => {
+  const saved = { name: "Fixture", generation_type: "speech", is_default_for: [] as string[], has_api_key: true,
+    config: { provider_type: "openai", models: ["original"], enabled: true,
+      capabilities: ["speech", "audio"], verified: true, base_url: null as string | null } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": () => [saved, { ...saved, generation_type: "audio" }],
+    "generation_providers.list_presets": () => [],
+    "generation_providers.get": () => saved,
+    "generation_providers.setDefault": (raw) => {
+      saved.is_default_for = [(raw as { generation_type: string }).generation_type];
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Audio");
+  await app.press("label:Fixture");
+  await app.press("Set default generation provider");
+  await app.waitFor("Default generation provider saved.");
+  expect(saved.is_default_for).toEqual(["audio"]);
+  await app.type("label:Generation API base URL", "https://audio.test/v1");
+  await app.type("label:Generation API key", "unsaved-draft-key");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  saved.config.models = ["updated-elsewhere"];
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.waitFor("Recovered unsaved generation settings.");
+  expect(app.value("label:Generation API base URL")).toBe("https://audio.test/v1");
+  expect(app.value("label:Generation models")).toBe("updated-elsewhere");
+  expect(app.value("label:Generation API key")).toBe("");
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Audio");
+  await app.press("label:Fixture · Default");
+  expect(app.value("label:Generation API base URL")).toBe("");
 });
 
 test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {

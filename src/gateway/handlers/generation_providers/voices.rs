@@ -5,7 +5,12 @@ use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
 use crate::gateway::security::SharedTokenManager;
 use crate::generation::voice_catalog::static_voices_for_provider_type;
 use crate::sync_primitives::Arc;
+use std::future::Future;
 use tokio::sync::RwLock;
+
+#[cfg(test)]
+#[path = "../../../../crates/aleph-voice-provider/src/backend/voices.rs"]
+mod test_transport;
 
 /// Get voices for a generation provider
 ///
@@ -19,6 +24,24 @@ pub async fn handle_voices(
     config: Arc<RwLock<Config>>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
+    handle_voices_with(
+        request,
+        config,
+        vault,
+        crate::gateway::voice::provider::batch::list_voices,
+    )
+    .await
+}
+
+async fn handle_voices_with<Fut>(
+    request: JsonRpcRequest,
+    config: Arc<RwLock<Config>>,
+    vault: Arc<SharedTokenManager>,
+    fetch_voices: impl FnOnce(String, String) -> Fut,
+) -> JsonRpcResponse
+where
+    Fut: Future<Output = crate::generation::GenerationResult<Vec<crate::generation::VoiceInfo>>>,
+{
     #[derive(serde::Deserialize)]
     struct Params {
         provider_id: String,
@@ -29,12 +52,9 @@ pub async fn handle_voices(
         Err(e) => return e,
     };
 
-    let cfg = config.read().await;
-
-    // Find provider config and type
-    let provider_info = cfg
-        .generation
-        .merged_providers()
+    // The merged rows are owned, so the read guard can end before provider I/O.
+    let providers = config.read().await.generation.merged_providers();
+    let provider_info = providers
         .into_iter()
         .find(|(name, _, _)| name == &params.provider_id);
 
@@ -73,12 +93,7 @@ pub async fn handle_voices(
         };
 
         if !voices_url.is_empty() {
-            match crate::gateway::voice::provider::batch::list_voices(
-                voices_url,
-                api_key.unwrap_or_default(),
-            )
-            .await
-            {
+            match fetch_voices(voices_url, api_key.unwrap_or_default()).await {
                 Ok(voices) if !voices.is_empty() => {
                     return JsonRpcResponse::success(
                         request.id,
@@ -257,9 +272,71 @@ fn gpt4o_tts_voice_list() -> Vec<crate::generation::VoiceInfo> {
 
 #[cfg(test)]
 mod tests {
-
+    use super::*;
     use crate::config::types::generation::GenerationProviderConfig;
     use crate::gateway::handlers::generation_providers::build_generation_provider_for_persistence;
+    use crate::gateway::security::SecurityStore;
+
+    #[tokio::test]
+    async fn voice_fetch_does_not_hold_config_read_lock() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        const BODY: &str = r#"{"voices":[{"id":"fixture-voice","name":"Fixture"}]}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut cfg = Config::default();
+        let provider = GenerationProviderConfig {
+            provider_type: "openai_tts".into(),
+            voices_url: Some(format!("http://{address}/voices")),
+            ..Default::default()
+        };
+        cfg.generation
+            .speech_providers
+            .insert("fixture-provider".into(), provider);
+        let config = Arc::new(RwLock::new(cfg));
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "generation_providers.voices".into(),
+            params: Some(serde_json::json!({"provider_id": "fixture-provider"})),
+            id: Some(serde_json::json!(1)),
+        };
+
+        let fixture = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = Vec::new();
+            loop {
+                assert_ne!(stream.read_until(b'\n', &mut line).await.unwrap(), 0);
+                if line == b"\r\n" {
+                    break;
+                }
+                line.clear();
+            }
+            let write_available = config.try_write().is_ok();
+            let response = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{BODY}", BODY.len());
+            stream
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+            write_available
+        };
+        let probe = handle_voices_with(request, config.clone(), vault, test_transport::fetch);
+        let (response, write_available) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(probe, fixture)
+        })
+        .await
+        .expect("voice lookup did not complete against the HTTP fixture");
+        assert_eq!(response.result.unwrap()[0]["id"], "fixture-voice");
+        assert!(write_available, "config read lock held during HTTP request");
+    }
 
     /// A config with no base_url and no model takes the preset's.
     ///
