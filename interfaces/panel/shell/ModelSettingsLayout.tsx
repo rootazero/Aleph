@@ -36,18 +36,18 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   const backLabel = () => props.backLabel?.() ?? localized(["Back to list", "返回列表"]);
   const [title, description] = headings[props.page];
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
+  const directoryClass = () => props.wide() ? `min-h-0 min-w-0 ${PANEL_NAVIGATION}`
+    : props.detailOpen() ? "hidden" : "min-h-0 min-w-0 bg-sidebar";
   return <View class={props.wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}>
-    <If when={props.wide() || !props.detailOpen()}>
-      {() => <View class={`min-h-0 min-w-0 ${props.wide() ? PANEL_NAVIGATION : "bg-sidebar"}`} style={paneStyle(5)}>
-        <View class="gap-1 border-b border-sidebar-border px-6 pb-4 pt-6">
-          <Text class={PANEL_HEADING}>{localized(title)}</Text>
-          <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
-        </View>
-        <Scroll class="min-h-0 flex-1" scrollbar>
-          <View class="gap-4 p-6">{props.list()}</View>
-        </Scroll>
-      </View>}
-    </If>
+    <View class={directoryClass()} style={paneStyle(5)}>
+      <View class="gap-1 border-b border-sidebar-border px-6 pb-4 pt-6">
+        <Text class={PANEL_HEADING}>{localized(title)}</Text>
+        <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
+      </View>
+      <Scroll class="min-h-0 flex-1" scrollbar>
+        <View class="gap-4 p-6">{props.list()}</View>
+      </Scroll>
+    </View>
     <If when={props.wide() || props.detailOpen()}>
       {() => <Scroll class={`min-h-0 ${PANEL_CONTENT}`} style={paneStyle(7)} scrollbar>
         <View class="gap-4 p-6">
