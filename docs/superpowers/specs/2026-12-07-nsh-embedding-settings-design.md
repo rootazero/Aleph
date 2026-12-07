@@ -1,0 +1,48 @@
+# NSH Embedding settings recovery / NSH 嵌入设置恢复
+
+## Intent and scope / 目标与范围
+
+Restore the Embedding heading, directory, detail workspace, and migration controls in the shared NSH Settings Panel. Use the wide and phone Tauri pages at `4cc118298` for the inventory and the merged NSH Panel at `3a1167e8940c` as the runnable baseline. The same workspace should let an operator configure and verify an embedding provider, make it active, and finish or recover a memory re-embedding operation. Work and commits stay on `restore/nsh-embedding-settings`.
+
+参照 `4cc118298` 的 Tauri 宽屏和手机页面恢复嵌入标题、目录、详情工作区与迁移控件。以 `3a1167e8940c` 的 NSH Panel 为可执行基线。操作者应能在同一工作区内配置服务商、验证连接、设为当前，并确认重嵌入操作是否完成或恢复。工作和提交都在 `restore/nsh-embedding-settings` 上进行。
+
+Core owns configuration, credentials, verification, activation, authorization, and migration execution. The work uses the current embedding and memory capabilities and the existing NSH host paths. It covers the Embedding page and the Core contract it consumes. Existing provider records and legacy callers must continue to work. The migration snapshot lives in the current Gateway process.
+
+配置、凭据、验证、激活、授权和迁移执行均归 Core 管理。沿用嵌入和记忆能力以及现有 NSH 宿主路径。变更范围是嵌入页和它消费的 Core 契约。已有服务商记录和旧客户端继续可用。迁移快照的生命周期为当前 Gateway 进程。
+
+## Approaches / 方案
+
+| Approach / 方案 | Trade-off / 取舍 |
+|---|---|
+| Recover the page using existing event-only migration / 沿用事件式迁移恢复页面 | Smallest change. A lost terminal event leaves the result unknown, and cancel acts on whichever task is now running. / 改动最小。丢失终态事件后结果未知，取消会作用于当前正在运行的任务。 |
+| Restore the page and add Core-owned task recovery / 恢复页面并补齐 Core 任务恢复 | **Selected.** Reuse current services, shared layout, and events, with a bounded status read and task ID cancellation. Requires a small Core contract and regression coverage. / **已选定。** 复用服务、布局和事件，增加有界状态读回及按任务 ID 取消。需要补充 Core 契约和回归验证。 |
+
+## Page and provider operations / 页面与服务商操作
+
+- Reuse `ModelSettingsLayout` and the Panel’s common provider rows, controls, width threshold, font scaling, and compact Back navigation. Group configured providers under their preset; show a prefilled add entry for each available preset and a separate section for custom or unrecognized entries. Every configured instance remains reachable when several use one preset. In both layouts, display the current, verified and enabled/disabled states as applicable. Keep selection and unsaved-change protection through Back and provider switches.
+- Reuse the existing list, presets, add, update, remove, test and set-active methods. Open a saved provider directly into its configuration. Restore visible identity, a masked key with stored-key indication, ordered models, API base, dimensions, enabled switch, and contextual field help. Preset and custom add forms have distinct titles and use explicit Save. Put test and save next to the configuration with their own feedback, and place activation and delete separately with disabled reasons and confirmation. Preserve saved settings outside the visible form. Let Core validate and decide when existing test results still match the saved configuration.
+- Compare testing an unchanged record with testing a changed draft, including a credential-required fixture. With a blank draft key, Core can reuse the saved credential for the same provider and authentication origin. A draft pointed at a different origin must use an explicitly supplied key or test without one. A successful test of changed, unsaved values conveys draft feedback. Only a matching saved snapshot can be marked verified. API key values stay out of projections, status displays, screenshots, and test logs. Preserve active-record safeguards, administrator errors, reply validation and post-write readback.
+
+- 复用 `ModelSettingsLayout`、Panel 通用服务商行与控件、宽度阈值、文字缩放与窄屏返回导航。按预设归组已配置实例，为可用预设显示预填入口，另列自定义或未识别项。同一预设下每个已配置实例都可进入。宽窄布局均展示适用的当前、已验证和启停状态。返回或切换记录时保留正确的选中项与未保存更改保护。
+- 复用列表、预设、添加、更新、删除、验证、激活接口。打开现有记录直接进入配置，恢复标识、脱敏密钥及保存状态、有序模型、API 地址、维度、启用开关和字段提示。预设与自定义添加各有标题，显式保存后写入。测试与保存紧邻配置并就地反馈。激活与删除在独立操作区展示原因和确认。保留表单之外的已保存字段。由 Core 验证并判断测试结果是否仍匹配已保存快照。
+- 用需要密钥的夹具验证原样测试与草稿测试。留空时，Core 只会在服务商和认证来源都匹配时复用已保存的凭据。草稿更换来源时，测试使用显式提供的密钥或以无密钥模式执行。未保存的改动测通后反馈草稿结果。匹配已保存快照的测试才可标为已验证。回包投影、状态、截图和测试日志均不含实际密钥。保留当前记录保护、管理员错误、响应校验和写后回读。
+
+## Migration contract and display / 迁移契约与呈现
+
+- Keep existing start and event entry points. Add an administrator-gated `memory.reembed.status` read on the same Gateway paths as start/cancel. It reports idle, the current task, or the latest finished task from the same process. A caller with a known task ID can query that task and tell when the result is no longer available. The snapshot includes task ID, cancellation state, most recent available progress or the terminal outcome. Keep one active and one terminal record on the stable Memory runtime so reopening its resource generation cannot erase them. The admitted Memory operation continues to own worker scheduling and drainage. Update the snapshot before publishing its corresponding event, and accept progress only for the matching active task. Give each task a unique ID and its own cancellation token. When `memory.reembed.cancel` carries an ID, compare it to the current task and refuse a mismatch atomically. Existing clients may still call cancel with omitted parameters.
+- Reuse the connection-scoped Panel job observer. When first entering Embedding and when reconnecting after interruption, reconcile from Core without polling. Existing events update the active view and stay correlated to the task. Bind responses and observations to the same Gateway identity and connection generation. On reconnect at the same endpoint and subject, mark the old observation unconfirmed until the Core read settles. If the card already tracks a specific task, prioritize its outcome. If that task has aged out or the Gateway process has restarted, display the unresolved result and let the operator check current activity. When an ambiguous start has no known ID, the current Gateway snapshot can be shown without attributing it to the previous click. A usable older Gateway still supports event-based migration. An older Gateway cannot guarantee a cancel targets a particular task, so the updated Panel requires support before sending task-scoped cancel.
+- Use a single migration card in the visible workspace. On wide screens it follows the detail/action area, while compact users can also reach it from their directory. Show preparing and Notes phases, progress with counts, cancellation requested and confirmed states, start/runtime/disconnect errors, and terminal updated/total with available error details. If the provider configuration is known and none is active, explain how to activate one before a new migration. The task uses the embedding configuration captured at start. An operator can change the settings during a run, and the card describes which configuration the result applies to by identifying it as the run’s starting configuration. Recovery and cancellation remain available for a task already running.
+
+- 保留启动和事件入口。在启动及取消走过的 Gateway 路径上添加管理员限定的 `memory.reembed.status`。它返回同进程内的空闲、当前任务或最近终态；已知任务 ID 可以精确查询并识别结果已不可查的情况。快照包含任务 ID、取消状态及最近进度或终态。稳定的 Memory runtime 最多保留一个运行中任务和一个终态，避免重新打开底层资源时丢失。已准入的 Memory operation 继续负责后台任务的调度与排空。先写快照再发布对应事件，只有匹配的运行中任务可以更新进度。每个任务有唯一 ID 和独立取消令牌。`memory.reembed.cancel` 带 ID 时原子核对当前任务，拒绝不匹配的 ID。旧客户端仍可省略参数调用。
+- 复用连接范围的 Panel 作业观察器。第一次进入嵌入页与断线重连后从 Core 回读，期间用原事件更新，无需轮询。响应和观察归属同一 Gateway 身份与连接代次。同一地址与主体重连时，在 Core 给出答复前标记旧观察未确认。已经跟踪具体任务时，优先显示该任务结果。若结果已淘汰或 Gateway 进程已重启，保留未确认结果，并允许操作者查看当前活动。启动响应丢失且没有任务 ID 时，可展示 Gateway 当前快照，同时避免把它归因于上一点击。旧 Gateway 仍可走事件式迁移。新版 Panel 确认 Core 支持指定任务取消后才发送该操作。
+- 当前可见工作区只放一张迁移卡。宽屏放在详情和操作区下方，窄屏也能从目录进入。显示准备与笔记阶段、进度计数、请求取消和确认取消的区别、启动/运行/断线错误，以及终态的更新数、总数与可用错误明细。已知配置中没有当前服务商时，提示先完成激活。任务使用启动时取得的嵌入配置。运行过程中可以修改设置，卡片会说明结果对应本次任务启动时的配置。运行中的任务仍可以恢复观察及取消。
+
+## Acceptance and rollout / 验收与交付
+
+1. Read and reuse the existing UI, Gateway and migration modules first. Add the migration read/cancel contract and verify authorization and task isolation. Then restore the provider workspace and bind the migration card to the existing observer with reconciliation. Remove the superseded read-only detail and duplicate form branches.
+2. Use focused Rust and Panel regressions for credentials and persisted verification, stale cancel and independent tokens, reordered/late frames, and disconnect/reconnect on the same or a changed Gateway. Run the relevant suites and type checks. Verify width, navigation, credentials, writes and readback in Chromium at 1100 and 390 px with a real Gateway and a local deterministic embedding service. Exercise Linux NSH through Desktop IPC and check authorization plus migration start, progress, partial result, cancellation and terminal readback. Record any platform or scenario that cannot run.
+3. Compare the two revisions under one fixture in alternating runs. For shared scenarios, measure route-ready and operator flow latency with spread, failures and request counts, as well as source lines and artifacts. Capture working controls and preserved states with screenshots and raw logs. Record environment and fixture settings. Update `FEATURE_LOCATOR.md`, `DESKTOP_SHELL.md` and `GATEWAY.md` where affected and commit the deliverables on the isolated branch.
+
+1. 先阅读并复用现有 UI、Gateway 和迁移模块。补 Core 迁移读回与取消契约，验证授权和任务隔离。接着恢复目录详情并将迁移卡接到原观察器的读回逻辑。清除已被取代的只读详情及重复表单分支。
+2. 用 Rust、Panel 定向回归覆盖凭据和持久验证、过期取消和独立令牌、乱序或迟到事件、同地址身份重连与身份切换。运行相关套件和类型检查。使用 Chromium 1100/390 px、真实 Gateway 和本地确定性嵌入服务验证布局、导航、凭据、写入与回读。在 Linux NSH 经 Desktop IPC 验证授权、启动、进度、部分结果、取消和终态读回。记录无法运行的平台或场景。
+3. 在同一夹具交替运行两个版本，记录共同场景的页面就绪与操作耗时、离散范围、失败数、请求数、源码规模和产物体积。保存关键截图及原始日志，记录运行环境和夹具设置。校对受影响的 `FEATURE_LOCATOR.md`、`DESKTOP_SHELL.md`、`GATEWAY.md` 并在隔离分支提交。
