@@ -35,7 +35,7 @@ import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
-import { createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName } from "./chat/draftAttachments";
+import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change, DiffSource } from "./chat/Diff";
@@ -250,7 +250,7 @@ export function Chat(props: {
   const notice = signal<string | null>(null);
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
-  const attachments = createDraftAttachments(sdk.active);
+  const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
   if (observedComposer) {
@@ -960,6 +960,10 @@ export function Chat(props: {
     if (!text || !canSend()) return "refused";
     const key = sessionKey();
     const submittedFiles = [...attachments.files()];
+    if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
+      notice.set(ATTACHMENT_LIMIT_ERROR);
+      return "refused";
+    }
     const submittedText = draft();
     const submittedRevision = draftRevision;
     const submittedEpoch = conversationEpoch;
@@ -993,6 +997,12 @@ export function Chat(props: {
     } else if (submittedFiles.length) {
       try {
         const payload = await attachments.payload();
+        if (!encodedAttachmentsWithinLimit(payload)) {
+          notice.set(ATTACHMENT_LIMIT_ERROR);
+          sending.set(false);
+          lease.finish("refused");
+          return "refused";
+        }
         params.attachments = payload;
         if (!attachments.active() || submittedEpoch !== conversationEpoch || submittedRevision !== draftRevision) {
           lease.finish("refused");

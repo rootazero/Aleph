@@ -9479,3 +9479,126 @@ for (const refused of [false, true]) test(`Chat old generation ${refused ? "refu
   expect(app.value("label:Message")).toBe("new generation draft");
   expect(app.shows("new.txt")).toBe(true);
 });
+
+for (const code of [-32000, -32008]) test(`Agent revoke ${code} retires postwrite roster and unsaved form`, async () => {
+  let denied = false;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => denied ? new FixtureRefusal("Access revoked", code) : { agents: fixture.rows() },
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name: "Server name" }, file_count: 0 }),
+    "agents.set_default": () => { denied = true; return { success: true }; },
+  });
+  const app = await fixture.open();
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("label:Agent name");
+  await app.type("label:Agent name", " old draft");
+  await app.press("label:Change default agent");
+  await app.press("label:Set Release reviewer as default");
+  await app.waitFor("Agent directory is unavailable.");
+  expect(app.shows("label:Open agent Release reviewer")).toBe(false);
+  expect(app.shows("id:agent-detail-pane")).toBe(false);
+  denied = false;
+  await app.press("label:Refresh agents");
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("label:Agent name");
+  expect(app.value("label:Agent name")).toBe("Server name");
+});
+for (const code of [-32000, -32008]) test(`Agent manual revoke ${code} discards unsaved form on recovery`, async () => {
+  let denied = false;
+  const fixture = agentReconciliationFixture({
+    "agents.list": () => denied ? new FixtureRefusal("Access revoked", code) : { agents: fixture.rows() },
+    "agents.get": (params) => ({ definition: { id: (params as { id: string }).id, name: "Server name" }, file_count: 0 }),
+  });
+  const app = await fixture.open();
+  await app.waitFor("label:Agent name");
+  await app.type("label:Agent name", " old draft");
+  denied = true;
+  await app.press("label:Refresh agents");
+  await app.waitFor("Agent directory is unavailable.");
+  denied = false;
+  await app.press("label:Refresh agents");
+  await app.waitFor("label:Agent name");
+  expect(app.value("label:Agent name")).toBe("Server name");
+});
+test("Chat reserves pending attachment capacity across same origin remount and refusal retry", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let sends = 0;
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 3 },
+      { key: "s-2", label: "Beta", message_count: 0 },
+    ], count: 2 }),
+    "chat.history": (params) => ({ session_key: (params as { session_key: string }).session_key,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], active_run: null }),
+    "chat.send": async () => {
+    if (++sends === 1) { await held; return new FixtureRefusal("Definite send refusal"); }
+    return { session_key: "s-1", run_id: "retry-run", streaming: true };
+  } });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "submitted.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+  await app.type("label:Message", "with attachment");
+  await app.press("label:Attach files");
+  await app.waitFor("submitted.bin");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    await app.waitFor("label:Message");
+    app.onPick(() => [{ name: "too-large.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    expect(app.shows("too-large.bin")).toBe(false);
+    app.onPick(() => [{ name: "fits.bin", type: "application/octet-stream", data: new Uint8Array(60 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("fits.bin");
+    await app.press("label:Open chat Beta");
+    app.onPick(() => [{ name: "independent.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("independent.bin");
+    await app.press("label:Open chat Release notes");
+    await app.waitFor("fits.bin");
+  } finally { release(); await submitted; }
+  await app.waitFor("submitted.bin");
+  expect(app.shows("fits.bin")).toBe(true);
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
+  const retry = rpcParams(app, "chat.send")[1].attachments as { data: string }[];
+  expect(retry.length).toBe(2);
+  expect(retry.reduce((sum, entry) => sum + entry.data.length, 0) <= 4 * Math.ceil(512 * 1024 / 3) + 40).toBe(true);
+});
+
+test("Chat refuses an oversized first acknowledgement migration visibly and retains files for correction", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "r-1", streaming: true };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Open Chat");
+  await app.type("label:Message", "submitted");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    await app.type("label:Message", "source draft");
+    await app.press("label:Settings");
+    await app.press("label:Settings");
+    app.onPick(() => [{ name: "source.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("source.bin");
+    await app.press("label:Open chat Release notes");
+    app.onPick(() => [{ name: "target.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("target.bin");
+  } finally { release(); await submitted; }
+  await app.waitFor("source.bin");
+  await app.press("Send");
+  await app.waitFor("Some files exceed the limit of 10 attachments and 512 KiB per message.");
+  expect(rpcParams(app, "chat.send")).toHaveLength(1);
+  expect(app.shows("source.bin")).toBe(true);
+  expect(app.shows("target.bin")).toBe(true);
+  expect(app.value("label:Message")).toBe("source draft");
+  await app.press("label:Remove source.bin");
+  await app.press("Send");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
+});

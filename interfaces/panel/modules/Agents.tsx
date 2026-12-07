@@ -160,6 +160,18 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     }
   }
 
+  function clearDirectory(revoked = false) {
+    if (revoked) {
+      // Retiring owners also invalidates their asynchronous settings callbacks.
+      settings.clear();
+      definitionRevision.clear();
+    }
+    void open(null, false);
+    agents.set(null); defaultAgent.set(null); compactDetail.set(false);
+    detailFailed.set(false); bindings.set(null); category.set("All"); page.set("overview");
+    defaultMenu.set(false); linkError.set(null); failed.set(true);
+  }
+
   async function refreshBindings(read: number) {
     bindingsSettled.set(false);
     bindings.set(null);
@@ -217,13 +229,13 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       }
     } catch (cause) {
       if (read !== rosterRead || !active()) return;
+      const revoked = cause instanceof RpcError && (cause.code === -32000 || cause.code === -32008);
+      if (revoked) clearDirectory(true);
       if (mutationRead) throw cause;
       // An older transient failure cannot erase a settings transaction admitted
       // after this read. Authorization refusals still clear the visible roster.
       const settingsAdvanced = [...definitionRevision].some(([id, revision]) => revision !== (revisions.get(id) ?? 0));
-      if (settingsAdvanced && !(cause instanceof RpcError && (cause.code === -32000 || cause.code === -32008))) return;
-      agents.set(null); defaultAgent.set(null); selected.set(null); compactDetail.set(false);
-      detailRead++; detail.set(null); detailFailed.set(false); bindings.set(null); category.set("All"); page.set("overview"); defaultMenu.set(false); linkError.set(null); failed.set(true);
+      if (!revoked && !settingsAdvanced) clearDirectory();
     } finally { if (read === rosterRead && active()) loading.set(false); }
     return null;
   }

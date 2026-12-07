@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { PickedFile } from "nsh";
-import { createDraftAttachments } from "./draftAttachments";
+import { ATTACHMENT_LIMIT_ERROR, encodedAttachmentsWithinLimit, createDraftAttachments, MAX_ATTACHMENT_BYTES, type DraftFile } from "./draftAttachments";
 
 test("refusal restoration keeps an active attachment chooser and its returned file", async () => {
   let finish!: (files: PickedFile[]) => void;
@@ -28,4 +28,52 @@ test("composer transfer forwards a pending chooser without writing the cleared s
   await choosing;
   expect(received).toEqual(["pending.txt"]);
   expect(composer.files()).toEqual([]);
+});
+
+test("pending reservations count each submitted file once and release count capacity", async () => {
+  let reserved: DraftFile[] = Array.from({ length: 9 }, (_, index) => ({ id: index + 1000, file: { name: `${index}.txt`, size: 1 } as File }));
+  let limit = 0;
+  const composer = createDraftAttachments(() => true, async (options) => {
+    limit = options?.limit ?? 0;
+    return [{ file: { name: "last.txt", size: 1 } as File, name: "last.txt", type: "text/plain", status: "read", size: 1 }];
+  }, () => reserved);
+  composer.replace(reserved);
+  composer.replace([reserved[0]]);
+  await composer.choose();
+  expect(limit).toBe(1);
+  expect(composer.files().length).toBe(2);
+  expect(composer.available()).toBe(false);
+  reserved = [];
+  expect(composer.available()).toBe(true);
+});
+test("picker final admission uses restored lease files once after pending refusal", async () => {
+  let finish!: (files: PickedFile[]) => void;
+  const held = new Promise<PickedFile[]>((resolve) => { finish = resolve; });
+  let reserved: DraftFile[] = [{ id: 2000, file: { name: "submitted.bin", size: 450 * 1024 } as File }];
+  const composer = createDraftAttachments(() => true, () => held, () => reserved);
+  const choosing = composer.choose();
+  composer.restoreSubmitted(reserved);
+  reserved = [];
+  finish([{ file: { name: "too-large.bin", size: 70 * 1024 } as File, name: "too-large.bin", type: "application/octet-stream", status: "read", size: 70 * 1024 }]);
+  await choosing;
+  expect(composer.files().length).toBe(1);
+  expect(composer.error()).toBe(ATTACHMENT_LIMIT_ERROR);
+});
+test("pre-existing oversized draft refuses encoding without reading or losing its files", async () => {
+  let read = false;
+  const composer = createDraftAttachments(() => true);
+  composer.replace([{ id: 3000, file: { name: "large.bin", size: MAX_ATTACHMENT_BYTES + 1,
+    arrayBuffer: async () => { read = true; return new ArrayBuffer(0); } } as File }]);
+  let message = "";
+  try { await composer.payload(); } catch (error) { message = (error as Error).message; }
+  expect(message).toBe(ATTACHMENT_LIMIT_ERROR);
+  expect(read).toBe(false);
+  expect(composer.files().length).toBe(1);
+});
+
+test("final encoded admission accounts for per-file padding and shared count limit", () => {
+  const half = "A".repeat(4 * Math.ceil(MAX_ATTACHMENT_BYTES / 2 / 3) - 2) + "==";
+  expect(encodedAttachmentsWithinLimit([{ data: half }, { data: half }])).toBe(true);
+  expect(encodedAttachmentsWithinLimit([{ data: half }, { data: half }, { data: "AA==" }])).toBe(false);
+  expect(encodedAttachmentsWithinLimit(Array.from({ length: 11 }, () => ({ data: "AA==" })))).toBe(false);
 });

@@ -7,6 +7,7 @@ import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
+import type { DraftFile } from "../modules/chat/draftAttachments";
 import { Chat } from "../modules/Chat";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
@@ -130,7 +131,7 @@ export function Shell() {
   // same live connection (generation) and session only.
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
-  const chatSendFiles = new Map<string, Set<number>>();
+  const chatSendFiles = new Map<string, DraftFile[]>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
@@ -419,7 +420,7 @@ export function Shell() {
       if (state) {
         const previous = chatComposers.get(key);
         const submitting = chatSendFiles.get(key);
-        const files = submitting ? state.files.filter((file) => !submitting.has((file as { id: number }).id)) : state.files;
+        const files = submitting ? state.files.filter((file) => !submitting.some((entry) => entry.id === (file as { id: number }).id)) : state.files;
         const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
         chatComposers.set(key, { ...state, files, revision });
       } else chatComposers.delete(key);
@@ -432,6 +433,11 @@ export function Shell() {
       if (position) observationPositions.set(module, position);
       else observationPositions.delete(module);
     },
+    chatAttachmentReservations(sessionKey) {
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      composerSettlements.get(key)?.();
+      return chatSendFiles.get(key) ?? [];
+    },
     acquireChatSend(sessionKey, submitted) {
       const finishSend = this.beginChatSend();
       if (!finishSend) return null;
@@ -440,7 +446,7 @@ export function Shell() {
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
-      chatSendFiles.set(key, ids);
+      chatSendFiles.set(key, submitted.files);
       const revision = composer.revision ?? 0;
       chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
       let clearRevision: number | null = null;
@@ -490,8 +496,8 @@ export function Shell() {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
-            composerSettlements.get(key)?.update((value) => value + 1);
           }
+          composerSettlements.get(key)?.update((value) => value + 1);
           finishSend(outcome === "unknown");
         },
       };
