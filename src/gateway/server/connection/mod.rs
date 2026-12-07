@@ -176,6 +176,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "providers.oauthLogout",
     "providers.oauthStatus",
     "embedding_providers.list",
+    "embedding_providers.runtimeStatus",
     "embedding_providers.setActive",
     "embedding_providers.add",
     "embedding_providers.update",
