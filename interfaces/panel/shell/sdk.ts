@@ -31,12 +31,20 @@ const TEAMS_TAB = "aleph:teams";
 
 export type ObservationPosition = { target: string; cursor: string };
 
+export type ChatWorkingDirectory = { projectId: string; name: string; path: string };
+
 /**
  * The composer a Chat mount leaves behind for the next mount of the same live
- * connection and session, so a workspace round trip (Chat -> Agents -> Chat)
- * does not lose an unsent draft or its attachments.
+ * connection and session, including the draft and turn working directory.
  */
-export type ChatComposerState = { text: string; files: unknown[]; revision?: number; transferred?: boolean; transferFiles?: (files: unknown[]) => void };
+export type ChatComposerState = {
+  text: string;
+  files: unknown[];
+  workingDirectory?: ChatWorkingDirectory;
+  revision?: number;
+  transferred?: boolean;
+  transferFiles?: (files: unknown[]) => void;
+};
 export type ChatSendLease = {
   clearSubmittedText(): void;
   finish(outcome: "accepted" | "refused" | "unknown", sessionKey?: string): void;

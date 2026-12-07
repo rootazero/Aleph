@@ -5685,10 +5685,13 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
     await app.waitFor("label:Message");
   };
   await enterRoom();
+  expect(app.shows("label:Choose working directory")).toBe(false);
   await app.type("label:Message", "Pending project message");
   const submitted = app.press("Send");
   try {
     await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id });
+    expect(rpcParams(app, "chat.send")[0].project_root).toBe(undefined);
     await app.press("All projects");
     await enterRoom();
     await app.type("label:Message", "New room draft");
@@ -11104,6 +11107,8 @@ test("desktop composer opens existing voice controls without taking the chat dra
   expect(rpcParams(app, "chat.send")[0]?.message).toBe("Keep this draft");
 });
 
+const chatDirectoryProject = { id: "composer-fixture", name: "Composer fixture", workspace_path: "/fixture/composer" };
+
 for (const activation of ["existing", "new", "hold"]) test(`desktop composer dictation uses ${activation === "new" ? "the Core-assigned session" : activation === "hold" ? "hold and release in the selected session" : "the selected session"}`, async () => {
   const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };
@@ -11120,6 +11125,7 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
     "voice.turn.capture_ready": () => ({ ready: true }),
     "voice.turn.capture_finish": () => ({ finished: true }),
     "voice.turn.transcribe": () => ({ text: "A voice message" }),
+    "projects.list": () => ({ projects: [chatDirectoryProject] }),
   });
   const voiceHandlers = { ...handlers,
     "aleph.connection": () => ({ ...CONNECTED, voice_binding: "fixture-voice" }),
@@ -11127,6 +11133,8 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   };
   const app = await openChat(voiceHandlers);
   if (activation === "new") await app.press("label:Start new conversation");
+  await app.press("label:Choose working directory");
+  await app.press("label:Use working directory Composer fixture");
   await app.type("label:Message", "Keep this draft");
   if (activation === "hold") {
     await app.dragAndHold("label:Voice conversation", { x: 0, y: 0 }, { hold: 600 });
@@ -11139,10 +11147,16 @@ for (const activation of ["existing", "new", "hold"]) test(`desktop composer dic
   }
   await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
   const request = rpcParams(app, "chat.send")[0];
-  expect(request).toMatchObject({ message: "A voice message", voice_input: true, run_only: true, idempotency_key: captureId });
+  expect(request).toMatchObject({ message: "A voice message", voice_input: true, run_only: true,
+    idempotency_key: captureId, project_root: chatDirectoryProject.workspace_path });
+  expect(request.project_id).toBe(undefined);
   expect(request.session_key).toBe(activation === "new" ? undefined : "s-1");
   await app.waitFor("A voice message");
   expect(app.value("label:Message")).toBe("Keep this draft");
+  if (activation === "new") {
+    await app.keyboard.press("escape");
+    await app.waitFor("Composer fixture");
+  }
   if (activation === "hold") {
     await app.press("label:Stop voice conversation");
     const finishes = rpcCalls(app, "voice.turn.capture_finish");
@@ -11196,6 +11210,76 @@ test("desktop composer selects an authorized project before leaving chat", async
   await app.press("label:Open project Fixture project");
   await app.waitFor("Open project chat");
   expect(rpcParams(app, "projects.get")).toEqual([{ id: project.id }]);
+});
+
+test("desktop composer restores a working directory only for the conversation that selected it", async () => {
+  const { handlers } = chatGateway({
+    "projects.list": () => ({ projects: [chatDirectoryProject, { id: "no-folder", name: "Unbound project", workspace_path: null }] }),
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", message_count: 1 },
+      { key: "s-2", label: "Beta notes", message_count: 1 },
+    ], count: 2 }),
+    "chat.history": (params) => {
+      const session_key = (params as { session_key: string }).session_key;
+      return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer", timestamp: "t0" }] };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Choose working directory");
+  await app.waitFor("label:Use working directory Composer fixture");
+  expect(app.shows("Unbound project")).toBe(false);
+  await app.press("label:Use working directory Composer fixture");
+  await app.waitFor("Composer fixture");
+  expect(app.shows("Earlier answer")).toBe(true);
+  await app.press("label:Open chat Beta notes");
+  await app.waitFor("Beta answer");
+  expect(app.shows("Composer fixture")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Composer fixture");
+  await app.press("label:Settings");
+  await app.press("label:Settings");
+  await app.waitFor("Composer fixture");
+  await app.type("label:Message", "Use this directory");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", project_root: chatDirectoryProject.workspace_path });
+  expect(rpcParams(app, "chat.send")[0].project_id).toBe(undefined);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("label:Choose working directory");
+  expect(app.shows("Composer fixture")).toBe(false);
+});
+
+test("desktop composer transfers a new conversation's working directory and can reset it after a refusal", async () => {
+  const refusal = "Choosing a working directory requires config-tier authorization";
+  let sends = 0;
+  const { handlers } = chatGateway({
+    "projects.list": () => ({ projects: [chatDirectoryProject] }),
+    "chat.history": (params) => ({
+      session_key: (params as { session_key: string }).session_key,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }], active_run: null,
+    }),
+    "chat.send": () => ++sends === 2 ? new FixtureRefusal(refusal) : { run_id: `r-${sends}`, session_key: "s-assigned" },
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.press("label:Choose working directory");
+  await app.press("label:Use working directory Composer fixture");
+  await app.type("label:Message", "Start in a working directory");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("Composer fixture");
+  await app.type("label:Message", "Retain this draft when refused");
+  await app.press("Send");
+  await app.waitFor(refusal);
+  expect(app.value("label:Message")).toBe("Retain this draft when refused");
+  expect(rpcParams(app, "chat.send")).toHaveLength(2);
+  await app.press("label:Choose working directory");
+  await app.press("Agent default directory");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send").map(({ session_key, project_root }) => [session_key, project_root])).toEqual([
+    [undefined, chatDirectoryProject.workspace_path], ["s-assigned", chatDirectoryProject.workspace_path], ["s-assigned", undefined],
+  ]);
 });
 
 test("Chat sends the Core model choice as a qualified override", async () => {

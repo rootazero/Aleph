@@ -7,7 +7,7 @@ import type { DiffViewMode } from "../shell/prefs";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelAction, PanelTabs } from "../shell/panelLook";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane } from "../shell/WorkspacePane";
-import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
@@ -230,6 +230,7 @@ export function Chat(props: {
     const scope = projectScope();
     return scope && scope.key === sessionKey() ? scope.id : null;
   };
+  const projectConversation = () => roomProjectId() !== null || activeProjectId() !== null;
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
@@ -304,6 +305,11 @@ export function Chat(props: {
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
+  const workingDirectory = signal<ChatWorkingDirectory | null>(observedComposer?.workingDirectory ?? null);
+  const rememberComposer = (key: string | null) => {
+    const directory = workingDirectory();
+    sdk.rememberChatComposer(key, { text: draft(), files: attachments.files(), ...(directory ? { workingDirectory: directory } : {}) });
+  };
   if (observedComposer) {
     draft.set(observedComposer.text);
     attachments.replace(observedComposer.files as DraftFile[]);
@@ -311,10 +317,11 @@ export function Chat(props: {
   effect(() => {
     const key = sessionKey();
     const retained = sdk.chatComposer(key);
-    // Session changes restore explicitly; a refusal only merges the live draft.
+    // Session changes restore explicitly; lease settlements update the live composer.
     if (key === observedSession && retained && retained !== observedComposer) {
       batch(() => {
         draft.set(retained.text);
+        workingDirectory.set(retained.workingDirectory ?? null);
         if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
         else attachments.restoreSubmitted(retained.files as DraftFile[]);
       });
@@ -322,9 +329,7 @@ export function Chat(props: {
     observedSession = key;
     observedComposer = retained;
   });
-  effect(() => {
-    sdk.rememberChatComposer(sessionKey(), { text: draft(), files: attachments.files() });
-  });
+  effect(() => rememberComposer(sessionKey()));
   const designPreviewOpen = signal(false);
   const desktopDrafts = new Map<string | null, {
     mode: string | null; tier: string | null; memory: string | null;
@@ -773,9 +778,7 @@ export function Chat(props: {
     firstMode = null;
     deferredModeRefresh = null;
     const previous = sessionKey();
-    if (previous !== key) {
-      sdk.rememberChatComposer(previous, { text: draft(), files: attachments.files() });
-    }
+    if (previous !== key) rememberComposer(previous);
     if (props.desktop && previous !== key) {
       if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier() || sessionMemory())))) {
         desktopDrafts.set(previous, {
@@ -801,6 +804,7 @@ export function Chat(props: {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      workingDirectory.set(retained?.workingDirectory ?? null);
       attachments.replace((retained?.files as DraftFile[] | undefined) ?? []);
       sessionTitle.set(name);
       settling.set(null);
@@ -1044,6 +1048,8 @@ export function Chat(props: {
 
   const conversationTurnOptions = (): Record<string, unknown> => {
     const options: Record<string, unknown> = {};
+    const directory = workingDirectory();
+    if (directory && !projectConversation()) options.project_root = directory.path;
     const selected = selectedModel();
     if (selected) options.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord) {
@@ -1138,7 +1144,11 @@ export function Chat(props: {
       batch(() => {
         if (key === null) {
           const retained = sdk.chatComposer(result.session_key);
-          if (retained) { draft.set(retained.text); attachments.replace(retained.files as DraftFile[]); }
+          if (retained) {
+            draft.set(retained.text);
+            attachments.replace(retained.files as DraftFile[]);
+            workingDirectory.set(retained.workingDirectory ?? null);
+          }
         }
         sessionKey.set(result.session_key);
       });
@@ -1292,6 +1302,19 @@ export function Chat(props: {
   });
   const composersBlocked = () => sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
     (clearing() !== null && clearing() === sessionKey());
+  const workingDirectoryDisabled = () => composersBlocked() || voiceOpen();
+  const pickWorkingDirectory = () => <If when={!projectConversation()}>
+    <Each of={[sessionKey() ?? ""]}>
+      {(key) => <ComposerProjects sdk={sdk} chinese={chinese()} workingDirectory={{
+        selected: workingDirectory(), disabled: workingDirectoryDisabled(),
+        select: (directory) => {
+          if ((sessionKey() ?? "") === key() && sdk.active() && !projectConversation() && !workingDirectoryDisabled()) {
+            workingDirectory.set(directory);
+          }
+        },
+      }} />}
+    </Each>
+  </If>;
   const composerVoiceScope = (): ComposerVoiceScope => {
     const epoch = conversationEpoch;
     let key = sessionKey();
@@ -1788,7 +1811,7 @@ export function Chat(props: {
           <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
-          <If when={!wideComposer()}>{pickModel}{pickMode}{pickReasoning}</If>
+          <If when={!wideComposer()}>{pickModel}{pickMode}{pickReasoning}{pickWorkingDirectory}</If>
           <View class="gap-1">
             <If when={attachments.files().length > 0}>
               <Text class="text-muted-foreground">512 KiB per message</Text>
@@ -1876,6 +1899,7 @@ export function Chat(props: {
                 {attach()}
                 {voice()}
                 {companion()}
+                {pickWorkingDirectory()}
                 <ComposerProjects sdk={sdk} chinese={chinese()} />
                 {pickModel()}
                 {pickMode()}
