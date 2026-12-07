@@ -660,7 +660,8 @@ pub(in crate::commands::start) fn register_config_handlers(
         "generation_providers.setDefault",
         generation_providers::handle_set_default,
         config,
-        event_bus
+        event_bus,
+        shared_token_mgr
     );
     register_handler!(
         server,

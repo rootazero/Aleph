@@ -139,7 +139,10 @@ pub(crate) fn build_generation_provider_for_persistence(
     out.models = models;
     out.enabled = enabled;
     out.color = color;
-    out.capabilities = capabilities;
+    // An existing provider's modalities belong to its stored registration.
+    if prior.is_none() {
+        out.capabilities = capabilities;
+    }
     // Straight assignment, deliberately NOT the `model_aliases` rule above.
     // `None` here is a value the client can mean -- it is the Panel's "Auto"
     // checkbox, which saves by omitting the key -- so "absent" must be able to
@@ -177,8 +180,14 @@ mod persistence_tests {
     /// Falsification: pass `None` as `prior` — the same call the handlers made
     /// before this round — and the assertion fails.
     #[test]
-    fn an_unrelated_edit_does_not_erase_aliases_the_wire_cannot_express() {
-        let prior = stored_with_aliases();
+    fn an_unrelated_edit_preserves_aliases_and_registered_modalities() {
+        let prior = GenerationProviderConfig {
+            capabilities: vec![
+                crate::generation::GenerationType::Speech,
+                crate::generation::GenerationType::Audio,
+            ],
+            ..stored_with_aliases()
+        };
 
         // What the Panel sends after the operator changes only the colour.
         let payload = GenerationProviderConfig {
@@ -201,6 +210,7 @@ mod persistence_tests {
             saved.model_aliases, prior.model_aliases,
             "aliases the wire cannot express must survive the save"
         );
+        assert_eq!(saved.capabilities, prior.capabilities);
     }
 
     /// The other half of the merge rule, and the one a reader is most likely to

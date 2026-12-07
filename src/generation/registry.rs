@@ -502,7 +502,9 @@ impl GenerationProviderRegistry {
         gen_type: GenerationType,
     ) -> Option<(String, Arc<dyn GenerationProvider>)> {
         let name = self.defaults.get(&gen_type)?;
-        self.get(name).map(|provider| (name.clone(), provider))
+        self.get(name)
+            .filter(|provider| provider.supports(gen_type))
+            .map(|provider| (name.clone(), provider))
     }
 }
 
@@ -556,6 +558,31 @@ mod tests {
                 .map(|(name, _)| name),
             Some("zzz-image".to_string())
         );
+        registry.set_default_provider(GenerationType::Speech, "zzz-image");
+        assert!(registry.default_for_type(GenerationType::Speech).is_none());
+    }
+
+    #[test]
+    fn one_legacy_provider_can_be_default_for_both_supported_modalities() {
+        let modalities = [GenerationType::Speech, GenerationType::Audio];
+        let config = crate::GenerationProviderConfig {
+            provider_type: "replicate".to_string(),
+            api_key: Some("fixture-key".to_string()),
+            capabilities: modalities.to_vec(),
+            ..Default::default()
+        };
+        for first in modalities {
+            let mut registry = GenerationProviderRegistry::new();
+            let provider =
+                crate::generation::providers::create_provider("legacy", &config, first).unwrap();
+            registry.register("legacy".to_string(), provider).unwrap();
+            for modality in modalities {
+                registry.set_default_provider(modality, "legacy");
+                let (name, provider) = registry.default_for_type(modality).unwrap();
+                assert_eq!(name, "legacy");
+                assert!(provider.supports(modality));
+            }
+        }
     }
 
     #[test]
