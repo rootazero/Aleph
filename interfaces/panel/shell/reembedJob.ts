@@ -2,7 +2,14 @@ import { signal } from "nsh";
 import { HOST_UNAVAILABLE, RpcError, type PanelEvent, type PanelSdk } from "./sdk";
 
 export type ReembedProgress = { phase?: string; total?: number; completed?: number; failed?: number };
-type ReembedOutcome = { facts_updated?: number; facts_total?: number; cancelled?: boolean; errors?: string[]; error?: string };
+type ReembedOutcome = {
+  facts_updated?: number;
+  facts_total?: number;
+  facts_skipped?: number;
+  cancelled?: boolean;
+  errors?: string[];
+  error?: string;
+};
 type ReembedFrame = { task_id: string } & ReembedProgress & ReembedOutcome;
 type Job =
   | { kind: "running"; id: string; progress?: ReembedProgress; stale?: boolean; cancelling?: boolean; cancelFailed?: boolean }
@@ -41,7 +48,7 @@ export function createReembedJob() {
     apply(frame, terminal);
   }
 
-  async function start(sdk: PanelSdk) {
+  async function start(sdk: PanelSdk, expectedProviderId: string) {
     const current = job();
     if (pending() || current?.kind === "running" || current?.kind === "start-unknown" || !sdk.active()) return;
     const attempt = {};
@@ -50,7 +57,7 @@ export function createReembedJob() {
     pending.set("start");
     try {
       // A route change disposes its SDK. The receipt still belongs to the same connection.
-      const receipt = await sdk.invokeOnConnection("memory.reembed") as { status?: string; task_id?: string } | null;
+      const receipt = await sdk.invokeOnConnection("memory.reembed", { expected_provider_id: expectedProviderId }) as { status?: string; task_id?: string } | null;
       if (operation !== attempt) return;
       if (receipt?.status !== "started" || typeof receipt.task_id !== "string" || !receipt.task_id) {
         job.set({ kind: "start-unknown" });

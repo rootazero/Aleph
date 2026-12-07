@@ -1,6 +1,5 @@
-use super::{handle_owned_reembed, ReembedState};
+use super::{handle_owned_reembed, ReembedParams, ReembedState};
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::protocol::JsonRpcRequest;
 use crate::memory::embedding_provider::tests::MockEmbeddingProvider;
 use crate::memory::notes::store::NoteStore;
 use crate::memory::notes::{KnowledgeNote, NoteIndexer};
@@ -59,14 +58,14 @@ async fn reembed_stop_observes_migration_and_forwarder() {
     let expected_signature =
         crate::memory::embedding_signature::provider_signature(embedder.as_ref());
     let response = handle_owned_reembed(
-        JsonRpcRequest::new("memory.reembed", None, Some(serde_json::json!(1))),
+        Some(serde_json::json!(1)),
+        ReembedParams::default(),
         operation,
         note_dir,
         embedder,
         events,
         state.clone(),
-    )
-    .await;
+    );
     assert!(response.is_success(), "{:?}", response.error);
     tokio::time::timeout(Duration::from_secs(10), migration.0.notified())
         .await

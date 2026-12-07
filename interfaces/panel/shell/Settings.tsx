@@ -42,6 +42,8 @@ import { PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 
+export type SettingsNavigationGuard = (action: () => void, stay?: () => void) => void;
+
 const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins"];
 
 export function Settings(props: {
@@ -50,6 +52,7 @@ export function Settings(props: {
   sidebarVisible: () => boolean;
   registerFilterFocus?: FilterFocusRegistration;
   openSection: (section: SettingsSection) => void;
+  guardNavigation: (guard: SettingsNavigationGuard) => () => void;
   prefs: () => Prefs;
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
@@ -107,7 +110,7 @@ export function Settings(props: {
         : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
-        : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
+        : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} guardNavigation={props.guardNavigation} />}
     </View>;
   }
   return (

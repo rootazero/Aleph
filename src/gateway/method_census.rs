@@ -203,6 +203,7 @@ pub(crate) mod tests {
         ("embedding_providers.add", Class::Admin),
         ("embedding_providers.get", Class::Admin),
         ("embedding_providers.list", Class::Admin),
+        ("embedding_providers.runtimeStatus", Class::Admin),
         ("embedding_providers.presets", Class::Admin),
         ("embedding_providers.remove", Class::Admin),
         ("embedding_providers.setActive", Class::Admin),

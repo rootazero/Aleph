@@ -39,13 +39,14 @@ export function PanelAction(props: ActionProps) {
     ref={props.ref} selected={props.selected} testID={props.testID} tooltip={props.tooltip}>{props.children}</Button>;
 }
 
-type FieldProps = Pick<InputProps, "accessibilityLabel" | "autoComplete" | "class" | "disabled" | "masked" |
+type FieldProps = Pick<InputProps, "accessibilityLabel" | "autoComplete" | "class" | "disabled" | "keyboardType" | "masked" |
   "multiline" | "onChange" | "onSubmit" | "placeholder" | "readonly" | "value" |
   "selectTextOnFocus" | "submitBehavior" | "autoCorrect" | "autoCapitalize">;
 
 export function PanelInput(props: FieldProps) {
   return <Input class={`${panelInputClass()} ${props.class ?? ""}`} accessibilityLabel={props.accessibilityLabel}
-    autoComplete={props.autoComplete} disabled={props.disabled} masked={props.masked} multiline={props.multiline}
+    autoComplete={props.autoComplete} disabled={props.disabled} keyboardType={props.keyboardType}
+    masked={props.masked} multiline={props.multiline}
     onChange={props.onChange} onSubmit={props.onSubmit} placeholder={props.placeholder}
     readonly={props.readonly} value={props.value} selectTextOnFocus={props.selectTextOnFocus}
     submitBehavior={props.submitBehavior} autoCorrect={props.autoCorrect} autoCapitalize={props.autoCapitalize} />;

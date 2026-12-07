@@ -125,7 +125,7 @@ MODEL_SAVES = {
                                 receipt='Reranking settings saved.'),
     'embedding-providers': dict(field='Embedding provider models', baselineField='Embedding models',
                                 save='Save embedding provider', receipt='Embedding provider saved.',
-                                edit='Edit embedding provider', value='fixture-embedding-'),
+                                optionalEdit='Edit embedding provider', value='fixture-embedding-'),
 }
 
 

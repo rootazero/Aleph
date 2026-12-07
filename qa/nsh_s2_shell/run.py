@@ -1426,7 +1426,7 @@ def main():
     parser.add_argument('--team-details', action='store_true', help='verify the admitted team roster and separate task read')
     parser.add_argument('--team-task-activity', action='store_true', help='verify scoped task runs, comments, and events')
     parser.add_argument('--teams-workspace', action='store_true', help='verify Teams navigation and persisted Gateway operations')
-    parser.add_argument('--teams-board-profile', action='store_true', help='measure common Teams board reads through the browser')
+    parser.add_argument('--teams-board-profile', action='store_true', help='measure shared Teams board, Plan, and Replay paths through the browser')
     parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')

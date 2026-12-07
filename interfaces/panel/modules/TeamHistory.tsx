@@ -1,15 +1,14 @@
-import { Canvas, cleanup, List, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { Canvas, cleanup, computed, List, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
-import { TeamTaskActivity } from "./TeamTaskActivity";
-import { taskStatusLabel, type TeamTask } from "./teamTasks";
+import { TeamTaskActivity, TeamTaskJournalView } from "./TeamTaskActivity";
+import { formatTeamTaskTimestamp, taskStatusColor, taskStatusLabel, teamTaskTimestamp, type TeamTask, type TeamTaskJournal } from "./teamTasks";
 
 type Task = TeamTask;
-type Journal = { task_id: string; summary: string; decisions?: string[]; artifacts_ref?: string[]; next_steps?: string[] };
 type Mode = "plan" | "replay";
-type TimelineRow = { key: string; time: number; label: string; detail: string };
+type TimelineRow = { key: string; time?: number; label: string; metadata: string; detail: string };
 type TraceItem = { id: string; [field: string]: unknown };
-type Trace = { runs: TraceItem[]; comments: TraceItem[]; events: TraceItem[]; artifacts: TraceItem[] };
+type Trace = { runs: TraceItem[]; comments: TraceItem[]; events: TraceItem[]; artifacts: TraceItem[]; journal?: TeamTaskJournal | null };
 
 function planLayers(tasks: Task[]) {
   const byId = new Map(tasks.map((task) => [task.id, task]));
@@ -40,7 +39,7 @@ function planLayers(tasks: Task[]) {
     layer = next;
   }
   const unresolved = [...byId.values()].filter((task) => pending.has(task.id));
-  return { layers, unresolved };
+  return { layers, unresolved, byId };
 }
 
 const COLUMN_WIDTH = 216;
@@ -52,27 +51,28 @@ function PlanGraph(props: { layers: Task[][]; chinese: () => boolean; renderNode
   const { layers } = props;
   const width = layers.length * (COLUMN_WIDTH + COLUMN_GAP) - COLUMN_GAP;
   const height = HEADER_HEIGHT + Math.max(...layers.map((layer) => layer.length)) * ROW_HEIGHT;
-  const positions = new Map<string, { x: number; y: number }>();
-  layers.forEach((layer, column) => layer.forEach((task, row) => {
-    positions.set(task.id, { x: column * (COLUMN_WIDTH + COLUMN_GAP), y: HEADER_HEIGHT + row * ROW_HEIGHT + 26 });
-  }));
+  const drawEdges = layers.length > 1 && width <= 4096 && height <= 4096;
   const color = token("muted-foreground");
   return <Scroll horizontal scrollbar>
     <View class="relative flex-row" style={{ width, height, columnGap: COLUMN_GAP }}>
-      <If when={layers.length > 1 && width <= 4096 && height <= 4096}>
+      <If when={drawEdges}>
         <Canvas accessibilityElementsHidden style={{ position: "absolute", left: 0, top: 0, width, height, pointerEvents: "none" }}
           draw={(cx) => {
+            const positions = new Map<string, { x: number; y: number }>();
+            layers.forEach((layer, column) => layer.forEach((task, row) => {
+              positions.set(task.id, { x: column * (COLUMN_WIDTH + COLUMN_GAP), y: HEADER_HEIGHT + row * ROW_HEIGHT + 26 });
+            }));
             cx.strokeStyle = color;
             cx.lineWidth = 1.5;
+            cx.beginPath();
             for (const layer of layers) {
               for (const task of layer) {
                 const to = positions.get(task.id)!;
-                for (const dependency of new Set(task.dependencies)) {
+                for (const dependency of new Set(task.dependencies ?? [])) {
                   const from = positions.get(dependency);
                   if (!from) continue;
                   const start = from.x + COLUMN_WIDTH;
                   const mid = start + COLUMN_GAP / 2;
-                  cx.beginPath();
                   cx.moveTo(start, from.y);
                   cx.lineTo(mid, from.y);
                   cx.lineTo(mid, to.y);
@@ -80,10 +80,10 @@ function PlanGraph(props: { layers: Task[][]; chinese: () => boolean; renderNode
                   cx.lineTo(to.x - 5, to.y - 3);
                   cx.moveTo(to.x, to.y);
                   cx.lineTo(to.x - 5, to.y + 3);
-                  cx.stroke();
                 }
               }
             }
+            cx.stroke();
           }} />
       </If>
       <Each of={layers}>{(layer, index) => <View style={{ width: COLUMN_WIDTH }}>
@@ -98,20 +98,19 @@ function PlanGraph(props: { layers: Task[][]; chinese: () => boolean; renderNode
 
 function timeline(trace: Trace, t: (en: string, zh: string) => string): TimelineRow[] {
   const rows: TimelineRow[] = [];
-  function add(key: string, items: TraceItem[], timestamp: string, label: string, describe: (item: TraceItem) => unknown) {
+  function add(key: string, items: TraceItem[], timestamp: string, label: string, actor: string, fields: string[], describe: (item: TraceItem) => unknown) {
     for (const item of items) {
-      const stamp = item[timestamp];
-      const time = typeof stamp === "number" ? stamp * 1000 : typeof stamp === "string" ? Date.parse(stamp) : 0;
       const detail = describe(item);
-      rows.push({ key: `${key}:${item.id}`, time: Number.isFinite(time) ? time : 0,
-        label, detail: typeof detail === "string" ? detail : "" });
+      const metadata = [actor, ...fields].map((field) => item[field]).filter((value) => typeof value === "string" && value).join(" · ");
+      rows.push({ key: `${key}:${item.id}`, time: teamTaskTimestamp(item[timestamp]), label, metadata,
+        detail: typeof detail === "string" ? detail : "" });
     }
   }
-  add("run", trace.runs, "started_at", t("Run", "运行"), (row) => row.summary ?? row.error ?? row.status);
-  add("comment", trace.comments, "created_at", t("Comment", "评论"), (row) => row.body);
-  add("event", trace.events, "timestamp", t("Event", "事件"), (row) => row.event_type);
-  add("artifact", trace.artifacts, "created_at", t("Artifact", "产物"), (row) => row.content ?? row.title);
-  return rows.sort((a, b) => a.time - b.time);
+  add("run", trace.runs, "started_at", t("Run", "运行"), "agent_id", ["status"], (row) => [row.summary, row.error].filter(Boolean).join("\n"));
+  add("comment", trace.comments, "created_at", t("Comment", "评论"), "author", [], (row) => row.body);
+  add("event", trace.events, "timestamp", t("Event", "事件"), "agent_id", [], (row) => row.event_type);
+  add("artifact", trace.artifacts, "created_at", t("Artifact", "产物"), "agent_id", ["artifact_type", "title"], (row) => row.content);
+  return rows.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
 }
 
 export function TeamHistory(props: {
@@ -122,9 +121,9 @@ export function TeamHistory(props: {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const replay = mode === "replay";
   const tasks = signal<Task[] | null>(null);
-  const journals = signal<Journal[]>([]);
+  const journalIds = signal<Set<string>>(new Set());
   const selected = signal<Task | null>(null);
-  const rows = signal<TimelineRow[] | null>(null);
+  const trace = signal<{ rows: TimelineRow[]; journal: TeamTaskJournal | null } | null>(null);
   const boardError = signal("");
   const traceError = signal("");
   let disposed = false;
@@ -133,13 +132,12 @@ export function TeamHistory(props: {
   let selectedId: string | undefined;
   cleanup(() => { disposed = true; });
   const current = () => sdk.active() && !disposed;
-  const journal = (id: string) => journals().find((entry) => entry.task_id === id);
 
   async function select(task: Task | null) {
     const read = ++traceRead;
     selectedId = task?.id;
     selected.set(task);
-    rows.set(null);
+    trace.set(null);
     traceError.set("");
     if (!task || !replay) return;
     try {
@@ -148,7 +146,7 @@ export function TeamHistory(props: {
       if (!result || ![result.runs, result.comments, result.events, result.artifacts].every(Array.isArray)) {
         throw new Error("Invalid task history");
       }
-      rows.set(timeline(result, t));
+      trace.set({ rows: timeline(result, t), journal: result.journal?.task_id === task.id ? result.journal : null });
     } catch (error) {
       if (!current() || read !== traceRead) return;
       if (error instanceof RpcError && error.code === RESOURCE_NOT_FOUND) {
@@ -163,19 +161,19 @@ export function TeamHistory(props: {
     const read = ++boardRead;
     traceRead += 1;
     selected.set(null);
-    rows.set(null);
+    trace.set(null);
     traceError.set("");
     tasks.set(null);
-    journals.set([]);
+    journalIds.set(new Set());
     boardError.set("");
     try {
       const rows = await props.readTasks();
       if (!current() || read !== boardRead) return;
       if (replay) {
-        const records = await sdk.invoke("teams.task.journal.list", { team_id: teamId }) as { journals: Journal[] };
+        const records = await sdk.invoke("teams.task.journal.list", { team_id: teamId }) as { journals: Pick<TeamTaskJournal, "task_id">[] };
         if (!current() || read !== boardRead) return;
         if (!Array.isArray(records?.journals)) throw new Error("Invalid task journals");
-        journals.set(records.journals);
+        journalIds.set(new Set(records.journals.map((entry) => entry.task_id)));
       }
       tasks.set(rows);
       void select(rows.find((item) => item.id === selectedId) ?? null);
@@ -192,16 +190,21 @@ export function TeamHistory(props: {
   }));
   void refresh();
 
-  const graph = () => planLayers(tasks() ?? []);
-  const names = () => new Map(tasks()?.map((task) => [task.id, task.subject]));
+  const graph = computed(() => planLayers(tasks() ?? []));
+  const dependencyName = (id: string) => graph().byId.get(id)?.subject ?? t(`Missing task ${id}`, `缺失任务 ${id}`);
+  const replayTaskStatus = (task: Task) => `${taskStatusLabel(task.status, props.chinese())} · ${task.owner || t("Unassigned", "未分配")}`;
   const planNode = (task: () => Task) => <View class="gap-1">
     <Button class="items-start bg-background" style={{ height: 52 }}
       accessibilityLabel={t(`Open plan task ${task().subject}`, `打开计划任务 ${task().subject}`)} onPress={() => void select(task())}>
-      <Text class="truncate">{task().subject}</Text><Text class="truncate text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+      <Text class="truncate">{task().subject}</Text>
+      <View class="flex-row items-center gap-2">
+        <View class={`h-2 w-2 shrink-0 rounded-full ${taskStatusColor(task().status)}`} />
+        <Text class="truncate text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+      </View>
     </Button>
     <If when={task().dependencies?.length}>
       <Text class="truncate text-xs text-muted-foreground">{task().dependencies?.map((id) =>
-        `${names().get(id) ?? t(`Missing task ${id}`, `缺失任务 ${id}`)} → ${task().subject}`).join(" · ")}</Text>
+        `${dependencyName(id)} → ${task().subject}`).join(" · ")}</Text>
     </If>
   </View>;
 
@@ -222,17 +225,25 @@ export function TeamHistory(props: {
       {(task) => <View class="flex-1 min-h-0 gap-2">
         <Button onPress={() => void select(null)}><Text>{t("Back to plan", "返回计划")}</Text></Button>
         <Text class="font-semibold">{task().subject}</Text>
-        <TeamTaskActivity sdk={sdk} chinese={props.chinese} teamId={teamId} taskId={task().id} />
+        <TeamTaskActivity sdk={sdk} chinese={props.chinese} teamId={teamId} taskId={task().id}
+          header={<If when={task().dependencies?.length}>
+            <View class="gap-1 border-b border-border pb-2">
+              <Text class="font-semibold">{t("Prerequisites", "前置任务")}</Text>
+              <Each of={[...new Set(task().dependencies ?? [])]} key={(id) => id}>{(id) => <Text>{dependencyName(id())}</Text>}</Each>
+            </View>
+          </If>} />
       </View>}
     </If>}>
       <View class={props.wide() ? "flex-1 min-h-0 flex-row gap-2" : "flex-1 min-h-0 gap-2"}>
         <If when={props.wide() || !selected()}>
           <List each={tasks() ?? []} keyExtractor={(task) => task.id}
             class={props.wide() ? "w-56 min-h-0 border-r border-border pr-2" : "flex-1 min-h-0"}>
-            {(task) => <Button selected={selected()?.id === task().id} accessibilityLabel={t(`Replay task ${task().subject}`, `回放任务 ${task().subject}`)}
+            {(task) => <Button class="items-start" selected={selected()?.id === task().id} accessibilityLabel={t(`Replay task ${task().subject}`, `回放任务 ${task().subject}`)}
+              accessibilityDescription={replayTaskStatus(task())}
               onPress={() => void select(task())}>
               <Text>{task().subject}</Text>
-              <If when={journal(task().id)}><Text>{t("Journal recorded", "已有退出日志")}</Text></If>
+              <Text class="text-sm text-muted-foreground">{replayTaskStatus(task())}</Text>
+              <If when={journalIds().has(task().id)}><Text class="text-sm text-muted-foreground">{t("Journal recorded", "已有退出日志")}</Text></If>
             </Button>}
           </List>
         </If>
@@ -240,27 +251,22 @@ export function TeamHistory(props: {
           <If when={!props.wide()}>
             <Button class="self-start" onPress={() => void select(null)}><Text>{t("Back to replay tasks", "返回回放任务")}</Text></Button>
           </If>
-          <List each={rows() ?? []} keyExtractor={(row) => row.key} class="flex-1 min-h-0"
+          <List each={trace()?.rows ?? []} keyExtractor={(row) => row.key} class="flex-1 min-h-0"
             header={<View class="gap-2 pb-2">
               <Text class="font-semibold">{task().subject}</Text>
-              <If when={journal(task().id)}>{(entry) => <View class="gap-1">
-                <Text class="text-sm font-semibold">{t("Exit journal", "退出日志")}</Text>
-                <Text>{entry().summary}</Text>
-                <Each of={[[t("Decisions", "决策"), entry().decisions], [t("Artifacts", "产物"), entry().artifacts_ref],
-                  [t("Next steps", "后续步骤"), entry().next_steps]] as const} key={([label]) => label}>{(section) =>
-                  <If when={section()[1]?.length}><Text class="text-sm text-muted-foreground">{section()[0]} · {section()[1]?.join(" · ")}</Text></If>
-                }</Each>
-              </View>}</If>
+              <Text testID="replay-task-status" class="text-sm text-muted-foreground">{replayTaskStatus(task())}</Text>
+              <If when={trace()?.journal}>{(entry) => <TeamTaskJournalView journal={entry()} chinese={props.chinese} />}</If>
               <If when={traceError()}>
                 <Text accessibilityLiveRegion="polite">{traceError()}</Text>
                 <Button onPress={() => void select(task())}><Text>{t("Retry task replay", "重试任务回放")}</Text></Button>
               </If>
-              <If when={rows() === null && !traceError()}><Text>{t("Loading task replay…", "正在加载任务回放…")}</Text></If>
-              <If when={rows()?.length === 0}><Text>{t("No recorded activity", "暂无活动记录")}</Text></If>
+              <If when={trace() === null && !traceError()}><Text>{t("Loading task replay…", "正在加载任务回放…")}</Text></If>
+              <If when={trace()?.rows.length === 0}><Text>{t("No recorded activity", "暂无活动记录")}</Text></If>
             </View>}>
             {(row) => <View class="gap-1 border-b border-border p-2">
-              <Text class="text-muted-foreground">{row().time ? `${row().label} · ${new Date(row().time).toLocaleString()}` : row().label}</Text>
-              <Text>{row().detail}</Text>
+              <Text class="text-muted-foreground">{[row().label, formatTeamTaskTimestamp(row().time, props.chinese())].filter(Boolean).join(" · ")}</Text>
+              <If when={row().metadata}><Text class="text-sm text-muted-foreground">{row().metadata}</Text></If>
+              <If when={row().detail}><Text>{row().detail}</Text></If>
             </View>}
           </List>
         </View>}</If>

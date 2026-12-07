@@ -3,10 +3,12 @@
 use crate::config::Config;
 use crate::error::AlephError;
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::handlers::{dreaming, graph, memory_config};
+use crate::gateway::handlers::{dreaming, embedding_providers, graph, memory_config};
 use crate::gateway::protocol::{
-    JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, METHOD_NOT_FOUND, SERVICE_UNAVAILABLE,
+    JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
+    SERVICE_UNAVAILABLE,
 };
+use crate::gateway::security::SharedTokenManager;
 use crate::memory::runtime::MemoryRuntime;
 use crate::sync_primitives::Arc;
 use crate::thinker::memory_context_provider::RuntimeMemoryContext;
@@ -26,7 +28,6 @@ pub async fn handle_memory(
     request: JsonRpcRequest,
     runtime: Arc<MemoryRuntime>,
     app_config: Arc<RwLock<Config>>,
-    event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
     let operation = match runtime.operation() {
         Ok(operation) => operation,
@@ -64,24 +65,6 @@ pub async fn handle_memory(
                         "Compression not available: missing AI or embedding provider",
                     ),
                 },
-                "memory.reembed" => match services.embedding.get_active_provider().await {
-                    Some(embedder) => {
-                        super::handle_owned_reembed(
-                            request,
-                            admitted.clone(),
-                            services.note_memory_dir.clone(),
-                            embedder,
-                            event_bus,
-                            services.reembed.clone(),
-                        )
-                        .await
-                    }
-                    None => JsonRpcResponse::error(
-                        request.id,
-                        INTERNAL_ERROR,
-                        "Reembed not available: missing embedding provider",
-                    ),
-                },
                 "memory.reembed.cancel" => {
                     super::handle_reembed_cancel(request, services.reembed.clone()).await
                 }
@@ -116,6 +99,96 @@ pub async fn handle_memory(
                 _ => JsonRpcResponse::error(request.id, METHOD_NOT_FOUND, "Unknown Memory method"),
             };
             Ok::<_, AlephError>(response)
+        })
+        .await
+        .unwrap_or_else(|error| JsonRpcResponse::error(id, INTERNAL_ERROR, error.to_string()))
+}
+
+pub async fn handle_embedding_runtime(
+    request: JsonRpcRequest,
+    runtime: Arc<MemoryRuntime>,
+    app_config: Arc<RwLock<Config>>,
+    event_bus: Arc<GatewayEventBus>,
+    vault: Arc<SharedTokenManager>,
+) -> JsonRpcResponse {
+    use embedding_providers::EmbeddingRuntimeState;
+
+    let operation = match runtime.operation() {
+        Ok(operation) => operation,
+        Err(_) => return unavailable(request, &runtime),
+    };
+    let id = request.id.clone();
+    let admitted = operation.clone();
+    operation
+        .run(async move {
+            let services = admitted.services()?;
+            let config = app_config.read().await;
+            let live = services.embedding.active_snapshot().await;
+            let status = embedding_providers::project_runtime_status(
+                &config.memory.embedding,
+                &vault,
+                live.as_ref().and_then(|active| active.config.as_deref()),
+                live.as_ref().map(|active| active.embedder.provider_id()),
+            );
+            if request.method == "embedding_providers.runtimeStatus" {
+                return Ok(JsonRpcResponse::success(request.id, json!(status)));
+            }
+
+            let params: super::ReembedParams = match request.params.as_ref() {
+                None | Some(serde_json::Value::Null) => Default::default(),
+                Some(value) => match serde_json::from_value(value.clone()) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        return Ok(JsonRpcResponse::error(
+                            request.id,
+                            INVALID_PARAMS,
+                            format!("Invalid re-embedding parameters: {error}"),
+                        ));
+                    }
+                },
+            };
+            let reason = match status.state {
+                EmbeddingRuntimeState::Ready
+                    if params
+                        .expected_provider_id
+                        .as_ref()
+                        .is_some_and(|expected| {
+                            status.live_provider_id.as_ref() != Some(expected)
+                        }) =>
+                {
+                    Some("embedding_target_changed")
+                }
+                EmbeddingRuntimeState::Ready => None,
+                EmbeddingRuntimeState::RestartRequired => Some("embedding_restart_required"),
+                EmbeddingRuntimeState::Unavailable => Some("embedding_unavailable"),
+            };
+            if let Some(reason) = reason {
+                return Ok(JsonRpcResponse::error_with_data(
+                    request.id,
+                    SERVICE_UNAVAILABLE,
+                    reason,
+                    json!(status),
+                ));
+            }
+
+            let Some(live) = live else {
+                return Ok(JsonRpcResponse::error(
+                    request.id,
+                    SERVICE_UNAVAILABLE,
+                    "embedding_unavailable",
+                ));
+            };
+            let response = super::handle_owned_reembed(
+                request.id,
+                params,
+                admitted,
+                services.note_memory_dir.clone(),
+                live.embedder,
+                event_bus,
+                services.reembed.clone(),
+            );
+            drop(config);
+            Ok(response)
         })
         .await
         .unwrap_or_else(|error| JsonRpcResponse::error(id, INTERNAL_ERROR, error.to_string()))

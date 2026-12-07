@@ -1,7 +1,8 @@
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, type InputProps } from "nsh/base";
 import { ListFilter } from "./ListFilter";
-import { PANEL_CONTENT, PANEL_CONTROL, PANEL_FIELD, PANEL_HEADING, PANEL_NAVIGATION } from "./panelLook";
+import { PaneFrame } from "./PanelChrome";
+import { PANEL_CONTROL, PANEL_FIELD, PANEL_HEADING } from "./panelLook";
 import { SettingsButton, SettingsInput } from "./SettingsControls";
 
 export const modelSettingsInput = `${PANEL_FIELD} disabled:opacity-40`;
@@ -33,6 +34,7 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   backLabel?: () => string;
   backDisabled?: () => boolean;
   list: () => JSX.Element;
+  detailHeader?: () => JSX.Element;
   detail: () => JSX.Element;
 }) {
   const localized = (label: Localized) => label[props.chinese() ? 1 : 0];
@@ -40,9 +42,12 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   let listOffset = 0;
   const [title, description] = headings[props.page];
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
+  const back = () => <If when={!props.wide()}>
+    <SettingsButton class="self-start" label={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack} />
+  </If>;
   return <View class={props.wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}>
     <If when={props.wide() || !props.detailOpen()}>
-      {() => <View class={`min-h-0 min-w-0 ${props.wide() ? PANEL_NAVIGATION : "bg-sidebar"}`} style={paneStyle(5)}>
+      {() => <PaneFrame role="navigation" class={props.wide() ? "min-w-0" : "min-w-0 border-r-0"} style={paneStyle(5)}>
         <View class="gap-1 border-b border-sidebar-border px-6 pb-4 pt-6">
           <Text class={PANEL_HEADING}>{localized(title)}</Text>
           <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
@@ -51,19 +56,16 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
           onScroll={props.page === "search" ? ({ offset }) => { listOffset = offset.y; } : undefined}>
           <View class="gap-4 p-6">{props.list()}</View>
         </Scroll>
-      </View>}
+      </PaneFrame>}
     </If>
     <If when={props.wide() || props.detailOpen()}>
-      {() => <Scroll class={`min-h-0 ${PANEL_CONTENT}`} style={paneStyle(7)} scrollbar>
-        <View class="gap-4 p-6">
-          <If when={!props.wide()}>
-            <Button class={`${modelSettingsButton} self-start`} accessibilityLabel={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack}>
-              <Text>{backLabel()}</Text>
-            </Button>
-          </If>
-          {props.detail()}
-        </View>
-      </Scroll>}
+      {() => <PaneFrame role="detail" detailEdge="none" style={paneStyle(7)}>
+        <If when={props.detailHeader && !props.wide()}><View class="px-6 pt-4">{back()}</View></If>
+        {props.detailHeader?.()}
+        <Scroll class="min-h-0 flex-1" scrollbar>
+          <View class="gap-4 p-6">{!props.detailHeader && back()}{props.detail()}</View>
+        </Scroll>
+      </PaneFrame>}
     </If>
   </View>;
 }
@@ -97,9 +99,9 @@ export function ProviderDirectoryRow(props: {
       <View class="min-w-0 flex-1 gap-1">
         <View class="flex-row flex-wrap items-center gap-1.5">
           <Text class="min-w-0 truncate text-sm font-medium text-foreground">{props.title}</Text>
-          <If when={props.defaultBadge}><ProviderStatusBadge label={props.defaultBadge!} tone="primary" /></If>
-          <If when={props.verifiedBadge}><ProviderStatusBadge label={props.verifiedBadge!} tone="success" /></If>
-          <If when={props.badge}><ProviderStatusBadge label={props.badge!} tone="neutral" /></If>
+          <ProviderStatusBadge label={props.defaultBadge} tone="primary" />
+          <ProviderStatusBadge label={props.verifiedBadge} tone="success" />
+          <ProviderStatusBadge label={props.badge} tone="neutral" />
         </View>
         <If when={props.subtitle}><Text class="truncate text-xs text-muted-foreground">{props.subtitle}</Text></If>
       </View>
@@ -108,22 +110,34 @@ export function ProviderDirectoryRow(props: {
   </Button>;
 }
 
-function ProviderStatusBadge(props: { label: string; tone: "primary" | "success" | "neutral" }) {
-  const colors = () => ({ primary: "bg-primary/10 text-primary", success: "bg-emerald-500/15 text-foreground",
-    neutral: "bg-secondary text-secondary-foreground" })[props.tone];
-  return <Text class={`shrink-0 rounded-full px-2 py-0.5 text-xs ${colors()}`}>{props.label}</Text>;
+const providerBadgeColors = {
+  primary: "bg-primary/10 text-primary",
+  success: "bg-emerald-500/15 text-foreground",
+  neutral: "bg-secondary text-secondary-foreground",
+};
+
+export function ProviderStatusBadge(props: { label?: string; tone: keyof typeof providerBadgeColors }) {
+  return <If when={props.label}>
+    <Text class={`shrink-0 rounded-full px-2 py-0.5 text-xs ${providerBadgeColors[props.tone]}`}>{props.label}</Text>
+  </If>;
 }
 
-export function ModelSettingsField(props: Pick<InputProps, "value" | "placeholder" | "disabled" | "masked" | "onChange" | "onSubmit"> & {
+export function ModelSettingsField(props: Pick<InputProps, "value" | "placeholder" | "disabled" | "masked" | "keyboardType" | "onChange" | "onSubmit"> & {
   title: string;
   accessibilityLabel?: string;
+  hint?: string;
+  headerAction?: () => JSX.Element;
   children?: JSX.Element;
 }) {
   return <View class="min-w-0 gap-1">
-    <Text class="text-sm font-medium text-foreground">{props.title}</Text>
+    {props.headerAction ? <View class="flex-row flex-wrap items-center justify-between gap-1">
+      <Text class="text-sm font-medium text-foreground">{props.title}</Text>
+      {props.headerAction()}
+    </View> : <Text class="text-sm font-medium text-foreground">{props.title}</Text>}
     <SettingsInput accessibilityLabel={props.accessibilityLabel ?? props.title} value={props.value}
-      placeholder={props.placeholder} disabled={props.disabled} masked={props.masked}
+      placeholder={props.placeholder} disabled={props.disabled} masked={props.masked} keyboardType={props.keyboardType}
       onChange={props.onChange} onSubmit={props.onSubmit} />
+    <If when={props.hint}><Text class="text-xs text-muted-foreground">{props.hint}</Text></If>
     {props.children}
   </View>;
 }

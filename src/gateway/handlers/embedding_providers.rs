@@ -9,21 +9,22 @@
 //! | embedding_providers.add | Add a new provider config |
 //! | embedding_providers.update | Update an existing provider |
 //! | embedding_providers.remove | Remove a provider by id |
-//! | embedding_providers.setActive | Set the active provider |
+//! | embedding_providers.setActive | Save the default provider |
+//! | embedding_providers.runtimeStatus | Read the saved and live provider state |
 //! | embedding_providers.test | Test provider connectivity |
 //! | embedding_providers.probe | Probe for available embedding models |
 //! | embedding_providers.presets | Return preset configurations |
 
-use crate::config::types::memory::{EmbeddingPreset, EmbeddingProviderConfig};
+use crate::config::types::memory::{EmbeddingPreset, EmbeddingProviderConfig, EmbeddingSettings};
 use crate::config::Config;
 use crate::gateway::event_bus::{GatewayEventBus, TopicEvent};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
 use crate::memory::embedding_provider::RemoteEmbeddingProvider;
 use crate::sync_primitives::Arc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
-use tracing::{error, warn};
+use tracing::warn;
 
 /// Topic every embedding-provider config change is published on (a
 /// [`TopicEvent`]; `data` = `{action, provider_id}`). Operator-only on the
@@ -68,8 +69,116 @@ fn resolve_api_key(id: &str, vault: &SharedTokenManager) -> Option<String> {
     super::resolve_vault_secret(&vault_key(id), vault)
 }
 
+/// Read the effective key, preferring the vault over an unmigrated legacy value.
+fn effective_api_key(
+    provider: &EmbeddingProviderConfig,
+    vault: &SharedTokenManager,
+) -> Option<String> {
+    resolve_api_key(&provider.id, vault).or_else(|| provider.api_key.clone())
+}
+
+fn same_embedding_inputs(
+    desired: &EmbeddingProviderConfig,
+    desired_key: Option<&str>,
+    live: &EmbeddingProviderConfig,
+) -> bool {
+    desired.id == live.id
+        && desired.preset.sends_dimensions_param() == live.preset.sends_dimensions_param()
+        && desired.api_base == live.api_base
+        && desired.default_model() == live.default_model()
+        && desired.dimensions == live.dimensions
+        && desired.batch_size == live.batch_size
+        && desired.timeout_ms == live.timeout_ms
+        && desired.max_input_chars == live.max_input_chars
+        && desired_key.unwrap_or_default() == live.api_key.as_deref().unwrap_or_default()
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EmbeddingRuntimeState {
+    Ready,
+    RestartRequired,
+    Unavailable,
+}
+
+#[derive(Serialize)]
+pub(crate) struct EmbeddingRuntimeStatus {
+    saved_selector: String,
+    desired_provider_id: Option<String>,
+    pub(crate) live_provider_id: Option<String>,
+    pub(crate) state: EmbeddingRuntimeState,
+}
+
+pub(crate) fn project_runtime_status(
+    settings: &EmbeddingSettings,
+    vault: &SharedTokenManager,
+    live_config: Option<&EmbeddingProviderConfig>,
+    live_provider_id: Option<&str>,
+) -> EmbeddingRuntimeStatus {
+    let desired = crate::memory::embedding_resolver::resolve(settings).effective;
+    let state = match (desired, live_config, live_provider_id) {
+        (None, _, None) => EmbeddingRuntimeState::Unavailable,
+        (Some(desired), Some(live), Some(live_id)) if desired.id == live_id => {
+            match vault.get_secret(&vault_key(&desired.id)) {
+                Ok(secret) => {
+                    let key = secret
+                        .as_ref()
+                        .map(|secret| secret.expose())
+                        .or(desired.api_key.as_deref());
+                    if same_embedding_inputs(desired, key, live) {
+                        EmbeddingRuntimeState::Ready
+                    } else {
+                        EmbeddingRuntimeState::RestartRequired
+                    }
+                }
+                Err(error) => {
+                    warn!(provider_id = %desired.id, %error, "Embedding runtime status could not read the vault");
+                    EmbeddingRuntimeState::Unavailable
+                }
+            }
+        }
+        _ => EmbeddingRuntimeState::RestartRequired,
+    };
+    EmbeddingRuntimeStatus {
+        saved_selector: settings.active_provider_id.clone(),
+        desired_provider_id: desired.map(|provider| provider.id.clone()),
+        live_provider_id: live_provider_id.map(str::to_owned),
+        state,
+    }
+}
+
 fn save_config(cfg: &Config) -> Result<(), String> {
     cfg.save_incremental(&["memory"]).map_err(|e| e.to_string())
+}
+
+fn commit_embedding_config(
+    current: &mut Config,
+    candidate: Config,
+    provider_id: &str,
+    new_key: Option<&str>,
+    vault: &SharedTokenManager,
+    save: impl FnOnce(&Config) -> Result<(), String>,
+) -> Result<(), String> {
+    let credential = if let Some(new_key) = new_key {
+        Some(
+            vault
+                .store_secret_batch_with_receipt(&[(vault_key(provider_id), new_key.to_owned())])
+                .map_err(|error| format!("Failed to store API key: {error}"))?,
+        )
+    } else {
+        None
+    };
+    if let Err(error) = save(&candidate) {
+        let message = format!("Failed to save config: {error}");
+        if let Some(credential) = credential {
+            vault
+                .rollback_secret_batch(credential)
+                .map_err(|error| format!("{message}. Failed to restore API key: {error}"))?;
+        }
+        return Err(message);
+    }
+    *current = candidate;
+    Ok(())
 }
 
 /// Serialize a provider config to JSON and inject `is_active` based on the active provider id.
@@ -172,6 +281,7 @@ pub async fn handle_add(
     };
 
     let mut provider_config = params.config;
+    provider_config.verified = false;
     apply_embedding_preset_defaults(&mut provider_config);
 
     // Take the API key but don't persist it until we've confirmed this is a NEW
@@ -197,41 +307,22 @@ pub async fn handle_add(
             );
         }
 
-        // id confirmed new — now persist the API key to the vault.
-        if let Some(ref api_key) = api_key {
-            if let Err(e) = vault.store_secret(&vault_key(&provider_config.id), api_key) {
-                error!(error = %e, "Failed to store embedding API key in vault");
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!("Failed to store API key: {e}"),
-                );
-            }
+        let mut candidate = cfg.clone();
+        candidate
+            .memory
+            .embedding
+            .providers
+            .push(provider_config.clone());
+        if let Err(error) = commit_embedding_config(
+            &mut cfg,
+            candidate,
+            &provider_config.id,
+            api_key.as_deref(),
+            &vault,
+            save_config,
+        ) {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
         }
-
-        // Add provider
-        cfg.memory.embedding.providers.push(provider_config.clone());
-
-        tracing::info!(
-            provider_id = %provider_config.id,
-            total_providers = cfg.memory.embedding.providers.len(),
-            "Embedding provider added to in-memory config, saving to disk..."
-        );
-
-        // Save to file
-        if let Err(e) = save_config(&cfg) {
-            error!(error = %e, provider_id = %provider_config.id, "Failed to save embedding provider config");
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
-        }
-
-        tracing::info!(
-            provider_id = %provider_config.id,
-            "Embedding provider saved to config.toml successfully"
-        );
     }
 
     // Broadcast event
@@ -279,53 +370,34 @@ pub async fn handle_update(
     {
         let mut cfg = config.write().await;
 
-        // Find and update the provider — config change resets verified
-        let provider = cfg
+        let mut candidate = cfg.clone();
+        let Some(provider) = candidate
             .memory
             .embedding
             .providers
             .iter_mut()
-            .find(|p| p.id == params.id);
-
-        match provider {
-            Some(existing) => {
-                // Persist the new API key (if provided) only after confirming the
-                // provider exists — writing to the vault before this check would
-                // leave an orphaned secret for a non-existent id.
-                if let Some(api_key) = params.config.api_key.as_ref().filter(|k| !k.is_empty()) {
-                    if let Err(e) = vault.store_secret(&vault_key(&params.id), api_key) {
-                        error!(error = %e, "Failed to store embedding API key in vault");
-                        return JsonRpcResponse::error(
-                            request.id,
-                            INTERNAL_ERROR,
-                            format!("Failed to store API key: {e}"),
-                        );
-                    }
-                }
-
-                let mut new_config = params.config;
-                new_config.verified = false;
-                new_config.api_key = None; // Never persist to config
-                apply_embedding_preset_defaults(&mut new_config);
-
-                *existing = new_config;
-            }
-            None => {
-                return JsonRpcResponse::error(
-                    request.id,
-                    INVALID_PARAMS,
-                    format!("Embedding provider '{}' not found", params.id),
-                );
-            }
-        }
-
-        // Save to file (redact vault-backed api_keys)
-        if let Err(e) = save_config(&cfg) {
+            .find(|p| p.id == params.id)
+        else {
             return JsonRpcResponse::error(
                 request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
+                INVALID_PARAMS,
+                format!("Embedding provider '{}' not found", params.id),
             );
+        };
+        let mut updated = params.config;
+        let api_key = updated.api_key.take().filter(|key| !key.is_empty());
+        updated.verified = false;
+        apply_embedding_preset_defaults(&mut updated);
+        *provider = updated;
+        if let Err(error) = commit_embedding_config(
+            &mut cfg,
+            candidate,
+            &params.id,
+            api_key.as_deref(),
+            &vault,
+            save_config,
+        ) {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
         }
     }
 
@@ -469,6 +541,16 @@ pub async fn handle_set_active(
             .find(|p| p.id == params.id)
         {
             Some(provider) => {
+                if !provider.enabled {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        format!(
+                            "Provider '{}' must be enabled before being set as default",
+                            params.id
+                        ),
+                    );
+                }
                 if !provider.verified {
                     return JsonRpcResponse::error(
                         request.id,
@@ -489,16 +571,16 @@ pub async fn handle_set_active(
             }
         }
 
-        cfg.memory.embedding.active_provider_id = params.id.clone();
-
-        // Save to file
-        if let Err(e) = cfg.save_incremental(&["memory"]) {
+        let mut candidate = cfg.clone();
+        candidate.memory.embedding.active_provider_id = params.id.clone();
+        if let Err(error) = save_config(&candidate) {
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
+                format!("Failed to save config: {error}"),
             );
         }
+        *cfg = candidate;
     }
 
     // Broadcast event
@@ -536,7 +618,7 @@ pub async fn handle_test(
         Err(e) => return e,
     };
 
-    // Resolve the provider config to test
+    let verify_saved = params.config.is_none();
     let provider_config = if let Some(mut cfg) = params.config {
         // If inline config has no api_key, try resolving from vault
         if cfg.api_key.is_none() || cfg.api_key.as_deref() == Some("") {
@@ -548,7 +630,7 @@ pub async fn handle_test(
         match cfg.memory.embedding.providers.iter().find(|p| p.id == id) {
             Some(p) => {
                 let mut clone = p.clone();
-                clone.api_key = resolve_api_key(&id, &vault);
+                clone.api_key = effective_api_key(p, &vault);
                 clone
             }
             None => {
@@ -583,24 +665,31 @@ pub async fn handle_test(
 
     match provider.test_connection().await {
         Ok(()) => {
-            // Persist verified=true only if the stored config still matches
-            // the config that was actually tested (same endpoint, model, and
-            // credentials).  An inline draft that differs from the persisted
-            // record must not mark the persisted record as verified.
-            {
+            if verify_saved {
                 let mut cfg = config.write().await;
-                if let Some(p) = cfg.memory.embedding.providers.iter_mut().find(|p| {
-                    p.id == provider_config.id
-                        && p.api_base == provider_config.api_base
+                let mut candidate = cfg.clone();
+                if let Some(p) = candidate.memory.embedding.providers.iter_mut().find(|p| {
+                    !p.verified
+                        && p.enabled == provider_config.enabled
                         && p.models == provider_config.models
-                        && p.dimensions == provider_config.dimensions
                         && p.preset == provider_config.preset
-                        && resolve_api_key(&p.id, &vault) == provider_config.api_key
+                        && same_embedding_inputs(
+                            p,
+                            effective_api_key(p, &vault).as_deref(),
+                            &provider_config,
+                        )
                 }) {
                     p.verified = true;
-                    if let Err(e) = cfg.save_incremental(&["memory"]) {
-                        tracing::error!(error = %e, "Failed to save config after embedding test");
+                    if let Err(error) = save_config(&candidate) {
+                        return JsonRpcResponse::error(
+                            request.id,
+                            INTERNAL_ERROR,
+                            format!(
+                                "Connection succeeded but verification could not be saved: {error}"
+                            ),
+                        );
                     }
+                    *cfg = candidate;
                 }
             }
 
@@ -706,6 +795,134 @@ mod tests {
             .push(EmbeddingProviderConfig::siliconflow());
         cfg.memory.embedding.active_provider_id = "siliconflow".to_string();
         cfg
+    }
+
+    #[test]
+    fn runtime_status_tracks_resolved_provider_and_effective_changes() {
+        let (_scratch, vault) = test_vault();
+        vault.generate_token().unwrap();
+        let mut settings = config_with_siliconflow().memory.embedding;
+        settings.active_provider_id = "auto".into();
+        let stored = settings.providers.last_mut().unwrap();
+        stored.verified = true;
+        vault
+            .store_secret("embed:siliconflow", "runtime-key")
+            .unwrap();
+        let mut live = stored.clone();
+        live.api_key = Some("runtime-key".into());
+        stored.name = "Display name only".into();
+
+        let ready = serde_json::to_value(project_runtime_status(
+            &settings,
+            &vault,
+            Some(&live),
+            Some(&live.id),
+        ))
+        .unwrap();
+        assert_eq!(
+            ready,
+            serde_json::json!({
+                "saved_selector": "auto",
+                "desired_provider_id": "siliconflow",
+                "live_provider_id": "siliconflow",
+                "state": "ready",
+            })
+        );
+
+        type Change = fn(&mut EmbeddingProviderConfig);
+        let changes: [(&str, Change); 6] = [
+            ("model", |p| p.models = vec!["different-model".into()]),
+            ("dimensions", |p| p.dimensions += 1),
+            ("endpoint", |p| {
+                p.api_base = "https://other.example/v1".into()
+            }),
+            ("timeout", |p| p.timeout_ms += 1),
+            ("max input", |p| p.max_input_chars += 1),
+            ("disabled", |p| p.enabled = false),
+        ];
+        for (field, change) in changes {
+            let mut edited = settings.clone();
+            change(edited.providers.last_mut().unwrap());
+            let status = project_runtime_status(&edited, &vault, Some(&live), Some(&live.id));
+            assert_eq!(
+                status.state,
+                EmbeddingRuntimeState::RestartRequired,
+                "{field}"
+            );
+        }
+
+        vault
+            .store_secret("embed:siliconflow", "replacement")
+            .unwrap();
+        let changed_key = project_runtime_status(&settings, &vault, Some(&live), Some(&live.id));
+        assert_eq!(changed_key.state, EmbeddingRuntimeState::RestartRequired);
+
+        settings.providers.clear();
+        let removed = project_runtime_status(&settings, &vault, Some(&live), Some(&live.id));
+        assert_eq!(removed.state, EmbeddingRuntimeState::RestartRequired);
+        let unavailable = project_runtime_status(&settings, &vault, None, None);
+        assert_eq!(unavailable.state, EmbeddingRuntimeState::Unavailable);
+    }
+
+    #[test]
+    fn embedding_config_write_failure_restores_the_previous_vault_entry() {
+        let (_scratch, vault) = test_vault();
+        vault.generate_token().unwrap();
+        vault.store_secret("embed:siliconflow", "old-key").unwrap();
+        let mut config = config_with_siliconflow();
+        let mut candidate = config.clone();
+        candidate.memory.embedding.providers.clear();
+        let result = commit_embedding_config(
+            &mut config,
+            candidate.clone(),
+            "siliconflow",
+            Some("new-key"),
+            &vault,
+            |_| Err("fixture write error".into()),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "Failed to save config: fixture write error"
+        );
+        assert_eq!(
+            resolve_api_key("siliconflow", &vault).as_deref(),
+            Some("old-key")
+        );
+        assert_eq!(config.memory.embedding.providers.len(), 1);
+        assert!(commit_embedding_config(
+            &mut config,
+            candidate,
+            "new-provider",
+            Some("new-key"),
+            &vault,
+            |_| Err("fixture write error".into()),
+        )
+        .is_err());
+        assert!(resolve_api_key("new-provider", &vault).is_none());
+    }
+
+    #[tokio::test]
+    async fn set_active_rejects_a_verified_but_disabled_provider() {
+        let mut config = config_with_siliconflow();
+        config.memory.embedding.active_provider_id = "auto".into();
+        let mut disabled = EmbeddingProviderConfig::siliconflow();
+        disabled.id = "disabled".into();
+        disabled.verified = true;
+        disabled.enabled = false;
+        config.memory.embedding.providers.push(disabled);
+        let config = Arc::new(RwLock::new(config));
+        let request = JsonRpcRequest::with_id(
+            "embedding_providers.setActive",
+            Some(serde_json::json!({ "id": "disabled" })),
+            serde_json::json!(1),
+        );
+        let response =
+            handle_set_active(request, config.clone(), Arc::new(GatewayEventBus::new())).await;
+        assert_eq!(response.error.unwrap().code, INVALID_PARAMS);
+        assert_eq!(
+            config.read().await.memory.embedding.active_provider_id,
+            "auto"
+        );
     }
 
     #[tokio::test]

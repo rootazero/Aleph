@@ -11,7 +11,7 @@ import { BrowserWorkspace, type BrowserWorkspaceTab } from "../modules/chat/Brow
 import { createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import { WorkspaceTray } from "../modules/chat/WorkspaceTray";
 import { PANEL_CONTROL, PanelOverlaySurface, PanelTabs } from "./panelLook";
-import { WorkspacePane } from "./WorkspacePane";
+import { WorkspacePane, WorkspaceToggle } from "./WorkspacePane";
 import type { PanelSdk } from "./sdk";
 import type { PanelTab } from "./view";
 
@@ -227,15 +227,12 @@ export function PanelRightWorkspace(props: {
   return (
     <WorkspacePane open={open()} preferredWidth={props.width()} onCommitWidth={props.changeWidth}
       title={slotLabel(selected())} closeLabel={props.chinese() ? "关闭工作区" : "Close workspace"}
-      closeText={props.chinese() ? "关闭" : "Close"} chinese={props.chinese()} close={close}
+      chinese={props.chinese()} close={close}
       main={<View class="min-h-0 min-w-0 flex-1">
-        <If when={!open()}>
-          <View class="shrink-0 flex-row items-center border-b border-border px-3 py-1.5">
-            <Button ref={(node) => { openButton = node; }} class={PANEL_CONTROL} onPress={() => openOverride.set(true)}>
-              <Text>{props.chinese() ? "打开工作区" : "Open workspace"}</Text>
-            </Button>
-          </View>
-        </If>
+        <View class="shrink-0 flex-row items-center border-b border-border px-3 py-1.5">
+          <WorkspaceToggle buttonRef={(node) => { openButton = node; }} open={open()} chinese={props.chinese()}
+            onPress={() => { if (open()) close(); else openOverride.set(true); }} />
+        </View>
         {props.children}
       </View>}>
       {compact() ? <PanelOverlaySurface class="min-h-0 min-w-0 flex-1">{activePane()}</PanelOverlaySurface> : activePane()}

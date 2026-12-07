@@ -30,6 +30,9 @@ export function Teams(props: {
   chinese: () => boolean;
   scopedTeam?: TeamSummary;
   setSidebarContent?: SetWorkbenchSidebarContent;
+  visible?: boolean;
+  onTasks?: (tasks: TeamTask[] | null) => void;
+  taskRequest?: { id: string } | null;
 }) {
   const sdk = props.sdk;
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
@@ -180,7 +183,7 @@ export function Teams(props: {
 
   async function loadBoard() {
     const team = selected();
-    if (!team || !active() || page() !== "kanban") return;
+    if (!team || !active() || (page() !== "kanban" && !props.onTasks)) return;
     clearTimeout(checking);
     if (reading) {
       pendingRead = true;
@@ -236,7 +239,7 @@ export function Teams(props: {
       if (pendingRead) {
         pendingRead = false;
         void loadBoard();
-      } else if (current() && page() === "kanban") {
+      } else if (current() && page() === "kanban" && props.visible !== false) {
         checking = setTimeout(() => void loadBoard(), BOARD_CHECK_MS);
       }
     }
@@ -328,6 +331,25 @@ export function Teams(props: {
   });
   if (props.scopedTeam) open(props.scopedTeam);
   else void loadTeams();
+  if (props.scopedTeam) {
+    effect(() => { props.onTasks?.(compactTasks()); });
+    let handledTask: { id: string } | null = null;
+    effect(() => {
+      const request = props.taskRequest;
+      if (request && request !== handledTask && compactTasks()?.some((task) => task.id === request.id)) {
+        handledTask = request;
+        showPage("kanban");
+        activeTaskId.set(request.id);
+      }
+    });
+    let wasVisible = props.visible !== false;
+    effect(() => {
+      const visible = props.visible !== false;
+      if (visible && !wasVisible) void loadBoard();
+      if (!visible) clearTimeout(checking);
+      wasVisible = visible;
+    });
+  }
 
   const taskConfirmation = () => taskWrite()?.phase === "confirm" ? taskWrite() : null;
   const taskFailure = () => taskWrite()?.phase === "failed" ? taskWrite() : null;
@@ -349,7 +371,7 @@ export function Teams(props: {
     return () => publish(null);
   });
 
-  return <View class={!sidebar() && wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
+  return <If when={props.visible !== false}><View class={!sidebar() && wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
     testID="teams-workspace" onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <If when={!sidebar() && (wide() || navigationOpen())}>{navigation()}</If>
     <If when={!sidebar() && !wide() && navigationOpen()}>
@@ -472,5 +494,5 @@ export function Teams(props: {
         </View>
       </View>
     </Dialog>}</If>
-  </View>;
+  </View></If>;
 }

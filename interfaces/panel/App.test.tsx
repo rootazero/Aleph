@@ -2727,11 +2727,11 @@ test("rerank settings distinguishes a draft probe from verification and reads th
       has_api_key: ((raw as { provider?: string } | null)?.provider ?? saved.provider) === "vllm" }),
     "rerank_config.test": (raw) => {
       if ((raw as typeof saved).timeout_ms === saved.timeout_ms) saved = { ...saved, verified: true };
-      return { success: true };
+      return { success: true, results_count: 3, top_score: 0.875 };
     },
     "rerank_config.update": (raw) => {
       saved = { ...(raw as typeof saved), verified: false };
-      return { success: true };
+      return { success: true, reload_impact: { kind: "restart" } };
     },
   }) } });
   await app.press("label:Settings");
@@ -2743,23 +2743,74 @@ test("rerank settings distinguishes a draft probe from verification and reads th
   await app.waitFor("Unverified");
   await app.press("Test reranking connection");
   await app.waitFor("Reranking connection test succeeded. Save and retest to verify the stored configuration.");
+  await app.waitFor("Results: 3 · Top score: 0.875");
   expect(saved.timeout_ms).toBe(5000);
   expect(rpcCalls(app, "rerank_config.update")).toBe(0);
   await app.press("Save reranking settings");
   await app.waitFor("Reranking settings saved.");
+  await app.waitFor("Restart aleph-server to apply changes to memory retrieval.");
   expect(rpcParams(app, "rerank_config.update")).toEqual([{
     provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
-    timeout_ms: 7000, rerank_weight: 0.6, enabled: true,
+    timeout_ms: 7000, rerank_weight: 0.6, enabled: true, custom_name: null,
   }]);
   await app.press("Test reranking connection");
   await app.waitFor("Reranking connection verified.");
   await app.type("label:Reranking API key", "unsaved-draft-key");
+  await app.press("label:Show key");
+  await app.press("label:Hide key");
   await app.press("Cohere");
   await app.press("Discard changes");
   await app.waitFor("Unverified");
   expect(rpcParams(app, "rerank_config.get").at(-1)).toEqual({ provider: "cohere" });
   expect(app.value("label:Reranking API key")).toBe("");
-  expect(app.shows("API key stored in Gateway")).toBe(false);
+  expect(app.shows("API key stored in Gateway. Leave blank to keep it.")).toBe(false);
+});
+
+test("rerank restores compact custom creation, cancel and a persistent named entry", async () => {
+  let saved = { provider: "vllm", api_base: "https://old.test/v1", models: ["preexisting"],
+    timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true, custom_name: null as string | null };
+  const app = await openPanel({ width: 1320, host: { handlers: gateway({
+    "rerank_config.get": () => ({ ...saved, has_api_key: false }),
+    "rerank_config.update": raw => {
+      saved = { ...(raw as typeof saved), verified: false };
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Reranking");
+  await app.setViewport(620, 844);
+  await app.press("label:Add Custom Provider");
+  await app.waitFor("PROVIDER INFORMATION");
+  await app.waitFor("PARAMETERS");
+  expect(app.value("label:Reranking endpoint")).toBe("");
+  await app.type("label:Provider name", "Office ranker");
+  await app.press("label:Cancel");
+  await app.press("label:Keep editing");
+  expect(app.value("label:Provider name")).toBe("Office ranker");
+  await app.press("label:Cancel");
+  await app.press("label:Discard changes");
+  await app.press("label:Add Custom Provider");
+  expect(app.value("label:Provider name")).toBe("");
+  await app.type("label:Reranking models", "first, second");
+  await app.press("label:Add Provider");
+  await app.waitFor("API Base URL is required for custom providers.");
+  expect(rpcCalls(app, "rerank_config.update")).toBe(0);
+  await app.type("label:Provider name", "Office ranker");
+  await app.type("label:Reranking endpoint", "http://localhost:8000/v1");
+  await app.press("label:Add Provider");
+  await app.waitFor("Reranking settings saved.");
+  expect(saved.custom_name).toBe("Office ranker");
+  expect(saved.models).toEqual(["first", "second"]);
+  await app.press("label:Back to reranking providers");
+  await app.press("label:Refresh reranking settings");
+  await app.press("label:Office ranker · Active");
+  expect(app.value("label:Provider name")).toBe("Office ranker");
+  await app.press("label:Back to reranking providers");
+  await app.press("label:vLLM");
+  expect(app.value("label:Reranking models")).toBe("BAAI/bge-reranker-v2-m3");
+  await app.press("label:Save reranking settings");
+  await app.waitFor("Reranking settings saved.");
+  expect(saved.custom_name).toBe(null);
 });
 
 test("settings embedding distinguishes a started job from completion", async () => {
@@ -2779,13 +2830,14 @@ test("settings embedding distinguishes a started job from completion", async () 
     },
     "embedding_providers.remove": (params) => { providers = providers.filter((row) => row.id !== (params as { id: string }).id); return { success: true }; },
     "embedding_providers.test": () => ({ success: true, message: "Connection successful" }),
+    "embedding_providers.runtimeStatus": () => ({ saved_selector: "fixture", desired_provider_id: "fixture", live_provider_id: "fixture", state: "ready" }),
     "memory.reembed": () => { started = true; return { status: "started", task_id: "job-1" }; },
     "memory.reembed.cancel": () => ({ status: "cancelled" }),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.press("label:Fixture · Active");
-  await app.press("Edit embedding provider");
+  await app.press("label:Fixture · Active · Verified");
+  await app.waitFor("label:Embedding provider name");
   await app.clear("label:Embedding provider name");
   await app.type("label:Embedding provider name", "Renamed fixture");
   await app.press("Save embedding provider");
@@ -2797,6 +2849,7 @@ test("settings embedding distinguishes a started job from completion", async () 
   await app.press("Re-embed memories");
   await app.waitFor("Re-embedding started.");
   expect(started).toBe(true);
+  expect(rpcParams(app, "memory.reembed")).toEqual([{ expected_provider_id: "fixture" }]);
   expect(app.shows("Re-embedding completed. 4 memories updated.")).toBe(false);
   await app.press("label:Settings page: Model providers");
   await app.press("label:Settings page: Embedding");
@@ -2825,8 +2878,9 @@ test("settings embedding distinguishes a started job from completion", async () 
 });
 
 
-test("Settings confirms the active embedding provider against the current Core directory", async () => {
+test("settings embedding confirms the saved and live provider separately", async () => {
   let current = "primary";
+  let live = current;
   const provider = (id: string, name: string, verified = true) => ({
     id, name, models: ["fixture-embedding"], dimensions: 4, enabled: true,
     verified, is_active: current === id, has_api_key: id === "secondary",
@@ -2838,24 +2892,94 @@ test("Settings confirms the active embedding provider against the current Core d
       current = (params as { id: string }).id;
       return { success: true };
     },
+    "embedding_providers.runtimeStatus": () => ({ saved_selector: current, desired_provider_id: current,
+      live_provider_id: live, state: current === live ? "ready" : "restart_required" }),
     "memory.reembed": () => new FixtureRefusal("Fixture migration start failed"),
   }) } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Embedding");
-  await app.waitFor("label:Primary embedder · Active");
-  await app.press("Secondary embedder");
-  await app.waitFor("API key configured");
+  await app.waitFor("label:Primary embedder · Active · Verified");
+  await app.press("label:Secondary embedder · Verified");
+  await app.waitFor("An API key is stored. Leave blank to keep it.");
   await app.press("label:Set Secondary embedder as active embedding provider");
   await app.waitFor("Active embedding provider saved.");
   expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
-  await app.press("Primary embedder");
-  await app.waitFor("label:Set Primary embedder as active embedding provider");
+  await app.waitFor("Restart the Gateway to apply the saved embedding settings.");
+  expect(rpcCalls(app, "memory.reembed")).toBe(0);
+  live = current;
+  await app.host.send("aleph.event", { topic: "config.embedding.providers.changed", data: { action: "activated", provider_id: current } });
+  await app.waitFor("Running: Secondary embedder");
   await app.press("Re-embed memories");
   await app.waitFor("Could not start memory re-embedding.");
   await app.press("Retry re-embedding");
   expect(rpcCalls(app, "memory.reembed")).toBe(2);
   expect(rpcCalls(app, "embedding_providers.setActive")).toBe(1);
+});
+
+test("settings embedding merges configured presets and protects a draft", async () => {
+  let verified = false;
+  const preset = { preset: "ollama", id: "ollama", name: "Ollama",
+    api_base: "http://localhost:11434/v1", model: "embed-v1", dimensions: 3 };
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.presets": () => [preset],
+    "embedding_providers.list": () => [{ ...preset, models: [preset.model], enabled: true,
+      verified, is_active: true, has_api_key: true }],
+    "embedding_providers.test": (params) => {
+      if ((params as { id?: string }).id) verified = true;
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Embedding");
+  await app.press("label:Ollama · Active");
+  expect(app.shows("label:Ollama")).toBe(false);
+  await app.waitFor("An API key is stored. Leave blank to keep it.");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("label:Ollama · Active · Verified");
+  await app.type("label:Embedding provider models", ", embed-draft");
+  await app.press("Test embedding provider connection");
+  await app.waitFor("Draft connection test succeeded.");
+  expect(rpcParams(app, "embedding_providers.test")).toEqual([{ id: "ollama" }, { config: {
+    id: "ollama", name: "Ollama", preset: "ollama", api_base: "http://localhost:11434/v1",
+    models: ["embed-v1", "embed-draft"], dimensions: 3, enabled: true,
+  } }]);
+  await app.press("label:Settings page: Model providers");
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  await app.press("label:Settings page: Model providers");
+  await app.press("Discard changes");
+  await app.press("label:Settings page: Embedding");
+  await app.press("label:Ollama · Active · Verified");
+  await app.press("Test embedding provider connection");
+  expect(rpcParams(app, "embedding_providers.test").at(-1)).toEqual({ id: "ollama" });
+});
+
+test("settings embedding keeps an automatically selected draft across resize and Web history", async () => {
+  const provider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+    api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true,
+    verified: true, is_active: true, has_api_key: false };
+  const navigations: unknown[] = [];
+  const app = await openPanel({ platform: "web", width: 1320, height: 844, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [provider] }),
+    "aleph.initialRoute": () => ({ settings: "embedding-providers" }),
+    "aleph.navigate": (route: unknown) => { navigations.push(route); return { result: null }; },
+  } } });
+  const field = "label:Embedding provider models";
+  await app.waitFor(field);
+  await app.type(field, ", draft");
+  await app.setViewport(390, 844);
+  await app.waitFor("Back to embedding providers");
+  expect(app.value(field)).toBe("saved, draft");
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.waitFor("Discard unsaved changes?");
+  await app.press("Keep editing");
+  expect(app.value(field)).toBe("saved, draft");
+  expect(navigations).toEqual([{ settings: "embedding-providers" }]);
+  await app.host.send("aleph.route.changed", { settings: "appearance" });
+  await app.press("Discard changes");
+  await app.waitFor("Appearance");
+  expect(app.shows(field)).toBe(false);
 });
 
 test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
@@ -5021,7 +5145,7 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(rpcCalls(app, "rerank_config.get")).toBe(1);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(0);
   await app.host.send("aleph.route.changed", { settings: "embedding-providers" });
-  await app.waitFor("No configured embedding providers.");
+  await app.waitFor("Add custom embedding provider");
   expect(app.shows("Refresh reranking settings")).toBe(false);
   expect(rpcCalls(app, "embedding_providers.list")).toBe(1);
   await app.host.send("aleph.route.changed", { settings: "all" });
@@ -6072,6 +6196,7 @@ test("Agent directory keeps selection across resize and updates default controls
   await app.waitFor("Release reviewer Updated");
   await app.press("label:Agent teams");
   await app.waitFor("No team memberships");
+  const rosterReadsBeforeResize = rpcCalls(app, "agents.list");
   await app.setViewport(390, 844);
   await app.waitFor("All agents");
   expect(app.shows("label:Agent directory")).toBe(false);
@@ -6082,7 +6207,7 @@ test("Agent directory keeps selection across resize and updates default controls
   await app.waitFor("No team memberships");
   expect(app.accessibility("label:Open agent Release reviewer Updated")?.selected).toBe(true);
   expect(app.count("label:Agent directory")).toBe(1);
-  expect(rpcCalls(app, "agents.list")).toBe(1);
+  expect(rpcCalls(app, "agents.list")).toBe(rosterReadsBeforeResize);
   await app.press("label:Change default agent");
   await app.press("label:Release reviewer Updated");
   await app.waitFor("label:Change default agent");
@@ -7355,10 +7480,39 @@ async function openTeamsPage(app: Awaited<ReturnType<typeof openPanel>>, page: s
   await app.press(`label:${page}`);
 }
 
+test("Teams overview shows member counts and pages through task owners and statuses", async () => {
+  const team = { id: "team-1", name: "Release", status: "active", member_count: 0 };
+  const tasks = Array.from({ length: 26 }, (_, index) => ({
+    id: `task-${index}`, team_id: team.id, subject: `Release task ${index}`,
+    status: index === 25 ? "completed" : "pending", owner: index === 25 ? "reviewer" : null,
+  }));
+  const app = await openPanel({ width: 1100, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [team, { id: "old", name: "Archived", status: "disbanded", member_count: 2 }] }),
+    "teams.get": () => ({ team, members: [] }),
+    "teams.list_tasks": () => ({ tasks }),
+  }) } });
+  await openModuleTab(app, "Teams");
+  await app.waitFor("0 members");
+  await app.waitFor("2 members");
+  await app.waitFor("Disbanded");
+  await app.press("label:Details for Release");
+  await app.waitFor("Release task 0");
+  await app.waitFor("Unassigned");
+  expect(app.texts()).not.toContain("Release task 25");
+  await app.press("Next tasks");
+  await app.waitFor("Release task 25");
+  await app.waitFor("reviewer");
+  await app.waitFor("Completed");
+  await app.press("Previous tasks");
+  await app.waitFor("Release task 0");
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: team.id }]);
+});
+
 test("Teams plan reads past the board limit and shows dependency layers and faults", async () => {
   const tasks = [
-    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review"], created_at: 2, owner: null },
-    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" },
+    { id: "publish", team_id: "team-1", subject: "Publish release", status: "blocked", dependencies: ["review", "fixture-251", "fixture-252"], created_at: 2, owner: null },
+    { id: "review", team_id: "team-1", subject: "Review release", status: "completed", created_at: 1, owner: "reviewer" },
     ...Array.from({ length: 253 }, (_, index) => ({
       id: `fixture-${index}`, team_id: "team-1", subject: `Fixture task ${index}`, status: "completed", dependencies: [], created_at: index + 3,
     })),
@@ -7379,47 +7533,60 @@ test("Teams plan reads past the board limit and shows dependency layers and faul
   await app.waitFor("Load all tasks");
   await openTeamsPage(app, "Plan");
   await app.waitFor("Layer 1");
-  await app.waitFor("Layer 2");
-  await app.waitFor("Review release → Publish release");
+  const dependencyLabel = "Review release → Publish release · Fixture task 251 → Publish release · Fixture task 252 → Publish release";
+  await app.waitFor(dependencyLabel);
   await app.waitFor("Missing task missing → Orphan");
   await app.waitFor("Dependency cycle or blocked by a cycle");
   await app.waitFor("label:Open plan task Cycle");
   expect(rpcParams(app, "teams.list_tasks")).toContainEqual({ team_id: "team-1" });
   await app.press("label:Open plan task Publish release");
+  await app.waitFor("Prerequisites");
+  await app.waitFor("Review release");
+  await app.waitFor("Fixture task 252");
   await app.waitFor("No runs.");
   expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "publish" }]);
   await app.press("Back to plan");
-  await app.waitFor("Review release → Publish release");
+  await app.waitFor("Layer 2");
+  await app.waitFor(dependencyLabel);
 });
 
 test("Teams replay marks journals and refreshes the selected activity only for its team", async () => {
   let summary = "Initial audit";
   let reads = 0;
   const tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
-  const journal = () => ({ task_id: "task-1", agent_id: "main", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 80 });
+  const journal = () => ({ task_id: "task-1", agent_id: "journal-agent", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 0, created_at: 0 });
   const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
     "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
       ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
-    "teams.task.journal.list": () => { reads++; return { journals: [journal()] }; },
+    "teams.task.journal.list": () => { reads++; return { journals: [{ ...journal(), summary: "Stale roster copy" }] }; },
     "teams.task.trace": () => ({
       task: tasks[0], journal: journal(),
       runs: [{ id: "run-1", agent_id: "main", status: "completed", summary: "Run finished", started_at: 3 }],
       comments: [{ id: "comment-1", author: "panel", body: "First comment", created_at: 1 }],
       events: [{ id: "event-1", agent_id: "main", event_type: "task_completed", timestamp: "1970-01-01T00:00:02Z" }],
-      artifacts: [{ id: "artifact-1", agent_id: "main", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
+      artifacts: [{ id: "artifact-1", agent_id: "publisher", artifact_type: "document", title: "release.md", content: "Published artifact", created_at: "1970-01-01T00:00:04Z" }],
     }),
   }) } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
   await openTeamsPage(app, "Replay");
   await app.waitFor("Journal recorded");
+  await app.waitFor("Completed · reviewer");
   expect(rpcParams(app, "teams.task.journal.list")).toEqual([{ team_id: "team-1" }]);
   await app.press("label:Replay task Ship notes");
+  await app.waitFor("Back to replay tasks");
+  await app.waitFor("Completed · reviewer");
   await app.waitFor("Initial audit");
+  await app.waitFor("journal-agent");
+  await app.waitFor("Confidence 0%");
+  await app.waitFor("main · completed");
+  await app.waitFor("publisher · document · release.md");
   await app.waitFor("Published artifact");
   const rows = app.texts();
+  expect(rows.some((row) => row.startsWith("Recorded · "))).toBe(true);
+  expect(rows).not.toContain("Stale roster copy");
   expect(rows.indexOf("First comment") < rows.indexOf("Run finished")).toBe(true);
   expect(rows.indexOf("Run finished") < rows.indexOf("Published artifact")).toBe(true);
   const before = reads;
@@ -7430,6 +7597,38 @@ test("Teams replay marks journals and refreshes the selected activity only for i
   await app.waitFor("Updated audit");
   expect(reads).toBe(before + 1);
   expect(rpcParams(app, "teams.task.trace")).toEqual([{ task_id: "task-1" }, { task_id: "task-1" }]);
+});
+
+test("Teams replay discards a late trace after switching tasks", async () => {
+  let complete!: (value: unknown) => void;
+  const oldReply = new Promise((resolve) => { complete = resolve; });
+  const tasks = [{ id: "old", subject: "Old task", status: "pending" }, { id: "new", subject: "New task", status: "completed" }];
+  const trace = (body: string) => ({ runs: [], comments: [{ id: body, author: "qa", body, created_at: 0 }], events: [], artifacts: [] });
+  const app = await openPanel({ width: 1100, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
+      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.task.journal.list": () => ({ journals: [] }),
+    "teams.task.trace": (params) => (params as { task_id: string }).task_id === "old" ? oldReply : trace("Current trace"),
+  }) } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await openTeamsPage(app, "Replay");
+  const opening = app.press("label:Replay task Old task");
+  try {
+    await app.waitUntil(() => rpcParams(app, "teams.task.trace").some((params) => (params as { task_id: string }).task_id === "old"));
+    await app.waitFor("Loading task replay…");
+    const switching = app.press("label:Replay task New task");
+    await app.waitFor("Current trace");
+    complete(trace("Late trace"));
+    await switching;
+  } finally {
+    complete(trace("Late trace"));
+    await opening;
+  }
+  expect(app.texts()).toContain("Current trace");
+  expect(app.texts()).not.toContain("Late trace");
 });
 
 test("Teams plan discards late team reads and clears denied content before retry", async () => {
@@ -7899,7 +8098,7 @@ test("Team details display the admitted roster and clear the board on denial", a
 test("Task activity reuses a comment submission key and discards prior details on denial", async () => {
   let admitted = true;
   let stored = false;
-  const original = { id: "comment-1", author: "main", body: "Check release notes" };
+  const original = { id: "comment-1", author: "main", body: "Check release notes", created_at: 1780000000 };
   const submitted = { id: "comment-2", author: "panel", body: "Ready to publish" };
   const handlers = gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
@@ -7913,7 +8112,7 @@ test("Task activity reuses a comment submission key and discards prior details o
       priority: "high", result: "Notes reviewed", dependency_count: 1, created_at: 1780000000,
       started_at: null, completed_at: null,
     } }),
-    "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out" }] }),
+    "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out", started_at: 1780000000, ended_at: 1780000003 }] }),
     "teams.list_task_comments": () => ({ comments: stored ? [original, submitted] : [original] }),
     "teams.add_task_comment": () => ({ comment: submitted }),
     "teams.task.journal.get": () => ({ journal: {
@@ -7945,6 +8144,9 @@ test("Task activity reuses a comment submission key and discards prior details o
   await app.waitFor("Dependencies · 1");
   expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "task-1" }]);
   await app.waitFor("Build timed out");
+  await app.waitFor("Duration · 3 s");
+  expect(app.texts().some((row) => row.startsWith("Ended · "))).toBe(true);
+  expect(app.texts().some((row) => row.startsWith("Posted · "))).toBe(true);
   await app.waitFor("Check release notes");
   await app.waitFor("task failed · main");
   await app.waitFor("Release notes checked");
@@ -8956,7 +9158,34 @@ test("inline filter matches tabs without changing the active route on wide Web",
   await app.waitFor("label:Open Overview");
 });
 
+test("Chat sidebar displays the latest authorized running-session snapshot", async () => {
+  let active = ["s-1"];
+  let snapshotSequence = 7;
+  const { handlers } = chatGateway({
+    "gateway.metrics.run_concurrency": () => ({ running_seq: snapshotSequence, running_sessions: active }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.setViewport(1440, 844);
+  await app.waitFor("1 active session");
+  expect(rpcCalls(app, "gateway.metrics.run_concurrency")).toBe(1);
+  const push = (seq: number, running: string[]) => app.host.send("aleph.event", {
+    topic: "stream.running_set_changed", data: { seq, running },
+  });
+  await push(8, ["s-1", "s-2"]);
+  await app.waitFor("2 active sessions");
+  await push(7, ["s-1"]);
+  expect(app.shows("2 active sessions")).toBe(true);
+  active = [];
+  snapshotSequence = 9;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor("0 active sessions");
+  expect(rpcCalls(app, "gateway.metrics.run_concurrency")).toBe(2);
+  await app.host.send("aleph.connection", { state: "disconnected" });
+  expect(app.shows("0 active sessions")).toBe(false);
+});
+
 test("desktop team previews only enrich teams from the authorized directory", async () => {
+  let subject = "Verify release";
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }, { id: "team-2", name: "Support team" }] }),
     "agents.teams": () => ({ teams: [
@@ -8968,7 +9197,7 @@ test("desktop team previews only enrich teams from the authorized directory", as
       { kind: "artifact", artifact_id: "release-notes", title: "Verified team handoff", agent_id: "main", content: "Completed checks" },
     ] }),
     "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "release-cursor", truncated: false,
-      tasks: [{ id: "release-task", subject: "Verify release", status: "pending" }] } }),
+      tasks: [{ id: "release-task", subject, status: "pending" }] } }),
   });
   const app = await openPanel({ storage: {}, host: { handlers } });
   await app.waitFor("Release is ready");
@@ -8982,7 +9211,7 @@ test("desktop team previews only enrich teams from the authorized directory", as
   await app.press("Team tasks");
   await app.waitFor("label:Open task Verify release");
   expect(app.shows("label:Message team")).toBe(true);
-  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "team-1", observation: {} }]);
+  expect(rpcParams(app, "teams.list_tasks")[0]).toEqual({ team_id: "team-1", observation: {} });
   expect(rpcCalls(app, "teams.chat.thread")).toBe(0);
   await app.type("label:Message team", "Keep this team draft");
   await app.press("label:Deliverables");
@@ -8992,8 +9221,16 @@ test("desktop team previews only enrich teams from the authorized directory", as
   expect(app.value("label:Message team")).toBe("Keep this team draft");
   await app.press("label:Tasks");
   await app.waitFor("label:Open task Verify release");
+  await app.press("Team pages");
+  await app.press("label:Overview");
   await app.press("label:Close team tasks");
   expect(app.shows("label:Open task Verify release")).toBe(false);
+  subject = "Publish release";
+  await app.host.send("aleph.event", { topic: "team.team-1.task.updated", data: {} });
+  await app.waitFor("label:Show task status for Publish release");
+  await app.press("label:Show task status for Publish release");
+  await app.waitFor("Back to tasks");
+  expect(rpcParams(app, "teams.list_tasks").every(({ team_id }) => team_id === "team-1")).toBe(true);
 });
 
 test("team mentions match authorized member names and complete by keyboard", async () => {
@@ -10013,6 +10250,109 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   await app.waitFor("Mermaid source · unsupported diagram");
   await app.waitFor("Do not open");
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");
+});
+
+test("Chat toggles the workspace and restores its selected view", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.setViewport(1320, 844);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Close conversation files");
+  await app.press("label:Collapse workspace");
+  await app.press("label:Open Canvas library");
+  await app.waitFor("label:Close Canvas library");
+  await app.press("label:Collapse workspace");
+  await app.setViewport(390, 844);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Close Canvas library");
+  expect(app.shows("label:Message")).toBe(false);
+  await app.press("Back");
+  await app.waitFor("label:Open workspace");
+  expect(app.shows("label:Message")).toBe(true);
+});
+
+test("Chat counts distinct conversation files from live invalidations without reopening the workspace", async () => {
+  let filenames = ["existing.txt"];
+  const { handlers } = chatGateway({
+    "artifacts.summary": (params) => ({ session_key: (params as { session_key: string }).session_key,
+      items: filenames.map((filename) => ({ id: filename, filename, size: 1, text_preview: true })) }),
+  });
+  const app = await openChat(handlers);
+  await app.waitUntil(() => rpcCalls(app, "artifacts.summary") === 1);
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(app.shows("1")).toBe(false);
+  filenames = [...filenames, "new.txt"];
+  await app.host.send("aleph.event", { topic: "session.artifact", data: { session_key: "unrelated" } });
+  expect(rpcCalls(app, "artifacts.summary")).toBe(1);
+  const arrival = { topic: "session.artifact", data: { session_key: "s-1" } };
+  await app.host.send("aleph.event", arrival);
+  await app.waitFor("1");
+  await app.host.send("aleph.event", arrival);
+  await app.waitUntil(() => rpcCalls(app, "artifacts.summary") === 3);
+  expect(app.shows("1")).toBe(true);
+  expect(app.shows("2")).toBe(false);
+  await app.press("label:Open workspace");
+  await app.waitFor("label:Preview new.txt");
+  expect(app.shows("1")).toBe(false);
+  expect(rpcCalls(app, "artifacts.summary")).toBe(3);
+});
+
+test("Chat reveals live Canvas output and respects dismissal within that run", async () => {
+  const canvas = (id: string) => ({ id, title: id, revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 });
+  let run = "first-run";
+  let running: string | null = null;
+  let admit: (() => void) | null = null;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: running,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": async () => {
+      running = run;
+      if (run === "second-run") await new Promise<void>((resolve) => { admit = resolve; });
+      return { session_key: "s-1", run_id: run, streaming: true };
+    },
+    "canvas.list": () => ({ canvases: [] }),
+    "canvas.get": (params) => ({ canvas: canvas((params as { canvas_id: string }).canvas_id), selection: [] }),
+  });
+  const app = await openChat(handlers);
+  const completion = (run_id: string, seq: number, id: string, session_key?: string) =>
+    app.host.send("aleph.event", { topic: "stream.agent_trace", data: { run_id, seq, session_key,
+      event: { kind: "tool_call_completed", call: { tool_name: "canvas" },
+        result: { Success: { output: JSON.stringify({ canvas_id: id }) } } } } });
+  await completion("historical", 2, "old");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  await app.type("label:Message", "Draw a square");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await completion(run, 2, "unrelated", "other-session");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  await completion(run, 2, "first-drawing");
+  await app.waitFor("Back to canvases");
+  await completion(run, 3, "new-drawing");
+  await app.waitUntil(() => rpcCalls(app, "canvas.get") === 2);
+  await app.press("label:Close Canvas library");
+  await completion(run, 4, "same-run-drawing");
+  expect(app.shows("label:Open workspace")).toBe(true);
+  expect(rpcParams(app, "canvas.get")).toEqual([{ canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }]);
+  running = null;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { run_id: run, seq: 5 } });
+  await app.waitUntil(() => !app.shows("Stop"));
+  run = "second-run";
+  await app.type("label:Message", "Draw a circle");
+  const sending = app.press("Send");
+  try {
+    await app.waitUntil(() => admit !== null);
+    await completion(run, 1, "second-drawing");
+    await completion("another-run", 2, "another-drawing");
+    expect(app.shows("label:Open workspace")).toBe(true);
+  } finally {
+    (admit as (() => void) | null)?.();
+    await sending;
+  }
+  await app.waitFor("Back to canvases");
+  await app.waitUntil(() => rpcCalls(app, "canvas.get") === 3);
+  expect(rpcParams(app, "canvas.get")).toEqual([
+    { canvas_id: "first-drawing" }, { canvas_id: "new-drawing" }, { canvas_id: "second-drawing" },
+  ]);
 });
 
 test("conversation file previews render Markdown and preserve literal text", async () => {
