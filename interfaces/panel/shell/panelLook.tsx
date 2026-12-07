@@ -40,13 +40,15 @@ export function PanelAction(props: ActionProps) {
 }
 
 type FieldProps = Pick<InputProps, "accessibilityLabel" | "autoComplete" | "class" | "disabled" | "masked" |
-  "multiline" | "onChange" | "onSubmit" | "placeholder" | "readonly" | "value">;
+  "multiline" | "onChange" | "onSubmit" | "placeholder" | "readonly" | "value" |
+  "selectTextOnFocus" | "submitBehavior" | "autoCorrect" | "autoCapitalize">;
 
 export function PanelInput(props: FieldProps) {
   return <Input class={`${panelInputClass()} ${props.class ?? ""}`} accessibilityLabel={props.accessibilityLabel}
     autoComplete={props.autoComplete} disabled={props.disabled} masked={props.masked} multiline={props.multiline}
     onChange={props.onChange} onSubmit={props.onSubmit} placeholder={props.placeholder}
-    readonly={props.readonly} value={props.value} />;
+    readonly={props.readonly} value={props.value} selectTextOnFocus={props.selectTextOnFocus}
+    submitBehavior={props.submitBehavior} autoCorrect={props.autoCorrect} autoCapitalize={props.autoCapitalize} />;
 }
 
 export function PanelHeader(props: { title: string; children?: JSX.Element }) {
