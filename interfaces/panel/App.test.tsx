@@ -2273,6 +2273,37 @@ test("generation saves retry the readback without repeating an acknowledged writ
   expect(writes).toBe(1);
 });
 
+test("generation recovers only changed non-secret fields for the same Gateway identity", async () => {
+  const saved = { name: "Fixture", generation_type: "image", is_default_for: [], has_api_key: true,
+    config: { provider_type: "openai", models: ["original"], enabled: true, edit_url: null as string | null } };
+  const app = await openPanel({ host: { handlers: gateway({
+    "generation_providers.list": () => [saved],
+    "generation_providers.list_presets": () => [],
+    "generation_providers.get": () => saved,
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Fixture");
+  await app.type("label:Image edit URL", "https://images.test/edits");
+  await app.type("label:Generation API key", "unsaved-draft-key");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  saved.config.models = ["updated-elsewhere"];
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.waitFor("Recovered unsaved generation settings.");
+  expect(app.value("label:Image edit URL")).toBe("https://images.test/edits");
+  expect(app.value("label:Generation models")).toBe("updated-elsewhere");
+  expect(app.value("label:Generation API key")).toBe("");
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  await app.waitFor("Connected");
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Generation");
+  await app.press("label:Fixture");
+  expect(app.value("label:Image edit URL")).toBe("");
+});
+
 test("rerank settings distinguishes a draft probe from verification and reads the target key", async () => {
   let saved = { provider: "vllm", api_base: "https://rank.test/v1", models: ["rank-v1", "rank-v2"],
     timeout_ms: 5000, rerank_weight: 0.6, enabled: true, verified: true };

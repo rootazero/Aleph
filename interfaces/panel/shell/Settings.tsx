@@ -16,7 +16,7 @@ import { LaunchAtLogin } from "./LaunchAtLogin";
 import { GatewayNetwork, GatewayServiceConnection } from "./GatewayNetwork";
 import { GatewaySecurity } from "./GatewaySecurity";
 import { GatewayPolicies } from "./GatewayPolicies";
-import { GatewayGeneration } from "./GatewayGeneration";
+import { GatewayGeneration, type GenerationDraftRecovery } from "./GatewayGeneration";
 import { GatewayReranking } from "./GatewayReranking";
 import { GatewaySearch } from "./GatewaySearch";
 import { GatewayMcp } from "./GatewayMcp";
@@ -72,6 +72,7 @@ export function Settings(props: {
   gatewaySdk: () => PanelSdk | null;
   gatewayConnection: () => ConnectionState;
   workspaceEditor: ReturnType<typeof createWorkspaceEditor>;
+  generationRecovery: GenerationDraftRecovery;
   onReconnect: () => void;
   gatewayGeneral: GatewayGeneralState;
   reembed: ReembedJob;
@@ -104,7 +105,7 @@ export function Settings(props: {
       </If>
       {section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
         : section === "providers" ? <GatewayProviders {...presentation} />
-        : section === "generation-providers" ? <GatewayGeneration {...presentation} />
+        : section === "generation-providers" ? <GatewayGeneration {...presentation} recovery={props.generationRecovery} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
         : <GatewayEmbeddingProviders {...presentation} reembed={props.reembed} />}
     </View>;

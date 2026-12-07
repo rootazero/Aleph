@@ -28,6 +28,7 @@ import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
+import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
@@ -135,6 +136,7 @@ export function Shell() {
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
+  let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
@@ -146,6 +148,7 @@ export function Shell() {
     observationPositions.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
+    generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
     identity = null;
   };
@@ -884,6 +887,7 @@ export function Shell() {
                 gatewaySdk={settingsSdk}
                 gatewayConnection={connection}
                 workspaceEditor={workspaceEditor}
+                generationRecovery={generationRecovery}
                 gatewayGeneral={general}
                 onReconnect={reconnect}
                 reembed={reembed}
