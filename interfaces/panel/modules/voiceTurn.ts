@@ -4,7 +4,14 @@ import { newIdempotencyKey } from "./chatIdempotency";
 export type VoiceCaptureResult =
   | { capture_id: string; limit_reached: boolean }
   | { audio_base64: string; limit_reached: boolean };
-export type VoiceSynthesis = { audio_base64: string; mime_type: string };
+export type ComposerVoiceScope = {
+  sessionKey: string | null;
+  projectId: string | null;
+  agentId?: string | null;
+  active: () => boolean;
+  onReceipt: (receipt: ChatRunReceipt) => void;
+};
+
 
 /** Audio handles belong to the adapter, not the tab-scoped SDK. */
 export type VoiceAudio = {
@@ -52,6 +59,7 @@ type Epoch = {
   early: Terminal[];
   earlyBytes: number;
   deadline?: ReturnType<typeof setTimeout>;
+  scope?: ComposerVoiceScope;
 };
 
 function utf8BytesUpTo(text: string, limit: number): number {
@@ -66,7 +74,8 @@ function utf8BytesUpTo(text: string, limit: number): number {
 }
 
 export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
-  onCaption?: (caption: VoiceCaption | null) => void): VoiceTurn {
+  onCaption?: (caption: VoiceCaption | null) => void,
+  composerScope?: () => ComposerVoiceScope): VoiceTurn {
   const idle: VoiceTurnStatus = { phase: "idle", limitReached: false };
   let status: VoiceTurnStatus = idle;
   let active: Epoch | undefined;
@@ -77,7 +86,11 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
   let unsafeAudio = false;
   const listeners = new Set<(status: VoiceTurnStatus) => void>();
   const releases: (() => void)[] = [];
-  const owns = (turn: Epoch) => active === turn && !disposed && sdk.voiceActive();
+  const inScope = (turn: Epoch) => turn.scope === undefined || turn.scope.active();
+  const owns = (turn: Epoch) => active === turn && !disposed && sdk.voiceActive() && inScope(turn);
+  function discardIfUnowned(turn: Epoch) {
+    if (active === turn && !disposed && !owns(turn)) abandon(turn);
+  }
 
   function publish(next: VoiceTurnStatus) {
     status = next;
@@ -128,7 +141,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
   }
 
   function fail(turn: Epoch, reason: VoiceTurnError) {
-    if (!owns(turn)) return;
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     abandon(turn);
     error(reason, turn.limitReached);
   }
@@ -165,7 +178,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
       return;
     }
     turn.providerPending = false;
-    if (!owns(turn)) return;
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     try {
       turn.playing = true;
       publish({ phase: "playing", limitReached: turn.limitReached });
@@ -175,7 +188,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
       fail(turn, "playback");
       return;
     }
-    if (!owns(turn)) return;
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     active = undefined;
     start();
   }
@@ -215,7 +228,7 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
   }
 
   async function send(turn: Epoch, text: string) {
-    const requestedSession = sessionKey;
+    const requestedSession = turn.scope === undefined ? sessionKey : turn.scope.sessionKey;
     let run: ChatRunReceipt;
     try {
       turn.send = sdk.sendOwnedChat({
@@ -224,20 +237,24 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
         stream: true,
         voice_input: true,
         idempotency_key: turn.id,
-        ...(requestedSession === undefined ? {} : { session_key: requestedSession }),
+        ...(requestedSession === undefined || requestedSession === null ? {} : { session_key: requestedSession }),
+        ...(turn.scope?.projectId == null ? {} : { project_id: turn.scope.projectId }),
+        ...(requestedSession == null && turn.scope?.agentId != null ? { agent_id: turn.scope.agentId } : {}),
       });
       run = await turn.send.receipt;
     } catch {
       fail(turn, "send");
       return;
     }
-    if (!owns(turn)) return;
-    if (requestedSession !== undefined && run.session_key !== requestedSession) {
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
+    if (requestedSession != null && run.session_key !== requestedSession) {
       fail(turn, "send");
       return;
     }
     sessionKey = run.session_key;
     turn.run = run;
+    if (turn.scope && owns(turn)) turn.scope.onReceipt(run);
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     const terminal = turn.early.find((entry) => matchesChatTerminal(entry, run));
     turn.early = [];
     turn.earlyBytes = 0;
@@ -256,11 +273,11 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
       fail(turn, "audio");
       return;
     }
-    if (!owns(turn)) return;
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     turn.capturing = false;
     turn.limitReached = clip.limit_reached;
     publish({ phase: "thinking", limitReached: turn.limitReached });
-    if (!owns(turn)) return;
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     let text: string;
     try {
       turn.providerPending = true;
@@ -275,21 +292,25 @@ export function createVoiceTurn(sdk: PanelSdk, audio: VoiceAudio,
     }
     turn.providerPending = false;
     turn.captureOwned = false;
-    if (!owns(turn)) return;
+    if (!owns(turn)) { discardIfUnowned(turn); return; }
     onCaption?.({ speaker: "user", text });
     if (owns(turn)) void send(turn, text);
+    else discardIfUnowned(turn);
   }
 
   function start() {
     if (active || disposed || draining || unsafeAudio || !sdk.voiceActive()) return;
+    const scope = composerScope?.();
+    if (scope && !scope.active()) return;
     const turn: Epoch = {
       id: newIdempotencyKey(), capturing: false, captureOwned: false, providerPending: false,
-      limitReached: false, playing: false, early: [], earlyBytes: 0,
+      limitReached: false, playing: false, early: [], earlyBytes: 0, scope,
     };
     active = turn;
     onCaption?.(null);
     publish({ phase: "opening", limitReached: false });
     if (owns(turn)) void captureAndTranscribe(turn);
+    else discardIfUnowned(turn);
   }
 
   function dispose() {

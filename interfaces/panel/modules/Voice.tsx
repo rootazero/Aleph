@@ -2,7 +2,7 @@ import { cleanup, host, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import { bindVoiceHostAudio, type VoiceCaptureTransport } from "./voiceHostAudio";
-import { createVoiceTurn, type VoiceCaption, type VoiceTurnStatus } from "./voiceTurn";
+import { createVoiceTurn, type ComposerVoiceScope, type VoiceCaption, type VoiceTurnStatus } from "./voiceTurn";
 
 const PHASE_LABEL = {
   idle: "Ready to start",
@@ -24,7 +24,7 @@ const ERROR_LABEL: Record<Extract<VoiceTurnStatus, { phase: "error" }>["reason"]
   connection: "Voice turn stopped: connection lost",
 };
 
-export function Voice(props: { sdk: PanelSdk; compact?: boolean }) {
+export function Voice(props: { sdk: PanelSdk; compact?: boolean; composerScope?: () => ComposerVoiceScope }) {
   const availability = signal<"checking" | "unavailable" | VoiceCaptureTransport>("checking");
   const transport = () => {
     const state = availability();
@@ -33,7 +33,7 @@ export function Voice(props: { sdk: PanelSdk; compact?: boolean }) {
   const sdk = props.sdk;
   const audio = bindVoiceHostAudio(sdk, transport);
   const currentCaption = signal<VoiceCaption | null>(null);
-  const turn = createVoiceTurn(sdk, audio, currentCaption.set);
+  const turn = createVoiceTurn(sdk, audio, currentCaption.set, props.composerScope);
   const status = signal(turn.status());
   const visible = signal(true);
   const captions = signal(false);
