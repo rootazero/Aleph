@@ -292,6 +292,9 @@ async fn local_client_delivers_live_events_only_when_requested() {
                 json!({"jsonrpc":"2.0","method":"stream.run_accepted","params":{
                     "type":"run_accepted","run_id":"r-1","session_key":"agent:main:main","accepted_at":"t"}})
                 .to_string(),
+                json!({"jsonrpc":"2.0","method":"stream.running_set_changed","params":{
+                    "type":"running_set_changed","seq":42,"running":[]}})
+                .to_string(),
                 json!({"jsonrpc":"2.0","method":"event","params":{
                     "topic":"connection.warning","data":{"reason":"events_overflow"}}})
                 .to_string(),
@@ -326,6 +329,10 @@ async fn local_client_delivers_live_events_only_when_requested() {
                 StreamEvent::RunAccepted { run_id, .. } => assert_eq!(run_id, "r-1"),
                 other => panic!("unexpected stream event {other:?}"),
             }
+            let running = topics.recv().await.unwrap();
+            assert_eq!(running.topic, "stream.running_set_changed");
+            assert_eq!(running.data["seq"], 42);
+            assert_eq!(running.data["running"], json!([]));
             let topic = topics.recv().await.unwrap();
             assert_eq!(topic.topic, "connection.warning");
             assert_eq!(client.stream_continuity().dropped_events, 0);
