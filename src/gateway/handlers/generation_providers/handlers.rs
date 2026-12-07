@@ -269,9 +269,9 @@ pub async fn handle_update(
             &cfg.presets_override.generation,
             prior.as_ref(),
         );
-
-        // Preserve capabilities from the typed map
-        provider_config.capabilities = vec![parse_generation_type(&gen_type_str)];
+        if gen_type_str != "legacy" {
+            provider_config.capabilities = vec![parse_generation_type(&gen_type_str)];
+        }
 
         // Validate provider config
         if let Err(e) = provider_config.validate(&params.name) {
@@ -440,6 +440,7 @@ pub async fn handle_set_default(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
+    vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
     #[derive(Deserialize)]
     struct Params {
@@ -490,9 +491,23 @@ pub async fn handle_set_default(
             );
         }
 
-        // Validate that the provider's type matches the requested default type
-        let provider_gen_type = parse_generation_type(&gen_type_str);
-        if provider_gen_type != params.generation_type {
+        // The registration and the actual adapter must both support the modality.
+        let supports_modality = if gen_type_str == "legacy" {
+            let mut provider = provider_config.clone();
+            if provider.api_key.as_deref().is_none_or(|key| key.is_empty()) {
+                provider.api_key = resolve_api_key(&params.name, &vault);
+            }
+            provider.capabilities.contains(&params.generation_type)
+                && crate::generation::providers::create_provider(
+                    &params.name,
+                    &provider,
+                    params.generation_type,
+                )
+                .is_ok()
+        } else {
+            parse_generation_type(&gen_type_str) == params.generation_type
+        };
+        if !supports_modality {
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
