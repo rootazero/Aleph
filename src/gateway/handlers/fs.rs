@@ -1132,12 +1132,21 @@ mod tests {
              second copy of what counts as a credential store"
         );
 
-        // Every filesystem verb this module reaches for must be preceded, in
-        // its own function, by the scope check.
-        for verb in [
-            "tokio::fs::File::open(",
-            "tokio::fs::read_dir(",
-            "tokio::fs::create_dir_all(",
+        // Directory creation shares its scope check with projects.create_blank.
+        let (_, scoped_create_target) = code
+            .split_once("async fn scoped_create_target(")
+            .expect("directory creation uses a shared scope check");
+        let (scoped_create_target, _) = scoped_create_target
+            .split_once("\n}")
+            .expect("the scope check has a closing brace");
+        assert!(scoped_create_target.contains("validate_in_scope(parent, &roots)"));
+        assert!(scoped_create_target.contains("refuse_if_denied(&target)"));
+
+        // Every filesystem verb must be preceded by the corresponding scope check.
+        for (verb, scope_check) in [
+            ("tokio::fs::File::open(", "validate_in_scope("),
+            ("tokio::fs::read_dir(", "validate_in_scope("),
+            ("tokio::fs::create_dir_all(", "scoped_create_target("),
         ] {
             let Some(pos) = code.find(verb) else {
                 panic!(
@@ -1148,10 +1157,9 @@ mod tests {
             let before = &code[..pos];
             let fn_start = before.rfind("pub async fn ").unwrap_or(0);
             assert!(
-                before[fn_start..].contains("validate_in_scope("),
-                "{verb} is reached by a handler that never called \
-                 validate_in_scope — that handler binds neither allowed_roots \
-                 nor the credential denylist"
+                before[fn_start..].contains(scope_check),
+                "{verb} is reached by a handler that never called {scope_check} — \
+                 that handler binds neither allowed_roots nor the credential denylist"
             );
         }
     }
