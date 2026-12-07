@@ -29,7 +29,7 @@ import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
-import { Settings } from "./Settings";
+import { Settings, type SettingsNavigationGuard } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
@@ -631,7 +631,27 @@ export function Shell() {
     if (stored !== null && loaded.stored !== stored) keepPrefs(loaded.stored);
   });
 
-  const openModule = (key: string) => {
+  let settingsGuard: SettingsNavigationGuard | undefined;
+  const guardSettingsNavigation = (guard: SettingsNavigationGuard) => {
+    settingsGuard = guard;
+    return () => { if (settingsGuard === guard) settingsGuard = undefined; };
+  };
+  const navigateFromSettings = (action: () => void) => settingsGuard ? settingsGuard(action) : action();
+
+  let latestHostRoute: unknown;
+  function receiveWebRoute(value: unknown) {
+    latestHostRoute = value;
+    const section = settingsSection();
+    const route = readWebRoute(value);
+    if (settingsGuard && section && (!route || !("settings" in route) || route.settings !== section)) {
+      settingsGuard(() => applyWebRoute(latestHostRoute), () => {
+        const latest = readWebRoute(latestHostRoute);
+        if (!latest || !("settings" in latest) || latest.settings !== section) navigateWeb({ settings: section });
+      });
+    } else applyWebRoute(value);
+  }
+
+  const openModule = (key: string) => navigateFromSettings(() => {
     const replaceRoute = settingsOpen() || phoneOverlay() !== null;
     settingsSection.set(null);
     if (platform.os === "web" && host.available()) {
@@ -648,22 +668,27 @@ export function Shell() {
       }
     } else access.navigate(key, key === OVERVIEW ? { section: "dashboard" } : undefined);
     phoneOverlay.set(null);
-  };
+  });
 
   function setSettingsOpen(open: boolean) {
     if (open === settingsOpen()) return;
-    const replace = phoneOverlay() !== null || !open;
-    phoneOverlay.set(null);
-    const section = "all";
-    settingsSection.set(open ? section : null);
-    if (platform.os === "web" && host.available()) {
-      navigateWeb(open ? { settings: section } : { section: null }, replace);
-    }
+    navigateFromSettings(() => {
+      const replace = phoneOverlay() !== null || !open;
+      phoneOverlay.set(null);
+      const section = "all";
+      settingsSection.set(open ? section : null);
+      if (platform.os === "web" && host.available()) {
+        navigateWeb(open ? { settings: section } : { section: null }, replace);
+      }
+    });
   }
 
   function selectSettingsSection(section: SettingsSection) {
-    settingsSection.set(section);
-    if (platform.os === "web" && host.available()) navigateWeb({ settings: section });
+    if (section === settingsSection()) return;
+    navigateFromSettings(() => {
+      settingsSection.set(section);
+      if (platform.os === "web" && host.available()) navigateWeb({ settings: section });
+    });
   }
 
   function toggleSettings() {
@@ -757,7 +782,7 @@ export function Shell() {
     if (generation() === 0) applyConnection(state);
   };
   if (host.available()) {
-    cleanup(host.on<unknown>("aleph.route.changed", applyWebRoute));
+    cleanup(host.on<unknown>("aleph.route.changed", receiveWebRoute));
   cleanup(host.on<unknown>("aleph.connection", applyConnection));
     cleanup(host.on<PanelEvent>("aleph.event", applyEvent));
     void host.call("aleph.connection", null).then(
@@ -972,6 +997,7 @@ export function Shell() {
                 sidebarVisible={showWorkbenchSidebar}
                 registerFilterFocus={settingsFilter}
                 openSection={selectSettingsSection}
+                guardNavigation={guardSettingsNavigation}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
