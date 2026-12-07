@@ -952,15 +952,21 @@ async function verifyGenerationSettings(page, endpoint) {
   const button = name => page.getByRole('button', { name, exact: true });
   const field = name => page.getByRole('textbox', { name, exact: true });
   const key = page.getByLabel('Generation API key', { exact: true }).and(page.locator('input'));
+  const backToDirectory = async () => {
+    const back = button('Back to generation providers');
+    if (await back.isVisible()) await back.click();
+  };
   await button('Generated media settings').click();
   await field('Generation background threshold').fill('73');
   await button('Save generated media settings').click();
   await expect(page.getByText('Generated media settings saved.', { exact: true })).toBeVisible();
+  await backToDirectory();
   await button('Add custom generation provider').click();
   await field('Generation provider name').fill('retirement-generation');
   await field('Generation provider type').fill('openai');
   await field('Generation API base URL').fill(endpoint);
   await field('Generation models').fill('fixture-image');
+  await page.getByRole('checkbox', { name: 'Automatic generation timeout', exact: true }).click();
   await field('Generation timeout').fill('15');
   await key.fill('fixture-generation-key');
   await button('Save generation provider').click();
@@ -968,6 +974,7 @@ async function verifyGenerationSettings(page, endpoint) {
   await page.reload();
   await button('Generated media settings').click();
   await expect(field('Generation background threshold')).toHaveValue('73');
+  await backToDirectory();
   await button('retirement-generation').click();
   await expect(field('Generation models')).toHaveValue('fixture-image');
   await expect(key).toHaveValue('');
@@ -975,7 +982,7 @@ async function verifyGenerationSettings(page, endpoint) {
   await expect(page.getByText('Verified', { exact: true })).toBeVisible();
   await button('Remove generation provider').click();
   await button('Cancel removal').click();
-  await expect(button('retirement-generation')).toBeVisible();
+  await expect(field('Generation provider name')).toHaveValue('retirement-generation');
   await button('Remove generation provider').click();
   await button('Confirm generation provider removal').click();
   await expect(page.getByText('Generation provider removed.', { exact: true })).toBeVisible();

@@ -5,6 +5,43 @@ use alephcore::generation::{
     providers as gen_providers, GenerationProviderRegistry, GenerationType,
 };
 use alephcore::sync_primitives::{Arc, RwLock};
+use std::collections::HashSet;
+
+/// Build one runtime adapter per configured name, retrying another declared
+/// modality if the factory rejects the first. Adapters receive the full config.
+fn build_registry(
+    config: &alephcore::Config,
+    vault: &alephcore::gateway::security::SharedTokenManager,
+) -> GenerationProviderRegistry {
+    let mut registry = GenerationProviderRegistry::new();
+    let mut registered = HashSet::new();
+    for (name, mut provider_cfg, gen_type) in config.generation.merged_providers() {
+        if !provider_cfg.enabled || registered.contains(&name) {
+            continue;
+        }
+        if !hydrate_key_and_gate(&name, &mut provider_cfg, vault) {
+            tracing::warn!(provider = %name, "Skip generation provider: no usable API key");
+            continue;
+        }
+        let result = gen_providers::create_provider(&name, &provider_cfg, gen_type)
+            .and_then(|provider| registry.register(name.clone(), provider));
+        match result {
+            Ok(()) => {
+                tracing::info!(provider = %name, modalities = ?provider_cfg.capabilities, "Registered generation provider");
+                registered.insert(name);
+            }
+            Err(error) => tracing::warn!(
+                provider = %name,
+                modality = %gen_type,
+                %error,
+                detail = %error.user_friendly_message(),
+                "Skip generation provider for this modality"
+            ),
+        }
+    }
+    apply_default_providers(&mut registry, config);
+    registry
+}
 
 /// Vault-hydrate a provider's api_key and decide whether it may register.
 /// Shared by the boot build and the hot-reload rebuild so their gate rules
@@ -62,46 +99,7 @@ pub(super) fn init_generation_registry(
     daemon: bool,
 ) -> Arc<RwLock<GenerationProviderRegistry>> {
     let registry = {
-        let mut registry = GenerationProviderRegistry::new();
-        for (name, mut provider_cfg, gen_type) in app_config.generation.merged_providers() {
-            if !provider_cfg.enabled {
-                continue;
-            }
-            if !hydrate_key_and_gate(&name, &mut provider_cfg, &shared_token_mgr) {
-                tracing::warn!(
-                    provider = %name,
-                    "Skip generation provider: no usable API key (config or vault)"
-                );
-                continue;
-            }
-            match gen_providers::create_provider(&name, &provider_cfg, gen_type) {
-                Ok(provider) => {
-                    match registry.register(name.clone(), provider) {
-                        Ok(()) => {
-                            tracing::info!(provider = %name, gen_type = ?gen_type, "Registered generation provider");
-                        }
-                        Err(e) => {
-                            // A refused registration (a duplicate name, or a
-                            // second provider claiming the same canonical
-                            // type) used to be swallowed by `.is_ok()`, so a
-                            // provider that never made it into the registry
-                            // looked exactly like one that did. The
-                            // user-facing message carries the actionable
-                            // text (which config section to remove).
-                            tracing::warn!(
-                                provider = %name, gen_type = ?gen_type, error = %e,
-                                detail = %e.user_friendly_message(),
-                                "Skip generation provider: registration refused"
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(provider = %name, error = %e, "Skip generation provider");
-                }
-            }
-        }
-        apply_default_providers(&mut registry, app_config);
+        let registry = build_registry(app_config, &shared_token_mgr);
         if !registry.is_empty() && !daemon {
             println!("  Generation providers: {} registered", registry.len());
         }
@@ -129,57 +127,8 @@ pub(super) fn init_generation_registry(
                     continue;
                 }
 
-                // Snapshot merged providers (drop read guard before creating providers)
-                let (merged_snapshot, config_snapshot) = {
-                    let cfg = config_handle.read().await;
-                    (cfg.generation.merged_providers(), cfg.clone())
-                };
-
-                let mut new_registry = GenerationProviderRegistry::new();
-                for (name, mut provider_cfg, gen_type) in merged_snapshot {
-                    if !provider_cfg.enabled {
-                        continue;
-                    }
-                    if !hydrate_key_and_gate(&name, &mut provider_cfg, &vault) {
-                        tracing::warn!(
-                            provider = %name,
-                            "Skip generation provider on reload: no usable API key (config or vault)"
-                        );
-                        continue;
-                    }
-                    match gen_providers::create_provider(&name, &provider_cfg, gen_type) {
-                        Ok(provider) => {
-                            match new_registry.register(name.clone(), provider) {
-                                Ok(()) => {
-                                    tracing::info!(
-                                        provider = %name, gen_type = ?gen_type,
-                                        "Registered generation provider on reload"
-                                    );
-                                }
-                                Err(e) => {
-                                    // The reload used to drop the error with
-                                    // `.ok()`, so a provider that was refused
-                                    // looked registered. The user-facing
-                                    // message carries the actionable text
-                                    // (which config section to remove).
-                                    tracing::warn!(
-                                        provider = %name, gen_type = ?gen_type, error = %e,
-                                        detail = %e.user_friendly_message(),
-                                        "Skip generation provider on reload: registration refused"
-                                    );
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                provider = %name, error = %e,
-                                "Skip generation provider on reload"
-                            );
-                        }
-                    }
-                }
-
-                apply_default_providers(&mut new_registry, &config_snapshot);
+                let config_snapshot = config_handle.read().await.clone();
+                let new_registry = build_registry(&config_snapshot, &vault);
                 let mut guard = gen_reg
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
