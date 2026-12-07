@@ -4,6 +4,7 @@ use alephcore::gateway::handlers::generation_providers::GENERATION_PROVIDERS_CHA
 use alephcore::generation::{
     providers as gen_providers, GenerationProviderRegistry, GenerationType,
 };
+use alephcore::sync_primitives::{Arc, RwLock};
 use std::collections::HashSet;
 
 /// Build one runtime adapter per configured name, retrying another declared
